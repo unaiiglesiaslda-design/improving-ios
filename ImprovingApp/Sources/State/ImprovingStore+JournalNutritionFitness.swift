@@ -1206,7 +1206,6 @@ extension ImprovingStore {
         // Cardio Focus (Anaeróbico = Z5 + 35% Z4, Aeró. alto = 65% Z4 + Z3, Aeró. bajo = Z0 + Z1 + Z2)
         let lowSec = Double(zSec[0] + zSec[1] + zSec[2])
         let highSec = Double(zSec[3]) + Double(zSec[4]) * 0.65
-        let anaeroSec = Double(zSec[5]) + Double(zSec[4]) * 0.35
         let lowPct = totalZSec > 0 ? Int((lowSec / Double(totalZSec) * 100.0).rounded()) : 0
         let highPct = totalZSec > 0 ? Int((highSec / Double(totalZSec) * 100.0).rounded()) : 0
         let anaeroPct = totalZSec > 0 ? max(0, 100 - lowPct - highPct) : 0

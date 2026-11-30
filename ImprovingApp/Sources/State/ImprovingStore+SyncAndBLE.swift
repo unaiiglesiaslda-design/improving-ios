@@ -580,7 +580,7 @@ extension ImprovingStore {
         #if os(iOS)
         HealthKitReader.shared.configuredAgeYears = Int(userProfile.effectiveAgeYears.rounded())
         HealthKitReader.shared.configuredRestingHrBpm = restingHrBpm > 30 ? restingHrBpm : 55.0
-        HealthKitReader.shared.configuredMaxHrOverride = userProfile.maxHrOverride
+        HealthKitReader.shared.configuredMaxHrOverride = WhoopPhysiologyEngine.computeMaxHeartRate(profile: userProfile)
         HealthKitReader.shared.hrvCalculationMethod = hrvCalculationMethod
         #endif
     }
