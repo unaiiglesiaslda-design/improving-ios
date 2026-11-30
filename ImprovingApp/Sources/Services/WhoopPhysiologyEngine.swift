@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import AppleWatchReader
 
 struct PersonalizedPhysiologyNorms: Equatable {
     // 1. Anthropometry & Body Composition (Height + Weight + Age + Sex)
@@ -538,7 +539,8 @@ enum WhoopPhysiologyEngine {
         sleepConsistencyPct: Int? = nil,
         weeklyZone1To3Min: Int? = nil,
         weeklyZone4To5Min: Int? = nil,
-        weeklyStrengthMin: Int? = nil
+        weeklyStrengthMin: Int? = nil,
+        hrvMethod: HRVCalculationMethod = .bevel
     ) -> BiologicalAgeEvaluation {
         let norms = computePersonalizedNorms(profile: profile)
         let chrono = profile.effectiveAgeYears
@@ -606,11 +608,11 @@ enum WhoopPhysiologyEngine {
         if let r = meanRhr {
             rhrDelta = min(max((r - norms.restingHrExpected) * 0.14, -1.8), 2.2)
         }
-        let fitnessDelta = vo2Delta + rhrDelta
 
         var autonomicDelta = 0.0
         if let h = meanHrv, h > 2.0 {
-            let lnDiff = log(norms.hrvExpectedMs) - log(h)
+            let expectedHrv = max(norms.hrvExpectedMs * hrvMethod.hrvPopulationScale, 15.0)
+            let lnDiff = log(expectedHrv) - log(h)
             autonomicDelta = min(max(lnDiff * 2.2, -1.8), 2.2)
         }
 
@@ -853,31 +855,38 @@ enum WhoopPhysiologyEngine {
         return pool.reduce(0, +) / Double(pool.count)
     }
 
-    /// Computes Bevel-style 60-day personal normal range for a Health Monitor vital.
-    /// Uses the user's own trailing 60-day rolling baseline (robust median/MAD) once >= 5 real readings exist,
+    /// Computes method-calibrated personal normal range for a Health Monitor vital (30d WHOOP / 60d Bevel & Apple Salud).
+    /// Uses the user's own trailing rolling baseline (robust median/MAD) once >= 5 real readings exist,
     /// and seamlessly falls back to clinical age/sex/body norms when sparse (or for sleep duration target).
     static func computePersonalVitalNormalBand(
         kind: HealthMetricKind,
         trailingValues: [Double],
-        profile: UserPhysiologyProfile
+        profile: UserPhysiologyProfile,
+        method: HRVCalculationMethod = .bevel
     ) -> (low: Double, high: Double, isPersonal: Bool) {
         let norms = computePersonalizedNorms(profile: profile)
         let r1 = AppleHealthExportImporter.round1
-        let vals = Array(trailingValues.filter(\.isFinite).suffix(60))
+        let windowDays = method.baselineWindowDays
+        let vals = Array(trailingValues.filter(\.isFinite).suffix(windowDays))
 
         switch kind {
         case .hrv:
             let valid = vals.filter { (3.0...350.0).contains($0) }
-            guard valid.count >= 5 else { return (norms.hrvLowMs, norms.hrvHighMs, false) }
+            guard valid.count >= 5 else {
+                let scaledLow = r1(norms.hrvLowMs * method.hrvPopulationScale)
+                let scaledHigh = r1(norms.hrvHighMs * method.hrvPopulationScale)
+                return (scaledLow, scaledHigh, false)
+            }
             let lnVals = valid.map { log($0) }
             let base = computeRollingBaseline(
                 priorValues: lnVals,
-                populationMean: log(max(norms.hrvExpectedMs, 15.0)),
-                populationSigma: 0.22,
-                floorSigma: 0.14
+                populationMean: log(max(norms.hrvExpectedMs * method.hrvPopulationScale, 15.0)),
+                populationSigma: method.hrvPopulationSigma,
+                floorSigma: method.hrvFloorSigma,
+                windowDays: windowDays
             )
             let low = r1(max(exp(base.mean - 1.25 * base.sigma), 12.0))
-            let high = r1(min(exp(base.mean + 1.25 * base.sigma), 180.0))
+            let high = r1(min(exp(base.mean + 1.25 * base.sigma), 220.0))
             return (low, max(high, low + 8.0), true)
 
         case .restingHeartRate:
@@ -887,7 +896,8 @@ enum WhoopPhysiologyEngine {
                 priorValues: valid,
                 populationMean: norms.restingHrExpected,
                 populationSigma: 3.5,
-                floorSigma: 2.2
+                floorSigma: 2.2,
+                windowDays: windowDays
             )
             let low = r1(max(base.mean - 1.35 * base.sigma, 34.0))
             let high = r1(min(base.mean + 1.35 * base.sigma, 105.0))
@@ -901,7 +911,8 @@ enum WhoopPhysiologyEngine {
                 priorValues: valid,
                 populationMean: center,
                 populationSigma: 0.9,
-                floorSigma: 0.55
+                floorSigma: 0.55,
+                windowDays: windowDays
             )
             let low = r1(max(base.mean - 1.35 * base.sigma, 9.0))
             let high = r1(min(base.mean + 1.35 * base.sigma, 26.0))
@@ -914,7 +925,8 @@ enum WhoopPhysiologyEngine {
                 priorValues: valid,
                 populationMean: max(norms.spo2LowPct + 1.8, 97.0),
                 populationSigma: 1.0,
-                floorSigma: 0.7
+                floorSigma: 0.7,
+                windowDays: windowDays
             )
             // Keep clinical safety floor so hypoxemia (< norms.spo2LowPct) is never labeled Normal
             let low = r1(max(norms.spo2LowPct, min(base.mean - 1.35 * base.sigma, 96.5)))
@@ -929,7 +941,8 @@ enum WhoopPhysiologyEngine {
                 priorValues: valid,
                 populationMean: center,
                 populationSigma: 0.35,
-                floorSigma: 0.25
+                floorSigma: 0.25,
+                windowDays: windowDays
             )
             let low = r1(max(base.mean - 1.40 * base.sigma, 33.5))
             let high = r1(min(base.mean + 1.40 * base.sigma, 38.5))
@@ -963,15 +976,16 @@ enum WhoopPhysiologyEngine {
         return pool.reduce(0, +) / Double(pool.count)
     }
 
-    // MARK: - Causal 60-Day Personal Rolling Baseline (Matches Bevel Personal Normal Range!)
+    // MARK: - Causal Personal Rolling Baseline (30d WHOOP / 60d Bevel & Apple Salud)
 
     static func computeRollingBaseline(
         priorValues: [Double],
         populationMean: Double,
         populationSigma: Double,
-        floorSigma: Double
+        floorSigma: Double,
+        windowDays: Int = 60
     ) -> PersonalBaselineStats {
-        let window = Array(priorValues.suffix(60))
+        let window = Array(priorValues.suffix(max(windowDays, 7)))
         let n = window.count
         guard n > 0 else {
             return PersonalBaselineStats(mean: populationMean, sigma: max(populationSigma, floorSigma), count: 0)
@@ -995,10 +1009,27 @@ enum WhoopPhysiologyEngine {
         return PersonalBaselineStats(mean: wMean, sigma: robustSigma, count: n)
     }
 
-    // MARK: - Bevel-Aligned Adaptive Recovery % (Zero Fabricated Sensors, Log-HRV + Sleeping RHR Z-Score!)
+    /// Method-calibrated damped HRV multiplier for 5-minute intraday stress.
+    /// Prevents wild ±40% stress jumps when switching between Bevel RMSSD, WHOOP SWS RMSSD, and Apple Salud SDNN.
+    static func computeStressHrvFactor(
+        hrvMs: Double?,
+        lnHrvBaselineMean: Double,
+        method: HRVCalculationMethod = .bevel
+    ) -> Double {
+        guard let h = hrvMs, h > 2.0, lnHrvBaselineMean.isFinite else { return 1.0 }
+        let baselineMs = exp(lnHrvBaselineMean)
+        guard baselineMs.isFinite && baselineMs > 2.0 else { return 1.0 }
+        let rawRatio = baselineMs / h
+        let damped = 1.0 + (rawRatio - 1.0) * method.stressHrvSensitivity
+        let bounds = method.stressHrvGainBounds
+        return min(max(damped, bounds.min), bounds.max)
+    }
 
-    /// Computes Bevel-aligned Recovery (1...99%) strictly from sensors that were ACTUALLY measured on this day,
-    /// incorporating personal 60-day rolling baselines AND optional age/sex/body cohort calibration when `profile` is provided.
+    // MARK: - Method-Calibrated Adaptive Recovery % (Zero Fabricated Sensors, Log-HRV + RHR + Optional Sleep Z-Score)
+
+    /// Computes Recovery (1...99%) strictly from sensors that were ACTUALLY measured on this day,
+    /// using the selected HRVCalculationMethod's weights, logistic curve, and population scale,
+    /// incorporating personal rolling baselines AND optional age/sex/body cohort calibration when `profile` is provided.
     /// In Apple Watch Low Power Mode overnight (when both HRV & RHR are skipped, but a real `sleepPct` was recorded),
     /// gracefully evaluates recovery from real sleep quality + any measured secondary vitals without fabricating HRV/RHR.
     /// Returns `nil` if NEITHER HRV, RHR, nor `sleepPct` was recorded.
@@ -1012,7 +1043,9 @@ enum WhoopPhysiologyEngine {
         rhrBaseline: PersonalBaselineStats,
         respBaseline: PersonalBaselineStats,
         profile: UserPhysiologyProfile? = nil,
-        sleepPct: Int? = nil
+        sleepPct: Int? = nil,
+        method: HRVCalculationMethod = .bevel,
+        hrvScaleOverride: Double? = nil
     ) -> Int? {
         guard hrvMs != nil || rhrBpm != nil || sleepPct != nil else { return nil }
 
@@ -1049,22 +1082,25 @@ enum WhoopPhysiologyEngine {
             return min(Double(rhrBaseline.count) / 7.0, 1.0) * 0.15
         }()
 
-        // Bevel weights: ~62% Sleeping HRV (log-normal z-score) + ~33% Sleeping RHR + ~5% secondary vitals
+        // Method-specific Recovery weights & scales (Bevel 62/33/0/5, WHOOP 55/25/15/5, Apple Salud 52/33/10/5)
+        let weights = method.recoveryWeights
+        let hrvScale = hrvScaleOverride ?? method.hrvPopulationScale
         var weightedZ = 0.0
         var totalWeight = 0.0
 
         if let hrv = hrvMs, hrv > 2.0 {
-            let personalZ = (log(hrv) - lnHrvBaseline.mean) / max(lnHrvBaseline.sigma, 0.12)
+            let personalZ = (log(hrv) - lnHrvBaseline.mean) / max(lnHrvBaseline.sigma, method.hrvFloorSigma)
             let effZ: Double
             if let norms = profileNorms, hrvCohortWeight > 0 {
-                let cohortZ = (log(hrv) - log(max(norms.hrvExpectedMs, 15.0))) / 0.28
+                let expectedHrv = max(norms.hrvExpectedMs * hrvScale, 15.0)
+                let cohortZ = (log(hrv) - log(expectedHrv)) / max(method.hrvPopulationSigma, 0.24)
                 effZ = (1.0 - hrvCohortWeight) * personalZ + hrvCohortWeight * cohortZ
             } else {
                 effZ = personalZ
             }
             let clampedZ = min(max(effZ, -2.8), 2.8)
-            weightedZ += 0.62 * clampedZ
-            totalWeight += 0.62
+            weightedZ += weights.hrv * clampedZ
+            totalWeight += weights.hrv
         }
 
         if let rhr = rhrBpm, rhr > 25.0 {
@@ -1077,32 +1113,37 @@ enum WhoopPhysiologyEngine {
                 effZ = personalZ
             }
             let clampedZ = min(max(effZ, -2.8), 2.8)
-            weightedZ += 0.33 * clampedZ
-            totalWeight += 0.33
+            weightedZ += weights.rhr * clampedZ
+            totalWeight += weights.rhr
         }
 
-        // When HRV was skipped (e.g. Apple Watch Low Power Mode) and only daytime RHR exists,
-        // lightly stabilize Recovery with real sleep quality so a single RHR sample doesn't swing wildly.
-        if hrvMs == nil, let slp = sleepPct {
-            let sleepZ = min(max((Double(slp) - 65.0) / 18.0, -2.2), 2.0)
-            weightedZ += 0.22 * sleepZ
-            totalWeight += 0.22
+        // Sleep contribution: weighted in WHOOP (15%) & Apple Salud (10%), or Low Power Mode stabilization when HRV is nil
+        if let slp = sleepPct {
+            let sleepZ = min(max((Double(slp) - 68.0) / 18.0, -2.2), 2.0)
+            if weights.sleep > 0 {
+                let wSleep = (hrvMs == nil) ? max(weights.sleep, 0.22) : weights.sleep
+                weightedZ += wSleep * sleepZ
+                totalWeight += wSleep
+            } else if hrvMs == nil {
+                weightedZ += 0.22 * sleepZ
+                totalWeight += 0.22
+            }
         }
 
         if let resp = respRpm, resp > 5.0 {
             let zResp = (respBaseline.mean - resp) / max(respBaseline.sigma, 0.5)
             // Only penalize elevated respiratory rate or slight bonus
             let clampedZ = min(max(zResp, -2.5), 1.0)
-            weightedZ += 0.05 * clampedZ
-            totalWeight += 0.05
+            weightedZ += weights.resp * clampedZ
+            totalWeight += weights.resp
         }
 
         guard totalWeight > 0 else { return nil }
         let normalizedZ = weightedZ / totalWeight
 
-        // Logistic curve centered at ~63% when at personal baseline (z = 0):
-        // z = -2.0 -> ~14%, z = -1.0 -> ~34%, z = 0.0 -> ~62%, z = +1.0 -> ~84%, z = +2.0 -> ~95%
-        var score = 100.0 / (1.0 + exp(-1.18 * (normalizedZ + 0.42)))
+        // Method-calibrated logistic curve centered at ~63% when at personal baseline (z = 0)
+        let curve = method.recoveryLogisticParams
+        var score = 100.0 / (1.0 + exp(-curve.slope * (normalizedZ + curve.offset)))
 
         // Secondary clinical stress penalties ONLY when genuinely measured and abnormal
         if let spo2 = spo2Pct, spo2 < spo2Floor {

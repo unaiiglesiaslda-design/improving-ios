@@ -192,7 +192,7 @@ final class ImprovingStore: ObservableObject {
 
     func ensureDerivedCacheFresh() {
         let weatherKey = weatherSnapshot.map { "\($0.strainAdjustmentPct)#\($0.extraHydrationMl)" } ?? "none"
-        let fp = "\(dataRevision)#\(selectedDateIso)#\(hasImportedOrPairedRealData)#\(realHistory.count)#\(strengthLogs.count)#\(labReports.count)#\(journalCheckinsByDate.count)#\(mealsByDate.count)#\(napMinutesByDate.count)#\(sleepGoalPct)#\(globalGoalMode.rawValue)#\(autoDeloadModeActive)#\(cycleTrackingSettings.isEnabled)#\(dynamicStrainNutritionEnabled)#\(weatherKey)"
+        let fp = "\(dataRevision)#\(selectedDateIso)#\(hrvCalculationMethod.rawValue)#\(hasImportedOrPairedRealData)#\(realHistory.count)#\(strengthLogs.count)#\(labReports.count)#\(journalCheckinsByDate.count)#\(mealsByDate.count)#\(napMinutesByDate.count)#\(sleepGoalPct)#\(globalGoalMode.rawValue)#\(autoDeloadModeActive)#\(cycleTrackingSettings.isEnabled)#\(dynamicStrainNutritionEnabled)#\(weatherKey)"
         if derivedCacheFingerprint != fp {
             derivedCacheFingerprint = fp
             cachedTrainingLoad.removeAll(keepingCapacity: true)

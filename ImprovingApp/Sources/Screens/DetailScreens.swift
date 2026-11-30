@@ -1,4 +1,5 @@
 import SwiftUI
+import AppleWatchReader
 
 // MARK: - Top Detail Modal Sheet Header
 
@@ -430,6 +431,22 @@ struct RecuperacionScreen: View {
                             onClick: { onSelectHealthMetric(.restingHeartRate) }
                         )
                     }
+
+                    HStack(spacing: 6) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(BevelColors.greenPrimary)
+                        Text("Protocolo \(store.hrvCalculationMethod.displayName) · \(store.hrvCalculationMethod.rhrMethodLabel) · Base \(store.hrvCalculationMethod.baselineWindowDays) d")
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(BevelColors.textSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.cardSubtle))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
 
                     LiveAiCoachingCard(section: .recuperacion, store: store)
 

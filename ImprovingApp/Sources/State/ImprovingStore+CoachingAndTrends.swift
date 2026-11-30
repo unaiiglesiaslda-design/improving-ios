@@ -470,7 +470,8 @@ extension ImprovingStore {
         if let hit = cachedVitalBands[kind] {
             return hit
         }
-        let window60 = trailingCalendarSummaries(days: 60)
+        let activeMethod = hrvCalculationMethod
+        let window = trailingCalendarSummaries(days: activeMethod.baselineWindowDays)
         let extractor: (RealBiometricDaySummary) -> Double? = { d in
             switch kind {
             case .respiratoryRate: return d.respRateRpm
@@ -484,12 +485,13 @@ extension ImprovingStore {
             }
         }
         // Prefer strictly prior days when >= 7 prior days exist so today's anomaly doesn't mask itself
-        let priorOnly = window60.dropLast().compactMap { $0.summary.flatMap(extractor) }
-        let pool = priorOnly.count >= 7 ? priorOnly : window60.compactMap { $0.summary.flatMap(extractor) }
+        let priorOnly = window.dropLast().compactMap { $0.summary.flatMap(extractor) }
+        let pool = priorOnly.count >= 7 ? priorOnly : window.compactMap { $0.summary.flatMap(extractor) }
         let band = WhoopPhysiologyEngine.computePersonalVitalNormalBand(
             kind: kind,
             trailingValues: pool,
-            profile: userProfile
+            profile: userProfile,
+            method: activeMethod
         )
         cachedVitalBands[kind] = band
         return band

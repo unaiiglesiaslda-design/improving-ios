@@ -589,8 +589,8 @@ extension ImprovingStore {
         guard hrvCalculationMethod != method else { return }
         hrvCalculationMethod = method
         syncHealthKitConfiguration()
-        invalidateSectionCoachingCache(sections: [.hoy, .recuperacion, .sueno, .diario])
-        dataRevision += 1
+        invalidateSectionCoachingCache(sections: [.hoy, .recuperacion, .sueno, .estres, .energia, .diario])
+        recomputeMetricsForCurrentProfile()
         persistState()
         #if os(iOS)
         if healthKitAuthorized && !healthKitSyncing {
@@ -805,9 +805,11 @@ extension ImprovingStore {
         fullFmt.dateFormat = "dd/MM/yy 'a las' H:mm"
 
         // Seed causal baselines from any existing realHistory strictly BEFORE the first synced snapshot
-        // Keep RMSSD and SDNN pools strictly separated so HRV method changes never distort the 60d baseline!
+        // Keep Bevel RMSSD, WHOOP SWS RMSSD, and Apple Salud SDNN pools strictly separated!
+        let activeMethod = hrvCalculationMethod
         let firstIso = isoFormatter.string(from: sorted[0].day)
-        var priorLnHrvRmssd: [Double] = []
+        var priorLnHrvBevel: [Double] = []
+        var priorLnHrvWhoop: [Double] = []
         var priorLnHrvSdnn: [Double] = []
         var priorRhr: [Double] = []
         var priorResp: [Double] = []
@@ -818,10 +820,10 @@ extension ImprovingStore {
         for iso in realHistory.keys.sorted() where iso < firstIso {
             if let old = realHistory[iso] {
                 if let h = old.hrvMs, h > 2 {
-                    if old.hrvMethodLabel?.uppercased().contains("SDNN") == true {
-                        priorLnHrvSdnn.append(log(h))
-                    } else {
-                        priorLnHrvRmssd.append(log(h))
+                    switch HRVCalculationMethod.inferFromLabel(old.hrvMethodLabel, fallback: .bevel) {
+                    case .appleHealth: priorLnHrvSdnn.append(log(h))
+                    case .whoop: priorLnHrvWhoop.append(log(h))
+                    case .bevel: priorLnHrvBevel.append(log(h))
                     }
                 }
                 if let r = old.restingHrBpm { priorRhr.append(r) }
@@ -841,19 +843,19 @@ extension ImprovingStore {
             var d = realHistory[iso] ?? RealBiometricDaySummary(dateIso: iso)
             var hasReal = false
 
-            // 1. Sleeping HRV (Bevel/WHOOP beat-to-beat RMSSD over Entire Sleep, with clean fallback!)
+            // 1. Sleeping HRV (Bevel All-Sleep RMSSD / WHOOP SWS RMSSD / Apple Salud SDNN)
             if snap.hrv.sampleCount > 0 && snap.hrv.weightedHRV > 2.0 {
                 d.hrvMs = AppleHealthExportImporter.round1(snap.hrv.weightedHRV)
                 d.hrvMethodLabel = snap.hrv.method
                 hasReal = true
             }
 
-            // 2. Sleeping RHR (prefer sleeping mean HR when measured, fallback Apple Resting HR)
-            if snap.heartRate.sleepingMeanHR > 25.0 {
-                d.restingHrBpm = AppleHealthExportImporter.round1(snap.heartRate.sleepingMeanHR)
-                hasReal = true
-            } else if snap.heartRate.restingHR > 25.0 {
+            // 2. Method-calibrated RHR (prefer snap.heartRate.restingHR which honors Bevel / WHOOP SWS / Apple Salud)
+            if snap.heartRate.restingHR > 25.0 {
                 d.restingHrBpm = AppleHealthExportImporter.round1(snap.heartRate.restingHR)
+                hasReal = true
+            } else if snap.heartRate.sleepingMeanHR > 25.0 {
+                d.restingHrBpm = AppleHealthExportImporter.round1(snap.heartRate.sleepingMeanHR)
                 hasReal = true
             }
 
@@ -1003,25 +1005,33 @@ extension ImprovingStore {
             if let dl = snap.daylightMinutes { d.daylightMinutes = dl; hasReal = true }
             if let noise = snap.sleepNoiseOver50Db { d.sleepNoiseOver50Db = noise; hasReal = true }
 
-            let dayIsSdnn = (d.hrvMethodLabel?.uppercased().contains("SDNN") == true)
-            let hrvPopMean = dayIsSdnn ? log(max(norms.hrvExpectedMs * 1.18, 15.0)) : popLnHrv
+            let poolMethod = HRVCalculationMethod.inferFromLabel(d.hrvMethodLabel, fallback: activeMethod)
+            let activePriorHrv: [Double] = switch poolMethod {
+            case .appleHealth: priorLnHrvSdnn
+            case .whoop: priorLnHrvWhoop
+            case .bevel: priorLnHrvBevel
+            }
+            let hrvPopMean = log(max(norms.hrvExpectedMs * poolMethod.hrvPopulationScale, 15.0))
             let rhrBaseline = WhoopPhysiologyEngine.computeRollingBaseline(
                 priorValues: priorRhr,
                 populationMean: popRhr,
                 populationSigma: WhoopPhysiologyEngine.baselinePopulationRhrSigma,
-                floorSigma: WhoopPhysiologyEngine.baselineFloorRhrSigma
+                floorSigma: WhoopPhysiologyEngine.baselineFloorRhrSigma,
+                windowDays: activeMethod.baselineWindowDays
             )
             let lnHrvBaseline = WhoopPhysiologyEngine.computeRollingBaseline(
-                priorValues: dayIsSdnn ? priorLnHrvSdnn : priorLnHrvRmssd,
+                priorValues: activePriorHrv,
                 populationMean: hrvPopMean,
-                populationSigma: WhoopPhysiologyEngine.baselinePopulationHrvSigma,
-                floorSigma: WhoopPhysiologyEngine.baselineFloorHrvSigma
+                populationSigma: poolMethod.hrvPopulationSigma,
+                floorSigma: poolMethod.hrvFloorSigma,
+                windowDays: activeMethod.baselineWindowDays
             )
             let respBaseline = WhoopPhysiologyEngine.computeRollingBaseline(
                 priorValues: priorResp,
                 populationMean: popResp,
                 populationSigma: WhoopPhysiologyEngine.baselinePopulationRespSigma,
-                floorSigma: WhoopPhysiologyEngine.baselineFloorRespSigma
+                floorSigma: WhoopPhysiologyEngine.baselineFloorRespSigma,
+                windowDays: activeMethod.baselineWindowDays
             )
             let rhrRef = d.restingHrBpm ?? rhrBaseline.mean
 
@@ -1120,7 +1130,7 @@ extension ImprovingStore {
                 hasReal = true
             }
 
-            // 7. Bevel Adaptive Recovery % (strictly requires recorded sleep for the day — never show recovery without sleep!)
+            // 7. Method-Calibrated Adaptive Recovery % (strictly requires recorded sleep for the day — never show recovery without sleep!)
             let hasSleepForRecovery = d.hasRecordedSleep
             d.recoveryPct = hasSleepForRecovery ? WhoopPhysiologyEngine.computeBevelRecoveryPercent(
                 hrvMs: d.hrvMs,
@@ -1132,7 +1142,9 @@ extension ImprovingStore {
                 rhrBaseline: rhrBaseline,
                 respBaseline: respBaseline,
                 profile: userProfile,
-                sleepPct: d.sleepPct
+                sleepPct: d.sleepPct,
+                method: activeMethod,
+                hrvScaleOverride: poolMethod.hrvPopulationScale
             ) : nil
 
             // 8. Bevel Calibrated Strain
@@ -1156,11 +1168,11 @@ extension ImprovingStore {
                     let c = cal.dateComponents([.hour, .minute], from: s.date)
                     return (ep, (c.hour ?? 0) * 60 + (c.minute ?? 0), s.value)
                 }
-                let hrvFactor: Double = {
-                    guard let h = d.hrvMs, h > 2 else { return 1.0 }
-                    let ratio = exp(lnHrvBaseline.mean) / h
-                    return min(max(ratio, 0.72), 1.40)
-                }()
+                let hrvFactor = WhoopPhysiologyEngine.computeStressHrvFactor(
+                    hrvMs: d.hrvMs,
+                    lnHrvBaselineMean: lnHrvBaseline.mean,
+                    method: activeMethod
+                )
                 stress5m = AppleHealthExportImporter.buildFiveMinuteStressSamples(
                     hrSamples: hrTuples,
                     rhrRef: rhrRef,
@@ -1216,7 +1228,11 @@ extension ImprovingStore {
 
             // Advance causal baselines AFTER computing today
             if let h = d.hrvMs, h > 2 {
-                if dayIsSdnn { priorLnHrvSdnn.append(log(h)) } else { priorLnHrvRmssd.append(log(h)) }
+                switch poolMethod {
+                case .appleHealth: priorLnHrvSdnn.append(log(h))
+                case .whoop: priorLnHrvWhoop.append(log(h))
+                case .bevel: priorLnHrvBevel.append(log(h))
+                }
             }
             if let r = d.restingHrBpm { priorRhr.append(r) }
             if let rr = d.respRateRpm { priorResp.append(rr) }

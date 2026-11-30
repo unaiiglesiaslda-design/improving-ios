@@ -1191,4 +1191,165 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertTrue(illRadar.hasActiveWarning)
         XCTAssertEqual(illRadar.riskLevel, 2)
     }
+
+    // MARK: - 14. Method-Specific Physiology Calibration (Bevel vs WHOOP vs Apple Salud)
+
+    func testMethodSpecificPhysiologyCalibrationBevelWhoopAndAppleHealth() {
+        let prof = UserPhysiologyProfile(ageYears: 30, sex: .male, weightKg: 74, heightCm: 178)
+        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: prof)
+
+        // 1. Baseline windows & label inference
+        XCTAssertEqual(HRVCalculationMethod.bevel.baselineWindowDays, 60)
+        XCTAssertEqual(HRVCalculationMethod.whoop.baselineWindowDays, 30)
+        XCTAssertEqual(HRVCalculationMethod.appleHealth.baselineWindowDays, 60)
+
+        XCTAssertEqual(HRVCalculationMethod.inferFromLabel("SDNN · Apple Salud"), .appleHealth)
+        XCTAssertEqual(HRVCalculationMethod.inferFromLabel("SDNN · WHOOP (Sueño profundo)"), .appleHealth)
+        XCTAssertEqual(HRVCalculationMethod.inferFromLabel("RMSSD · WHOOP (Último sueño profundo)"), .whoop)
+        XCTAssertEqual(HRVCalculationMethod.inferFromLabel("RMSSD · Bevel (Todo el sueño)"), .bevel)
+
+        // 2. Rolling baseline honors 30d window for WHOOP vs 60d for Bevel / Apple Salud
+        let old30 = Array(repeating: 48.0, count: 30)
+        let recent30 = Array(repeating: 60.0, count: 30)
+        let combined60 = old30 + recent30
+        let base30 = WhoopPhysiologyEngine.computeRollingBaseline(
+            priorValues: combined60,
+            populationMean: 54.0,
+            populationSigma: 5.0,
+            floorSigma: 2.0,
+            windowDays: HRVCalculationMethod.whoop.baselineWindowDays
+        )
+        let base60 = WhoopPhysiologyEngine.computeRollingBaseline(
+            priorValues: combined60,
+            populationMean: 54.0,
+            populationSigma: 5.0,
+            floorSigma: 2.0,
+            windowDays: HRVCalculationMethod.bevel.baselineWindowDays
+        )
+        XCTAssertEqual(base30.count, 30)
+        XCTAssertEqual(base60.count, 60)
+        XCTAssertEqual(base30.mean, 60.0, accuracy: 0.2)
+        XCTAssertEqual(base60.mean, 54.0, accuracy: 0.2)
+
+        // 3. Recovery weights: WHOOP incorporates Sleep % (15%) while Bevel prioritizes HRV/RHR (0% sleep weight when HRV is present)
+        let bevelHrv = norms.hrvExpectedMs * HRVCalculationMethod.bevel.hrvPopulationScale
+        let bevelLnBase = PersonalBaselineStats(mean: log(bevelHrv), sigma: 0.16, count: 30)
+        let rhrBase = PersonalBaselineStats(mean: norms.restingHrExpected, sigma: 2.5, count: 30)
+        let respBase = PersonalBaselineStats(mean: 15.0, sigma: 0.6, count: 30)
+
+        let whoopHighSleep = WhoopPhysiologyEngine.computeBevelRecoveryPercent(
+            hrvMs: bevelHrv * 1.08,
+            rhrBpm: norms.restingHrExpected,
+            respRpm: 15.0,
+            spo2Pct: 98.0,
+            wristTempDeltaC: 0.0,
+            lnHrvBaseline: PersonalBaselineStats(mean: log(bevelHrv * 1.08), sigma: 0.16, count: 30),
+            rhrBaseline: rhrBase,
+            respBaseline: respBase,
+            profile: prof,
+            sleepPct: 95,
+            method: .whoop
+        )!
+        let whoopLowSleep = WhoopPhysiologyEngine.computeBevelRecoveryPercent(
+            hrvMs: bevelHrv * 1.08,
+            rhrBpm: norms.restingHrExpected,
+            respRpm: 15.0,
+            spo2Pct: 98.0,
+            wristTempDeltaC: 0.0,
+            lnHrvBaseline: PersonalBaselineStats(mean: log(bevelHrv * 1.08), sigma: 0.16, count: 30),
+            rhrBaseline: rhrBase,
+            respBaseline: respBase,
+            profile: prof,
+            sleepPct: 45,
+            method: .whoop
+        )!
+        XCTAssertGreaterThan(whoopHighSleep, whoopLowSleep + 5)
+
+        let bevelHighSleep = WhoopPhysiologyEngine.computeBevelRecoveryPercent(
+            hrvMs: bevelHrv,
+            rhrBpm: norms.restingHrExpected,
+            respRpm: 15.0,
+            spo2Pct: 98.0,
+            wristTempDeltaC: 0.0,
+            lnHrvBaseline: bevelLnBase,
+            rhrBaseline: rhrBase,
+            respBaseline: respBase,
+            profile: prof,
+            sleepPct: 95,
+            method: .bevel
+        )!
+        let bevelLowSleep = WhoopPhysiologyEngine.computeBevelRecoveryPercent(
+            hrvMs: bevelHrv,
+            rhrBpm: norms.restingHrExpected,
+            respRpm: 15.0,
+            spo2Pct: 98.0,
+            wristTempDeltaC: 0.0,
+            lnHrvBaseline: bevelLnBase,
+            rhrBaseline: rhrBase,
+            respBaseline: respBase,
+            profile: prof,
+            sleepPct: 45,
+            method: .bevel
+        )!
+        XCTAssertEqual(bevelHighSleep, bevelLowSleep)
+
+        // Apple Salud SDNN at matched cohort scale (1.18x) should NOT artificially inflate Recovery vs Bevel RMSSD (1.0x)
+        let appleHrv = norms.hrvExpectedMs * HRVCalculationMethod.appleHealth.hrvPopulationScale
+        let appleRecAtExpected = WhoopPhysiologyEngine.computeBevelRecoveryPercent(
+            hrvMs: appleHrv,
+            rhrBpm: norms.restingHrExpected,
+            respRpm: 15.0,
+            spo2Pct: 98.0,
+            wristTempDeltaC: 0.0,
+            lnHrvBaseline: PersonalBaselineStats(mean: log(appleHrv), sigma: 0.17, count: 30),
+            rhrBaseline: rhrBase,
+            respBaseline: respBase,
+            profile: prof,
+            sleepPct: 68,
+            method: .appleHealth
+        )!
+        XCTAssertLessThanOrEqual(abs(appleRecAtExpected - bevelHighSleep), 2)
+
+        // 4. Stress HRV damping stays within per-method bounds and dampens SDNN fluctuations most strongly
+        for method in HRVCalculationMethod.allCases {
+            let bounds = method.stressHrvGainBounds
+            let lowFactor = WhoopPhysiologyEngine.computeStressHrvFactor(hrvMs: 20.0, lnHrvBaselineMean: log(70.0), method: method)
+            let highFactor = WhoopPhysiologyEngine.computeStressHrvFactor(hrvMs: 150.0, lnHrvBaselineMean: log(70.0), method: method)
+            XCTAssertGreaterThanOrEqual(lowFactor, bounds.min)
+            XCTAssertLessThanOrEqual(lowFactor, bounds.max)
+            XCTAssertGreaterThanOrEqual(highFactor, bounds.min)
+            XCTAssertLessThanOrEqual(highFactor, bounds.max)
+        }
+        let appleStressDrop = WhoopPhysiologyEngine.computeStressHrvFactor(hrvMs: 52.0, lnHrvBaselineMean: log(70.0), method: .appleHealth)
+        let whoopStressDrop = WhoopPhysiologyEngine.computeStressHrvFactor(hrvMs: 52.0, lnHrvBaselineMean: log(70.0), method: .whoop)
+        XCTAssertLessThan(abs(appleStressDrop - 1.0), abs(whoopStressDrop - 1.0))
+
+        // 5. Biological Age normalizes HRV scale fairly across Bevel, WHOOP, and Apple Salud SDNN
+        let bioBevel = WhoopPhysiologyEngine.computeBiologicalAge(
+            profile: prof, meanRhr: norms.restingHrExpected,
+            meanHrv: norms.hrvExpectedMs * HRVCalculationMethod.bevel.hrvPopulationScale,
+            meanSleepHours: 7.8, meanSteps: 8500, vo2Max: 46, hrvMethod: .bevel
+        )
+        let bioWhoop = WhoopPhysiologyEngine.computeBiologicalAge(
+            profile: prof, meanRhr: norms.restingHrExpected,
+            meanHrv: norms.hrvExpectedMs * HRVCalculationMethod.whoop.hrvPopulationScale,
+            meanSleepHours: 7.8, meanSteps: 8500, vo2Max: 46, hrvMethod: .whoop
+        )
+        let bioApple = WhoopPhysiologyEngine.computeBiologicalAge(
+            profile: prof, meanRhr: norms.restingHrExpected,
+            meanHrv: norms.hrvExpectedMs * HRVCalculationMethod.appleHealth.hrvPopulationScale,
+            meanSleepHours: 7.8, meanSteps: 8500, vo2Max: 46, hrvMethod: .appleHealth
+        )
+        XCTAssertEqual(bioBevel.autonomicDelta, 0.0, accuracy: 0.05)
+        XCTAssertEqual(bioWhoop.autonomicDelta, 0.0, accuracy: 0.05)
+        XCTAssertEqual(bioApple.autonomicDelta, 0.0, accuracy: 0.05)
+        XCTAssertEqual(bioBevel.bioAgeYears, bioApple.bioAgeYears, accuracy: 0.05)
+
+        // 6. Personal vital normal band scales cold-start priors cleanly by method
+        let bevelBand = WhoopPhysiologyEngine.computePersonalVitalNormalBand(kind: .hrv, trailingValues: [], profile: prof, method: .bevel)
+        let whoopBand = WhoopPhysiologyEngine.computePersonalVitalNormalBand(kind: .hrv, trailingValues: [], profile: prof, method: .whoop)
+        let appleBand = WhoopPhysiologyEngine.computePersonalVitalNormalBand(kind: .hrv, trailingValues: [], profile: prof, method: .appleHealth)
+        XCTAssertGreaterThan(whoopBand.high, bevelBand.high)
+        XCTAssertGreaterThan(appleBand.high, whoopBand.high)
+    }
 }

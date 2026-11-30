@@ -163,6 +163,7 @@ extension ImprovingStore {
         let zoneProg = longevityZoneProgress
         let hasZoneData = (zoneProg.weeklyZone1To3Minutes + zoneProg.weeklyZone4To5Minutes) > 0
         let hasStrengthData = zoneProg.weeklyStrengthMinutes > 0
+        let bioHrvMethod = inferDominantBioAgeHrvMethod(in: recent30.compactMap(\.summary))
         let eval = WhoopPhysiologyEngine.computeBiologicalAge(
             profile: userProfile,
             meanRhr: meanRhr,
@@ -176,7 +177,8 @@ extension ImprovingStore {
             sleepConsistencyPct: sleepConsistencyPct,
             weeklyZone1To3Min: hasZoneData ? zoneProg.weeklyZone1To3Minutes : nil,
             weeklyZone4To5Min: hasZoneData ? zoneProg.weeklyZone4To5Minutes : nil,
-            weeklyStrengthMin: hasStrengthData ? zoneProg.weeklyStrengthMinutes : nil
+            weeklyStrengthMin: hasStrengthData ? zoneProg.weeklyStrengthMinutes : nil,
+            hrvMethod: bioHrvMethod
         )
         let res = (eval, hasData, meanRhr, meanHrv, meanSleep, meanSteps, vo2Val)
         cachedBioAge = res
@@ -234,6 +236,8 @@ extension ImprovingStore {
         let pSteps = prior30.compactMap { $0.summary?.stepsCount }
         let hasPrior = (pRhr.count + pHrv.count + pSleep.count + pSteps.count) >= 6
 
+        let priorSummaries = prior30.compactMap(\.summary)
+        let priorBioHrvMethod = inferDominantBioAgeHrvMethod(in: priorSummaries)
         let priorEval: BiologicalAgeEvaluation? = hasPrior
             ? WhoopPhysiologyEngine.computeBiologicalAge(
                 profile: userProfile,
@@ -244,11 +248,25 @@ extension ImprovingStore {
                 vo2Max: cur.vo2Val,
                 latestWeightKg: latestBodyWeightKg,
                 latestBodyFatPct: latestBodyFatPct,
-                labBiomarkers: latestBiomarkersByName
+                labBiomarkers: latestBiomarkersByName,
+                hrvMethod: priorBioHrvMethod
             )
             : nil
 
         return WhoopPhysiologyEngine.computePaceOfAging(currentEval: cur.eval, priorEval: priorEval)
+    }
+
+    private func inferDominantBioAgeHrvMethod(in summaries: [RealBiometricDaySummary]) -> HRVCalculationMethod {
+        let hrvLabels = summaries.compactMap { s -> String? in
+            guard s.hrvMs != nil else { return nil }
+            return s.hrvMethodLabel
+        }
+        guard !hrvLabels.isEmpty else { return hrvCalculationMethod }
+        let sdnnCount = hrvLabels.filter { HRVCalculationMethod.inferFromLabel($0, fallback: hrvCalculationMethod) == .appleHealth }.count
+        if sdnnCount * 2 > hrvLabels.count {
+            return .appleHealth
+        }
+        return hrvCalculationMethod
     }
 
     var latestBiomarkersByName: [LabBiomarkerItem] {

@@ -187,7 +187,8 @@ struct DispositivosScreen: View {
                             Spacer()
                         }
 
-                        Text("Calibración activa: VFC esperada \(Int(norms.hrvExpectedMs.rounded())) ms · Sueño objetivo \(sleepH)h \(String(format: "%02d", sleepM))m · IMC \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), norms.bmi)) (\(norms.bmiStatusLabel))")
+                        let expectedHrv = Int((norms.hrvExpectedMs * store.hrvCalculationMethod.hrvPopulationScale).rounded())
+                        Text("Calibración activa (\(store.hrvCalculationMethod.displayName)): VFC esperada \(expectedHrv) ms · Sueño objetivo \(sleepH)h \(String(format: "%02d", sleepM))m · IMC \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), norms.bmi)) (\(norms.bmiStatusLabel))")
                             .font(ImprovingFont.caption(11))
                             .foregroundColor(BevelColors.textMuted)
                     }
@@ -455,6 +456,21 @@ struct DispositivosScreen: View {
                                 .font(ImprovingFont.caption(11.5))
                                 .foregroundColor(BevelColors.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
+
+                            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                                ForEach(store.hrvCalculationMethod.calibrationSummaryBadges, id: \.self) { badge in
+                                    Text(badge)
+                                        .font(ImprovingFont.microLabel(9.5))
+                                        .foregroundColor(BevelColors.textPrimary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.85)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 6)
+                                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(BevelColors.cardSubtle))
+                                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.6))
+                                }
+                            }
                         }
 
                         Divider().background(BevelColors.divider)
@@ -759,6 +775,16 @@ struct DispositivosScreen: View {
                             Text(store.hrvCalculationMethod.shortLabel).font(ImprovingFont.cardTitle(13)).foregroundColor(BevelColors.greenPrimary)
                         }
                         HStack {
+                            Text("Ancla FCR").font(ImprovingFont.body(13.5)).foregroundColor(BevelColors.textSecondary)
+                            Spacer()
+                            Text(store.hrvCalculationMethod.rhrMethodLabel).font(ImprovingFont.cardTitle(13)).foregroundColor(BevelColors.textPrimary)
+                        }
+                        HStack {
+                            Text("Ventana base").font(ImprovingFont.body(13.5)).foregroundColor(BevelColors.textSecondary)
+                            Spacer()
+                            Text("\(store.hrvCalculationMethod.baselineWindowDays) días").font(ImprovingFont.cardTitle(13)).monospacedDigit().foregroundColor(BevelColors.textPrimary)
+                        }
+                        HStack {
                             Text("Fuente VFC hoy").font(ImprovingFont.body(13.5)).foregroundColor(BevelColors.textSecondary)
                             Spacer()
                             Text(store.currentDaySummary?.hrvMethodLabel ?? "Sin lectura hoy")
@@ -774,7 +800,7 @@ struct DispositivosScreen: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(RoundedRectangle(cornerRadius: 8).fill(BevelColors.cardSubtle))
                         }
-                        if let lbl = store.currentDaySummary?.hrvMethodLabel, lbl.hasPrefix("SDNN") {
+                        if store.hrvCalculationMethod != .appleHealth, let lbl = store.currentDaySummary?.hrvMethodLabel, lbl.hasPrefix("SDNN") {
                             Text("Atajos de iOS solo exporta SDNN (sin serie latido a latido). Para RMSSD latido a latido: importa exportar.zip o conecta Salud en vivo.")
                                 .font(ImprovingFont.caption(10.5))
                                 .foregroundColor(BevelColors.textMuted)

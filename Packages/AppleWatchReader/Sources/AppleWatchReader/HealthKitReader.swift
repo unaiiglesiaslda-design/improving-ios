@@ -1136,9 +1136,44 @@ public final class HealthKitReader: ObservableObject {
             }
         }
 
-        // Bevel RHR = sleeping average heart rate strictly during ASLEEP stages (excludes InBed & Awake!)
+        // Method-calibrated RHR: Bevel (ASLEEP mean), WHOOP (Deep Sleep / SWS anchor), Apple Salud (native HK restingHeartRate)
         let sleepMean: Double = sleepHr.isEmpty ? 0 : (sleepHr.map(\.value).reduce(0, +) / Double(sleepHr.count))
-        let effectiveRhr: Double = sleepHr.count >= 3 ? sleepMean : (appleRhr > 0 ? appleRhr : sleepMean)
+        let selectedMethod = hrvCalculationMethod
+        let effectiveRhr: Double = {
+            switch selectedMethod {
+            case .bevel:
+                // Bevel RHR = sleeping average heart rate strictly during ASLEEP stages (excludes InBed & Awake!)
+                return sleepHr.count >= 3 ? sleepMean : (appleRhr > 0 ? appleRhr : sleepMean)
+            case .whoop:
+                // WHOOP RHR = HR anchored on last Deep Sleep (SWS) -> all Deep Sleep -> lowest 30% sleeping HR -> sleepMean -> appleRhr
+                if let sl = sleepSession, !sleepHr.isEmpty {
+                    if let lastDeep = sl.lastDeepSleepInterval {
+                        let lastDeepHr = sleepHr.filter {
+                            $0.date >= lastDeep.0.addingTimeInterval(-120) && $0.date <= lastDeep.1.addingTimeInterval(120)
+                        }
+                        if lastDeepHr.count >= 2 {
+                            return lastDeepHr.map(\.value).reduce(0, +) / Double(lastDeepHr.count)
+                        }
+                    }
+                    if !sl.deepIntervals.isEmpty {
+                        let allDeepHr = sleepHr.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 120) }
+                        if allDeepHr.count >= 2 {
+                            return allDeepHr.map(\.value).reduce(0, +) / Double(allDeepHr.count)
+                        }
+                    }
+                    if sleepHr.count >= 4 {
+                        let sortedHr = sleepHr.map(\.value).sorted()
+                        let k = max(2, Int((Double(sortedHr.count) * 0.30).rounded()))
+                        let lowSlice = sortedHr.prefix(k)
+                        return lowSlice.reduce(0, +) / Double(lowSlice.count)
+                    }
+                }
+                return sleepMean > 0 ? sleepMean : appleRhr
+            case .appleHealth:
+                // Apple Salud RHR = Apple's native HKQuantity restingHeartRate first, fallback to sleeping average
+                return appleRhr > 0 ? appleRhr : sleepMean
+            }
+        }()
 
         var minHr: Double = 0
         var minHrDate: Date? = nil
@@ -1827,12 +1862,103 @@ public enum HRVCalculationMethod: String, Codable, CaseIterable, Identifiable, S
     public var technicalSubtitle: String {
         switch self {
         case .bevel:
-            return "RMSSD latido a latido promediado en todas las fases dormidas (excluye despierto y en cama)."
+            return "RMSSD latido a latido y FCR media en todas las fases dormidas · Base 60 d · Recuperación 62 % VFC / 33 % FCR / 5 % Resp."
         case .whoop:
-            return "RMSSD latido a latido ponderado en tu última fase de sueño profundo (SWS)."
+            return "RMSSD y FCR en tu última fase de sueño profundo (SWS) · Base 30 d · Recuperación 55 % VFC / 25 % FCR / 15 % Sueño / 5 % Resp."
         case .appleHealth:
-            return "SDNN nativo de Apple Watch durante el sueño, exactamente igual que la app Salud."
+            return "SDNN nativo y FCR oficial de Apple Salud · Base 60 d · Recuperación 52 % VFC / 33 % FCR / 10 % Sueño / 5 % Resp."
         }
+    }
+
+    public var rhrMethodLabel: String {
+        switch self {
+        case .bevel: return "FCR media dormido"
+        case .whoop: return "FCR sueño profundo (SWS)"
+        case .appleHealth: return "FCR nativa Apple Salud"
+        }
+    }
+
+    public var baselineWindowDays: Int {
+        switch self {
+        case .bevel: return 60
+        case .whoop: return 30
+        case .appleHealth: return 60
+        }
+    }
+
+    public var hrvPopulationScale: Double {
+        switch self {
+        case .bevel: return 1.00
+        case .whoop: return 1.08
+        case .appleHealth: return 1.18
+        }
+    }
+
+    public var hrvPopulationSigma: Double {
+        switch self {
+        case .bevel: return 0.24
+        case .whoop: return 0.26
+        case .appleHealth: return 0.28
+        }
+    }
+
+    public var hrvFloorSigma: Double {
+        switch self {
+        case .bevel: return 0.14
+        case .whoop: return 0.16
+        case .appleHealth: return 0.17
+        }
+    }
+
+    public var recoveryWeights: (hrv: Double, rhr: Double, sleep: Double, resp: Double) {
+        switch self {
+        case .bevel: return (0.62, 0.33, 0.00, 0.05)
+        case .whoop: return (0.55, 0.25, 0.15, 0.05)
+        case .appleHealth: return (0.52, 0.33, 0.10, 0.05)
+        }
+    }
+
+    public var recoveryLogisticParams: (slope: Double, offset: Double) {
+        switch self {
+        case .bevel: return (1.18, 0.42)
+        case .whoop: return (1.24, 0.45)
+        case .appleHealth: return (1.18, 0.42)
+        }
+    }
+
+    public var stressHrvSensitivity: Double {
+        switch self {
+        case .bevel: return 0.45
+        case .whoop: return 0.55
+        case .appleHealth: return 0.25
+        }
+    }
+
+    public var stressHrvGainBounds: (min: Double, max: Double) {
+        switch self {
+        case .bevel: return (0.86, 1.18)
+        case .whoop: return (0.84, 1.22)
+        case .appleHealth: return (0.92, 1.10)
+        }
+    }
+
+    public var calibrationSummaryBadges: [String] {
+        switch self {
+        case .bevel:
+            return ["VFC: RMSSD dormido", "FCR: Media dormido", "Base móvil: 60 días", "Pesos: 62/33/0/5 %"]
+        case .whoop:
+            return ["VFC: RMSSD prof. (SWS)", "FCR: Sueño profundo", "Base móvil: 30 días", "Pesos: 55/25/15/5 %"]
+        case .appleHealth:
+            return ["VFC: SDNN nativo", "FCR: Oficial Apple", "Base móvil: 60 días", "Pesos: 52/33/10/5 %"]
+        }
+    }
+
+    public static func inferFromLabel(_ label: String?, fallback: HRVCalculationMethod = .bevel) -> HRVCalculationMethod {
+        guard let raw = label?.uppercased(), !raw.isEmpty else { return fallback }
+        if raw.contains("SDNN") { return .appleHealth }
+        if raw.contains("WHOOP") { return .whoop }
+        if raw.contains("BEVEL") || raw.contains("RMSSD") { return .bevel }
+        return fallback
     }
 }
 

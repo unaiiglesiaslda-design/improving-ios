@@ -1,4 +1,5 @@
 import Foundation
+import AppleWatchReader
 
 struct ExportParseResult {
     let days: [String: RealBiometricDaySummary]
@@ -658,28 +659,32 @@ enum AppleHealthExportImporter {
                 return updated
             }
 
-            // 5. Causal 60-Day Personal Baselines -> Bevel Recovery % (Seeded with user's age/sex/body clinical priors!)
-            // Match the day's HRV method (RMSSD vs SDNN) to its own dedicated baseline pool!
-            let dayIsSdnn = (hrvMethodLabel?.uppercased().contains("SDNN") == true)
+            // 5. Causal Personal Baselines -> Method-Calibrated Recovery % (Seeded with user's age/sex/body clinical priors!)
+            // Match the day's HRV method (RMSSD vs WHOOP SWS vs SDNN) to its own dedicated baseline pool!
+            let dayMethod = HRVCalculationMethod.inferFromLabel(hrvMethodLabel, fallback: .bevel)
+            let dayIsSdnn = (dayMethod == .appleHealth)
             let activePriorLnHrv = dayIsSdnn ? priorLnHrvSdnn : priorLnHrvRmssd
-            let hrvPopExpected = dayIsSdnn ? (norms.hrvExpectedMs * 1.18) : norms.hrvExpectedMs
+            let hrvPopExpected = norms.hrvExpectedMs * dayMethod.hrvPopulationScale
             let lnHrvBase = WhoopPhysiologyEngine.computeRollingBaseline(
                 priorValues: activePriorLnHrv,
                 populationMean: log(max(hrvPopExpected, 15.0)),
-                populationSigma: WhoopPhysiologyEngine.baselinePopulationHrvSigma,
-                floorSigma: WhoopPhysiologyEngine.baselineFloorHrvSigma
+                populationSigma: dayMethod.hrvPopulationSigma,
+                floorSigma: dayMethod.hrvFloorSigma,
+                windowDays: dayMethod.baselineWindowDays
             )
             let rhrBase = WhoopPhysiologyEngine.computeRollingBaseline(
                 priorValues: priorRhr,
                 populationMean: norms.restingHrExpected,
                 populationSigma: WhoopPhysiologyEngine.baselinePopulationRhrSigma,
-                floorSigma: WhoopPhysiologyEngine.baselineFloorRhrSigma
+                floorSigma: WhoopPhysiologyEngine.baselineFloorRhrSigma,
+                windowDays: dayMethod.baselineWindowDays
             )
             let respBase = WhoopPhysiologyEngine.computeRollingBaseline(
                 priorValues: priorResp,
                 populationMean: respCenter,
                 populationSigma: WhoopPhysiologyEngine.baselinePopulationRespSigma,
-                floorSigma: WhoopPhysiologyEngine.baselineFloorRespSigma
+                floorSigma: WhoopPhysiologyEngine.baselineFloorRespSigma,
+                windowDays: dayMethod.baselineWindowDays
             )
 
             // Strict real-sleep rule: NEVER compute Sleep Score or Recovery % until genuine asleep minutes exist for that day!
@@ -694,7 +699,8 @@ enum AppleHealthExportImporter {
                 rhrBaseline: rhrBase,
                 respBaseline: respBase,
                 profile: profile,
-                sleepPct: sleepPct
+                sleepPct: sleepPct,
+                method: dayMethod
             ) : nil
 
             // Update causal history AFTER scoring day i
@@ -819,11 +825,11 @@ enum AppleHealthExportImporter {
             )
 
             // 7. High-Resolution 5-Minute Stress & CONTINUOUS Cross-Day Energy (Zero Midnight Jumps!)
-            let hrvFactor: Double = {
-                guard let h = hrvMs, h > 2.0 else { return 1.0 }
-                let ratio = exp(lnHrvBase.mean) / h
-                return min(max(ratio, 0.78), 1.28)
-            }()
+            let hrvFactor = WhoopPhysiologyEngine.computeStressHrvFactor(
+                hrvMs: hrvMs,
+                lnHrvBaselineMean: lnHrvBase.mean,
+                method: dayMethod
+            )
             let stress5m = buildFiveMinuteStressSamples(
                 hrSamples: raw.hrSamples,
                 rhrRef: rhrForZones,
