@@ -7,7 +7,7 @@ import AppIntents
 struct SyncAppleHealthShortcutIntent: AppIntent {
     static var title: LocalizedStringResource = "Sincronizar Salud en Improving"
     static var description: IntentDescription? = IntentDescription(
-        "Envía automáticamente tus muestras reales de Apple Salud (VFC, FC, FCR, Sueño, FR, SpO₂, Temperatura, Pasos y Calorías) a Improving sin cuenta de pago."
+        "Envía automáticamente tus muestras reales de Salud (VFC, FC, FCR, Sueño, FR, SpO₂, Temperatura, Pasos y Calorías) a Improving."
     )
     static var openAppWhenRun: Bool = false
 
