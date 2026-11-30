@@ -30,7 +30,7 @@ concurrency:
 
 jobs:
   release-testflight:
-    runs-on: macos-15-intel
+    runs-on: macos-latest
 
     steps:
       - name: Checkout repository
@@ -60,6 +60,10 @@ jobs:
 
       - name: Select Xcode & Install XcodeGen
         run: |
+          ls -d /Applications/Xcode*.app || true
+          LATEST_XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+          echo "Selecting Xcode: $LATEST_XCODE"
+          sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
           xcodebuild -version
           if ! command -v xcodegen >/dev/null 2>&1; then
             HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
