@@ -123,6 +123,7 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           MAIN_BUNDLE_ID: ${{ inputs.bundle_id }}
           WIDGETS_BUNDLE_ID: ${{ inputs.bundle_id }}.widgets
+          APP_GROUP_ID: ${{ inputs.app_group_id }}
         run: |
           ruby scripts/ci_fetch_profiles.rb
 

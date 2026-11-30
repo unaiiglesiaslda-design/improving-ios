@@ -66,6 +66,7 @@ p8_path = ENV["ASC_P8_PATH"] || die("Falta ASC_P8_PATH")
 cert_serial_raw = ENV["DIST_CERT_SERIAL"] || die("Falta DIST_CERT_SERIAL")
 main_bundle_id = ENV["MAIN_BUNDLE_ID"] || "com.improving.health.ios"
 widgets_bundle_id = ENV["WIDGETS_BUNDLE_ID"] || "#{main_bundle_id}.widgets"
+app_group_id = ENV["APP_GROUP_ID"] || "group.com.improving.health.ios"
 github_env = ENV["GITHUB_ENV"]
 
 target_serial = norm_serial(cert_serial_raw)
@@ -106,7 +107,8 @@ profiles_resp = asc_request(
 )
 existing_profiles = profiles_resp["data"] || []
 
-def ensure_profile(jwt, existing_profiles, bid_id, bundle_identifier, cert_id, label)
+def ensure_profile(jwt, existing_profiles, bid_id, bundle_identifier, cert_id, label, app_group_id)
+  profile_name = "Improving AppStore CI #{label}"
   matched = existing_profiles.find do |p|
     p_bid = p.dig("relationships", "bundleId", "data", "id")
     p_certs = (p.dig("relationships", "certificates", "data") || []).map { |c| c["id"] }
@@ -114,15 +116,20 @@ def ensure_profile(jwt, existing_profiles, bid_id, bundle_identifier, cert_id, l
   end
 
   if matched
-    puts ">> Reutilizando perfil App Store activo para #{bundle_identifier}: #{matched.dig('attributes', 'name')}"
-    return matched
+    raw_content = Base64.decode64(matched.dig("attributes", "profileContent") || "")
+    if app_group_id.empty? || raw_content.include?(app_group_id)
+      puts ">> Reutilizando perfil App Store activo para #{bundle_identifier}: #{matched.dig('attributes', 'name')}"
+      return matched
+    else
+      puts ">> El perfil existente '#{matched.dig('attributes', 'name')}' no incluye #{app_group_id}; regenerando..."
+      asc_request("DELETE", "/v1/profiles/#{matched['id']}", jwt)
+    end
   end
 
   # Delete stale profile with same CI name if it exists with another cert
-  profile_name = "Improving AppStore CI #{label}"
-  stale = existing_profiles.find { |p| p.dig("attributes", "name") == profile_name }
+  stale = existing_profiles.find { |p| p.dig("attributes", "name") == profile_name && p["id"] != matched&.dig("id") }
   if stale
-    puts ">> Eliminando perfil anterior '#{profile_name}' (#{stale['id']}) para regenerarlo con el certificado actual..."
+    puts ">> Eliminando perfil anterior '#{profile_name}' (#{stale['id']}) para regenerarlo..."
     asc_request("DELETE", "/v1/profiles/#{stale['id']}", jwt)
   end
 
@@ -145,11 +152,16 @@ def ensure_profile(jwt, existing_profiles, bid_id, bundle_identifier, cert_id, l
       },
     }
   )
-  created["data"]
+  prof = created["data"]
+  raw_new = Base64.decode64(prof.dig("attributes", "profileContent") || "")
+  unless app_group_id.empty? || raw_new.include?(app_group_id)
+    die("El Bundle ID '#{bundle_identifier}' en developer.apple.com NO tiene asignado el App Group '#{app_group_id}'. Entra en developer.apple.com -> Identifiers -> #{bundle_identifier} -> App Groups -> Edit -> marca '#{app_group_id}' -> Save, y vuelve a lanzar el workflow.")
+  end
+  prof
 end
 
-main_profile = ensure_profile(jwt, existing_profiles, main_bid_id, main_bundle_id, cert_id, "Main")
-widgets_profile = ensure_profile(jwt, existing_profiles, widgets_bid_id, widgets_bundle_id, cert_id, "Widgets")
+main_profile = ensure_profile(jwt, existing_profiles, main_bid_id, main_bundle_id, cert_id, "Main", app_group_id)
+widgets_profile = ensure_profile(jwt, existing_profiles, widgets_bid_id, widgets_bundle_id, cert_id, "Widgets", app_group_id)
 
 profile_dirs = [
   File.expand_path("~/Library/MobileDevice/Provisioning Profiles"),
