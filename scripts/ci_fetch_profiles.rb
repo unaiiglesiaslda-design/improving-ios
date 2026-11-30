@@ -1,0 +1,182 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "base64"
+require "fileutils"
+require "json"
+require "net/http"
+require "openssl"
+require "uri"
+
+def die(msg)
+  warn "ERROR: #{msg}"
+  exit 1
+end
+
+def b64url(data)
+  Base64.urlsafe_encode64(data, padding: false)
+end
+
+def generate_jwt(key_id, issuer_id, p8_path)
+  raw_key = File.read(p8_path)
+  pkey = OpenSSL::PKey.read(raw_key)
+  now = Time.now.to_i
+  header = { alg: "ES256", kid: key_id, typ: "JWT" }
+  payload = { iss: issuer_id, iat: now, exp: now + 900, aud: "appstoreconnect-v1" }
+  signing_input = "#{b64url(header.to_json)}.#{b64url(payload.to_json)}"
+  der_sig = pkey.sign("SHA256", signing_input)
+  asn1 = OpenSSL::ASN1.decode(der_sig)
+  r = asn1.value[0].value.to_s(2).rjust(32, "\x00")[-32, 32]
+  s = asn1.value[1].value.to_s(2).rjust(32, "\x00")[-32, 32]
+  "#{signing_input}.#{b64url(r + s)}"
+end
+
+def asc_request(method, path, jwt, body = nil)
+  uri = URI("https://api.appstoreconnect.apple.com#{path}")
+  http = Net::HTTP.new(uri.host, uri.port)
+  http.use_ssl = true
+  http.read_timeout = 30
+  req_class = {
+    "GET" => Net::HTTP::Get,
+    "POST" => Net::HTTP::Post,
+    "DELETE" => Net::HTTP::Delete,
+  }.fetch(method)
+  req = req_class.new(uri.request_uri)
+  req["Authorization"] = "Bearer #{jwt}"
+  req["Content-Type"] = "application/json"
+  req.body = body.to_json if body
+  res = http.request(req)
+  parsed = res.body && !res.body.empty? ? JSON.parse(res.body) : {}
+  unless res.is_a?(Net::HTTPSuccess)
+    if res.code.to_i == 403
+      die("App Store Connect API devolvió 403 Forbidden en #{path}. Asegúrate de que tu API Key (.p8) tenga rol 'Admin' (no solo 'App Manager') para poder leer/crear Provisioning Profiles automáticamente. Detalle: #{res.body}")
+    end
+    die("App Store Connect API #{method} #{path} falló (#{res.code}): #{res.body}")
+  end
+  parsed
+end
+
+def norm_serial(s)
+  s.to_s.strip.gsub(/[^0-9A-Fa-f]/, "").upcase.sub(/\A0+/, "")
+end
+
+key_id = ENV["ASC_KEY_ID"] || die("Falta ASC_KEY_ID")
+issuer_id = ENV["ASC_ISSUER_ID"] || die("Falta ASC_ISSUER_ID")
+p8_path = ENV["ASC_P8_PATH"] || die("Falta ASC_P8_PATH")
+cert_serial_raw = ENV["DIST_CERT_SERIAL"] || die("Falta DIST_CERT_SERIAL")
+main_bundle_id = ENV["MAIN_BUNDLE_ID"] || "com.improving.health.ios"
+widgets_bundle_id = ENV["WIDGETS_BUNDLE_ID"] || "#{main_bundle_id}.widgets"
+github_env = ENV["GITHUB_ENV"]
+
+target_serial = norm_serial(cert_serial_raw)
+puts ">> Buscando certificado Apple Distribution en App Store Connect (serial=#{target_serial})..."
+jwt = generate_jwt(key_id, issuer_id, p8_path)
+
+certs_resp = asc_request("GET", "/v1/certificates?filter[certificateType]=DISTRIBUTION,IOS_DISTRIBUTION&limit=50", jwt)
+certs = certs_resp["data"] || []
+matched_cert = certs.find { |c| norm_serial(c.dig("attributes", "serialNumber")) == target_serial }
+unless matched_cert
+  available = certs.map { |c| "#{c['id']}:#{c.dig('attributes', 'certificateType')}:#{c.dig('attributes', 'serialNumber')}" }.join(", ")
+  die("No se encontró el certificado con serial #{target_serial} en tu cuenta Developer. Certificados encontrados: [#{available}]")
+end
+cert_id = matched_cert["id"]
+puts ">> Certificado encontrado: #{cert_id} (#{matched_cert.dig('attributes', 'name')})"
+
+# Fetch Bundle IDs
+bids_resp = asc_request("GET", "/v1/bundleIds?limit=200", jwt)
+bids = bids_resp["data"] || []
+
+def find_bundle_id(bids, identifier)
+  found = bids.find { |b| b.dig("attributes", "identifier") == identifier }
+  unless found
+    die("El Bundle ID '#{identifier}' no existe todavía en developer.apple.com -> Identifiers. Créalo primero y vuelve a lanzar el workflow.")
+  end
+  found["id"]
+end
+
+main_bid_id = find_bundle_id(bids, main_bundle_id)
+widgets_bid_id = find_bundle_id(bids, widgets_bundle_id)
+puts ">> Bundle IDs encontrados: main=#{main_bid_id} (#{main_bundle_id}), widgets=#{widgets_bid_id} (#{widgets_bundle_id})"
+
+# Fetch existing active App Store profiles
+profiles_resp = asc_request(
+  "GET",
+  "/v1/profiles?filter[profileType]=IOS_APP_STORE&filter[profileState]=ACTIVE&include=bundleId,certificates&limit=50",
+  jwt
+)
+existing_profiles = profiles_resp["data"] || []
+
+def ensure_profile(jwt, existing_profiles, bid_id, bundle_identifier, cert_id, label)
+  matched = existing_profiles.find do |p|
+    p_bid = p.dig("relationships", "bundleId", "data", "id")
+    p_certs = (p.dig("relationships", "certificates", "data") || []).map { |c| c["id"] }
+    p_bid == bid_id && p_certs.include?(cert_id)
+  end
+
+  if matched
+    puts ">> Reutilizando perfil App Store activo para #{bundle_identifier}: #{matched.dig('attributes', 'name')}"
+    return matched
+  end
+
+  # Delete stale profile with same CI name if it exists with another cert
+  profile_name = "Improving AppStore CI #{label}"
+  stale = existing_profiles.find { |p| p.dig("attributes", "name") == profile_name }
+  if stale
+    puts ">> Eliminando perfil anterior '#{profile_name}' (#{stale['id']}) para regenerarlo con el certificado actual..."
+    asc_request("DELETE", "/v1/profiles/#{stale['id']}", jwt)
+  end
+
+  puts ">> Creando perfil IOS_APP_STORE para #{bundle_identifier}..."
+  created = asc_request(
+    "POST",
+    "/v1/profiles",
+    jwt,
+    {
+      data: {
+        type: "profiles",
+        attributes: {
+          name: profile_name,
+          profileType: "IOS_APP_STORE",
+        },
+        relationships: {
+          bundleId: { data: { type: "bundleIds", id: bid_id } },
+          certificates: { data: [{ type: "certificates", id: cert_id }] },
+        },
+      },
+    }
+  )
+  created["data"]
+end
+
+main_profile = ensure_profile(jwt, existing_profiles, main_bid_id, main_bundle_id, cert_id, "Main")
+widgets_profile = ensure_profile(jwt, existing_profiles, widgets_bid_id, widgets_bundle_id, cert_id, "Widgets")
+
+profile_dirs = [
+  File.expand_path("~/Library/MobileDevice/Provisioning Profiles"),
+  File.expand_path("~/Library/Developer/Xcode/UserData/Provisioning Profiles"),
+]
+profile_dirs.each { |d| FileUtils.mkdir_p(d) }
+
+def install_profile(profile, dirs)
+  uuid = profile.dig("attributes", "uuid") || die("Perfil sin UUID")
+  name = profile.dig("attributes", "name") || die("Perfil sin nombre")
+  content = Base64.decode64(profile.dig("attributes", "profileContent") || die("Perfil sin contenido"))
+  dirs.each do |d|
+    File.binwrite(File.join(d, "#{uuid}.mobileprovision"), content)
+  end
+  puts ">> Instalado perfil '#{name}' (UUID=#{uuid})"
+  [uuid, name]
+end
+
+main_uuid, main_name = install_profile(main_profile, profile_dirs)
+widgets_uuid, widgets_name = install_profile(widgets_profile, profile_dirs)
+
+if github_env && !github_env.empty?
+  File.open(github_env, "a") do |f|
+    f.puts "MAIN_PROFILE_UUID=#{main_uuid}"
+    f.puts "MAIN_PROFILE_NAME=#{main_name}"
+    f.puts "WIDGETS_PROFILE_UUID=#{widgets_uuid}"
+    f.puts "WIDGETS_PROFILE_NAME=#{widgets_name}"
+  end
+end
+puts ">> Provisioning Profiles listos."
