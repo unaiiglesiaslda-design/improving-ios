@@ -1,6 +1,9 @@
 name: iOS TestFlight Release
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       upload_to_testflight:
@@ -142,18 +145,18 @@ jobs:
         env:
           ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
-          MAIN_BUNDLE_ID: ${{ inputs.bundle_id }}
-          WIDGETS_BUNDLE_ID: ${{ inputs.bundle_id }}.widgets
-          APP_GROUP_ID: ${{ inputs.app_group_id }}
+          MAIN_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}
+          WIDGETS_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}.widgets
+          APP_GROUP_ID: ${{ inputs.app_group_id || 'group.com.improving.health.ios' }}
         run: |
           ruby scripts/ci_fetch_profiles.rb
 
       - name: Configure Signed Release Project & Generate Xcodeproj
         env:
           TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          MAIN_BUNDLE_ID: ${{ inputs.bundle_id }}
-          WIDGETS_BUNDLE_ID: ${{ inputs.bundle_id }}.widgets
-          APP_GROUP_ID: ${{ inputs.app_group_id }}
+          MAIN_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}
+          WIDGETS_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}.widgets
+          APP_GROUP_ID: ${{ inputs.app_group_id || 'group.com.improving.health.ios' }}
         run: |
           python3 - <<'PY'
           import os, re
@@ -194,8 +197,8 @@ jobs:
       - name: Archive & Export Signed App Store IPA
         env:
           TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          MAIN_BUNDLE_ID: ${{ inputs.bundle_id }}
-          WIDGETS_BUNDLE_ID: ${{ inputs.bundle_id }}.widgets
+          MAIN_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}
+          WIDGETS_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}.widgets
           CUSTOM_BUILD_NUM: ${{ inputs.build_number }}
         run: |
           set -euo pipefail
@@ -246,7 +249,7 @@ jobs:
           echo "SIGNED_IPA_PATH=$IPA_FILE" >> "$GITHUB_ENV"
 
       - name: Upload Signed IPA to TestFlight
-        if: ${{ inputs.upload_to_testflight }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.upload_to_testflight }}
         env:
           ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
