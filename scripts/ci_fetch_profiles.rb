@@ -99,10 +99,10 @@ main_bid_id = find_bundle_id(bids, main_bundle_id)
 widgets_bid_id = find_bundle_id(bids, widgets_bundle_id)
 puts ">> Bundle IDs encontrados: main=#{main_bid_id} (#{main_bundle_id}), widgets=#{widgets_bid_id} (#{widgets_bundle_id})"
 
-# Fetch existing active App Store profiles
+# Fetch ALL App Store profiles (including INVALID ones left behind after editing Bundle ID capabilities)
 profiles_resp = asc_request(
   "GET",
-  "/v1/profiles?filter[profileType]=IOS_APP_STORE&filter[profileState]=ACTIVE&include=bundleId,certificates&limit=50",
+  "/v1/profiles?filter[profileType]=IOS_APP_STORE&include=bundleId,certificates&limit=100",
   jwt
 )
 existing_profiles = profiles_resp["data"] || []
@@ -110,9 +110,10 @@ existing_profiles = profiles_resp["data"] || []
 def ensure_profile(jwt, existing_profiles, bid_id, bundle_identifier, cert_id, label, app_group_id)
   profile_name = "Improving AppStore CI #{label}"
   matched = existing_profiles.find do |p|
+    p_state = p.dig("attributes", "profileState")
     p_bid = p.dig("relationships", "bundleId", "data", "id")
     p_certs = (p.dig("relationships", "certificates", "data") || []).map { |c| c["id"] }
-    p_bid == bid_id && p_certs.include?(cert_id)
+    p_state == "ACTIVE" && p_bid == bid_id && p_certs.include?(cert_id)
   end
 
   if matched
@@ -122,14 +123,15 @@ def ensure_profile(jwt, existing_profiles, bid_id, bundle_identifier, cert_id, l
       return matched
     else
       puts ">> El perfil existente '#{matched.dig('attributes', 'name')}' no incluye #{app_group_id}; regenerando..."
-      asc_request("DELETE", "/v1/profiles/#{matched['id']}", jwt)
     end
   end
 
-  # Delete stale profile with same CI name if it exists with another cert
-  stale = existing_profiles.find { |p| p.dig("attributes", "name") == profile_name && p["id"] != matched&.dig("id") }
-  if stale
-    puts ">> Eliminando perfil anterior '#{profile_name}' (#{stale['id']}) para regenerarlo..."
+  # Delete ALL stale/invalid/duplicate profiles sharing the CI name (or mismatched active ones)
+  to_delete = existing_profiles.select do |p|
+    p.dig("attributes", "name") == profile_name || (matched && p["id"] == matched["id"])
+  end
+  to_delete.each do |stale|
+    puts ">> Eliminando perfil anterior '#{stale.dig('attributes', 'name')}' (#{stale['id']}, state=#{stale.dig('attributes', 'profileState')})..."
     asc_request("DELETE", "/v1/profiles/#{stale['id']}", jwt)
   end
 
