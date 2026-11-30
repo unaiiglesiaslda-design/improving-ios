@@ -1,6 +1,7 @@
 import SwiftUI
 import BackgroundTasks
 import UIKit
+import AppleWatchReader
 
 @main
 struct ImprovingApp: App {
@@ -19,6 +20,9 @@ struct ImprovingApp: App {
             Self.scheduleBackgroundRefresh()
             let work = Task {
                 await ShortcutsHealthSyncImporter.processPendingInboxInBackground()
+                if await HealthKitReader.shared.isAuthorized {
+                    _ = await HealthKitReader.shared.syncLatestMetrics()
+                }
                 refreshTask.setTaskCompleted(success: true)
             }
             refreshTask.expirationHandler = {

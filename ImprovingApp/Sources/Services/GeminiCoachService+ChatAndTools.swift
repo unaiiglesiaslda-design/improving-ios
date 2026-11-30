@@ -1073,7 +1073,7 @@ extension GeminiCoachService {
         }
         let low = replyText.lowercased()
         if low.contains("vfc") || low.contains("recuperación") || low.contains("sueño") {
-            return ["Créame la rutina de hoy", "Simula si duermo 8 h", "Dime qué cenar hoy"]
+            return ["Créame la rutina de hoy", "Simula si duermo 8 h", "Analiza mi recuperación"]
         }
         return ["Créame la rutina de hoy", "Clavar mis macros hoy", "¿Qué pasa si ceno tarde?"]
     }

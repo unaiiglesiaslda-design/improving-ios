@@ -321,7 +321,7 @@ actor GeminiCoachService {
         case 4:
             return (hhmm, "tarde", "Es media/última tarde. Enfócate en el balance entre el esfuerzo ya acumulado y la batería restante, corte de cafeína y cierre productivo sin quemar la noche.", block)
         default:
-            return (hhmm, "noche", "Es de noche. Enfócate en desacelerar el sistema nervioso, cena ligera, preparar la hora de dormir y maximizar la recuperación nocturna de mañana.", block)
+            return (hhmm, "noche", "Es de noche. Enfócate en desacelerar el sistema nervioso, preparar la hora de dormir y maximizar la recuperación nocturna de mañana.", block)
         }
     }
 }

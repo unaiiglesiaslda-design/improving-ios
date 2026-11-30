@@ -40,9 +40,8 @@ extension ImprovingStore {
         case .fitness:
             return "\(styleSig)_fit_\(d?.workouts.count ?? 0)_\(strengthLogs.count)_\(activeGoalEventPlan?.id ?? "none")_\(autoDeloadModeActive)"
         case .diario:
-            let jCount = manualCompletedCount(for: selectedDateIso)
             let nHash = journalNote(for: selectedDateIso).hashValue
-            return "\(styleSig)_dia_\(jCount)_\(nHash)_\(totalCaloriesToday)_\(Int(totalHydrationTodayMl))_\(labReports.count)_\(wSig)"
+            return "\(styleSig)_dia_\(nHash)_\(totalCaloriesToday)_\(Int(totalHydrationTodayMl))_\(labReports.count)_\(wSig)"
         case .hoy:
             return "\(styleSig)_hoy_\(validRecoveryPct(for: d) ?? -1)_\(d?.strainPct ?? -1)_\(d?.sleepPct ?? -1)_\(d?.workouts.count ?? 0)_\(totalCaloriesToday)"
         }
@@ -225,9 +224,6 @@ extension ImprovingStore {
             let timing = caffeineAndMealTimingToday
             if timing.totalCaffeineTodayMg > 0 {
                 facts.append("Cafeína hoy \(Int(timing.totalCaffeineTodayMg)) mg, residual al acostarse \(Int(timing.estimatedCaffeineAtBedtimeMg)) mg")
-            }
-            if let gap = timing.hoursFromLastMealToBedtime {
-                facts.append(String(format: "Ventana cena a sueño: %.1f h", locale: Locale(identifier: "es_ES"), gap))
             }
             if totalCaloriesToday > 0 {
                 let goals = effectiveNutritionGoals
@@ -700,13 +696,13 @@ extension ImprovingStore {
             return { $0.stepsCount.map { Double($0) } }
         case "t_perf":
             return { [weak self] d in
-                guard let st = d.strainPct, let rec = d.recoveryPct else { return nil }
+                guard let st = d.strainPct, let rec = self?.validRecoveryPct(for: d) else { return nil }
                 let r = self?.personalizedEffortTarget(for: d.dateIso, includeCardioLoad: false).range ?? WhoopPhysiologyEngine.optimalTargetRange(for: rec)
                 return Double(st) - (r.lowerBound + r.upperBound) * 50.0
             }
         case "r_rec":
             return { [weak self] d in
-                guard let self else { return d.recoveryPct.map { Double($0) } }
+                guard let self else { return d.hasRecordedSleep ? d.recoveryPct.map { Double($0) } : nil }
                 return self.validRecoveryPct(for: d).map { Double($0) }
             }
         case "r_hrv":
@@ -720,7 +716,10 @@ extension ImprovingStore {
         case "r_temp":
             return { $0.wristTempAbsoluteC ?? $0.wristTempDeltaC.map { AppleHealthExportImporter.round1(35.8 + $0) } }
         case "s_score":
-            return { $0.sleepPct.map { Double($0) } }
+            return { [weak self] d in
+                guard let self else { return d.hasRecordedSleep ? d.sleepPct.map { Double($0) } : nil }
+                return self.validSleepPct(for: d).map { Double($0) }
+            }
         case "s_dur":
             return { $0.asleepMinutes.map { Double($0) } }
         case "s_rem":

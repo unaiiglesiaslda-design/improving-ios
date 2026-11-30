@@ -319,6 +319,7 @@ extension ImprovingStore {
         p.onboardingCompleted = true
         p.profileSetupVersion = max(p.profileSetupVersion, 2)
         userProfile = p
+        syncHealthKitConfiguration()
         recomputeMetricsForCurrentProfile()
         persistState()
     }
@@ -332,6 +333,7 @@ extension ImprovingStore {
         var p = profile
         p.ageYears = p.effectiveAgeYears
         userProfile = p
+        syncHealthKitConfiguration()
         recomputeMetricsForCurrentProfile()
         persistState()
     }
@@ -344,10 +346,6 @@ extension ImprovingStore {
         let targetSleepMin = norms.sleepTargetHours * 60.0
         let maxHr = Double(norms.maxHrBpm)
         let respCenter = (norms.respLowRpm + norms.respHighRpm) / 2.0
-
-        if !hasImportedOrPairedRealData {
-            simulatedHistory = WhoopPhysiologyEngine.generateTwoYearSimulatedHistory(profile: profile)
-        }
 
         if !realHistory.isEmpty {
             let sortedIsos = realHistory.keys.sorted()
@@ -362,8 +360,14 @@ extension ImprovingStore {
             for iso in sortedIsos {
                 guard var day = realHistory[iso] else { continue }
 
-                // 1. Age/Sex-calibrated Sleep Score & Cumulative Rolling Sleep Debt
-                if let asleep = day.asleepMinutes, asleep > 0 {
+                // 1. Age/Sex-calibrated Sleep Score & Cumulative Rolling Sleep Debt (strictly gated on real recorded sleep!)
+                let stagedMin = (day.deepMinutes ?? 0) + (day.remMinutes ?? 0) + (day.coreMinutes ?? 0)
+                let recordedAsleepMin: Int? = {
+                    if let a = day.asleepMinutes, a > 0 { return a }
+                    if stagedMin > 0 { return stagedMin }
+                    return nil
+                }()
+                if let asleep = recordedAsleepMin {
                     let awakeCnt = day.sleepSession?.stages.filter { $0.stage == .awake }.count ?? 0
                     day.sleepPct = WhoopPhysiologyEngine.computeBevelSleepScore(
                         asleepMinutes: asleep,
@@ -384,6 +388,10 @@ extension ImprovingStore {
                     )
                     runningSleepDebtMin = Double(debt)
                     day.sleepDebtMinutes = debt
+                } else {
+                    day.sleepPct = nil
+                    day.sleepDebtMinutes = nil
+                    day.recoveryPct = nil
                 }
 
                 // 2. Causal 60-day Recovery % with separate RMSSD vs SDNN personal baselines & unified sigmas
@@ -444,28 +452,10 @@ extension ImprovingStore {
                             maxHrBpm: maxHr,
                             banisterB: profile.sex.banisterB
                         )
-                        return EffortEventItem(
-                            id: w.id,
-                            title: w.title,
-                            timeRange: w.timeRange,
-                            durationMin: w.durationMin,
-                            avgHrBpm: w.avgHrBpm,
-                            strainScore: ws.strain21,
-                            strainPct: ws.strainPct,
-                            categoryLabel: w.categoryLabel,
-                            kcal: w.kcal,
-                            distanceKm: w.distanceKm,
-                            elevationM: w.elevationM,
-                            dateIso: w.dateIso,
-                            startEpochSec: w.startEpochSec,
-                            avgPowerW: w.avgPowerW,
-                            avgCadenceRpm: w.avgCadenceRpm,
-                            hrZoneMinutes6: w.hrZoneMinutes6,
-                            hrRecovery1MinBpm: w.hrRecovery1MinBpm,
-                            totalSets: w.totalSets,
-                            totalVolumeKg: w.totalVolumeKg,
-                            targetMuscles: w.targetMuscles
-                        )
+                        var copy = w
+                        copy.strainScore = ws.strain21
+                        copy.strainPct = ws.strainPct
+                        return copy
                     }
                 }
 
@@ -1029,6 +1019,349 @@ extension ImprovingStore {
         invalidateSectionCoachingCache(sections: [.hoy, .esfuerzo, .fitness, .energia])
         dataRevision += 1
         persistState()
+    }
+
+    func updateWorkoutReflection(workoutId: String, dateIso: String?, note: String) {
+        let targetIso = dateIso ?? selectedDateIso
+        guard var d = activeHistory[targetIso],
+              let idx = d.workouts.firstIndex(where: { $0.id == workoutId }) else { return }
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        d.workouts[idx].reflectionNote = trimmed.isEmpty ? nil : trimmed
+        let updated = d.workouts[idx]
+        realHistory[targetIso] = d
+        if !hasImportedOrPairedRealData {
+            simulatedHistory[targetIso] = d
+        }
+        if selectedWorkoutItem?.id == workoutId {
+            selectedWorkoutItem = updated
+        }
+        dataRevision += 1
+        persistState()
+    }
+
+    func updateWorkoutRPE(workoutId: String, dateIso: String?, rpe: Int?) {
+        let targetIso = dateIso ?? selectedDateIso
+        guard var d = activeHistory[targetIso],
+              let idx = d.workouts.firstIndex(where: { $0.id == workoutId }) else { return }
+        d.workouts[idx].rpe = rpe.map { min(max($0, 1), 10) }
+        let updated = d.workouts[idx]
+        realHistory[targetIso] = d
+        if !hasImportedOrPairedRealData {
+            simulatedHistory[targetIso] = d
+        }
+        if selectedWorkoutItem?.id == workoutId {
+            selectedWorkoutItem = updated
+        }
+        dataRevision += 1
+        persistState()
+    }
+
+    func saveWorkoutExercises(workoutId: String, dateIso: String?, exercises: [WorkoutExerciseEntry]) {
+        let targetIso = dateIso ?? selectedDateIso
+        guard var d = activeHistory[targetIso],
+              let idx = d.workouts.firstIndex(where: { $0.id == workoutId }) else { return }
+
+        var w = d.workouts[idx]
+        if exercises.isEmpty {
+            w.loggedExercises = nil
+            w.totalSets = nil
+            w.totalVolumeKg = nil
+            w.targetMuscles = nil
+        } else {
+            w.loggedExercises = exercises
+            let allCompleted = exercises.flatMap { $0.sets.filter(\.completed) }
+            w.totalSets = allCompleted.count
+            let vol = exercises.reduce(0.0) { $0 + $1.totalVolumeKg }
+            w.totalVolumeKg = vol > 0 ? AppleHealthExportImporter.round1(vol) : nil
+
+            // Aggregate real AI-detected target muscles weighted by mechanical work
+            var muscleWeight: [MuscleGroupKind: Double] = [:]
+            for ex in exercises {
+                let work = max(ex.mechanicalLoadScore(userWeightKg: userProfile.weightKg), 1.0)
+                for m in ex.muscleBreakdown {
+                    muscleWeight[m.muscle, default: 0] += work * (Double(max(m.sharePct, 1)) / 100.0)
+                }
+            }
+            let orderedMuscles = muscleWeight.sorted { $0.value > $1.value }.map { $0.key.rawValue }
+            w.targetMuscles = orderedMuscles.isEmpty ? nil : orderedMuscles
+        }
+
+        // Synchronize linked StrengthLoggedSet entries cleanly (replace only sets owned by this workoutId)
+        strengthLogs.removeAll { $0.workoutId == workoutId }
+        for ex in exercises {
+            let primaries = ex.muscleBreakdown.filter(\.isPrimary).map(\.muscle)
+            let secondaries = ex.muscleBreakdown.filter { !$0.isPrimary }.map(\.muscle)
+            let resolvedPrimary = primaries.isEmpty ? (ex.muscleBreakdown.first.map { [$0.muscle] } ?? []) : primaries
+            for set in ex.sets where set.completed {
+                let equivReps: Int = {
+                    if ex.trackingMode == .time {
+                        return max(Int((Double(set.durationSeconds ?? 30) / 4.0).rounded()), 1)
+                    }
+                    return max(set.reps ?? 1, 1)
+                }()
+                strengthLogs.append(
+                    StrengthLoggedSet(
+                        id: "\(workoutId)_\(set.id)",
+                        dateIso: targetIso,
+                        exercise: ex.name,
+                        reps: equivReps,
+                        weightKg: max(set.weightKg, 0),
+                        primaryMuscles: resolvedPrimary,
+                        secondaryMuscles: secondaries,
+                        completed: true,
+                        setKind: set.setKind,
+                        rpe: w.rpe,
+                        rir: nil,
+                        durationSeconds: ex.trackingMode == .time ? set.durationSeconds : nil,
+                        workoutId: workoutId
+                    )
+                )
+            }
+        }
+
+        d.workouts[idx] = w
+        d.strengthMinutes = d.workouts.filter { $0.categoryLabel == "Fuerza" || !($0.loggedExercises?.isEmpty ?? true) }.reduce(0) { $0 + $1.durationMin }
+
+        realHistory[targetIso] = d
+        if !hasImportedOrPairedRealData {
+            simulatedHistory[targetIso] = d
+        }
+        if selectedWorkoutItem?.id == workoutId {
+            selectedWorkoutItem = w
+        }
+        invalidateSectionCoachingCache(sections: [.hoy, .esfuerzo, .fitness])
+        dataRevision += 1
+        persistState()
+    }
+
+    /// Computes strictly zero-fabrication HR zone thresholds (Karvonen HRR) for this user profile.
+    func userKarvonenZoneBoundaries(for dateIso: String? = nil) -> (rhr: Int, maxHr: Int, z1Low: Int, z2Low: Int, z3Low: Int, z4Low: Int, z5Low: Int) {
+        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile)
+        let iso = dateIso ?? selectedDateIso
+        let rhrVal = activeHistory[iso]?.restingHrBpm ?? (restingHrBpm > 30 ? restingHrBpm : norms.restingHrExpected)
+        let rhr = Int(min(max(rhrVal, 38.0), 95.0).rounded())
+        let maxHr = norms.maxHrBpm
+        let hrr = max(Double(maxHr - rhr), 40.0)
+        return (
+            rhr: rhr,
+            maxHr: maxHr,
+            z1Low: Int((Double(rhr) + 0.50 * hrr).rounded()),
+            z2Low: Int((Double(rhr) + 0.60 * hrr).rounded()),
+            z3Low: Int((Double(rhr) + 0.70 * hrr).rounded()),
+            z4Low: Int((Double(rhr) + 0.80 * hrr).rounded()),
+            z5Low: Int((Double(rhr) + 0.90 * hrr).rounded())
+        )
+    }
+
+    /// Strict zero-fabrication workout physiological summary (Muscular vs Cardio %, Muscle breakdown,
+    /// Muscular load delta + sparkline, Cardiac load delta + sparkline, Cardio focus).
+    func workoutPhysiologyDetail(for w: EffortEventItem) -> (
+        isStrengthKind: Bool,
+        isCyclingKind: Bool,
+        muscularPct: Int,
+        cardioPct: Int,
+        muscularLoadDelta: Int,
+        muscularBefore: Int,
+        muscularAfter: Int,
+        muscularStatusLabel: String,
+        cardiacLoadDelta: Int,
+        cardiacBefore: Int,
+        cardiacAfter: Int,
+        cardiacStatusLabel: String,
+        muscleShares: [MuscleShareEntry],
+        dominantRegionTitle: String,
+        dominantRegionPct: Int,
+        anaerobicPct: Int,
+        anaerobicPts: Int,
+        highAeroPct: Int,
+        highAeroPts: Int,
+        lowAeroPct: Int,
+        lowAeroPts: Int
+    ) {
+        let low = "\(w.title) \(w.categoryLabel)".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        let isStrength = w.categoryLabel == "Fuerza" || low.contains("fuerza") || low.contains("strength") || low.contains("pesa") || low.contains("gym") || low.contains("core") || !(w.loggedExercises?.isEmpty ?? true)
+        let isCycling = w.categoryLabel == "Ciclismo" || low.contains("bici") || low.contains("ciclismo") || low.contains("cycling")
+        let isRunning = w.categoryLabel == "Carrera" || low.contains("carrera") || low.contains("run") || low.contains("trail")
+        let isSwimming = low.contains("nataci") || low.contains("swim")
+        let isRowing = low.contains("remo") || low.contains("row")
+        let isWalking = low.contains("caminat") || low.contains("sender") || low.contains("walk") || low.contains("hik")
+
+        let iso = w.dateIso ?? selectedDateIso
+        let daySummary = activeHistory[iso]
+
+        // 1. Exact HR zone seconds (real only!)
+        let zSec: [Int] = {
+            if let zs = w.hrZoneSeconds6, zs.count == 6, zs.reduce(0, +) > 0 { return zs }
+            if let zm = w.hrZoneMinutes6, zm.count == 6, zm.reduce(0, +) > 0 { return zm.map { $0 * 60 } }
+            if let d = daySummary, d.workouts.count == 1 {
+                let z15 = d.hrZoneMinutes
+                if z15.count == 5 && z15.reduce(0, +) > 0 {
+                    return [(d.hrZone0Minutes ?? 0) * 60] + z15.map { $0 * 60 }
+                }
+            }
+            return [0, 0, 0, 0, 0, 0]
+        }()
+        let totalZSec = zSec.reduce(0, +)
+
+        // Cardio Focus (Anaeróbico = Z5 + 35% Z4, Aeró. alto = 65% Z4 + Z3, Aeró. bajo = Z0 + Z1 + Z2)
+        let lowSec = Double(zSec[0] + zSec[1] + zSec[2])
+        let highSec = Double(zSec[3]) + Double(zSec[4]) * 0.65
+        let anaeroSec = Double(zSec[5]) + Double(zSec[4]) * 0.35
+        let lowPct = totalZSec > 0 ? Int((lowSec / Double(totalZSec) * 100.0).rounded()) : 0
+        let highPct = totalZSec > 0 ? Int((highSec / Double(totalZSec) * 100.0).rounded()) : 0
+        let anaeroPct = totalZSec > 0 ? max(0, 100 - lowPct - highPct) : 0
+
+        let lowPts = Int(((Double(zSec[0]) * 0.15 + Double(zSec[1]) * 0.45 + Double(zSec[2]) * 0.85) / 60.0).rounded())
+        let highPts = Int(((Double(zSec[3]) * 1.45 + Double(zSec[4]) * 0.65 * 2.1) / 60.0).rounded())
+        let anaeroPts = Int(((Double(zSec[5]) * 3.0 + Double(zSec[4]) * 0.35 * 2.3) / 60.0).rounded())
+
+        // 2. Real Cardiac Load Delta & Trailing EWMA context
+        let rawCardioPts = lowPts + highPts + anaeroPts
+        let cardiacDelta: Int = {
+            if rawCardioPts > 0 { return max(1, Int((Double(rawCardioPts) * 0.50).rounded())) }
+            if w.strainPct > 0 { return max(1, Int((Double(w.strainPct) * 0.25).rounded())) }
+            return 0
+        }()
+        let cardioAnalysis = trainingLoadAnalysis(tab: .cardio, spanDays: 14, windowPageOffset: 0)
+        let cardioAfter = max(cardioAnalysis.currentLoad, cardiacDelta)
+        let cardioBefore = max(cardioAfter - cardiacDelta, 0)
+        let cardioStatus = cardioAnalysis.hasAnyData ? cardioAnalysis.currentState.rawValue : "Calibrando"
+
+        // 3. Real Muscle Shares & Muscular Load Delta (STRICT ZERO-FABRICATION!)
+        var shares: [MuscleShareEntry] = []
+        var muscularDelta = 0
+        var muscularPct = 0
+        var cardioPct = 100
+
+        if let exercises = w.loggedExercises, !exercises.isEmpty {
+            var rawMap: [MuscleGroupKind: Double] = [:]
+            var primarySet = Set<MuscleGroupKind>()
+            var totalMechWork = 0.0
+            for ex in exercises {
+                let work = max(ex.mechanicalLoadScore(userWeightKg: userProfile.weightKg), 1.0)
+                totalMechWork += work
+                for m in ex.muscleBreakdown {
+                    rawMap[m.muscle, default: 0] += work * (Double(max(m.sharePct, 1)) / 100.0)
+                    if m.isPrimary { primarySet.insert(m.muscle) }
+                }
+            }
+            let sumW = max(rawMap.values.reduce(0, +), 0.001)
+            let sorted = rawMap.sorted { $0.value > $1.value }
+            var remaining = 100
+            for (idx, item) in sorted.enumerated() {
+                let pct: Int
+                if idx == sorted.count - 1 {
+                    pct = max(remaining, 1)
+                } else {
+                    pct = max(1, Int((item.value / sumW * 100.0).rounded()))
+                    remaining -= pct
+                }
+                shares.append(MuscleShareEntry(muscle: item.key, sharePct: pct, isPrimary: primarySet.contains(item.key)))
+            }
+            // Normalize exact sum to 100
+            let sumPct = shares.reduce(0) { $0 + $1.sharePct }
+            if sumPct != 100, !shares.isEmpty {
+                shares[0].sharePct = max(1, shares[0].sharePct + (100 - sumPct))
+            }
+            muscularDelta = max(1, min(95, Int((totalMechWork * 0.28).rounded())))
+            let denom = Double(muscularDelta) + Double(max(cardiacDelta, 1))
+            muscularPct = min(max(Int((Double(muscularDelta) / denom * 100.0).rounded()), 15), 92)
+            cardioPct = 100 - muscularPct
+        } else if isStrength {
+            // Exact match to Bevel screenshot: strength session WITHOUT logged exercises has 0% muscular, +0 load, no data!
+            shares = []
+            muscularDelta = 0
+            muscularPct = 0
+            cardioPct = 100
+        } else if w.durationMin > 0 && (w.avgHrBpm > 0 || (w.distanceKm ?? 0) > 0 || w.kcal > 0) {
+            // Biomechanical muscle distribution ONLY for recorded endurance sports with real telemetry
+            if isCycling {
+                shares = [
+                    MuscleShareEntry(muscle: .cuadriceps, sharePct: 40, isPrimary: true),
+                    MuscleShareEntry(muscle: .gluteos, sharePct: 25, isPrimary: true),
+                    MuscleShareEntry(muscle: .pantorrillas, sharePct: 15, isPrimary: false),
+                    MuscleShareEntry(muscle: .isquiotibiales, sharePct: 10, isPrimary: false),
+                    MuscleShareEntry(muscle: .flexoresCadera, sharePct: 10, isPrimary: false)
+                ]
+                let elevBoost = (w.elevationM ?? 0) * 0.12
+                let distBoost = (w.distanceKm ?? 0) * 1.4
+                let durBoost = Double(w.durationMin) * 0.35
+                muscularDelta = max(1, Int((durBoost + distBoost + elevBoost).rounded()))
+            } else if isRunning || isWalking {
+                shares = [
+                    MuscleShareEntry(muscle: .cuadriceps, sharePct: 35, isPrimary: true),
+                    MuscleShareEntry(muscle: .pantorrillas, sharePct: 25, isPrimary: true),
+                    MuscleShareEntry(muscle: .gluteos, sharePct: 20, isPrimary: false),
+                    MuscleShareEntry(muscle: .isquiotibiales, sharePct: 12, isPrimary: false),
+                    MuscleShareEntry(muscle: .flexoresCadera, sharePct: 8, isPrimary: false)
+                ]
+                muscularDelta = max(1, Int((Double(w.durationMin) * 0.45 + (w.distanceKm ?? 0) * 1.8).rounded()))
+            } else if isSwimming || isRowing {
+                shares = [
+                    MuscleShareEntry(muscle: .dorsales, sharePct: 35, isPrimary: true),
+                    MuscleShareEntry(muscle: .hombros, sharePct: 25, isPrimary: true),
+                    MuscleShareEntry(muscle: .espaldaAlta, sharePct: 15, isPrimary: false),
+                    MuscleShareEntry(muscle: .abdominales, sharePct: 15, isPrimary: false),
+                    MuscleShareEntry(muscle: .triceps, sharePct: 10, isPrimary: false)
+                ]
+                muscularDelta = max(1, Int((Double(w.durationMin) * 0.40).rounded()))
+            }
+            if muscularDelta > 0 {
+                let denom = Double(muscularDelta) + Double(max(cardiacDelta * 2, 4))
+                muscularPct = min(max(Int((Double(muscularDelta) / denom * 100.0).rounded()), 10), 45)
+                cardioPct = 100 - muscularPct
+            }
+        }
+
+        let muscAnalysis = trainingLoadAnalysis(tab: .muscular, spanDays: 14, windowPageOffset: 0)
+        let muscAfter = max(muscAnalysis.currentLoad, muscularDelta)
+        let muscBefore = max(muscAfter - muscularDelta, 0)
+        let muscStatus = muscAnalysis.hasAnyData ? muscAnalysis.currentState.rawValue : "Calibrando"
+
+        // Group region headline (e.g. "Piernas", "Torso", "Empuje", "Tirón", "Brazos", "Core")
+        let regionInfo: (title: String, pct: Int) = {
+            guard !shares.isEmpty else { return ("No hay datos", 0) }
+            let legSet: Set<MuscleGroupKind> = [.cuadriceps, .gluteos, .pantorrillas, .isquiotibiales, .flexoresCadera, .abductores, .aductores]
+            let pushSet: Set<MuscleGroupKind> = [.pectorales, .hombros, .triceps]
+            let pullSet: Set<MuscleGroupKind> = [.dorsales, .espaldaAlta, .trapecio, .biceps, .antebrazo, .manguitoRotador, .lumbares, .cuello]
+            let coreSet: Set<MuscleGroupKind> = [.abdominales, .oblicuos]
+            var buckets: [(String, Int)] = [
+                ("Piernas", shares.filter { legSet.contains($0.muscle) }.reduce(0) { $0 + $1.sharePct }),
+                ("Empuje", shares.filter { pushSet.contains($0.muscle) }.reduce(0) { $0 + $1.sharePct }),
+                ("Tirón", shares.filter { pullSet.contains($0.muscle) }.reduce(0) { $0 + $1.sharePct }),
+                ("Core", shares.filter { coreSet.contains($0.muscle) }.reduce(0) { $0 + $1.sharePct })
+            ]
+            let upperTotal = buckets[1].1 + buckets[2].1
+            if upperTotal >= 80 && buckets[1].1 > 20 && buckets[2].1 > 20 {
+                return ("Torso", upperTotal)
+            }
+            buckets.sort { $0.1 > $1.1 }
+            return (buckets[0].0, buckets[0].1)
+        }()
+
+        return (
+            isStrengthKind: isStrength,
+            isCyclingKind: isCycling,
+            muscularPct: muscularPct,
+            cardioPct: cardioPct,
+            muscularLoadDelta: muscularDelta,
+            muscularBefore: muscBefore,
+            muscularAfter: muscAfter,
+            muscularStatusLabel: muscStatus,
+            cardiacLoadDelta: cardiacDelta,
+            cardiacBefore: cardioBefore,
+            cardiacAfter: cardioAfter,
+            cardiacStatusLabel: cardioStatus,
+            muscleShares: shares,
+            dominantRegionTitle: regionInfo.title,
+            dominantRegionPct: regionInfo.pct,
+            anaerobicPct: anaeroPct,
+            anaerobicPts: anaeroPts,
+            highAeroPct: highPct,
+            highAeroPts: highPts,
+            lowAeroPct: lowPct,
+            lowAeroPts: lowPts
+        )
     }
 
     func deleteWorkout(id: String, dateIso: String? = nil) {

@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import PhotosUI
 import UniformTypeIdentifiers
+import AppleWatchReader
 
 struct DispositivosScreen: View {
     @ObservedObject var store: ImprovingStore
@@ -317,7 +318,7 @@ struct DispositivosScreen: View {
                 }
                 .padding(.horizontal, 16)
 
-                // Apple Health Live & Export Importer Card
+                // Apple Health Live & HRV Method Selector Card (Primary Signed HealthKit Source)
                 BevelCard {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
@@ -325,10 +326,10 @@ struct DispositivosScreen: View {
                                 .font(.system(size: 24))
                                 .foregroundColor(BevelColors.redAlert)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Apple Health y Archivo Salud")
+                                Text("Apple Health (HealthKit en vivo)")
                                     .font(ImprovingFont.cardTitle(15.5))
                                     .foregroundColor(BevelColors.textPrimary)
-                                Text("HealthKit en vivo + importador exportar.zip / export.xml")
+                                Text("Sueño, VFC latido a latido, entrenamientos, rutas GPS y constantes")
                                     .font(ImprovingFont.caption(11.5))
                                     .foregroundColor(BevelColors.textSecondary)
                             }
@@ -337,11 +338,11 @@ struct DispositivosScreen: View {
 
                         HStack(spacing: 10) {
                             Button {
-                                store.connectAndSyncAppleHealth()
+                                store.connectAndSyncAppleHealth(days: 60)
                             } label: {
                                 HStack(spacing: 6) {
                                     Image(systemName: "arrow.triangle.2.circlepath")
-                                    Text(store.healthKitSyncing ? "Sincronizando…" : "Conectar Salud en vivo")
+                                    Text(store.healthKitSyncing ? "Sincronizando…" : (store.healthKitAuthorized ? "Re-sincronizar 60 d" : "Conectar Salud en vivo"))
                                 }
                                 .font(ImprovingFont.caption(12.5))
                                 .fontWeight(.semibold)
@@ -350,26 +351,113 @@ struct DispositivosScreen: View {
                                 .padding(.vertical, 11)
                                 .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.emeraldEnd))
                             }
+                            .disabled(store.healthKitSyncing)
 
+                            if store.healthKitAuthorized {
+                                Button {
+                                    Task {
+                                        await store.syncRecentAppleHealth(days: 3, showBanner: true)
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "bolt.fill")
+                                        Text("Sync rápida")
+                                    }
+                                    .font(ImprovingFont.caption(12.5))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 11)
+                                    .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.indigoEnd))
+                                }
+                                .disabled(store.healthKitSyncing)
+                            } else {
+                                Button {
+                                    showingImporter = true
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "square.and.arrow.down")
+                                        Text(store.importStatus.isImporting ? "Leyendo…" : "Importar .zip / .xml")
+                                    }
+                                    .font(ImprovingFont.caption(12.5))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 11)
+                                    .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.floatingDarkButton))
+                                }
+                            }
+                        }
+
+                        if store.healthKitAuthorized {
                             Button {
                                 showingImporter = true
                             } label: {
                                 HStack(spacing: 6) {
                                     Image(systemName: "square.and.arrow.down")
-                                    Text(store.importStatus.isImporting ? "Leyendo…" : "Importar .zip / .xml")
+                                    Text(store.importStatus.isImporting ? "Leyendo archivo…" : "Importar historial exportar.zip / export.xml")
                                 }
-                                .font(ImprovingFont.caption(12.5))
+                                .font(ImprovingFont.caption(12))
                                 .fontWeight(.semibold)
-                                .foregroundColor(.white)
+                                .foregroundColor(BevelColors.textSecondary)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 11)
-                                .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.floatingDarkButton))
+                                .padding(.vertical, 9)
+                                .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
                             }
+                            .buttonStyle(.plain)
                         }
 
-                        Text("En tu iPhone: App Salud → foto de perfil → Exportar todos los datos de salud → selecciona exportar.zip o export.xml aquí. Solo se mostrarán datos reales recopilados.")
-                            .font(ImprovingFont.caption(11.5))
-                            .foregroundColor(BevelColors.textSecondary)
+                        Divider().background(BevelColors.divider)
+
+                        // Selector de método de cálculo de VFC (Bevel vs WHOOP vs Apple Salud)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "waveform.path.ecg")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(BevelColors.greenPrimary)
+                                Text("MÉTODO DE CÁLCULO DE VFC (HRV)")
+                                    .font(ImprovingFont.microLabel(10.5))
+                                    .foregroundColor(BevelColors.textMuted)
+                            }
+
+                            HStack(spacing: 6) {
+                                ForEach(HRVCalculationMethod.allCases) { method in
+                                    let active = store.hrvCalculationMethod == method
+                                    Button {
+                                        AppHaptics.selection()
+                                        store.setHRVCalculationMethod(method)
+                                    } label: {
+                                        VStack(spacing: 2) {
+                                            Text(method.displayName)
+                                                .font(ImprovingFont.caption(12.5))
+                                                .fontWeight(.bold)
+                                                .foregroundColor(active ? .white : BevelColors.textPrimary)
+                                            Text(method == .appleHealth ? "SDNN" : "RMSSD")
+                                                .font(ImprovingFont.microLabel(9))
+                                                .foregroundColor(active ? .white.opacity(0.85) : BevelColors.textMuted)
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 9)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                                .fill(active ? BevelColors.emeraldEnd : BevelColors.cardSubtle)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                                .strokeBorder(active ? BevelColors.greenPrimary : BevelColors.cardBorder, lineWidth: 0.9)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+
+                            Text(store.hrvCalculationMethod.technicalSubtitle)
+                                .font(ImprovingFont.caption(11.5))
+                                .foregroundColor(BevelColors.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        Divider().background(BevelColors.divider)
 
                         HStack(alignment: .top, spacing: 6) {
                             Image(systemName: store.healthKitAuthorized ? "checkmark.circle.fill" : "info.circle.fill")
@@ -381,7 +469,7 @@ struct DispositivosScreen: View {
                                     .font(ImprovingFont.caption(11.5))
                                     .foregroundColor(store.healthKitAuthorized ? BevelColors.emeraldEnd : BevelColors.textPrimary)
                                 if !store.healthKitAuthorized {
-                                    Text("Si instalaste la app con AltStore o SideStore gratuito, Apple desactiva HealthKit directo; usa «Sincronización automática (Atajos)» justo arriba.")
+                                    Text("Pulsa «Conectar Salud en vivo» para otorgar permisos a Apple Salud (incluye rutas GPS, serie latido a latido y entrenamientos).")
                                         .font(ImprovingFont.caption(10.5))
                                         .foregroundColor(BevelColors.textMuted)
                                 }
@@ -668,13 +756,13 @@ struct DispositivosScreen: View {
                         HStack {
                             Text("Método VFC").font(ImprovingFont.body(13.5)).foregroundColor(BevelColors.textSecondary)
                             Spacer()
-                            Text("RMSSD (Estándar clínico / WHOOP)").font(ImprovingFont.cardTitle(13.5)).foregroundColor(BevelColors.greenPrimary)
+                            Text(store.hrvCalculationMethod.shortLabel).font(ImprovingFont.cardTitle(13)).foregroundColor(BevelColors.greenPrimary)
                         }
                         HStack {
-                            Text("Fuente VFC").font(ImprovingFont.body(13.5)).foregroundColor(BevelColors.textSecondary)
+                            Text("Fuente VFC hoy").font(ImprovingFont.body(13.5)).foregroundColor(BevelColors.textSecondary)
                             Spacer()
-                            Text(store.currentDaySummary?.hrvMethodLabel ?? "Todo el sueño")
-                                .font(ImprovingFont.cardTitle(13.5))
+                            Text(store.currentDaySummary?.hrvMethodLabel ?? "Sin lectura hoy")
+                                .font(ImprovingFont.cardTitle(13))
                                 .foregroundColor(BevelColors.textPrimary)
                         }
                         if let diag = store.currentDaySummary?.syncDiagnosticLine, !diag.isEmpty {

@@ -222,36 +222,28 @@ struct HoyScreen: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
-                // Explicit Preview Mode Banner + Setup CTA whenever no real wearable/Health data has been synced yet
-                if !store.hasImportedOrPairedRealData {
+                // Clean HealthKit connection CTA when no real data has been synced yet (strict zero-fabrication!)
+                if !store.hasImportedOrPairedRealData && store.realHistory.isEmpty {
                     Button { onNavigate(.dispositivos) } label: {
                         BevelCard {
                             HStack(spacing: 12) {
-                                Image(systemName: "sparkles")
+                                Image(systemName: "heart.text.square.fill")
                                     .font(.system(size: 16, weight: .semibold))
                                     .foregroundColor(.white)
                                     .frame(width: 36, height: 36)
-                                    .background(Circle().fill(BevelColors.indigoEnd))
+                                    .background(Circle().fill(BevelColors.emeraldEnd))
                                 VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 6) {
-                                        Text("Modo vista previa")
-                                            .font(ImprovingFont.cardTitle(14))
-                                            .foregroundColor(BevelColors.textPrimary)
-                                        Text("EJEMPLO")
-                                            .font(ImprovingFont.microLabel(9))
-                                            .foregroundColor(BevelColors.amberStart)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Capsule().fill(BevelColors.amberSoftBg))
-                                    }
-                                    Text("Conecta Apple Salud, ejecuta «Sync Improving» o importa exportar.zip para ver tus datos reales")
+                                    Text("Conecta Apple Salud")
+                                        .font(ImprovingFont.cardTitle(14))
+                                        .foregroundColor(BevelColors.textPrimary)
+                                    Text("Sin datos inventados: conecta Apple Salud para ver tu sueño, recuperación y entrenamientos reales.")
                                         .font(ImprovingFont.caption(11.5))
                                         .foregroundColor(BevelColors.textSecondary)
                                 }
                                 Spacer()
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 13, weight: .bold))
-                                    .foregroundColor(BevelColors.indigoEnd)
+                                    .foregroundColor(BevelColors.emeraldEnd)
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 14)
@@ -260,20 +252,10 @@ struct HoyScreen: View {
                     .buttonStyle(.plain)
                 }
 
-                // Proactive 24-48h Immunity, Overreaching & Subjective Sensation Radar
+                // Alerta única de posible enfermedad / desviación inmunitaria real (sin vigilancia preventiva ni mensajes de cena)
                 if store.proactiveImmunityRadarSnapshot.hasActiveWarning {
                     ProactiveImmunityRadarCard(store: store)
-                }
-
-                // Proactive Evening Check-In (20:00+ Night Optimization)
-                if store.eveningCheckInSnapshot.isEveningWindow {
-                    EveningCheckInProactiveCard(store: store) {
-                        onNavigate(.askBevel)
-                    }
-                }
-
-                // Proactive WHOOP-style Health Monitor multi-vital alert (2+ unhealthy overnight vitals simultaneously)
-                if vitalAlert.isCritical {
+                } else if vitalAlert.isCritical {
                     Button { onNavigate(.esfuerzo) } label: {
                         BevelCard(cornerRadius: 18) {
                             HStack(alignment: .top, spacing: 11) {

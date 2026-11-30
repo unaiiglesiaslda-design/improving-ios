@@ -662,15 +662,13 @@ struct ProactiveImmunityRadarCard: View {
 
     var body: some View {
         let radar = store.proactiveImmunityRadarSnapshot
-        if radar.hasActiveWarning {
-            let accent: Color = radar.riskLevel >= 2
-                ? BevelColors.coralHigh
-                : (radar.riskLevel == 1 ? BevelColors.amberStart : BevelColors.skyBlue)
+        if radar.riskLevel >= 2 {
+            let accent: Color = BevelColors.coralHigh
 
             BevelCard(cornerRadius: 18) {
                 VStack(alignment: .leading, spacing: 9) {
                     HStack(spacing: 10) {
-                        Image(systemName: radar.riskLevel >= 2 ? "cross.vial.fill" : "waveform.path.ecg.rectangle.fill")
+                        Image(systemName: "cross.vial.fill")
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundColor(accent)
                             .frame(width: 34, height: 34)
@@ -678,7 +676,7 @@ struct ProactiveImmunityRadarCard: View {
 
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
-                                Text("RADAR PROACTIVO IA")
+                                Text("ALERTA DE POSIBLE ENFERMEDAD")
                                     .font(ImprovingFont.microLabel(9.5))
                                     .foregroundColor(BevelColors.textMuted)
                                 Text("Confianza \(radar.confidencePct)%")
@@ -838,7 +836,6 @@ struct PersonalTwinAndSimulatorCard: View {
 
                 HStack(spacing: 8) {
                     twinMetricPill(icon: "cup.and.saucer.fill", label: "Corte café", value: twin.recommendedCaffeineCutoffLabel)
-                    twinMetricPill(icon: "fork.knife", label: "Cena ideal", value: String(format: "≥%.1f h", locale: Locale(identifier: "es_ES"), twin.optimalDinnerLeadHours))
                     twinMetricPill(icon: "bed.double.fill", label: "Sueño pico", value: String(format: "%.1f h", locale: Locale(identifier: "es_ES"), twin.personalOptimalSleepHours))
                     twinMetricPill(icon: "flame.fill", label: "Strain dulce", value: String(format: "%.1f", locale: Locale(identifier: "es_ES"), twin.personalStrainSweetSpot))
                 }
@@ -970,14 +967,6 @@ struct WhatIfPhysiologySimulatorSheet: View {
                                     .font(ImprovingFont.caption(12.5))
                                     .foregroundColor(BevelColors.textSecondary)
                             }
-                            sliderRow(
-                                title: "Margen cena → acostarse",
-                                valueText: String(format: "%.1f h antes", locale: Locale(identifier: "es_ES"), input.dinnerLeadHours),
-                                value: $input.dinnerLeadHours,
-                                range: 0.5...5.0,
-                                step: 0.5,
-                                tint: BevelColors.emeraldEnd
-                            )
 
                             Toggle("Sesión física intensa hoy (Strain ≥ 15)", isOn: $input.highStrainSession)
                                 .font(ImprovingFont.caption(13))

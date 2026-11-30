@@ -1493,9 +1493,11 @@ struct LiveAiCoachingCard: View {
     var onAskMore: (() -> Void)? = nil
 
     @State private var clockTick: Int = 0
+    @State private var lastShownCard: SectionCoachingCard? = nil
 
     var body: some View {
-        let card = store.coachingCard(for: section)
+        let freshCard = store.coachingCard(for: section)
+        let card = freshCard ?? lastShownCard
         let loading = store.isLoadingCoaching(for: section)
         let taskKey = "\(store.coachingSlotKey(for: section))_\(clockTick)"
 
@@ -1573,7 +1575,15 @@ struct LiveAiCoachingCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .task(id: taskKey) {
+            if let existing = store.coachingCard(for: section) {
+                lastShownCard = existing
+            }
             store.refreshCoachingIfNeeded(for: section)
+        }
+        .onChange(of: store.coachingCard(for: section)?.headline) { _, _ in
+            if let latest = store.coachingCard(for: section) {
+                lastShownCard = latest
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             clockTick += 1

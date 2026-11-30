@@ -83,6 +83,7 @@ final class ImprovingStore: ObservableObject {
         var dynamicStrainNutritionEnabled: Bool?
         var activeGoalEventPlan: GoalEventPlan?
         var voiceReadoutAutoEnabled: Bool?
+        var hrvCalculationMethod: HRVCalculationMethod?
     }
 
     static weak var activeSharedStore: ImprovingStore?
@@ -158,7 +159,9 @@ final class ImprovingStore: ObservableObject {
     @Published var healthKitAuthorized: Bool = false
     @Published var healthKitSyncing: Bool = false
     @Published var healthKitLastSyncText: String = "Listo"
+    @Published var hrvCalculationMethod: HRVCalculationMethod = .bevel
     var healthKitPreviouslyAuthorized: Bool = false
+    var lastForegroundHealthKitSyncAt: Date = .distantPast
     var lastWhoopHistoryCommitAt: Date? = nil
     var whoopPendingRrBuffer: [Double] = []
     var inboxDebounceTask: Task<Void, Never>? = nil
@@ -286,10 +289,7 @@ final class ImprovingStore: ObservableObject {
         if persistenceURL == nil {
             Self.activeSharedStore = self
         }
-        if !hasImportedOrPairedRealData && simulatedHistory.isEmpty {
-            simulatedHistory = WhoopPhysiologyEngine.generateTwoYearSimulatedHistory(profile: userProfile)
-        }
-        seedPreviewOnlyItemsIfNeeded()
+        // Strict zero-fabrication policy: NEVER generate fake simulatedHistory or fake meals/strength sets!
         bindWhoopBle()
         bindHealthKit()
         // Ensure `En mi iPhone / Improving` folder is visible in Files app & watch live filesystem writes!
@@ -299,10 +299,12 @@ final class ImprovingStore: ObservableObject {
         }
         scanAutoSyncInboxIfNeeded(force: false, showBanner: false)
         #if os(iOS)
-        if healthKitPreviouslyAuthorized {
+        syncHealthKitConfiguration()
+        if persistenceURL == nil && healthKitPreviouslyAuthorized {
             healthKitAuthorized = true
             Task {
                 await HealthKitReader.shared.restoreBackgroundObserversIfAuthorized()
+                await self.syncRecentAppleHealth(days: 3, showBanner: false)
             }
         }
         #endif
@@ -362,10 +364,10 @@ final class ImprovingStore: ObservableObject {
         }
     }
 
-    // MARK: - Strict Zero-Fabrication Active History
+    // MARK: - Strict Zero-Fabrication Active History (Real Recorded Data ONLY)
 
     var activeHistory: [String: RealBiometricDaySummary] {
-        hasImportedOrPairedRealData ? realHistory : simulatedHistory
+        realHistory
     }
 
     var selectedDate: Date {
@@ -378,10 +380,7 @@ final class ImprovingStore: ObservableObject {
     }
 
     var currentDaySummary: RealBiometricDaySummary? {
-        if hasImportedOrPairedRealData {
-            return realHistory[selectedDateIso]
-        }
-        return simulatedHistory[selectedDateIso]
+        realHistory[selectedDateIso]
     }
 
     var latestAvailableDay: RealBiometricDaySummary? {
@@ -415,12 +414,15 @@ final class ImprovingStore: ObservableObject {
         AppFormatters.shortMonthYearEs.string(from: selectedDate).replacingOccurrences(of: ".", with: "")
     }
 
-    /// Strictly sleep-gated Recovery %: in real-data mode, Recovery NEVER exists until sleep is recorded for that date!
+    /// Strictly sleep-gated Sleep %: NEVER exists unless real recorded sleep exists for that date!
+    func validSleepPct(for day: RealBiometricDaySummary?) -> Int? {
+        guard let d = day, d.hasRecordedSleep, let sp = d.sleepPct else { return nil }
+        return sp
+    }
+
+    /// Strictly sleep-gated Recovery %: NEVER exists unless real recorded sleep exists for that date!
     func validRecoveryPct(for day: RealBiometricDaySummary?) -> Int? {
-        guard let d = day, let rec = d.recoveryPct else { return nil }
-        if hasImportedOrPairedRealData && !d.hasRecordedSleep {
-            return nil
-        }
+        guard let d = day, d.hasRecordedSleep, let rec = d.recoveryPct else { return nil }
         return rec
     }
 
@@ -429,7 +431,7 @@ final class ImprovingStore: ObservableObject {
         return DataAvailabilitySnapshot(
             hasRecoveryData: validRecoveryPct(for: d) != nil,
             hasStrainData: d?.strainPct != nil,
-            hasSleepData: (d?.asleepMinutes ?? 0) > 0 || d?.sleepPct != nil,
+            hasSleepData: d?.hasRecordedSleep == true && (validSleepPct(for: d) != nil || (d?.asleepMinutes ?? 0) > 0),
             hasHrvData: d?.hrvMs != nil,
             hasRestingHrData: d?.restingHrBpm != nil,
             hasRespData: d?.respRateRpm != nil,
@@ -446,7 +448,7 @@ final class ImprovingStore: ObservableObject {
     var strainPercent: Int { currentDaySummary?.strainPct ?? 0 }
     var strain21: Double { currentDaySummary?.strain21 ?? 0 }
     var recoveryPercent: Int { validRecoveryPct(for: currentDaySummary) ?? 0 }
-    var sleepPercent: Int { currentDaySummary?.sleepPct ?? 0 }
+    var sleepPercent: Int { validSleepPct(for: currentDaySummary) ?? 0 }
     var hrvMs: Double { currentDaySummary?.hrvMs ?? 0 }
     var restingHrBpm: Double { currentDaySummary?.restingHrBpm ?? 0 }
     var liveHrBpm: Int? { currentDaySummary?.liveHrBpm }

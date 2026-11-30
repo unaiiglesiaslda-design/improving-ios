@@ -2,6 +2,7 @@ import Foundation
 import Combine
 import SwiftUI
 import UIKit
+import CoreLocation
 import AppleWatchReader
 import WhoopBLE
 import WhoopProtocol
@@ -123,18 +124,16 @@ extension ImprovingStore {
         scanAutoSyncInboxIfNeeded(force: true, showBanner: true)
         #if os(iOS)
         if healthKitAuthorized && !healthKitSyncing {
-            connectAndSyncAppleHealth()
+            await syncRecentAppleHealth(days: 3, showBanner: true)
         }
         #endif
-        try? await Task.sleep(nanoseconds: 550_000_000)
+        try? await Task.sleep(nanoseconds: 450_000_000)
     }
 
     /// Called whenever the app becomes `.active`.
-    /// Strict anti-reload & zero-vibration policy: ONLY handles midnight calendar rollover and explicit return
-    /// from a user-triggered Shortcut. Never reloads, flashes banners, or vibrates on normal app switching!
+    /// Handles midnight calendar rollover, silent inbox check, and throttled silent HealthKit refresh (every 15 min).
     func handleAppBecameActive() {
         refreshBackgroundRestTimer()
-        // Refresh calendar day rollover so overnight suspended apps immediately show Today + reschedule smart alerts!
         let todayIso = isoFormatter.string(from: Date())
         let dayChanged = !lastActiveCalendarDayIso.isEmpty && lastActiveCalendarDayIso != todayIso
         if dayChanged {
@@ -143,13 +142,23 @@ extension ImprovingStore {
         }
         lastActiveCalendarDayIso = todayIso
 
-        // Clear any pending shortcut state when returning without x-callback; NEVER read UIPasteboard here.
         if awaitingShortcutCallback {
             awaitingShortcutCallback = false
             shortcutTimeoutTask?.cancel()
         }
-        // Always perform a silent, zero-banner inbox check so background Shortcuts / Files drops load immediately!
         scanAutoSyncInboxIfNeeded(force: false, showBanner: false)
+
+        #if os(iOS)
+        if healthKitAuthorized && !healthKitSyncing {
+            let now = Date()
+            if dayChanged || now.timeIntervalSince(lastForegroundHealthKitSyncAt) >= 15 * 60 {
+                lastForegroundHealthKitSyncAt = now
+                Task {
+                    await self.syncRecentAppleHealth(days: dayChanged ? 4 : 2, showBanner: false)
+                }
+            }
+        }
+        #endif
     }
 
     func scheduleSilentAutomationRechecks() {
@@ -565,12 +574,37 @@ extension ImprovingStore {
         AppFormatters.hhmmString(from: Date())
     }
 
-    // MARK: - HealthKit & WHOOP Live Connectors (Full 60-Day Bevel Pipeline + Continuous Energy!)
+    // MARK: - HealthKit & WHOOP Live Connectors (Full 60-Day Pipeline, Configurable HRV & Workout Telemetry)
 
-    func connectAndSyncAppleHealth() {
+    func syncHealthKitConfiguration() {
         #if os(iOS)
+        HealthKitReader.shared.configuredAgeYears = Int(userProfile.effectiveAgeYears.rounded())
+        HealthKitReader.shared.configuredRestingHrBpm = restingHrBpm > 30 ? restingHrBpm : 55.0
+        HealthKitReader.shared.configuredMaxHrOverride = userProfile.maxHrOverride
+        HealthKitReader.shared.hrvCalculationMethod = hrvCalculationMethod
+        #endif
+    }
+
+    func setHRVCalculationMethod(_ method: HRVCalculationMethod) {
+        guard hrvCalculationMethod != method else { return }
+        hrvCalculationMethod = method
+        syncHealthKitConfiguration()
+        invalidateSectionCoachingCache(sections: [.hoy, .recuperacion, .sueno, .diario])
+        dataRevision += 1
+        persistState()
+        #if os(iOS)
+        if healthKitAuthorized && !healthKitSyncing {
+            connectAndSyncAppleHealth(days: 60)
+        }
+        #endif
+    }
+
+    func connectAndSyncAppleHealth(days: Int = 60) {
+        #if os(iOS)
+        guard !healthKitSyncing else { return }
         healthKitSyncing = true
-        healthKitLastSyncText = "Conectando..."
+        healthKitLastSyncText = "Conectando con Apple Salud..."
+        syncHealthKitConfiguration()
         Task {
             do {
                 try await HealthKitReader.shared.requestAuthorization()
@@ -579,20 +613,165 @@ extension ImprovingStore {
                     self.healthKitPreviouslyAuthorized = true
                     self.persistState()
                 }
-                self.healthKitLastSyncText = "Sincronizando 60 días..."
-                HealthKitReader.shared.configuredAgeYears = Int(self.userProfile.effectiveAgeYears.rounded())
-                HealthKitReader.shared.configuredRestingHrBpm = self.restingHrBpm > 30 ? self.restingHrBpm : 55.0
-                let historySnaps = await HealthKitReader.shared.syncHistoryDays(days: 60)
+                self.syncHealthKitConfiguration()
+                self.healthKitLastSyncText = "Sincronizando \(days) días (\(self.hrvCalculationMethod.displayName))..."
+                let historySnaps = await HealthKitReader.shared.syncHistoryDays(days: days)
                 self.ingestHealthKitSnapshots(historySnaps)
                 let realDays = self.realHistory.count
                 let hrvDays = self.realHistory.values.filter { $0.hrvMs != nil }.count
-                self.healthKitLastSyncText = "Sincronizado (\(realDays)d · \(hrvDays) VFC)"
+                let workoutsTotal = self.realHistory.values.reduce(0) { $0 + $1.workouts.count }
+                self.lastForegroundHealthKitSyncAt = Date()
+                self.healthKitLastSyncText = "Sincronizado \(Self.currentHHMM()) · \(realDays)d · \(hrvDays) VFC · \(workoutsTotal) ent."
             } catch {
                 self.healthKitLastSyncText = error.localizedDescription
             }
             self.healthKitSyncing = false
         }
         #endif
+    }
+
+    func syncRecentAppleHealth(days: Int = 3, showBanner: Bool = false) async {
+        #if os(iOS)
+        guard healthKitAuthorized, !healthKitSyncing else { return }
+        healthKitSyncing = true
+        syncHealthKitConfiguration()
+        let snaps = await HealthKitReader.shared.syncRecentDays(days: days)
+        ingestHealthKitSnapshots(snaps)
+        lastForegroundHealthKitSyncAt = Date()
+        let realDays = realHistory.count
+        let hrvDays = realHistory.values.filter { $0.hrvMs != nil }.count
+        healthKitLastSyncText = "Sincronizado \(Self.currentHHMM()) · \(realDays)d · \(hrvDays) VFC (\(hrvCalculationMethod.displayName))"
+        healthKitSyncing = false
+        if showBanner {
+            presentSyncBanner(.synced("Salud sincronizada"), autoDismissAfter: 1.8)
+        }
+        #endif
+    }
+
+    /// Hydrates full HealthKit telemetry (HR samples, exact Z0..Z5 seconds, GPS route, per-km splits,
+    /// basal+active energy, elevation, device name, HRR) and reverse-geocodes city name on demand!
+    func hydrateWorkoutTelemetryIfNeeded(for workout: EffortEventItem) async {
+        #if os(iOS)
+        let targetIso = workout.dateIso ?? selectedDateIso
+        var current = activeHistory[targetIso]?.workouts.first(where: { $0.id == workout.id }) ?? workout
+        var mutated = false
+
+        let lowCat = "\(current.title) \(current.categoryLabel)".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        let isPotentiallyOutdoor = !lowCat.contains("indoor") && !lowCat.contains("cinta") && !lowCat.contains("fuerza")
+            && (lowCat.contains("bici") || lowCat.contains("ciclism") || lowCat.contains("carrera") || lowCat.contains("run") || lowCat.contains("caminat") || lowCat.contains("sender"))
+        let needsTelemetry = current.hrSamples == nil || current.hrZoneSeconds6 == nil || current.sourceName == nil || current.totalKcal == nil || (isPotentiallyOutdoor && current.routePoints == nil)
+        if healthKitAuthorized && needsTelemetry {
+            syncHealthKitConfiguration()
+            let startDt: Date = {
+                if let ep = current.startEpochSec { return Date(timeIntervalSince1970: TimeInterval(ep)) }
+                if let d = isoFormatter.date(from: targetIso) { return d }
+                return Date()
+            }()
+            let endDt = startDt.addingTimeInterval(TimeInterval(max(current.totalDurationSec ?? (current.durationMin * 60), 60)))
+            let wid = UUID(uuidString: current.id)
+            if let t = await HealthKitReader.shared.fetchDetailedWorkoutTelemetry(workoutId: wid, startDate: startDt, endDate: endDt) {
+                let cal = Calendar.current
+                current.activeDurationSec = t.activeDurationSeconds
+                current.totalDurationSec = t.totalDurationSeconds
+                if t.activeCalories > 0 { current.kcal = t.activeCalories }
+                if let totK = t.totalCalories { current.totalKcal = totK }
+                if let dist = t.distanceKm { current.distanceKm = dist }
+                if let elev = t.elevationAscendedM { current.elevationM = elev }
+                if t.avgHeartRate > 0 { current.avgHrBpm = t.avgHeartRate }
+                if let minH = t.minHeartRate { current.minHrBpm = minH }
+                if t.maxHeartRate > 0 { current.maxHrBpm = t.maxHeartRate }
+                if let src = t.sourceName { current.sourceName = src }
+                if t.zoneSeconds6.count == 6 && t.zoneSeconds6.reduce(0, +) > 0 {
+                    current.hrZoneSeconds6 = t.zoneSeconds6
+                    current.hrZoneMinutes6 = t.zoneSeconds6.map { Int((Double($0) / 60.0).rounded()) }
+                }
+                if !t.hrSamples.isEmpty {
+                    current.hrSamples = t.hrSamples.map { s in
+                        let c = cal.dateComponents([.hour, .minute], from: s.date)
+                        return TimedBiometricPoint(
+                            minuteOfDay: (c.hour ?? 0) * 60 + (c.minute ?? 0),
+                            value: AppleHealthExportImporter.round1(s.value),
+                            epochSec: Int64(s.date.timeIntervalSince1970)
+                        )
+                    }
+                }
+                if let hrr = t.hrRecovery1MinBpm {
+                    current.hrRecovery1MinBpm = hrr
+                }
+                if !t.routePoints.isEmpty {
+                    current.routePoints = t.routePoints.map {
+                        WorkoutRoutePoint(latitude: $0.latitude, longitude: $0.longitude, altitudeM: $0.altitudeM, speedMps: $0.speedMps, epochSec: $0.epochSec)
+                    }
+                }
+                if !t.splits.isEmpty {
+                    current.splits = t.splits.map {
+                        WorkoutSplitItem(index: $0.index, segmentKm: $0.segmentKm, cumulativeKm: $0.cumulativeKm, durationSec: $0.durationSec, avgSpeedKmh: $0.avgSpeedKmh, avgHrBpm: $0.avgHrBpm)
+                    }
+                }
+                mutated = true
+            }
+        }
+
+        // Reverse-geocode city/region label once if a real GPS route exists and locationName is missing
+        if current.locationName == nil, let firstPt = current.routePoints?.first {
+            let loc = CLLocation(latitude: firstPt.latitude, longitude: firstPt.longitude)
+            if let placemarks = try? await CLGeocoder().reverseGeocodeLocation(loc), let pm = placemarks.first {
+                let parts = [pm.locality, pm.subAdministrativeArea ?? pm.administrativeArea]
+                    .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                var dedup: [String] = []
+                for p in parts where !dedup.contains(p) { dedup.append(p) }
+                if !dedup.isEmpty {
+                    current.locationName = dedup.joined(separator: ", ")
+                    mutated = true
+                }
+            }
+        }
+
+        if mutated {
+            if var day = realHistory[targetIso], let idx = day.workouts.firstIndex(where: { $0.id == current.id }) {
+                day.workouts[idx] = current
+                realHistory[targetIso] = day
+            }
+            if selectedWorkoutItem?.id == current.id {
+                selectedWorkoutItem = current
+            }
+            dataRevision += 1
+            persistState()
+        }
+        #endif
+    }
+
+    static func mergeWorkoutPreservingUserAnnotations(fresh: EffortEventItem, existing: EffortEventItem) -> EffortEventItem {
+        var merged = fresh
+        if let note = existing.reflectionNote, !note.isEmpty {
+            merged.reflectionNote = note
+        }
+        if let rpe = existing.rpe {
+            merged.rpe = rpe
+        }
+        if let exs = existing.loggedExercises, !exs.isEmpty {
+            merged.loggedExercises = exs
+            merged.totalSets = existing.totalSets
+            merged.totalVolumeKg = existing.totalVolumeKg
+            merged.targetMuscles = existing.targetMuscles
+        } else {
+            if merged.totalSets == nil { merged.totalSets = existing.totalSets }
+            if merged.totalVolumeKg == nil { merged.totalVolumeKg = existing.totalVolumeKg }
+            if merged.targetMuscles == nil { merged.targetMuscles = existing.targetMuscles }
+        }
+        if merged.locationName == nil { merged.locationName = existing.locationName }
+        if merged.routePoints == nil { merged.routePoints = existing.routePoints }
+        if merged.splits == nil { merged.splits = existing.splits }
+        if merged.hrSamples == nil { merged.hrSamples = existing.hrSamples }
+        if merged.hrZoneSeconds6 == nil { merged.hrZoneSeconds6 = existing.hrZoneSeconds6 }
+        if merged.hrZoneMinutes6 == nil { merged.hrZoneMinutes6 = existing.hrZoneMinutes6 }
+        if merged.totalKcal == nil { merged.totalKcal = existing.totalKcal }
+        if merged.sourceName == nil { merged.sourceName = existing.sourceName }
+        if merged.distanceKm == nil { merged.distanceKm = existing.distanceKm }
+        if merged.elevationM == nil { merged.elevationM = existing.elevationM }
+        if merged.hrRecovery1MinBpm == nil { merged.hrRecovery1MinBpm = existing.hrRecovery1MinBpm }
+        return merged
     }
 
     func bindHealthKit() {
@@ -795,6 +974,19 @@ extension ImprovingStore {
                     sleepSpo2Samples: toTimed(snap.sleepSpo2Samples)
                 )
                 hasReal = true
+            } else {
+                // Strict real-sleep gating: when HealthKit reports NO real sleep for this date,
+                // never retain stale or fabricated sleep score / recovery!
+                d.asleepMinutes = nil
+                d.inBedMinutes = nil
+                d.deepMinutes = nil
+                d.remMinutes = nil
+                d.coreMinutes = nil
+                d.awakeMinutes = nil
+                d.sleepPct = nil
+                d.sleepDebtMinutes = nil
+                d.sleepSession = nil
+                d.recoveryPct = nil
             }
 
             // 6. Activity, Workouts, HR Zones & Bevel Strain
@@ -847,6 +1039,22 @@ extension ImprovingStore {
                         maxHrBpm: maxHr,
                         banisterB: userProfile.sex.banisterB
                     )
+                    let zSec6: [Int]? = (w.zoneSeconds6.count == 6 && w.zoneSeconds6.reduce(0, +) > 0) ? w.zoneSeconds6 : nil
+                    let zMin6: [Int]? = zSec6.map { arr in arr.map { Int((Double($0) / 60.0).rounded()) } }
+                    let hrPts: [TimedBiometricPoint]? = w.hrSamples.isEmpty ? nil : w.hrSamples.map { s in
+                        let c = cal.dateComponents([.hour, .minute], from: s.date)
+                        return TimedBiometricPoint(
+                            minuteOfDay: (c.hour ?? 0) * 60 + (c.minute ?? 0),
+                            value: AppleHealthExportImporter.round1(s.value),
+                            epochSec: Int64(s.date.timeIntervalSince1970)
+                        )
+                    }
+                    let rPts: [WorkoutRoutePoint]? = w.routePoints.isEmpty ? nil : w.routePoints.map {
+                        WorkoutRoutePoint(latitude: $0.latitude, longitude: $0.longitude, altitudeM: $0.altitudeM, speedMps: $0.speedMps, epochSec: $0.epochSec)
+                    }
+                    let splitItems: [WorkoutSplitItem]? = w.splits.isEmpty ? nil : w.splits.map {
+                        WorkoutSplitItem(index: $0.index, segmentKm: $0.segmentKm, cumulativeKm: $0.cumulativeKm, durationSec: $0.durationSec, avgSpeedKmh: $0.avgSpeedKmh, avgHrBpm: $0.avgHrBpm)
+                    }
                     return EffortEventItem(
                         id: w.id.uuidString,
                         title: w.name,
@@ -855,19 +1063,31 @@ extension ImprovingStore {
                         avgHrBpm: w.avgHeartRate,
                         strainScore: ws.strain21,
                         strainPct: ws.strainPct,
-                        categoryLabel: w.isStrength ? "Fuerza" : "Cardio",
+                        categoryLabel: w.categoryLabel,
                         kcal: w.activeCalories,
+                        distanceKm: w.distanceKm,
+                        elevationM: w.elevationAscendedM,
                         dateIso: iso,
-                        startEpochSec: sEp
+                        startEpochSec: sEp,
+                        hrZoneMinutes6: zMin6,
+                        hrRecovery1MinBpm: w.hrRecovery1MinBpm,
+                        activeDurationSec: w.activeDurationSeconds,
+                        totalDurationSec: w.totalDurationSeconds,
+                        totalKcal: w.totalCalories,
+                        minHrBpm: w.minHeartRate,
+                        maxHrBpm: w.maxHeartRate > 0 ? w.maxHeartRate : nil,
+                        sourceName: w.sourceName,
+                        hrZoneSeconds6: zSec6,
+                        hrSamples: hrPts,
+                        routePoints: rPts,
+                        splits: splitItems
                     )
                 }
-                // Merge HealthKit workouts while preserving manual strength sessions & AI-logged workouts!
+                // Merge HealthKit workouts while ALWAYS preserving user reflections, RPE & AI-logged exercises!
                 var mergedWorkouts = importedWorkouts
                 for existingW in d.workouts {
-                    if let dupIdx = mergedWorkouts.firstIndex(where: { WhoopExportImporter.workoutsOverlapOrMatch($0, existingW) }) {
-                        if existingW.totalSets != nil && mergedWorkouts[dupIdx].totalSets == nil {
-                            mergedWorkouts[dupIdx] = existingW
-                        }
+                    if let dupIdx = mergedWorkouts.firstIndex(where: { $0.id == existingW.id || WhoopExportImporter.workoutsOverlapOrMatch($0, existingW) }) {
+                        mergedWorkouts[dupIdx] = Self.mergeWorkoutPreservingUserAnnotations(fresh: mergedWorkouts[dupIdx], existing: existingW)
                     } else {
                         mergedWorkouts.append(existingW)
                         if let sEp = existingW.startEpochSec {
@@ -877,6 +1097,11 @@ extension ImprovingStore {
                 }
                 d.workouts = mergedWorkouts
                 d.strengthMinutes = mergedWorkouts.filter { $0.categoryLabel == "Fuerza" }.reduce(0) { $0 + $1.durationMin }
+                // Sum real Z0 minutes from workouts if present
+                let wkZ0Sec = mergedWorkouts.compactMap { $0.hrZoneSeconds6?.first }.reduce(0, +)
+                if wkZ0Sec > 0 {
+                    d.hrZone0Minutes = Int((Double(wkZ0Sec) / 60.0).rounded())
+                }
                 hasReal = true
             }
 

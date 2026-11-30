@@ -331,7 +331,7 @@ struct DiarioScreen: View {
                             }
 
                             TextField(
-                                "Añade contexto para hoy (ej. exámenes, mal descanso, agujetas, viaje, cena pesada)…",
+                                "Añade contexto para hoy (ej. exámenes, mal descanso, agujetas, viaje)…",
                                 text: $noteDraft,
                                 axis: .vertical
                             )
@@ -380,7 +380,12 @@ struct DiarioScreen: View {
                                 state: dayMap[hid] ?? .unset,
                                 eventTime: store.journalEventTime(habitId: hid),
                                 onSelect: { next in
-                                    store.setJournalCheck(habitId: hid, state: next)
+                                    if isNoteFocused { isNoteFocused = false }
+                                    var tx = Transaction()
+                                    tx.disablesAnimations = true
+                                    withTransaction(tx) {
+                                        store.setJournalCheck(habitId: hid, state: next)
+                                    }
                                 },
                                 onTapTime: {
                                     editingTimeTarget = DiarioTimeEditTarget(id: hid, emoji: entry.emoji, title: entry.title)
@@ -460,7 +465,12 @@ struct DiarioScreen: View {
                                 state: dayMap[hid] ?? .unset,
                                 eventTime: store.journalEventTime(habitId: hid),
                                 onSelect: { next in
-                                    store.setJournalCheck(habitId: hid, state: next)
+                                    if isNoteFocused { isNoteFocused = false }
+                                    var tx = Transaction()
+                                    tx.disablesAnimations = true
+                                    withTransaction(tx) {
+                                        store.setJournalCheck(habitId: hid, state: next)
+                                    }
                                 },
                                 onTapTime: {
                                     editingTimeTarget = DiarioTimeEditTarget(id: hid, emoji: entry.emoji, title: entry.title)
@@ -507,6 +517,7 @@ struct DiarioScreen: View {
                 .padding(.bottom, 155)
             }
             .background(BevelColors.canvas)
+            .scrollDismissesKeyboard(.interactively)
         }
         .background(BevelColors.canvas)
         .sheet(isPresented: $showCalendarSheet) {
@@ -722,7 +733,9 @@ struct DiarioScreen: View {
                 .frame(width: 34, height: 32)
                 .background(RoundedRectangle(cornerRadius: 9).fill(active ? activeFill : .clear))
                 .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(active ? activeBorder : .clear, lineWidth: 1.2))
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 }
 

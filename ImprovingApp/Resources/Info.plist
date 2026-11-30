@@ -83,7 +83,7 @@
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>Improving utiliza Bluetooth para comunicarse con sensores cardíacos y tu pulsera WHOOP.</string>
 	<key>NSHealthShareUsageDescription</key>
-	<string>Improving lee tu sueño, variabilidad cardíaca (VFC), pulso en reposo, frecuencia respiratoria, SpO2 y entrenamientos de Apple Salud.</string>
+	<string>Improving lee tu sueño, variabilidad cardíaca (VFC y serie latido a latido), pulso en reposo, frecuencia respiratoria, SpO2, temperatura de muñeca, entrenamientos, rutas GPS y métricas de actividad de Apple Salud.</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>Improving solicita permiso opcional de escritura en Apple Salud únicamente si decides guardar sesiones registradas manualmente.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

@@ -1,4 +1,5 @@
 import XCTest
+import AppleWatchReader
 @testable import Improving
 
 /// Deterministic URLProtocol stub for testing GeminiCoachService and OpenFoodFactsService without network I/O.
@@ -1032,5 +1033,162 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         )
         let serializedHistory = String(data: try JSONSerialization.data(withJSONObject: normContents), encoding: .utf8) ?? ""
         XCTAssertTrue(serializedHistory.contains("Acciones aplicadas en la app"))
+    }
+
+    @MainActor
+    func testHRVMethodsAIStrengthParserZeroFabricationAndStrictSleepGating() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("improving_v3_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let storeUrl = tmpDir.appendingPathComponent("store.json")
+
+        // 1. Strict Zero-Fabrication: fresh store has NO fake simulatedHistory, NO sleep, NO recovery
+        let store = ImprovingStore(persistenceURL: storeUrl)
+        XCTAssertTrue(store.simulatedHistory.isEmpty)
+        XCTAssertTrue(store.activeHistory.isEmpty)
+        XCTAssertFalse(store.dataAvailability.hasSleepData)
+        XCTAssertFalse(store.dataAvailability.hasRecoveryData)
+        XCTAssertEqual(store.sleepPercent, 0)
+        XCTAssertEqual(store.recoveryPercent, 0)
+
+        // 2. Strict Real-Sleep Gating: day with HRV/RHR/stale sleepPct & recoveryPct but NO real sleep record -> hidden & purged!
+        let todayIso = store.selectedDateIso
+        store.hasImportedOrPairedRealData = true
+        store.realHistory[todayIso] = RealBiometricDaySummary(
+            dateIso: todayIso,
+            restingHrBpm: 52.0,
+            hrvMs: 70.0,
+            sleepPct: 85,
+            recoveryPct: 79
+        )
+        XCTAssertFalse(store.realHistory[todayIso]!.hasRecordedSleep)
+        XCTAssertFalse(store.dataAvailability.hasSleepData)
+        XCTAssertFalse(store.dataAvailability.hasRecoveryData)
+        XCTAssertNil(store.validSleepPct(for: store.realHistory[todayIso]))
+        XCTAssertNil(store.validRecoveryPct(for: store.realHistory[todayIso]))
+
+        store.recomputeMetricsForCurrentProfile()
+        XCTAssertNil(store.realHistory[todayIso]?.sleepPct)
+        XCTAssertNil(store.realHistory[todayIso]?.recoveryPct)
+
+        // Once real sleep minutes exist -> Sleep & Recovery unlock cleanly!
+        store.realHistory[todayIso]?.asleepMinutes = 455
+        store.realHistory[todayIso]?.deepMinutes = 84
+        store.realHistory[todayIso]?.remMinutes = 102
+        store.recomputeMetricsForCurrentProfile()
+        XCTAssertTrue(store.realHistory[todayIso]!.hasRecordedSleep)
+        XCTAssertTrue(store.dataAvailability.hasSleepData)
+        XCTAssertTrue(store.dataAvailability.hasRecoveryData)
+        XCTAssertGreaterThan(store.sleepPercent, 0)
+        XCTAssertGreaterThan(store.recoveryPercent, 0)
+
+        // 3. HRV calculation method selector persistence round-trip (Bevel / WHOOP / Apple Salud)
+        XCTAssertEqual(store.hrvCalculationMethod, .bevel)
+        store.setHRVCalculationMethod(.whoop)
+        XCTAssertEqual(store.hrvCalculationMethod, .whoop)
+        store.flushPersistenceNow()
+        let reloaded = ImprovingStore(persistenceURL: storeUrl)
+        XCTAssertEqual(reloaded.hrvCalculationMethod, .whoop)
+        reloaded.setHRVCalculationMethod(.appleHealth)
+        XCTAssertEqual(reloaded.hrvCalculationMethod, .appleHealth)
+
+        // 4. AI Strength Interpreter: Reps, Time (seconds/minutes), JSON & Name-only Zero-Fabrication
+        let repsParsed = GeminiCoachService.analyzeStrengthLocally(inputText: "Press banca inclinado 4x10 75kg")
+        let bench = try XCTUnwrap(repsParsed.exercises.first)
+        XCTAssertEqual(bench.trackingMode, .reps)
+        XCTAssertEqual(bench.sets.count, 4)
+        XCTAssertEqual(bench.sets.first?.weightKg ?? 0, 75.0, accuracy: 0.1)
+        XCTAssertEqual(bench.sets.first?.reps, 10)
+        XCTAssertEqual(bench.muscleBreakdown.reduce(0) { $0 + $1.sharePct }, 100)
+        XCTAssertTrue(bench.muscleBreakdown.contains(where: { $0.muscle == .pectorales && $0.isPrimary }))
+
+        let timeParsed = GeminiCoachService.analyzeStrengthLocally(inputText: "Plancha abdominal 3x60s 10kg, paseo del granjero 3x45s 24kg")
+        XCTAssertEqual(timeParsed.exercises.count, 2)
+        XCTAssertEqual(timeParsed.exercises[0].trackingMode, .time)
+        XCTAssertEqual(timeParsed.exercises[0].sets.count, 3)
+        XCTAssertEqual(timeParsed.exercises[0].sets.first?.durationSeconds, 60)
+        XCTAssertEqual(timeParsed.exercises[0].sets.first?.weightKg ?? 0, 10.0, accuracy: 0.1)
+        XCTAssertTrue(timeParsed.exercises[0].muscleBreakdown.contains(where: { $0.muscle == .abdominales }))
+        XCTAssertEqual(timeParsed.exercises[1].trackingMode, .time)
+        XCTAssertEqual(timeParsed.exercises[1].sets.first?.durationSeconds, 45)
+        XCTAssertTrue(timeParsed.exercises[1].muscleBreakdown.contains(where: { $0.muscle == .antebrazo }))
+
+        let nameOnly = GeminiCoachService.analyzeStrengthLocally(inputText: "Hip thrust")
+        let ht = try XCTUnwrap(nameOnly.exercises.first)
+        XCTAssertTrue(ht.sets.isEmpty, "Name-only input must NEVER fabricate sets or weights!")
+        XCTAssertTrue(ht.muscleBreakdown.contains(where: { $0.muscle == .gluteos && $0.isPrimary }))
+
+        let aiJson = """
+        {"exercises":[{"name":"Sentadilla trasera","tracking_mode":"reps","muscles":[{"muscle":"Cuádriceps","share_pct":50,"is_primary":true},{"muscle":"Glúteos","share_pct":35,"is_primary":true},{"muscle":"Isquiotibiales","share_pct":15,"is_primary":false}],"sets":[{"weight_kg":100,"reps":6,"duration_sec":null},{"weight_kg":100,"reps":6,"duration_sec":null}],"note":"Dominante de rodilla y cadera."}],"summary":"Sentadilla analizada."}
+        """
+        let parsedJson = try XCTUnwrap(GeminiCoachService.parseStrengthExercisesJson(aiJson, rawInput: "Sentadilla 2x6 100kg", usedLiveAI: true, modelUsed: "gemini-2.5-flash"))
+        XCTAssertEqual(parsedJson.exercises.first?.sets.count, 2)
+        XCTAssertEqual(parsedJson.exercises.first?.muscleBreakdown.reduce(0) { $0 + $1.sharePct }, 100)
+
+        // 5. Workout merge preserves user reflection, RPE & AI-logged exercises while keeping fresh HealthKit telemetry
+        let freshHk = EffortEventItem(
+            id: "wk_merge_1",
+            title: "Entrenamiento de fuerza tradicional",
+            timeRange: "18:52 - 20:13",
+            durationMin: 81,
+            avgHrBpm: 121,
+            strainScore: 10.1,
+            strainPct: 48,
+            categoryLabel: "Fuerza",
+            kcal: 432,
+            dateIso: todayIso,
+            totalKcal: 536,
+            minHrBpm: 80,
+            maxHrBpm: 157,
+            sourceName: "Apple Watch de Unai",
+            hrZoneSeconds6: [502, 1620, 2324, 403, 0, 0]
+        )
+        var annotated = freshHk
+        annotated.reflectionNote = "Muy buenas sensaciones en empuje"
+        annotated.rpe = 8
+        annotated.loggedExercises = [bench]
+        let merged = ImprovingStore.mergeWorkoutPreservingUserAnnotations(fresh: freshHk, existing: annotated)
+        XCTAssertEqual(merged.reflectionNote, "Muy buenas sensaciones en empuje")
+        XCTAssertEqual(merged.rpe, 8)
+        XCTAssertEqual(merged.loggedExercises?.count, 1)
+        XCTAssertEqual(merged.totalKcal, 536)
+        XCTAssertEqual(merged.sourceName, "Apple Watch de Unai")
+
+        // 6. Diario manual habit ticks (✓ / ✕) do NOT invalidate Diario coaching signature (zero scroll jump!)
+        let diarioSigBefore = store.sectionDataSignature(for: .diario)
+        store.setJournalCheck(habitId: "magnesium", state: .yes, for: todayIso)
+        let diarioSigAfterYes = store.sectionDataSignature(for: .diario)
+        store.setJournalCheck(habitId: "alcohol", state: .no, for: todayIso)
+        let diarioSigAfterNo = store.sectionDataSignature(for: .diario)
+        XCTAssertEqual(diarioSigBefore, diarioSigAfterYes)
+        XCTAssertEqual(diarioSigBefore, diarioSigAfterNo)
+
+        // 7. Immunity radar strictly omits "Vigilancia autonómica preventiva" (only triggers on real possible illness)
+        let mildDay = RealBiometricDaySummary(dateIso: todayIso, restingHrBpm: 53.0, hrvMs: 60.0, asleepMinutes: 420, sleepPct: 80, recoveryPct: 70)
+        let baselineDays = (1...10).map { i in
+            RealBiometricDaySummary(dateIso: String(format: "2026-11-%02d", i), restingHrBpm: 50.0, hrvMs: 70.0, asleepMinutes: 450, sleepPct: 85, recoveryPct: 78)
+        }
+        let mildRadar = WhoopPhysiologyEngine.computeProactiveImmunityRadar(
+            todaySummary: mildDay,
+            trailing60Summaries: baselineDays + [mildDay],
+            acwr: 1.5,
+            journalToday: [:],
+            moodToday: 2,
+            noteToday: ""
+        )
+        XCTAssertFalse(mildRadar.hasActiveWarning)
+        XCTAssertEqual(mildRadar.riskLevel, 0)
+        XCTAssertFalse(mildRadar.headline.localizedCaseInsensitiveContains("vigilancia"))
+
+        let illRadar = WhoopPhysiologyEngine.computeProactiveImmunityRadar(
+            todaySummary: mildDay,
+            trailing60Summaries: baselineDays + [mildDay],
+            acwr: 1.0,
+            journalToday: ["fever": .yes],
+            moodToday: 2,
+            noteToday: ""
+        )
+        XCTAssertTrue(illRadar.hasActiveWarning)
+        XCTAssertEqual(illRadar.riskLevel, 2)
     }
 }

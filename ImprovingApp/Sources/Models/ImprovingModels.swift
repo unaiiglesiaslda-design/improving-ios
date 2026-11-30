@@ -460,6 +460,169 @@ struct EffortTrendItem: Identifiable, Codable, Hashable {
     var hasData: Bool = true
 }
 
+struct WorkoutRoutePoint: Codable, Equatable, Hashable {
+    let latitude: Double
+    let longitude: Double
+    var altitudeM: Double? = nil
+    var speedMps: Double? = nil
+    let epochSec: Int64
+}
+
+struct WorkoutSplitItem: Identifiable, Codable, Equatable, Hashable {
+    var id: Int { index }
+    let index: Int
+    let segmentKm: Double
+    let cumulativeKm: Double
+    let durationSec: Int
+    let avgSpeedKmh: Double
+    var avgHrBpm: Int? = nil
+}
+
+enum ExerciseTrackingMode: String, Codable, CaseIterable, Identifiable, Hashable {
+    case reps = "reps"
+    case time = "time"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .reps: return "Repeticiones"
+        case .time: return "Tiempo"
+        }
+    }
+}
+
+struct WorkoutExerciseSetEntry: Identifiable, Codable, Equatable, Hashable {
+    let id: String
+    var weightKg: Double
+    var reps: Int?
+    var durationSeconds: Int?
+    var setKind: StrengthSetKind = .effective
+    var completed: Bool = true
+
+    enum CodingKeys: String, CodingKey {
+        case id, weightKg, reps, durationSeconds, setKind, completed
+    }
+
+    init(
+        id: String = UUID().uuidString,
+        weightKg: Double = 0,
+        reps: Int? = nil,
+        durationSeconds: Int? = nil,
+        setKind: StrengthSetKind = .effective,
+        completed: Bool = true
+    ) {
+        self.id = id
+        self.weightKg = weightKg
+        self.reps = reps
+        self.durationSeconds = durationSeconds
+        self.setKind = setKind
+        self.completed = completed
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        weightKg = try c.decodeIfPresent(Double.self, forKey: .weightKg) ?? 0
+        reps = try c.decodeIfPresent(Int.self, forKey: .reps)
+        durationSeconds = try c.decodeIfPresent(Int.self, forKey: .durationSeconds)
+        setKind = try c.decodeIfPresent(StrengthSetKind.self, forKey: .setKind) ?? .effective
+        completed = try c.decodeIfPresent(Bool.self, forKey: .completed) ?? true
+    }
+}
+
+struct MuscleShareEntry: Identifiable, Codable, Equatable, Hashable {
+    var id: String { muscle.rawValue }
+    let muscle: MuscleGroupKind
+    var sharePct: Int
+    var isPrimary: Bool
+}
+
+struct WorkoutExerciseEntry: Identifiable, Codable, Equatable, Hashable {
+    let id: String
+    var name: String
+    var trackingMode: ExerciseTrackingMode
+    var sets: [WorkoutExerciseSetEntry]
+    var muscleBreakdown: [MuscleShareEntry]
+    var aiExplanation: String? = nil
+    var detectedByAI: Bool = false
+    var rawInputNote: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, trackingMode, sets, muscleBreakdown, aiExplanation, detectedByAI, rawInputNote
+    }
+
+    init(
+        id: String = UUID().uuidString,
+        name: String,
+        trackingMode: ExerciseTrackingMode = .reps,
+        sets: [WorkoutExerciseSetEntry],
+        muscleBreakdown: [MuscleShareEntry],
+        aiExplanation: String? = nil,
+        detectedByAI: Bool = false,
+        rawInputNote: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.trackingMode = trackingMode
+        self.sets = sets
+        self.muscleBreakdown = muscleBreakdown
+        self.aiExplanation = aiExplanation
+        self.detectedByAI = detectedByAI
+        self.rawInputNote = rawInputNote
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        name = try c.decode(String.self, forKey: .name)
+        trackingMode = try c.decodeIfPresent(ExerciseTrackingMode.self, forKey: .trackingMode) ?? .reps
+        sets = try c.decodeIfPresent([WorkoutExerciseSetEntry].self, forKey: .sets) ?? []
+        muscleBreakdown = try c.decodeIfPresent([MuscleShareEntry].self, forKey: .muscleBreakdown) ?? []
+        aiExplanation = try c.decodeIfPresent(String.self, forKey: .aiExplanation)
+        detectedByAI = try c.decodeIfPresent(Bool.self, forKey: .detectedByAI) ?? false
+        rawInputNote = try c.decodeIfPresent(String.self, forKey: .rawInputNote)
+    }
+
+    var totalVolumeKg: Double {
+        sets.filter(\.completed).reduce(0.0) { acc, s in
+            if trackingMode == .reps {
+                return acc + max(s.weightKg, 0) * Double(max(s.reps ?? 0, 0))
+            } else {
+                let sec = Double(max(s.durationSeconds ?? 0, 0))
+                return acc + max(s.weightKg, 0) * (sec / 10.0)
+            }
+        }
+    }
+
+    var totalDurationSeconds: Int {
+        sets.filter(\.completed).reduce(0) { $0 + max($1.durationSeconds ?? 0, 0) }
+    }
+
+    /// Mechanical tension work units for weighting muscle breakdown across reps-based & time-based exercises.
+    func mechanicalLoadScore(userWeightKg: Double) -> Double {
+        let bw = max(userWeightKg, 45.0)
+        return sets.filter { $0.completed && $0.setKind != .warmup }.reduce(0.0) { acc, s in
+            let effLoad = s.weightKg > 0 ? s.weightKg : (bw * 0.55)
+            if trackingMode == .time {
+                let sec = Double(max(s.durationSeconds ?? 0, 0))
+                let equivReps = max(sec / 4.0, 1.0)
+                return acc + (equivReps * (0.45 + effLoad / bw))
+            } else {
+                let reps = Double(max(s.reps ?? 0, 0))
+                return acc + (reps * (0.45 + effLoad / bw))
+            }
+        }
+    }
+}
+
+struct AIAnalyzedExercisesResponse: Equatable {
+    let exercises: [WorkoutExerciseEntry]
+    let usedLiveAI: Bool
+    let modelUsed: String
+    let summaryNote: String
+}
+
 struct EffortEventItem: Identifiable, Codable, Hashable {
     let id: String
     var title: String
@@ -481,13 +644,29 @@ struct EffortEventItem: Identifiable, Codable, Hashable {
     var totalSets: Int? = nil
     var totalVolumeKg: Double? = nil
     var targetMuscles: [String]? = nil
-    var rpe: Int? = nil // 1...10 Perceived Exertion (WHOOP Strength Trainer style)
+    var rpe: Int? = nil // 1...10 Perceived Exertion
+    var activeDurationSec: Int? = nil
+    var totalDurationSec: Int? = nil
+    var totalKcal: Int? = nil // active + basal (strictly real when basal recorded)
+    var minHrBpm: Int? = nil
+    var maxHrBpm: Int? = nil
+    var sourceName: String? = nil
+    var reflectionNote: String? = nil
+    var hrZoneSeconds6: [Int]? = nil // [Z0, Z1, Z2, Z3, Z4, Z5] in exact seconds
+    var hrSamples: [TimedBiometricPoint]? = nil
+    var routePoints: [WorkoutRoutePoint]? = nil
+    var locationName: String? = nil
+    var splits: [WorkoutSplitItem]? = nil
+    var loggedExercises: [WorkoutExerciseEntry]? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, title, timeRange, durationMin, avgHrBpm, strainScore, strainPct
         case categoryLabel, kcal, distanceKm, elevationM, dateIso
         case startEpochSec, avgPowerW, avgCadenceRpm, hrZoneMinutes6
         case hrRecovery1MinBpm, totalSets, totalVolumeKg, targetMuscles, rpe
+        case activeDurationSec, totalDurationSec, totalKcal, minHrBpm, maxHrBpm
+        case sourceName, reflectionNote, hrZoneSeconds6, hrSamples
+        case routePoints, locationName, splits, loggedExercises
     }
 
     init(
@@ -511,7 +690,20 @@ struct EffortEventItem: Identifiable, Codable, Hashable {
         totalSets: Int? = nil,
         totalVolumeKg: Double? = nil,
         targetMuscles: [String]? = nil,
-        rpe: Int? = nil
+        rpe: Int? = nil,
+        activeDurationSec: Int? = nil,
+        totalDurationSec: Int? = nil,
+        totalKcal: Int? = nil,
+        minHrBpm: Int? = nil,
+        maxHrBpm: Int? = nil,
+        sourceName: String? = nil,
+        reflectionNote: String? = nil,
+        hrZoneSeconds6: [Int]? = nil,
+        hrSamples: [TimedBiometricPoint]? = nil,
+        routePoints: [WorkoutRoutePoint]? = nil,
+        locationName: String? = nil,
+        splits: [WorkoutSplitItem]? = nil,
+        loggedExercises: [WorkoutExerciseEntry]? = nil
     ) {
         self.id = id
         self.title = title
@@ -534,6 +726,19 @@ struct EffortEventItem: Identifiable, Codable, Hashable {
         self.totalVolumeKg = totalVolumeKg
         self.targetMuscles = targetMuscles
         self.rpe = rpe
+        self.activeDurationSec = activeDurationSec
+        self.totalDurationSec = totalDurationSec
+        self.totalKcal = totalKcal
+        self.minHrBpm = minHrBpm
+        self.maxHrBpm = maxHrBpm
+        self.sourceName = sourceName
+        self.reflectionNote = reflectionNote
+        self.hrZoneSeconds6 = hrZoneSeconds6
+        self.hrSamples = hrSamples
+        self.routePoints = routePoints
+        self.locationName = locationName
+        self.splits = splits
+        self.loggedExercises = loggedExercises
     }
 
     init(from decoder: Decoder) throws {
@@ -559,6 +764,19 @@ struct EffortEventItem: Identifiable, Codable, Hashable {
         totalVolumeKg = try c.decodeIfPresent(Double.self, forKey: .totalVolumeKg)
         targetMuscles = try c.decodeIfPresent([String].self, forKey: .targetMuscles)
         rpe = try c.decodeIfPresent(Int.self, forKey: .rpe)
+        activeDurationSec = try c.decodeIfPresent(Int.self, forKey: .activeDurationSec)
+        totalDurationSec = try c.decodeIfPresent(Int.self, forKey: .totalDurationSec)
+        totalKcal = try c.decodeIfPresent(Int.self, forKey: .totalKcal)
+        minHrBpm = try c.decodeIfPresent(Int.self, forKey: .minHrBpm)
+        maxHrBpm = try c.decodeIfPresent(Int.self, forKey: .maxHrBpm)
+        sourceName = try c.decodeIfPresent(String.self, forKey: .sourceName)
+        reflectionNote = try c.decodeIfPresent(String.self, forKey: .reflectionNote)
+        hrZoneSeconds6 = try c.decodeIfPresent([Int].self, forKey: .hrZoneSeconds6)
+        hrSamples = try c.decodeIfPresent([TimedBiometricPoint].self, forKey: .hrSamples)
+        routePoints = try c.decodeIfPresent([WorkoutRoutePoint].self, forKey: .routePoints)
+        locationName = try c.decodeIfPresent(String.self, forKey: .locationName)
+        splits = try c.decodeIfPresent([WorkoutSplitItem].self, forKey: .splits)
+        loggedExercises = try c.decodeIfPresent([WorkoutExerciseEntry].self, forKey: .loggedExercises)
     }
 }
 
@@ -1637,9 +1855,16 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
     var strengthMinutes: Int
     var workouts: [EffortEventItem]
 
-    /// True only when at least one real sleep record (minutes asleep, sleep score, or staged session) exists for this date.
+    /// True strictly when real asleep duration or real staged sleep (Deep/REM/Core) exists for this date.
+    /// Never satisfied by `inBed` alone, empty `sleepSession`, or stale `sleepPct` without real sleep!
     var hasRecordedSleep: Bool {
-        (asleepMinutes ?? 0) > 0 || sleepPct != nil || sleepSession != nil
+        if let m = asleepMinutes, m > 0 { return true }
+        if (deepMinutes ?? 0) + (remMinutes ?? 0) + (coreMinutes ?? 0) > 0 { return true }
+        if let s = sleepSession {
+            let stagedSec = (s.deepSeconds ?? 0) + (s.remSeconds ?? 0) + (s.coreSeconds ?? 0)
+            if stagedSec > 0 { return true }
+        }
+        return false
     }
 
     enum CodingKeys: String, CodingKey {
@@ -2089,10 +2314,12 @@ struct StrengthLoggedSet: Identifiable, Codable, Equatable, Hashable {
     var setKind: StrengthSetKind = .effective
     var rpe: Int? = nil
     var rir: Int? = nil
+    var durationSeconds: Int? = nil
+    var workoutId: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, dateIso, exercise, reps, weightKg, primaryMuscles, secondaryMuscles, completed
-        case setKind, rpe, rir
+        case setKind, rpe, rir, durationSeconds, workoutId
     }
 
     init(
@@ -2106,7 +2333,9 @@ struct StrengthLoggedSet: Identifiable, Codable, Equatable, Hashable {
         completed: Bool,
         setKind: StrengthSetKind = .effective,
         rpe: Int? = nil,
-        rir: Int? = nil
+        rir: Int? = nil,
+        durationSeconds: Int? = nil,
+        workoutId: String? = nil
     ) {
         self.id = id
         self.dateIso = dateIso
@@ -2119,6 +2348,8 @@ struct StrengthLoggedSet: Identifiable, Codable, Equatable, Hashable {
         self.setKind = setKind
         self.rpe = rpe
         self.rir = rir
+        self.durationSeconds = durationSeconds
+        self.workoutId = workoutId
     }
 
     init(from decoder: Decoder) throws {
@@ -2134,6 +2365,8 @@ struct StrengthLoggedSet: Identifiable, Codable, Equatable, Hashable {
         setKind = try c.decodeIfPresent(StrengthSetKind.self, forKey: .setKind) ?? .effective
         rpe = try c.decodeIfPresent(Int.self, forKey: .rpe)
         rir = try c.decodeIfPresent(Int.self, forKey: .rir)
+        durationSeconds = try c.decodeIfPresent(Int.self, forKey: .durationSeconds)
+        workoutId = try c.decodeIfPresent(String.self, forKey: .workoutId)
     }
 
     /// Epley 1-Rep Max estimation (`weight * (1 + reps / 30)`).
@@ -2646,7 +2879,7 @@ struct ProactiveImmunityRadarSnapshot: Equatable {
     let subjectiveMismatchText: String?
 
     var hasActiveWarning: Bool {
-        riskLevel >= 1 || subjectiveMismatchText != nil
+        riskLevel >= 2
     }
 }
 

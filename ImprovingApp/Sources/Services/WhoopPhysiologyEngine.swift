@@ -2373,11 +2373,6 @@ enum WhoopPhysiologyEngine {
                 ? "Cafeína al dormir: \(Int(rBedCaff)) mg (óptimo ≤35 mg)"
                 : "Alerta cafeína: ~\(Int(rBedCaff)) mg activos al acostarte")
         }
-        if let gap = mealToBedH {
-            summaryParts.append(gap >= 2.8
-                ? "Última comida \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), gap)) h antes de dormir (óptimo)"
-                : "Cena cercana al sueño (\(String(format: "%.1f", locale: Locale(identifier: "es_ES"), gap)) h antes)")
-        }
         if let fast = fastingH, let win = eatingWindowH, sortedMeals.count >= 2 {
             summaryParts.append("Ayuno \(Int(fast.rounded())):\(Int(win.rounded()))")
         }
@@ -2392,7 +2387,7 @@ enum WhoopPhysiologyEngine {
             eatingWindowHours: eatingWindowH,
             fastingHours: fastingH,
             hoursFromLastMealToBedtime: mealToBedH,
-            statusSummary: summaryParts.isEmpty ? "Sin cafeína ni cenas tardías registradas hoy" : summaryParts.joined(separator: " · ")
+            statusSummary: summaryParts.isEmpty ? "Sin cafeína registrada hoy" : summaryParts.joined(separator: " · ")
         )
     }
 
@@ -2730,30 +2725,11 @@ enum WhoopPhysiologyEngine {
             }
         }
 
-        if earlyMealDeep.count >= 2 && lateMealDeep.count >= 2 {
-            let avgE = earlyMealDeep.reduce(0, +) / Double(earlyMealDeep.count)
-            let avgL = lateMealDeep.reduce(0, +) / Double(lateMealDeep.count)
-            let diff = Int((avgE - avgL).rounded())
-            if abs(diff) >= 3 {
-                var extraRhr = ""
-                if earlyMealRhr.count >= 2 && lateMealRhr.count >= 2 {
-                    let rDiff = AppleHealthExportImporter.round1((earlyMealRhr.reduce(0, +) / Double(earlyMealRhr.count)) - (lateMealRhr.reduce(0, +) / Double(lateMealRhr.count)))
-                    if abs(rDiff) >= 0.8 {
-                        extraRhr = String(format: " (FCR nocturna %+.1f ppm)", locale: Locale(identifier: "es_ES"), rDiff)
-                    }
-                }
-                insights.append(UnifiedCausalInsight(
-                    id: "cross_meal_timing_deep",
-                    categoryBadge: "CENA → SUEÑO PROFUNDO (D+1)",
-                    icon: "moon.stars.fill",
-                    title: "Cenar ≥ 3 h antes de dormir vs Sueño Profundo",
-                    impactBadge: String(format: "%+d min", diff),
-                    isPositive: diff >= 0,
-                    detail: "Dejar al menos 2,8–3 h de digestión antes de acostarte se asocia con \(Int(avgE.rounded())) min de sueño profundo frente a \(Int(avgL.rounded())) min en cenas tardías\(extraRhr).",
-                    sampleDays: earlyMealDeep.count + lateMealDeep.count
-                ))
-            }
-        }
+        // Dinner-timing causal card removed per user preference (only keep protein/caffeine/zone2/lab correlations).
+        _ = earlyMealDeep
+        _ = lateMealDeep
+        _ = earlyMealRhr
+        _ = lateMealRhr
 
         if cleanCaffHrv.count >= 2 && lateCaffHrv.count >= 2 {
             let avgC = cleanCaffHrv.reduce(0, +) / Double(cleanCaffHrv.count)
@@ -2879,7 +2855,7 @@ enum WhoopPhysiologyEngine {
                 title: "Cruce Nutrición × Analíticas × Biometría activo",
                 impactBadge: "100 % Local",
                 isPositive: true,
-                detail: "A medida que registres comidas, cafeína, hábitos y sueño en días consecutivos, verás aquí cómo tu proteína, hora de cena, cafeína residual y analíticas modifican tu VFC, FCR y sueño profundo.",
+                detail: "A medida que registres comidas, cafeína, hábitos y sueño en días consecutivos, verás aquí cómo tu proteína, cafeína residual y analíticas modifican tu VFC, FCR y sueño profundo.",
                 sampleDays: sortedIsos.count
             ))
         }
@@ -3158,11 +3134,10 @@ enum WhoopPhysiologyEngine {
 
         let calibrated = pairedDays >= 6 || validSleepBuckets.count >= 2
         let optSleepStr = String(format: "%.1f h", locale: Locale(identifier: "es_ES"), optSleepH)
-        let optDinStr = String(format: "%.1f h", locale: Locale(identifier: "es_ES"), optDinnerH)
         let sweetStr = String(format: "%.1f", locale: Locale(identifier: "es_ES"), strainSweet)
         let summary = calibrated
-            ? "Tu gemelo fisiológico rinde mejor durmiendo \(optSleepStr), cenando ≥\(optDinStr) antes, cortando café a las \(cutoffLabel) (\(caffLabel.lowercased())) y con techo dulce de Strain \(sweetStr)."
-            : "Calibrando tu gemelo personal (\(pairedDays)/6 días cruzados): referencia actual \(optSleepStr) de sueño, corte de café \(cutoffLabel) y cena \(optDinStr) antes de dormir."
+            ? "Tu gemelo fisiológico rinde mejor durmiendo \(optSleepStr), cortando café a las \(cutoffLabel) (\(caffLabel.lowercased())) y con techo dulce de Strain \(sweetStr)."
+            : "Calibrando tu gemelo personal (\(pairedDays)/6 días cruzados): referencia actual \(optSleepStr) de sueño y corte de café \(cutoffLabel)."
 
         return PersonalSensitivityTwinSnapshot(
             isCalibrated: calibrated,
@@ -3244,57 +3219,42 @@ enum WhoopPhysiologyEngine {
                 signals.append(String(format: "FR +%.1f rpm", locale: Locale(identifier: "es_ES"), rDelta))
             }
         }
-        if acwr >= 1.42 {
-            score += 1
-            signals.append(String(format: "Carga aguda ACWR %.2f", locale: Locale(identifier: "es_ES"), acwr))
-        }
-        if let debt = todaySummary?.sleepDebtMinutes, debt >= 95 {
-            score += 1
-            signals.append("Deuda de sueño \(debt) min")
-        }
-
         let lowNote = noteToday.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
-        let negativeNoteHit = ["enferm", "fiebre", "garganta", "escalofrio", "roto", "agotad", "mareo", "lesion", "dolor fuerte", "destrozad"]
+        let illnessNoteHit = ["enferm", "fiebre", "garganta", "escalofrio", "gripe", "constipad", "catarro", "anginas"]
             .contains(where: { lowNote.contains($0) })
         let hasFeverOrIllness = journalToday["fever"] == .yes || journalToday["illness"] == .yes
-        let hasInjury = journalToday["injury"] == .yes
-        let lowMood = (moodToday ?? 3) <= 2
 
         if hasFeverOrIllness {
-            score += 3
-            signals.append("Síntomas marcados en Diario")
-        } else if negativeNoteHit || lowMood {
-            score += 1
-            signals.append(lowMood ? "Ánimo/energía baja (\(moodToday ?? 2)/5)" : "Fatiga descrita en nota")
+            score += 4
+            signals.append("Síntomas de enfermedad marcados en Diario")
+        } else if illnessNoteHit {
+            score += 2
+            signals.append("Posibles síntomas descritos en nota")
         }
+
+        // Strict illness-only detection: no "Vigilancia autonómica preventiva" (riskLevel == 1 removed).
+        // Only raise riskLevel == 2 when explicit illness/fever is reported OR multiple real vitals deviate sharply.
+        let riskLevel: Int = (hasFeverOrIllness || score >= 4) ? 2 : 0
 
         var mismatch: String? = nil
-        if let rec = todaySummary?.recoveryPct, todaySummary?.hasRecordedSleep == true,
-           rec >= 65 && (hasFeverOrIllness || hasInjury || lowMood || negativeNoteHit) {
-            let reason = hasFeverOrIllness ? "síntomas de enfermedad" : (hasInjury ? "molestia/lesión activa" : "fatiga subjetiva alta en tu Diario")
-            mismatch = "Tu biometría marca \(rec)% en verde, pero reportas \(reason): priorizamos cómo te sientes y recortamos el esfuerzo objetivo un 20%."
+        if riskLevel == 2, let rec = todaySummary?.recoveryPct, todaySummary?.hasRecordedSleep == true,
+           rec >= 65 && (hasFeverOrIllness || illnessNoteHit) {
+            mismatch = "Tu biometría marca \(rec)% en verde, pero reportas síntomas de posible enfermedad: priorizamos el descanso y recortamos el esfuerzo objetivo."
         }
 
-        let riskLevel: Int = score >= 4 ? 2 : (score >= 2 ? 1 : 0)
         let confidence = min(94, 55 + signals.count * 10)
-        let strainCut = riskLevel == 2 ? 32 : (riskLevel == 1 || mismatch != nil ? 18 : 0)
-        let extraWater = riskLevel == 2 ? 750 : (riskLevel == 1 ? 400 : 0)
-        let earlyBed = riskLevel == 2 ? 45 : (riskLevel == 1 ? 25 : 0)
+        let strainCut = riskLevel == 2 ? 32 : 0
+        let extraWater = riskLevel == 2 ? 750 : 0
+        let earlyBed = riskLevel == 2 ? 45 : 0
 
         let headline: String
         let summary: String
         if riskLevel == 2 {
-            headline = "Alerta temprana: posible sobrecarga o estrés inmunitario"
-            summary = "Se han desviado a la vez \(signals.joined(separator: ", ")). Recorta hoy el esfuerzo un \(strainCut)%, añade +\(extraWater) ml con electrolitos y adelanta el sueño \(earlyBed) min."
-        } else if riskLevel == 1 {
-            headline = "Vigilancia autonómica preventiva"
-            summary = "Señales leves acumuladas (\(signals.joined(separator: ", "))). Prioriza Zona 2 o técnica limpia, +\(extraWater) ml de agua y adelanta tu descanso \(earlyBed) min."
-        } else if let m = mismatch {
-            headline = "Ajuste inteligente por sensación subjetiva"
-            summary = m
+            headline = "Posible enfermedad detectada"
+            summary = "Señales reales detectadas: \(signals.joined(separator: ", ")). Reduce el esfuerzo físico hoy, prioriza descanso y vigila tu evolución."
         } else {
-            headline = "Sistema inmune y autónomo estables"
-            summary = "Tus constantes nocturnas y sensaciones del Diario están alineadas con tu base personal."
+            headline = "Sin señales de enfermedad"
+            summary = "Tus constantes nocturnas reales están dentro de tu rango habitual."
         }
 
         return ProactiveImmunityRadarSnapshot(
@@ -3358,20 +3318,6 @@ enum WhoopPhysiologyEngine {
             rhrDelta += min(excess * 0.05, 3.0)
         }
 
-        let dinnerGapDiff = input.dinnerLeadHours - twin.optimalDinnerLeadHours
-        if dinnerGapDiff < -0.4 {
-            let lateHours = abs(dinnerGapDiff)
-            recDelta -= lateHours * 4.2
-            hrvDelta -= lateHours * 2.3
-            deepDelta -= lateHours * 8.5
-            rhrDelta += lateHours * 1.3
-        } else if dinnerGapDiff >= 0.3 {
-            recDelta += 3.0
-            hrvDelta += 1.6
-            deepDelta += 6.0
-            rhrDelta -= 0.7
-        }
-
         if input.highStrainSession {
             recDelta -= 5.5
             hrvDelta -= 2.8
@@ -3398,9 +3344,6 @@ enum WhoopPhysiologyEngine {
         }
         if residualCaff > 20 {
             mitigations.append("Con tu metabolismo (\(twin.caffeineSensitivityLabel.lowercased())), llegarías a la cama con \(Int(residualCaff)) mg de cafeína: adelanta el café antes de las \(twin.recommendedCaffeineCutoffLabel) o pasa a descafeinado.")
-        }
-        if input.dinnerLeadHours < twin.optimalDinnerLeadHours - 0.3 {
-            mitigations.append(String(format: "Adelanta la cena para dejar ≥%.1f h de digestión y dar un paseo suave de 10 min post-cena.", locale: Locale(identifier: "es_ES"), twin.optimalDinnerLeadHours))
         }
         if input.sleepHours < twin.personalOptimalSleepHours - 0.4 {
             mitigations.append("Programa 20 min de siesta o NSDR mañana antes de las 15:30 para compensar el recorte de sueño.")

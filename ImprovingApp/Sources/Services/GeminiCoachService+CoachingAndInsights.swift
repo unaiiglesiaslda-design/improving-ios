@@ -286,7 +286,7 @@ extension GeminiCoachService {
         case 2: "Aprovecha esta franja matinal hasta las \(nextUpdateLabel) para tus tareas o bloque físico principal."
         case 3: "A mitad de jornada conviene vigilar la comida ligera y dosificar el pulso de cara a la tarde."
         case 4: "En esta recta de la tarde corta la cafeína y decide si toca rematar carga o bajar revoluciones."
-        default: "De cara a la noche, cena ligero y ve bajando el ritmo nervioso para cuidar las lecturas de mañana."
+        default: "De cara a la noche, ve bajando el ritmo nervioso y reduce pantallas para cuidar las lecturas de mañana."
         }
 
         let (emoji, headline, body): (String, String, String)
@@ -338,7 +338,7 @@ extension GeminiCoachService {
             emoji = "📓"
             headline = heads[idx]
             body = isViewingToday
-                ? "\(lead)cruzando tu Diario con tu biometría, nutrición y analíticas reales destaca \(factsJoined). Protege tu ventana de cafeína y cena temprana para impulsar la recuperación de mañana."
+                ? "\(lead)cruzando tu Diario con tu biometría, nutrición y analíticas reales destaca \(factsJoined). Protege tu ventana de cafeína y tu descanso nocturno para impulsar la recuperación de mañana."
                 : "\(lead)el \(selectedDateIso) tu Diario combinó \(factsJoined). Revisa tus correlaciones de 30 días y 6 meses para consolidar qué hábitos te hacen rendir mejor."
         case .hoy:
             let heads = ["Hoja de ruta a las \(moment.hhmm)", "Tu pulso de la \(moment.periodName)", "Prioridad hasta las \(nextUpdateLabel)"]
@@ -391,7 +391,7 @@ extension GeminiCoachService {
         case .fitness:
             return "HABLA PRINCIPALMENTE DE FITNESS Y ENTRENAMIENTO: carga cardiovascular y muscular de 7 días, volumen de los últimos 30 días, VO2 máx., recuperación de FC, zonas cardíacas y qué tipo de sesión conviene hoy."
         case .diario:
-            return "VALORACIÓN CAUSAL INTEGRAL DEL DIARIO: cruza los hábitos marcados hoy, la nota del día, las correlaciones de 30 días y 6 meses, la nutrición real (proteína, hora de cena, cafeína residual y Carb Cycling), las analíticas de sangre guardadas y el clima local para explicar qué está impulsando o frenando su VFC, sueño profundo y recuperación."
+            return "VALORACIÓN CAUSAL INTEGRAL DEL DIARIO: cruza los hábitos marcados hoy, la nota del día, las correlaciones de 30 días y 6 meses, la nutrición real (proteína, cafeína residual y Carb Cycling), las analíticas de sangre guardadas y el clima local para explicar qué está impulsando o frenando su VFC, sueño profundo y recuperación."
         }
     }
 
@@ -477,7 +477,7 @@ extension GeminiCoachService {
             }
             switch moment.blockIndex {
             case 0, 5:
-                return "En esta franja nocturna evita cenas copiosas y pantallas brillantes para consolidar sueño profundo y VFC mañana."
+                return "En esta franja nocturna reduce pantallas brillantes y desacelera el pulso para consolidar sueño profundo y VFC mañana."
             case 1, 2:
                 return "Aprovecha esta ventana matinal para hidratarte hacia los \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), norms.hydrationGoalLiters)) L y concentrar tu estímulo principal del día."
             case 3:

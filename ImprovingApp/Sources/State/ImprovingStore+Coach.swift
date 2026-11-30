@@ -81,15 +81,15 @@ extension ImprovingStore {
         var metricas: [String: Any] = [:]
         if av.hasRecoveryData {
             metricas["recuperacion_pct"] = recoveryPercent
-        } else if hasImportedOrPairedRealData && !(d?.hasRecordedSleep ?? false) {
+        } else if !(d?.hasRecordedSleep ?? false) {
             metricas["recuperacion_pct"] = "PENDIENTE_REGISTRO_SUENO"
         } else {
             metricas["recuperacion_pct"] = "NO_DISPONIBLE"
         }
         metricas["esfuerzo_pct"] = av.hasStrainData ? (strainPercent as Any) : "NO_DISPONIBLE"
         metricas["strain_21"] = av.hasStrainData ? (strain21 as Any) : "NO_DISPONIBLE"
-        metricas["sueno_pct"] = av.hasSleepData ? (sleepPercent as Any) : "NO_DISPONIBLE"
-        metricas["sueno_duracion"] = av.hasSleepData ? (sleepDurationText as Any) : "NO_DISPONIBLE"
+        metricas["sueno_pct"] = av.hasSleepData ? (sleepPercent as Any) : "PENDIENTE_REGISTRO_SUENO"
+        metricas["sueno_duracion"] = av.hasSleepData ? (sleepDurationText as Any) : "PENDIENTE_REGISTRO_SUENO"
         metricas["sueno_profundo_min"] = (d?.deepMinutes ?? 0) > 0 ? ((d?.deepMinutes ?? 0) as Any) : "NO_DISPONIBLE"
         metricas["sueno_rem_min"] = (d?.remMinutes ?? 0) > 0 ? ((d?.remMinutes ?? 0) as Any) : "NO_DISPONIBLE"
         metricas["vfc_ms"] = av.hasHrvData ? (hrvMs as Any) : "NO_DISPONIBLE"
@@ -328,7 +328,8 @@ extension ImprovingStore {
             "fecha_hoy": todayIsoStr,
             "fecha_ayer": yesterdayIsoStr,
             "fecha_seleccionada": selectedDateIso,
-            "origen_datos": hasImportedOrPairedRealData ? "Apple Health / Sensores reales" : "Modo vista previa",
+            "origen_datos": "Apple Health / Sensores reales (cero datos inventados)",
+            "metodo_vfc": hrvCalculationMethod.shortLabel,
             "perfil": perfil,
             "metricas_hoy": metricas,
             "lineas_base_7d_30d": lineasBase7d30d,
@@ -341,7 +342,6 @@ extension ImprovingStore {
                 "vida_media_cafeina_h": twin.caffeineHalfLifeHours,
                 "sensibilidad_cafeina": twin.caffeineSensitivityLabel,
                 "hora_corte_cafeina": twin.recommendedCaffeineCutoffLabel,
-                "ventana_cena_optima_h": twin.optimalDinnerLeadHours,
                 "sueno_optimo_personal_h": twin.personalOptimalSleepHours,
                 "strain_sweet_spot_21": twin.personalStrainSweetSpot,
                 "resumen": twin.summaryText
@@ -457,8 +457,8 @@ extension ImprovingStore {
                 id: "nut_fix",
                 icon: "fork.knife",
                 title: "Mejorar mi nutrición (\(nutScore))",
-                subtitle: "Qué cenar hoy para equilibrar",
-                prompt: "Mi puntuación de nutrición hoy está en \(nutScore) con \(totalCaloriesToday) kcal y \(totalProteinToday) g de proteína. ¿Qué cena rápida me ayuda a cuadrar el día?"
+                subtitle: "Equilibrar macros y calidad",
+                prompt: "Mi puntuación de nutrición hoy está en \(nutScore) con \(totalCaloriesToday) kcal y \(totalProteinToday) g de proteína. ¿Cómo puedo mejorar el balance nutricional del día?"
             ))
         } else if !latestBiomarkersByName.isEmpty {
             list.append(CoachDynamicSuggestion(
@@ -470,11 +470,11 @@ extension ImprovingStore {
             ))
         } else {
             list.append(CoachDynamicSuggestion(
-                id: "open_food",
-                icon: "fork.knife",
-                title: "¿Qué me conviene cenar hoy?",
-                subtitle: "Adaptado a mi gasto real",
-                prompt: "Con mi actividad y comida de hoy, ¿qué cena me recomiendas para dormir mejor y recuperar bien?"
+                id: "open_recovery",
+                icon: "heart.text.square.fill",
+                title: "Analizar mi recuperación",
+                subtitle: "VFC, FCR y tendencias reales",
+                prompt: "Analiza mis métricas reales de recuperación, VFC y FC en reposo de los últimos días."
             ))
         }
 
@@ -489,11 +489,11 @@ extension ImprovingStore {
         let remKcal = max(effectiveNutritionGoals.kcal - totalCaloriesToday, 0)
         let remProt = max(effectiveNutritionGoals.proteinG - totalProteinToday, 0)
         list.append(CoachDynamicSuggestion(
-            id: "plan_macro_dinner",
+            id: "plan_macro_balance",
             icon: "fork.knife.circle.fill",
             title: "Clavar mis macros hoy",
             subtitle: "Faltan \(remKcal) kcal · \(remProt) g P",
-            prompt: "Dime 2 opciones exactas para cenar o comer hoy y clavar los macros que me faltan (\(remKcal) kcal y \(remProt) g de proteína) listas para guardar en 1 toque."
+            prompt: "Dime 2 opciones exactas de comida para clavar los macros que me faltan hoy (\(remKcal) kcal y \(remProt) g de proteína) listas para guardar en 1 toque."
         ))
 
         return list

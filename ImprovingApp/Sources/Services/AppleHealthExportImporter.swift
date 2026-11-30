@@ -682,8 +682,8 @@ enum AppleHealthExportImporter {
                 floorSigma: WhoopPhysiologyEngine.baselineFloorRespSigma
             )
 
-            // WHOOP rule: Never compute or show a Recovery % until real sleep has been recorded for that day!
-            let hasSleepForRecovery = (asleepOrNil ?? 0) > 0 || sleepPct != nil || sleepSession != nil
+            // Strict real-sleep rule: NEVER compute Sleep Score or Recovery % until genuine asleep minutes exist for that day!
+            let hasSleepForRecovery = (asleepOrNil ?? 0) > 0 && sleepPct != nil
             let recPct: Int? = hasSleepForRecovery ? WhoopPhysiologyEngine.computeBevelRecoveryPercent(
                 hrvMs: hrvMs,
                 rhrBpm: rhrBpm,

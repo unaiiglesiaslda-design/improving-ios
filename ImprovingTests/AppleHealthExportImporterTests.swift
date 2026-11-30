@@ -203,7 +203,7 @@ final class AppleHealthExportImporterTests: XCTestCase {
         for back in 0..<35 {
             let dt = cal.date(byAdding: .day, value: -back, to: today)!
             let iso = store.isoFormatter.string(from: dt)
-            store.realHistory[iso] = RealBiometricDaySummary(dateIso: iso, sleepPct: 80, recoveryPct: 75, stepsCount: back % 2 == 0 ? 12000 : 4000)
+            store.realHistory[iso] = RealBiometricDaySummary(dateIso: iso, asleepMinutes: 450, sleepPct: 80, recoveryPct: 75, stepsCount: back % 2 == 0 ? 12000 : 4000)
         }
         let emptyImpacts = store.computeJournalImpacts(for: .recovery)
         XCTAssertTrue(emptyImpacts.allSatisfy { $0.reliability == .locked })
@@ -1986,10 +1986,10 @@ final class AppleHealthExportImporterTests: XCTestCase {
         for back in 1...20 {
             let dt = cal.date(byAdding: .day, value: -back, to: today)!
             let iso = store.isoFormatter.string(from: dt)
-            store.realHistory[iso] = RealBiometricDaySummary(dateIso: iso, strain21: 9.2, strainPct: 34, recoveryPct: 75)
+            store.realHistory[iso] = RealBiometricDaySummary(dateIso: iso, asleepMinutes: 450, strain21: 9.2, strainPct: 34, recoveryPct: 75)
         }
         let todayIso = store.selectedDateIso
-        store.realHistory[todayIso] = RealBiometricDaySummary(dateIso: todayIso, sleepDebtMinutes: 60, recoveryPct: 76)
+        store.realHistory[todayIso] = RealBiometricDaySummary(dateIso: todayIso, asleepMinutes: 420, sleepDebtMinutes: 60, recoveryPct: 76)
         let storeRange = store.optimalEffortRange
         XCTAssertLessThanOrEqual(storeRange.upperBound, 0.60)
         XCTAssertTrue(store.effortTargetCalibrationCaption.contains("media 28 d 34%"))

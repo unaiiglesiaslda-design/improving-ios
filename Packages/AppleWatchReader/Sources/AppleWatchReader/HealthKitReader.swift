@@ -1,59 +1,165 @@
 #if os(iOS)
 import Foundation
 import HealthKit
+import CoreLocation
 import Combine
 
 // MARK: - HealthKit Processing Models & Data Types
+
+public struct WorkoutRouteCoordinate: Codable, Equatable, Hashable, Sendable {
+    public let latitude: Double
+    public let longitude: Double
+    public let altitudeM: Double?
+    public let speedMps: Double?
+    public let epochSec: Int64
+
+    public init(latitude: Double, longitude: Double, altitudeM: Double? = nil, speedMps: Double? = nil, epochSec: Int64) {
+        self.latitude = latitude
+        self.longitude = longitude
+        self.altitudeM = altitudeM
+        self.speedMps = speedMps
+        self.epochSec = epochSec
+    }
+}
+
+public struct WorkoutKmSplit: Codable, Equatable, Hashable, Sendable {
+    public let index: Int
+    public let segmentKm: Double
+    public let cumulativeKm: Double
+    public let durationSec: Int
+    public let avgSpeedKmh: Double
+    public let avgHrBpm: Int?
+
+    public init(index: Int, segmentKm: Double, cumulativeKm: Double, durationSec: Int, avgSpeedKmh: Double, avgHrBpm: Int? = nil) {
+        self.index = index
+        self.segmentKm = segmentKm
+        self.cumulativeKm = cumulativeKm
+        self.durationSec = durationSec
+        self.avgSpeedKmh = avgSpeedKmh
+        self.avgHrBpm = avgHrBpm
+    }
+}
+
+public struct DetailedWorkoutTelemetry: Sendable {
+    public let workoutId: UUID
+    public let activeDurationSeconds: Int
+    public let totalDurationSeconds: Int
+    public let activeCalories: Int
+    public let totalCalories: Int?
+    public let distanceKm: Double?
+    public let elevationAscendedM: Double?
+    public let avgHeartRate: Int
+    public let minHeartRate: Int?
+    public let maxHeartRate: Int
+    public let zoneSeconds6: [Int] // [Z0, Z1, Z2, Z3, Z4, Z5]
+    public let hrSamples: [TimedHealthSample]
+    public let hrRecovery1MinBpm: Double?
+    public let routePoints: [WorkoutRouteCoordinate]
+    public let splits: [WorkoutKmSplit]
+    public let sourceName: String?
+    public let isIndoor: Bool?
+}
 
 public struct WorkoutSummary: Sendable {
     public let id: UUID
     public let activityType: HKWorkoutActivityType
     public let name: String
+    public let categoryLabel: String
     public let sfSymbol: String
     public let startDate: Date
     public let endDate: Date
     public let durationMinutes: Int
+    public let activeDurationSeconds: Int
+    public let totalDurationSeconds: Int
     public let activeCalories: Int
+    public let totalCalories: Int?
     public let avgHeartRate: Int
+    public let minHeartRate: Int?
     public let maxHeartRate: Int
     public let isStrength: Bool
+    public let distanceKm: Double?
+    public let elevationAscendedM: Double?
+    public let sourceName: String?
+    public let zoneSeconds6: [Int]
+    public let hrSamples: [TimedHealthSample]
+    public let hrRecovery1MinBpm: Double?
+    public let routePoints: [WorkoutRouteCoordinate]
+    public let splits: [WorkoutKmSplit]
 
     public init(
         id: UUID,
         activityType: HKWorkoutActivityType,
         name: String,
+        categoryLabel: String? = nil,
         sfSymbol: String,
         startDate: Date,
         endDate: Date? = nil,
         durationMinutes: Int,
+        activeDurationSeconds: Int? = nil,
+        totalDurationSeconds: Int? = nil,
         activeCalories: Int,
+        totalCalories: Int? = nil,
         avgHeartRate: Int,
+        minHeartRate: Int? = nil,
         maxHeartRate: Int,
-        isStrength: Bool = false
+        isStrength: Bool = false,
+        distanceKm: Double? = nil,
+        elevationAscendedM: Double? = nil,
+        sourceName: String? = nil,
+        zoneSeconds6: [Int] = [],
+        hrSamples: [TimedHealthSample] = [],
+        hrRecovery1MinBpm: Double? = nil,
+        routePoints: [WorkoutRouteCoordinate] = [],
+        splits: [WorkoutKmSplit] = []
     ) {
         self.id = id
         self.activityType = activityType
         self.name = name
+        self.categoryLabel = categoryLabel ?? (isStrength ? "Fuerza" : "Cardio")
         self.sfSymbol = sfSymbol
         self.startDate = startDate
-        self.endDate = endDate ?? startDate.addingTimeInterval(Double(durationMinutes) * 60.0)
+        let resolvedEnd = endDate ?? startDate.addingTimeInterval(Double(durationMinutes) * 60.0)
+        self.endDate = resolvedEnd
         self.durationMinutes = durationMinutes
+        self.activeDurationSeconds = activeDurationSeconds ?? max(durationMinutes * 60, 1)
+        self.totalDurationSeconds = totalDurationSeconds ?? max(Int(resolvedEnd.timeIntervalSince(startDate).rounded()), activeDurationSeconds ?? max(durationMinutes * 60, 1))
         self.activeCalories = activeCalories
+        self.totalCalories = totalCalories
         self.avgHeartRate = avgHeartRate
+        self.minHeartRate = minHeartRate
         self.maxHeartRate = maxHeartRate
         self.isStrength = isStrength
+        self.distanceKm = distanceKm
+        self.elevationAscendedM = elevationAscendedM
+        self.sourceName = sourceName
+        self.zoneSeconds6 = zoneSeconds6
+        self.hrSamples = hrSamples
+        self.hrRecovery1MinBpm = hrRecovery1MinBpm
+        self.routePoints = routePoints
+        self.splits = splits
     }
 }
 
 public struct TimedHealthSample: Sendable {
     public let date: Date
     public let value: Double
+
+    public init(date: Date, value: Double) {
+        self.date = date
+        self.value = value
+    }
 }
 
 public struct SleepStageSample: Sendable {
     public let startDate: Date
     public let endDate: Date
     public let stageCode: Int // 0=awake, 1=rem, 2=core, 3=deep
+
+    public init(startDate: Date, endDate: Date, stageCode: Int) {
+        self.startDate = startDate
+        self.endDate = endDate
+        self.stageCode = stageCode
+    }
 }
 
 public struct DailyHealthSnapshot: Sendable {
@@ -106,6 +212,7 @@ public struct NightlySleepSession: Sendable {
     public let stages: [SleepStageSample]
     public let asleepIntervals: [(Date, Date)]
     public let awakeIntervals: [(Date, Date)]
+    public let deepIntervals: [(Date, Date)]
 
     public init(
         startDate: Date,
@@ -123,7 +230,8 @@ public struct NightlySleepSession: Sendable {
         sourceName: String?,
         stages: [SleepStageSample],
         asleepIntervals: [(Date, Date)] = [],
-        awakeIntervals: [(Date, Date)] = []
+        awakeIntervals: [(Date, Date)] = [],
+        deepIntervals: [(Date, Date)] = []
     ) {
         self.startDate = startDate
         self.endDate = endDate
@@ -141,6 +249,7 @@ public struct NightlySleepSession: Sendable {
         self.stages = stages
         self.asleepIntervals = asleepIntervals
         self.awakeIntervals = awakeIntervals
+        self.deepIntervals = deepIntervals
     }
 
     /// Bevel "Entire Sleep" predicate: returns true ONLY when timestamp falls inside an actual ASLEEP interval
@@ -158,6 +267,19 @@ public struct NightlySleepSession: Sendable {
         }
         return date >= startDate.addingTimeInterval(-toleranceSec) && date <= endDate.addingTimeInterval(toleranceSec)
     }
+
+    /// WHOOP Deep Sleep (SWS) predicate: checks whether timestamp falls inside any Deep Sleep interval.
+    public func isDuringDeepSleep(_ date: Date, toleranceSec: TimeInterval = 120) -> Bool {
+        guard !deepIntervals.isEmpty else { return false }
+        return deepIntervals.contains { (s, e) in
+            date >= s.addingTimeInterval(-toleranceSec) && date <= e.addingTimeInterval(toleranceSec)
+        }
+    }
+
+    /// Final Deep Sleep (SWS) stage of the night (WHOOP's primary HRV anchor window).
+    public var lastDeepSleepInterval: (Date, Date)? {
+        deepIntervals.max { $0.1 < $1.1 }
+    }
 }
 
 public struct ProcessedNightlyHRV: Sendable {
@@ -172,7 +294,7 @@ public struct ProcessedNightlyHRV: Sendable {
         weightedHRV: Double,
         sampleCount: Int,
         confidence: DataConfidence,
-        method: String = "RMSSD · Todo el sueño"
+        method: String = "RMSSD · Bevel (Todo el sueño)"
     ) {
         self.medianHRV = medianHRV
         self.weightedHRV = weightedHRV
@@ -203,13 +325,24 @@ public struct WorkoutZoneDistribution: Sendable {
     public let activityType: HKWorkoutActivityType
     public let durationMinutes: Double
     public let activeCalories: Double
-    public let z1Minutes: Double
-    public let z2Minutes: Double
-    public let z3Minutes: Double
-    public let z4Minutes: Double
-    public let z5Minutes: Double
+    public let z0Seconds: Int
+    public let z1Seconds: Int
+    public let z2Seconds: Int
+    public let z3Seconds: Int
+    public let z4Seconds: Int
+    public let z5Seconds: Int
     public let avgHeartRate: Double
+    public let minHeartRate: Double
     public let maxHeartRate: Double
+    public let samples: [TimedHealthSample]
+    public let reachedZone4: Bool
+
+    public var z1Minutes: Double { Double(z1Seconds) / 60.0 }
+    public var z2Minutes: Double { Double(z2Seconds) / 60.0 }
+    public var z3Minutes: Double { Double(z3Seconds) / 60.0 }
+    public var z4Minutes: Double { Double(z4Seconds) / 60.0 }
+    public var z5Minutes: Double { Double(z5Seconds) / 60.0 }
+    public var zoneSeconds6: [Int] { [z0Seconds, z1Seconds, z2Seconds, z3Seconds, z4Seconds, z5Seconds] }
 }
 
 // MARK: - HealthKitReader (Strict Zero-Fabrication Live Apple Health Reader)
@@ -227,11 +360,14 @@ public final class HealthKitReader: ObservableObject {
     @Published public private(set) var latestSnapshot: DailyHealthSnapshot? = nil
 
     /// Real user physiological parameters configured from `ImprovingStore.userProfile`
-    /// so HR-zone computation uses the user's true age & resting HR instead of a hardcoded default.
+    /// so HR-zone computation uses the user's true age, resting HR & max HR override.
     public var configuredAgeYears: Int = 24
     public var configuredRestingHrBpm: Double = 55.0
+    public var configuredMaxHrOverride: Int? = nil
+    public var hrvCalculationMethod: HRVCalculationMethod = .bevel
 
     private var activeObserverQueries: [HKObserverQuery] = []
+    private var lastObserverSyncAt: Date = .distantPast
 
     public init() {}
 
@@ -244,7 +380,8 @@ public final class HealthKitReader: ObservableObject {
 
         var readTypes: Set<HKObjectType> = [
             HKObjectType.workoutType(),
-            HKSeriesType.heartbeat()
+            HKSeriesType.heartbeat(),
+            HKSeriesType.workoutRoute()
         ]
         let qIds: [HKQuantityTypeIdentifier] = [
             .heartRateVariabilitySDNN,
@@ -264,7 +401,16 @@ public final class HealthKitReader: ObservableObject {
             .bloodPressureSystolic,
             .bloodPressureDiastolic,
             .environmentalAudioExposure,
-            .timeInDaylight
+            .timeInDaylight,
+            .distanceWalkingRunning,
+            .distanceCycling,
+            .distanceSwimming,
+            .appleExerciseTime,
+            .cyclingSpeed,
+            .cyclingPower,
+            .cyclingCadence,
+            .runningSpeed,
+            .runningPower
         ]
         for id in qIds {
             if let t = HKQuantityType.quantityType(forIdentifier: id) {
@@ -297,6 +443,7 @@ public final class HealthKitReader: ObservableObject {
             enableBackgroundDelivery(for: s, frequency: .immediate)
         }
         enableBackgroundDelivery(for: HKObjectType.workoutType(), frequency: .immediate)
+        enableBackgroundDelivery(for: HKSeriesType.heartbeat(), frequency: .hourly)
         for id: HKQuantityTypeIdentifier in [.heartRateVariabilitySDNN, .restingHeartRate, .heartRate] {
             if let t = HKQuantityType.quantityType(forIdentifier: id) {
                 enableBackgroundDelivery(for: t, frequency: .hourly)
@@ -311,7 +458,10 @@ public final class HealthKitReader: ObservableObject {
 
     private func registerObservers() {
         guard activeObserverQueries.isEmpty else { return }
-        var observedTypes: [HKSampleType] = [HKObjectType.workoutType()]
+        var observedTypes: [HKSampleType] = [
+            HKObjectType.workoutType(),
+            HKSeriesType.heartbeat()
+        ]
         if let s = HKCategoryType.categoryType(forIdentifier: .sleepAnalysis) { observedTypes.append(s) }
         for id: HKQuantityTypeIdentifier in [.heartRateVariabilitySDNN, .restingHeartRate, .heartRate, .activeEnergyBurned, .stepCount] {
             if let t = HKQuantityType.quantityType(forIdentifier: id) { observedTypes.append(t) }
@@ -328,7 +478,12 @@ public final class HealthKitReader: ObservableObject {
                         completionHandler()
                         return
                     }
-                    await self.syncLatestMetrics()
+                    // Coalesce burst observer notifications (e.g. Watch syncing 8 sample types simultaneously)
+                    let now = Date()
+                    if !self.isSyncing && now.timeIntervalSince(self.lastObserverSyncAt) >= 8.0 {
+                        self.lastObserverSyncAt = now
+                        await self.syncLatestMetrics()
+                    }
                     completionHandler()
                 }
             }
@@ -337,7 +492,7 @@ public final class HealthKitReader: ObservableObject {
         }
     }
 
-    // MARK: - 3. Single-Day & Multi-Day History Sync (Zero Fabricated Defaults!)
+    // MARK: - 3. Single-Day, Incremental & Multi-Day History Sync (Zero Fabricated Defaults!)
 
     @discardableResult
     public func syncLatestMetrics() async -> DailyHealthSnapshot? {
@@ -350,6 +505,11 @@ public final class HealthKitReader: ObservableObject {
         self.latestSnapshot = snapshot
         self.lastSyncTimestamp = Date()
         return snapshot
+    }
+
+    /// Fast incremental multi-day sync (e.g., last 3 days on foreground resume / pull-to-refresh).
+    public func syncRecentDays(days: Int = 3) async -> [DailyHealthSnapshot] {
+        await syncHistoryDays(days: max(1, min(days, 14)))
     }
 
     public func syncHistoryDays(days: Int = 60) async -> [DailyHealthSnapshot] {
@@ -366,9 +526,6 @@ public final class HealthKitReader: ObservableObject {
             guard let targetDay = cal.date(byAdding: .day, value: -back, to: todayStart) else { continue }
             let snap = await fetchDailySnapshot(for: targetDay)
             results.append(snap)
-        }
-        if let last = results.last {
-            self.latestSnapshot = last
         }
         self.lastSyncTimestamp = Date()
         return results
@@ -451,13 +608,31 @@ public final class HealthKitReader: ObservableObject {
         let daySamples = samples.filter { $0.endDate >= prevEveningCutoff && $0.startDate < nextNightCutoff }
         guard !daySamples.isEmpty else { return nil }
 
-        let appleWatchSamples = daySamples.filter { s in
-            let bundle = s.sourceRevision.source.bundleIdentifier.lowercased()
-            return bundle.contains("apple") || s.device?.name?.localizedCaseInsensitiveContains("watch") == true
+        let isRealAsleepValue: (Int) -> Bool = { v in
+            v == HKCategoryValueSleepAnalysis.asleepDeep.rawValue ||
+            v == HKCategoryValueSleepAnalysis.asleepREM.rawValue ||
+            v == HKCategoryValueSleepAnalysis.asleepCore.rawValue ||
+            v == HKCategoryValueSleepAnalysis.asleepUnspecified.rawValue
         }
-        let sourceFiltered = appleWatchSamples.isEmpty ? daySamples : appleWatchSamples
 
-        // Cluster contiguous sleep blocks (gap <= 90 min) and pick the primary longest overnight session (ignores naps!)
+        // Prefer Apple Watch / Apple Health sources ONLY when they contain genuine asleep samples (not iPhone inBed-only schedules!)
+        let appleRealAsleep = daySamples.filter { s in
+            let bundle = s.sourceRevision.source.bundleIdentifier.lowercased()
+            return (bundle.contains("apple") || s.device?.name?.localizedCaseInsensitiveContains("watch") == true) && isRealAsleepValue(s.value)
+        }
+        let sourceFiltered: [HKCategorySample]
+        if !appleRealAsleep.isEmpty {
+            sourceFiltered = daySamples.filter { s in
+                let bundle = s.sourceRevision.source.bundleIdentifier.lowercased()
+                return bundle.contains("apple") || s.device?.name?.localizedCaseInsensitiveContains("watch") == true
+            }
+        } else {
+            // Must have at least one genuine asleep sample from any source (strictly ignore inBed-only / awake-only days!)
+            guard daySamples.contains(where: { isRealAsleepValue($0.value) }) else { return nil }
+            sourceFiltered = daySamples
+        }
+
+        // Cluster contiguous sleep blocks (gap <= 90 min) and pick the primary overnight session ending on targetDate
         let sortedByStart = sourceFiltered.sorted { $0.startDate < $1.startDate }
         var clusters: [[HKCategorySample]] = []
         var currentCluster: [HKCategorySample] = []
@@ -477,11 +652,20 @@ public final class HealthKitReader: ObservableObject {
         }
         if !currentCluster.isEmpty { clusters.append(currentCluster) }
 
-        let cleanSamples: [HKCategorySample] = clusters.max { a, b in
-            let asleepA = mergeMinutes(a.filter { $0.value != HKCategoryValueSleepAnalysis.inBed.rawValue && $0.value != HKCategoryValueSleepAnalysis.awake.rawValue }.map { ($0.startDate, $0.endDate) })
-            let asleepB = mergeMinutes(b.filter { $0.value != HKCategoryValueSleepAnalysis.inBed.rawValue && $0.value != HKCategoryValueSleepAnalysis.awake.rawValue }.map { ($0.startDate, $0.endDate) })
+        // Keep ONLY clusters whose real asleep intervals actually wake up on `targetDate` (>= 00:00 of targetDate)
+        // so a previous-day afternoon/evening nap never leaks into today as fake overnight sleep!
+        let overnightClusters = clusters.filter { cluster in
+            let asleepSpans = cluster.filter { isRealAsleepValue($0.value) }
+            guard let maxAsleepEnd = asleepSpans.map(\.endDate).max() else { return false }
+            return maxAsleepEnd >= targetDate
+        }
+        guard let cleanSamples: [HKCategorySample] = overnightClusters.max(by: { a, b in
+            let asleepA = mergeMinutes(a.filter { isRealAsleepValue($0.value) }.map { ($0.startDate, $0.endDate) })
+            let asleepB = mergeMinutes(b.filter { isRealAsleepValue($0.value) }.map { ($0.startDate, $0.endDate) })
             return asleepA < asleepB
-        } ?? sourceFiltered
+        }) else {
+            return nil
+        }
 
         var deepRanges: [(Date, Date)] = []
         var remRanges: [(Date, Date)] = []
@@ -509,8 +693,10 @@ public final class HealthKitReader: ObservableObject {
             case HKCategoryValueSleepAnalysis.asleepDeep.rawValue:
                 deepRanges.append((s.startDate, s.endDate))
                 stageBlocks.append(SleepStageSample(startDate: s.startDate, endDate: s.endDate, stageCode: 3))
-            default:
+            case HKCategoryValueSleepAnalysis.asleepUnspecified.rawValue:
                 unspecRanges.append((s.startDate, s.endDate))
+            default:
+                break
             }
         }
 
@@ -519,16 +705,21 @@ public final class HealthKitReader: ObservableObject {
         let coreMin = mergeMinutes(coreRanges)
         let unspecMin = mergeMinutes(unspecRanges)
         let awakeMin = mergeMinutes(awakeRanges)
-        let rawInBedMin = mergeMinutes(inBedRanges)
 
         let stagedAsleep = deepMin + remMin + coreMin
         let totalAsleep = stagedAsleep > 0 ? stagedAsleep : unspecMin
-        guard totalAsleep > 0 else { return nil }
+        // Require a real recorded sleep session (>= 30 min asleep); ignore short glitches or inBed-only entries!
+        guard totalAsleep >= 30.0 else { return nil }
 
         // Strict staged-sleep priority: when Watch staged sleep exists, drop overlapping iPhone `unspecRanges`!
         let allAsleep = stagedAsleep > 0 ? (deepRanges + remRanges + coreRanges) : unspecRanges
         guard let asleepStart = allAsleep.map(\.0).min(),
               let asleepEnd = allAsleep.map(\.1).max() else { return nil }
+        // Reject short daytime afternoon naps (< 2h starting after 11:00) so they never fake overnight sleep & recovery!
+        if let lateMorning = cal.date(byAdding: .hour, value: 11, to: targetDate),
+           asleepStart >= lateMorning && totalAsleep < 120.0 {
+            return nil
+        }
         // Only keep InBed spans within 60m before falling asleep / 30m after waking (drops awake bedtime schedules)
         let nearInBed = inBedRanges.filter { $0.1 >= asleepStart.addingTimeInterval(-3600) && $0.0 <= asleepEnd.addingTimeInterval(1800) }
         let nearInBedMin = mergeMinutes(nearInBed)
@@ -560,7 +751,8 @@ public final class HealthKitReader: ObservableObject {
             sourceName: sourceName,
             stages: stageBlocks.sorted { $0.startDate < $1.startDate },
             asleepIntervals: allAsleep,
-            awakeIntervals: awakeRanges
+            awakeIntervals: awakeRanges,
+            deepIntervals: deepRanges
         )
     }
 
@@ -583,7 +775,7 @@ public final class HealthKitReader: ObservableObject {
         return total / 60.0
     }
 
-    // MARK: - 5. Bevel / WHOOP Beat-to-Beat RMSSD HRV Over Entire Sleep ("Todo el sueño")
+    // MARK: - 5. Configurable HRV Extraction (Bevel RMSSD vs WHOOP SWS RMSSD vs Apple Salud SDNN)
 
     private func extractHeartbeatSeriesRmssd(from s: Date, to e: Date) async -> [TimedHealthSample] {
         let hbType = HKSeriesType.heartbeat()
@@ -606,8 +798,12 @@ public final class HealthKitReader: ObservableObject {
                 var collected: [(TimeInterval, Bool)] = []
                 var resumed = false
                 let q = HKHeartbeatSeriesQuery(heartbeatSeries: sample) { _, timeSinceStart, precededByGap, done, error in
-                    if error == nil && !(done && collected.isEmpty && timeSinceStart == 0) {
-                        collected.append((timeSinceStart, precededByGap))
+                    if error == nil && timeSinceStart >= 0 && !(done && collected.isEmpty && timeSinceStart == 0) {
+                        if let lastT = collected.last?.0, abs(timeSinceStart - lastT) < 0.001 {
+                            // Ignore duplicate terminal timestamp
+                        } else {
+                            collected.append((timeSinceStart, precededByGap))
+                        }
                     }
                     if (done || error != nil) && !resumed {
                         resumed = true
@@ -623,7 +819,7 @@ public final class HealthKitReader: ObservableObject {
         return results
     }
 
-    /// Computes true Bevel/WHOOP RMSSD (ms) from raw `HKHeartbeatSeriesQuery` beats,
+    /// Computes true beat-to-beat RMSSD (ms) from raw `HKHeartbeatSeriesQuery` beats,
     /// splitting across sensor gaps (`precededByGap`) and rejecting ectopic/motion artifacts.
     private func computeBeatSeriesRmssd(beats: [(TimeInterval, Bool)]) -> Double? {
         guard beats.count >= 6 else { return nil }
@@ -695,6 +891,7 @@ public final class HealthKitReader: ObservableObject {
         let cal = Calendar.current
         let msUnit = HKUnit.secondUnit(with: .milli)
         let sortDescriptor = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
+        let selectedMethod = hrvCalculationMethod
 
         func querySdnn(from s: Date, to e: Date) async -> [TimedHealthSample] {
             guard let hrvType = HKQuantityType.quantityType(forIdentifier: .heartRateVariabilitySDNN) else { return [] }
@@ -711,69 +908,178 @@ public final class HealthKitReader: ObservableObject {
             }
         }
 
-        // Priority 1 & 2: STRICTLY Entire Sleep ("Todo el sueño") — Beat-to-Beat RMSSD first, SDNN fallback
-        var sleepSamples: [TimedHealthSample] = []
-        var methodLabel = "RMSSD · Todo el sueño"
+        // All samples across sleep (for overnight HRV chart) and active anchor pool (for the nightly headline value)
+        var sleepChartSamples: [TimedHealthSample] = []
+        var anchorSamples: [TimedHealthSample] = []
+        var methodLabel = selectedMethod.shortLabel
 
-        if let sl = sleepSession {
-            let winStart = sl.startDate.addingTimeInterval(-120)
-            let winEnd = sl.endDate.addingTimeInterval(120)
-            let rmssdSleep = (await extractHeartbeatSeriesRmssd(from: winStart, to: winEnd))
-                .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) }
-            if !rmssdSleep.isEmpty {
-                sleepSamples = rmssdSleep
-                methodLabel = "RMSSD · Todo el sueño"
-            } else {
+        switch selectedMethod {
+        case .appleHealth:
+            // Apple Salud native SDNN: strictly Apple Watch SDNN samples during sleep -> overnight -> full day
+            if let sl = sleepSession {
+                let winStart = sl.startDate.addingTimeInterval(-120)
+                let winEnd = sl.endDate.addingTimeInterval(120)
                 let sdnnSleep = (await querySdnn(from: winStart, to: winEnd))
                     .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) }
                 if !sdnnSleep.isEmpty {
-                    sleepSamples = sdnnSleep
-                    methodLabel = "SDNN · Todo el sueño"
+                    sleepChartSamples = sdnnSleep
+                    anchorSamples = sdnnSleep
+                    methodLabel = "SDNN · Apple Salud"
                 }
             }
-        }
-
-        // Priority 3: If no sleep session recorded, check overnight window (22:00 prev day – 11:00) before full-day!
-        var chosen = sleepSamples
-        if chosen.isEmpty {
-            let dayStart = cal.startOfDay(for: targetDay)
-            let noctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart
-            let noctEnd = cal.date(byAdding: .hour, value: 11, to: dayStart) ?? dayStart
-            let noctRmssd = await extractHeartbeatSeriesRmssd(from: noctStart, to: noctEnd)
-            if !noctRmssd.isEmpty {
-                chosen = noctRmssd
-                methodLabel = "RMSSD · Nocturna"
-            } else {
+            if anchorSamples.isEmpty {
+                let dayStart = cal.startOfDay(for: targetDay)
+                let noctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart
+                let noctEnd = cal.date(byAdding: .hour, value: 11, to: dayStart) ?? dayStart
                 let noctSdnn = await querySdnn(from: noctStart, to: noctEnd)
                 if !noctSdnn.isEmpty {
-                    chosen = noctSdnn
-                    methodLabel = "SDNN · Nocturna"
+                    anchorSamples = noctSdnn
+                    sleepChartSamples = noctSdnn
+                    methodLabel = "SDNN · Apple Salud (Nocturna)"
                 } else {
                     let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart)!
-                    let dayRmssd = await extractHeartbeatSeriesRmssd(from: dayStart, to: dayEnd)
-                    if !dayRmssd.isEmpty {
-                        chosen = dayRmssd
-                        methodLabel = "RMSSD · Día"
+                    let daySdnn = await querySdnn(from: dayStart, to: dayEnd)
+                    anchorSamples = daySdnn
+                    methodLabel = "SDNN · Apple Salud (Día)"
+                }
+            }
+
+        case .whoop:
+            // WHOOP protocol: RMSSD anchored on the last Slow-Wave (Deep) Sleep block -> all Deep Sleep -> final third of sleep -> full sleep
+            if let sl = sleepSession {
+                let winStart = sl.startDate.addingTimeInterval(-120)
+                let winEnd = sl.endDate.addingTimeInterval(120)
+                let allRmssd = (await extractHeartbeatSeriesRmssd(from: winStart, to: winEnd))
+                    .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) }
+                if !allRmssd.isEmpty {
+                    sleepChartSamples = allRmssd
+                    if let lastDeep = sl.lastDeepSleepInterval {
+                        let lastSws = allRmssd.filter {
+                            $0.date >= lastDeep.0.addingTimeInterval(-180) && $0.date <= lastDeep.1.addingTimeInterval(180)
+                        }
+                        if !lastSws.isEmpty {
+                            anchorSamples = lastSws
+                            methodLabel = "RMSSD · WHOOP (Último sueño profundo)"
+                        }
+                    }
+                    if anchorSamples.isEmpty && !sl.deepIntervals.isEmpty {
+                        let anySws = allRmssd.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 150) }
+                        if !anySws.isEmpty {
+                            anchorSamples = anySws
+                            methodLabel = "RMSSD · WHOOP (Sueño profundo)"
+                        }
+                    }
+                    if anchorSamples.isEmpty {
+                        let span = sl.endDate.timeIntervalSince(sl.startDate)
+                        let finalThirdStart = sl.startDate.addingTimeInterval(span * 0.65)
+                        let finalThird = allRmssd.filter { $0.date >= finalThirdStart }
+                        if !finalThird.isEmpty {
+                            anchorSamples = finalThird
+                            methodLabel = "RMSSD · WHOOP (Último tercio)"
+                        } else {
+                            anchorSamples = allRmssd
+                            methodLabel = "RMSSD · WHOOP (Sueño)"
+                        }
+                    }
+                } else {
+                    // Fallback strictly to real SDNN in Deep Sleep -> Asleep only if Watch didn't store heartbeat series
+                    let allSdnn = (await querySdnn(from: winStart, to: winEnd))
+                        .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) }
+                    if !allSdnn.isEmpty {
+                        sleepChartSamples = allSdnn
+                        let deepSdnn = allSdnn.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 150) }
+                        anchorSamples = deepSdnn.isEmpty ? allSdnn : deepSdnn
+                        methodLabel = deepSdnn.isEmpty ? "SDNN · WHOOP (Sueño)" : "SDNN · WHOOP (Sueño profundo)"
+                    }
+                }
+            }
+            if anchorSamples.isEmpty {
+                let dayStart = cal.startOfDay(for: targetDay)
+                let noctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart
+                let noctEnd = cal.date(byAdding: .hour, value: 11, to: dayStart) ?? dayStart
+                let noctRmssd = await extractHeartbeatSeriesRmssd(from: noctStart, to: noctEnd)
+                if !noctRmssd.isEmpty {
+                    anchorSamples = Array(noctRmssd.suffix(max(1, noctRmssd.count / 2)))
+                    sleepChartSamples = noctRmssd
+                    methodLabel = "RMSSD · WHOOP (Nocturna)"
+                } else {
+                    let noctSdnn = await querySdnn(from: noctStart, to: noctEnd)
+                    if !noctSdnn.isEmpty {
+                        anchorSamples = noctSdnn
+                        sleepChartSamples = noctSdnn
+                        methodLabel = "SDNN · WHOOP (Nocturna)"
+                    }
+                }
+            }
+
+        case .bevel:
+            // Bevel "Entire Sleep": beat-to-beat RMSSD across ALL asleep stages (Core + Deep + REM), SDNN fallback
+            if let sl = sleepSession {
+                let winStart = sl.startDate.addingTimeInterval(-120)
+                let winEnd = sl.endDate.addingTimeInterval(120)
+                let rmssdSleep = (await extractHeartbeatSeriesRmssd(from: winStart, to: winEnd))
+                    .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) }
+                if !rmssdSleep.isEmpty {
+                    sleepChartSamples = rmssdSleep
+                    anchorSamples = rmssdSleep
+                    methodLabel = "RMSSD · Bevel (Todo el sueño)"
+                } else {
+                    let sdnnSleep = (await querySdnn(from: winStart, to: winEnd))
+                        .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) }
+                    if !sdnnSleep.isEmpty {
+                        sleepChartSamples = sdnnSleep
+                        anchorSamples = sdnnSleep
+                        methodLabel = "SDNN · Bevel (Todo el sueño)"
+                    }
+                }
+            }
+            if anchorSamples.isEmpty {
+                let dayStart = cal.startOfDay(for: targetDay)
+                let noctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart
+                let noctEnd = cal.date(byAdding: .hour, value: 11, to: dayStart) ?? dayStart
+                let noctRmssd = await extractHeartbeatSeriesRmssd(from: noctStart, to: noctEnd)
+                if !noctRmssd.isEmpty {
+                    anchorSamples = noctRmssd
+                    sleepChartSamples = noctRmssd
+                    methodLabel = "RMSSD · Bevel (Nocturna)"
+                } else {
+                    let noctSdnn = await querySdnn(from: noctStart, to: noctEnd)
+                    if !noctSdnn.isEmpty {
+                        anchorSamples = noctSdnn
+                        sleepChartSamples = noctSdnn
+                        methodLabel = "SDNN · Bevel (Nocturna)"
                     } else {
-                        chosen = await querySdnn(from: dayStart, to: dayEnd)
-                        methodLabel = "SDNN · Día"
+                        let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart)!
+                        let dayRmssd = await extractHeartbeatSeriesRmssd(from: dayStart, to: dayEnd)
+                        if !dayRmssd.isEmpty {
+                            anchorSamples = dayRmssd
+                            methodLabel = "RMSSD · Bevel (Día)"
+                        } else {
+                            anchorSamples = await querySdnn(from: dayStart, to: dayEnd)
+                            methodLabel = "SDNN · Bevel (Día)"
+                        }
                     }
                 }
             }
         }
 
-        guard !chosen.isEmpty else {
+        guard !anchorSamples.isEmpty else {
             return (ProcessedNightlyHRV(medianHRV: 0, weightedHRV: 0, sampleCount: 0, confidence: .low, method: methodLabel), [])
         }
 
-        let vals = chosen.map(\.value).sorted()
+        let vals = anchorSamples.map(\.value).sorted()
         let median = vals.count % 2 == 0 ? (vals[vals.count / 2 - 1] + vals[vals.count / 2]) / 2.0 : vals[vals.count / 2]
-        let cleanedMean = aggregateCleanedHrv(vals)
-        let conf: DataConfidence = sleepSamples.count >= 3 ? .high : (!sleepSamples.isEmpty ? .medium : .low)
+        let aggregated: Double = {
+            if selectedMethod == .appleHealth {
+                return vals.reduce(0, +) / Double(vals.count)
+            }
+            return aggregateCleanedHrv(vals)
+        }()
+        let conf: DataConfidence = sleepChartSamples.count >= 3 ? .high : (!sleepChartSamples.isEmpty ? .medium : .low)
 
         return (
-            ProcessedNightlyHRV(medianHRV: median, weightedHRV: cleanedMean, sampleCount: chosen.count, confidence: conf, method: methodLabel),
-            sleepSamples
+            ProcessedNightlyHRV(medianHRV: median, weightedHRV: aggregated, sampleCount: anchorSamples.count, confidence: conf, method: methodLabel),
+            sleepChartSamples
         )
     }
 
@@ -792,7 +1098,7 @@ public final class HealthKitReader: ObservableObject {
         // 1. Apple Health Resting HR for this exact day
         var appleRhr: Double = 0
         if let rhrType = HKQuantityType.quantityType(forIdentifier: .restingHeartRate) {
-            let pred = HKQuery.predicateForSamples(withStart: dayStart, end: dayEnd, options: [])
+            let pred = HKQuery.predicateForSamples(withStart: dayStart, end: dayEnd, options: .strictStartDate)
             let samples: [HKQuantitySample] = await withCheckedContinuation { continuation in
                 let q = HKSampleQuery(sampleType: rhrType, predicate: pred, limit: HKObjectQueryNoLimit, sortDescriptors: [sortAsc]) { _, res, _ in
                     continuation.resume(returning: (res as? [HKQuantitySample]) ?? [])
@@ -917,7 +1223,7 @@ public final class HealthKitReader: ObservableObject {
         return (vitals, respSleep, spo2Sleep, sleepNoiseOver50)
     }
 
-    // MARK: - 8. Daily Activity & Workouts (Zero Fake HR!)
+    // MARK: - 8. Daily Activity & Full Rich Workouts (Routes, Splits, HR Curves, Elevation, Basal Energy, HRR)
 
     public func extractDailyActivity(targetDay: Date) async -> (steps: Int?, cals: Double?, workouts: [WorkoutSummary]) {
         let cal = Calendar.current
@@ -930,7 +1236,7 @@ public final class HealthKitReader: ObservableObject {
         let pred = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
         let sortDesc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)
         let rawWorkouts: [HKWorkout] = await withCheckedContinuation { continuation in
-            let q = HKSampleQuery(sampleType: HKObjectType.workoutType(), predicate: pred, limit: 20, sortDescriptors: [sortDesc]) { _, res, _ in
+            let q = HKSampleQuery(sampleType: HKObjectType.workoutType(), predicate: pred, limit: 25, sortDescriptors: [sortDesc]) { _, res, _ in
                 continuation.resume(returning: (res as? [HKWorkout]) ?? [])
             }
             healthStore.execute(q)
@@ -938,83 +1244,497 @@ public final class HealthKitReader: ObservableObject {
 
         var items: [WorkoutSummary] = []
         for w in rawWorkouts {
-            let durMin = max(Int((w.duration / 60.0).rounded()), 1)
-            let kcal = Int((w.totalEnergyBurned?.doubleValue(for: .kilocalorie()) ?? 0.0).rounded())
-            let (icon, name, isStrength) = workoutMetadata(for: w.workoutActivityType)
-            let hrDist = await computeWorkoutHRZones(workout: w, age: configuredAgeYears, restingHr: configuredRestingHrBpm)
+            let telemetry = await buildDetailedTelemetry(for: w, includeRoute: true)
+            let isIndoor = (w.metadata?[HKMetadataKeyIndoorWorkout] as? Bool) ?? false
+            let (icon, name, category, isStrength) = workoutMetadata(for: w.workoutActivityType, isIndoor: isIndoor)
+            let durMin = max(Int((Double(telemetry.activeDurationSeconds) / 60.0).rounded()), 1)
+
             items.append(WorkoutSummary(
                 id: w.uuid,
                 activityType: w.workoutActivityType,
                 name: name,
+                categoryLabel: category,
                 sfSymbol: icon,
                 startDate: w.startDate,
                 endDate: w.endDate,
                 durationMinutes: durMin,
-                activeCalories: kcal,
-                avgHeartRate: Int(hrDist.avgHeartRate.rounded()),
-                maxHeartRate: Int(hrDist.maxHeartRate.rounded()),
-                isStrength: isStrength
+                activeDurationSeconds: telemetry.activeDurationSeconds,
+                totalDurationSeconds: telemetry.totalDurationSeconds,
+                activeCalories: telemetry.activeCalories,
+                totalCalories: telemetry.totalCalories,
+                avgHeartRate: telemetry.avgHeartRate,
+                minHeartRate: telemetry.minHeartRate,
+                maxHeartRate: telemetry.maxHeartRate,
+                isStrength: isStrength,
+                distanceKm: telemetry.distanceKm,
+                elevationAscendedM: telemetry.elevationAscendedM,
+                sourceName: telemetry.sourceName,
+                zoneSeconds6: telemetry.zoneSeconds6,
+                hrSamples: telemetry.hrSamples,
+                hrRecovery1MinBpm: telemetry.hrRecovery1MinBpm,
+                routePoints: telemetry.routePoints,
+                splits: telemetry.splits
             ))
         }
 
         return (steps, activeCals, items)
     }
 
+    /// On-demand full telemetry fetch for a specific workout (matches by UUID or exact start time window).
+    public func fetchDetailedWorkoutTelemetry(workoutId: UUID?, startDate: Date, endDate: Date) async -> DetailedWorkoutTelemetry? {
+        guard isAuthorized else { return nil }
+        let pred: NSPredicate
+        if let wid = workoutId {
+            pred = HKQuery.predicateForObject(with: wid)
+        } else {
+            pred = HKQuery.predicateForSamples(
+                withStart: startDate.addingTimeInterval(-120),
+                end: endDate.addingTimeInterval(120),
+                options: []
+            )
+        }
+        let workouts: [HKWorkout] = await withCheckedContinuation { continuation in
+            let q = HKSampleQuery(sampleType: HKObjectType.workoutType(), predicate: pred, limit: 5, sortDescriptors: nil) { _, res, _ in
+                continuation.resume(returning: (res as? [HKWorkout]) ?? [])
+            }
+            healthStore.execute(q)
+        }
+        guard let target = workouts.first(where: { $0.uuid == workoutId }) ?? workouts.first else {
+            return nil
+        }
+        return await buildDetailedTelemetry(for: target, includeRoute: true)
+    }
+
+    private func buildDetailedTelemetry(for w: HKWorkout, includeRoute: Bool) async -> DetailedWorkoutTelemetry {
+        let activeSec = max(Int(w.duration.rounded()), 1)
+        let totalSec = max(Int(w.endDate.timeIntervalSince(w.startDate).rounded()), activeSec)
+
+        // Active & Basal Energy via iOS 16+ HKWorkout.statistics(for:) (with real sample-window fallback)
+        var activeKcalDouble: Double = 0
+        if let actType = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned),
+           let actSum = w.statistics(for: actType)?.sumQuantity()?.doubleValue(for: .kilocalorie()),
+           actSum > 0 {
+            activeKcalDouble = actSum
+        } else if let winAct = await querySumQuantity(.activeEnergyBurned, unit: .kilocalorie(), start: w.startDate, end: w.endDate),
+                  winAct > 0 {
+            activeKcalDouble = winAct
+        }
+        var basalKcalDouble: Double? = nil
+        if let basType = HKQuantityType.quantityType(forIdentifier: .basalEnergyBurned),
+           let basSum = w.statistics(for: basType)?.sumQuantity()?.doubleValue(for: .kilocalorie()),
+           basSum > 0 {
+            basalKcalDouble = basSum
+        } else {
+            // Query basal energy burned during the exact workout span if Apple Watch logged it separately
+            if let basSum = await querySumQuantity(.basalEnergyBurned, unit: .kilocalorie(), start: w.startDate, end: w.endDate),
+               basSum > 0 {
+                basalKcalDouble = basSum
+            }
+        }
+        let activeKcal = Int(activeKcalDouble.rounded())
+        let totalKcal: Int? = basalKcalDouble.map { Int((activeKcalDouble + $0).rounded()) }
+
+        // Distance (strictly real from HealthKit statistics or totalDistance)
+        var distMeters: Double? = nil
+        let distIds: [HKQuantityTypeIdentifier] = [.distanceCycling, .distanceWalkingRunning, .distanceSwimming]
+        for id in distIds {
+            if let dt = HKQuantityType.quantityType(forIdentifier: id),
+               let meters = w.statistics(for: dt)?.sumQuantity()?.doubleValue(for: .meter()),
+               meters > 5 {
+                distMeters = meters
+                break
+            }
+        }
+        if distMeters == nil, let legacyDist = w.totalDistance?.doubleValue(for: .meter()), legacyDist > 5 {
+            distMeters = legacyDist
+        }
+
+        // Heart Rate samples, zones (Z0..Z5 in exact seconds), min/avg/max
+        let hrDist = await computeWorkoutHRZones(workout: w, age: configuredAgeYears, restingHr: configuredRestingHrBpm)
+
+        // Real 1-min Heart Rate Recovery (strictly real: Apple Watch HRR sample OR real 1-min drop ONLY when Zone 4 reached)
+        let hrr1Min = await extractWorkoutHeartRateRecovery(workout: w, reachedZone4: hrDist.reachedZone4, peakHr: hrDist.maxHeartRate)
+
+        // Elevation gained from HealthKit metadata first
+        var elevM: Double? = nil
+        if let q = w.metadata?[HKMetadataKeyElevationAscended] as? HKQuantity {
+            let v = q.doubleValue(for: .meter())
+            if v > 0.5 { elevM = v }
+        }
+
+        // GPS Route & real per-km Splits (only for outdoor / potentially routed sports)
+        let isIndoor = (w.metadata?[HKMetadataKeyIndoorWorkout] as? NSNumber)?.boolValue ?? (w.metadata?[HKMetadataKeyIndoorWorkout] as? Bool)
+        let supportsRoute: Bool = {
+            if isIndoor == true { return false }
+            switch w.workoutActivityType {
+            case .cycling, .running, .walking, .hiking, .swimming, .rowing, .paddleSports, .crossCountrySkiing, .downhillSkiing:
+                return true
+            default:
+                return false
+            }
+        }()
+
+        var routeCoords: [WorkoutRouteCoordinate] = []
+        var splits: [WorkoutKmSplit] = []
+        if includeRoute && supportsRoute {
+            let rawLocs = await extractWorkoutRouteLocations(for: w)
+            if rawLocs.count >= 2 {
+                // Compute real GPS altitude gain if metadata lacked elevation
+                if elevM == nil {
+                    let gpsGain = computePositiveElevationGain(from: rawLocs)
+                    if gpsGain >= 1.0 { elevM = gpsGain }
+                }
+                // Compute real distance from GPS if metadata lacked distance
+                if distMeters == nil {
+                    let gpsDist = computeTotalRouteDistanceMeters(from: rawLocs)
+                    if gpsDist > 20 { distMeters = gpsDist }
+                }
+                splits = computeRealKmSplits(locations: rawLocs, hrSamples: hrDist.samples)
+                routeCoords = downsampleRouteLocations(rawLocs, maxPoints: 180)
+            }
+        }
+
+        // Downsample workout HR curve to at most 140 points for crisp rendering & compact JSON persistence
+        let storedHrSamples = downsampleTimedSamples(hrDist.samples, maxPoints: 140)
+        let srcName: String? = {
+            let s = w.sourceRevision.source.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !s.isEmpty { return s }
+            return w.device?.name
+        }()
+
+        return DetailedWorkoutTelemetry(
+            workoutId: w.uuid,
+            activeDurationSeconds: activeSec,
+            totalDurationSeconds: totalSec,
+            activeCalories: activeKcal,
+            totalCalories: totalKcal,
+            distanceKm: distMeters.map { ($0 / 1000.0 * 100.0).rounded() / 100.0 },
+            elevationAscendedM: elevM.map { ($0 * 10.0).rounded() / 10.0 },
+            avgHeartRate: Int(hrDist.avgHeartRate.rounded()),
+            minHeartRate: hrDist.minHeartRate > 0 ? Int(hrDist.minHeartRate.rounded()) : nil,
+            maxHeartRate: Int(hrDist.maxHeartRate.rounded()),
+            zoneSeconds6: hrDist.zoneSeconds6,
+            hrSamples: storedHrSamples,
+            hrRecovery1MinBpm: hrr1Min,
+            routePoints: routeCoords,
+            splits: splits,
+            sourceName: srcName,
+            isIndoor: isIndoor
+        )
+    }
+
+    private func extractWorkoutHeartRateRecovery(workout: HKWorkout, reachedZone4: Bool, peakHr: Double) async -> Double? {
+        // 1. Official Apple Watch Heart Rate Recovery 1-Minute quantity near workout end
+        let bpmUnit = HKUnit.count().unitDivided(by: .minute())
+        if let official = await queryMeanQuantity(
+            .heartRateRecoveryOneMinute,
+            unit: bpmUnit,
+            start: workout.endDate.addingTimeInterval(-60),
+            end: workout.endDate.addingTimeInterval(240)
+        ), official > 0 {
+            return (official * 10.0).rounded() / 10.0
+        }
+
+        // 2. Strictly real post-workout 1-minute HR drop ONLY when session reached Zone 4 (matching Bevel's physiological rule!)
+        guard reachedZone4, peakHr > 90,
+              let hrType = HKQuantityType.quantityType(forIdentifier: .heartRate) else {
+            return nil
+        }
+        let pred = HKQuery.predicateForSamples(
+            withStart: workout.endDate.addingTimeInterval(-25),
+            end: workout.endDate.addingTimeInterval(90),
+            options: []
+        )
+        let sortAsc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
+        let postSamples: [HKQuantitySample] = await withCheckedContinuation { continuation in
+            let q = HKSampleQuery(sampleType: hrType, predicate: pred, limit: 60, sortDescriptors: [sortAsc]) { _, res, _ in
+                continuation.resume(returning: (res as? [HKQuantitySample]) ?? [])
+            }
+            healthStore.execute(q)
+        }
+        let atEnd = postSamples.filter { abs($0.startDate.timeIntervalSince(workout.endDate)) <= 20 }
+            .map { $0.quantity.doubleValue(for: bpmUnit) }
+        let atOneMin = postSamples.filter {
+            let dt = $0.startDate.timeIntervalSince(workout.endDate)
+            return dt >= 48 && dt <= 78
+        }.map { $0.quantity.doubleValue(for: bpmUnit) }
+
+        guard !atEnd.isEmpty, !atOneMin.isEmpty else { return nil }
+        let endMean = atEnd.reduce(0, +) / Double(atEnd.count)
+        let oneMinMean = atOneMin.reduce(0, +) / Double(atOneMin.count)
+        let drop = endMean - oneMinMean
+        return (drop >= 2.0 && drop <= 110.0) ? (drop * 10.0).rounded() / 10.0 : nil
+    }
+
+    private func extractWorkoutRouteLocations(for workout: HKWorkout) async -> [CLLocation] {
+        let routeType = HKSeriesType.workoutRoute()
+        let pred = HKQuery.predicateForObjects(from: workout)
+        let routes: [HKWorkoutRoute] = await withCheckedContinuation { continuation in
+            let q = HKSampleQuery(sampleType: routeType, predicate: pred, limit: 10, sortDescriptors: nil) { _, res, _ in
+                continuation.resume(returning: (res as? [HKWorkoutRoute]) ?? [])
+            }
+            healthStore.execute(q)
+        }
+        guard !routes.isEmpty else { return [] }
+
+        var allLocations: [CLLocation] = []
+        for route in routes {
+            let locs: [CLLocation] = await withCheckedContinuation { continuation in
+                var buffer: [CLLocation] = []
+                var resumed = false
+                let q = HKWorkoutRouteQuery(route: route) { _, newLocs, done, error in
+                    if let newLocs, error == nil {
+                        buffer.append(contentsOf: newLocs)
+                    }
+                    if (done || error != nil) && !resumed {
+                        resumed = true
+                        continuation.resume(returning: buffer)
+                    }
+                }
+                healthStore.execute(q)
+            }
+            allLocations.append(contentsOf: locs)
+        }
+        return allLocations
+            .filter { CLLocationCoordinate2DIsValid($0.coordinate) && $0.horizontalAccuracy >= 0 && $0.horizontalAccuracy <= 65 }
+            .sorted { $0.timestamp < $1.timestamp }
+    }
+
+    private func computePositiveElevationGain(from locations: [CLLocation]) -> Double {
+        let validAlt = locations.filter { $0.verticalAccuracy >= 0 && $0.verticalAccuracy <= 30 }
+        guard validAlt.count >= 2 else { return 0 }
+        var gain = 0.0
+        var anchorAlt = validAlt[0].altitude
+        for loc in validAlt.dropFirst() {
+            let diff = loc.altitude - anchorAlt
+            if diff >= 2.0 {
+                gain += diff
+                anchorAlt = loc.altitude
+            } else if diff <= -2.0 {
+                anchorAlt = loc.altitude
+            }
+        }
+        return gain
+    }
+
+    private func computeTotalRouteDistanceMeters(from locations: [CLLocation]) -> Double {
+        guard locations.count >= 2 else { return 0 }
+        var dist = 0.0
+        for idx in 1..<locations.count {
+            let d = locations[idx].distance(from: locations[idx - 1])
+            if d > 0.2 && d < 250.0 {
+                dist += d
+            }
+        }
+        return dist
+    }
+
+    private func computeRealKmSplits(locations: [CLLocation], hrSamples: [TimedHealthSample]) -> [WorkoutKmSplit] {
+        guard locations.count >= 2 else { return [] }
+        var splits: [WorkoutKmSplit] = []
+        var splitIdx = 1
+        var accumMeters = 0.0
+        var totalMeters = 0.0
+        var splitStartTime = locations[0].timestamp
+
+        func avgHrBetween(_ s: Date, _ e: Date) -> Int? {
+            let vals = hrSamples.filter { $0.date >= s && $0.date <= e }.map(\.value)
+            guard !vals.isEmpty else { return nil }
+            return Int((vals.reduce(0, +) / Double(vals.count)).rounded())
+        }
+
+        for i in 1..<locations.count {
+            let prev = locations[i - 1]
+            let cur = locations[i]
+            let seg = cur.distance(from: prev)
+            let segDtRaw = cur.timestamp.timeIntervalSince(prev.timestamp)
+            guard seg > 0.1 && seg < 250.0 && segDtRaw >= 0 else { continue }
+            if segDtRaw > 0 && (seg / segDtRaw) > 40.0 { continue } // reject GPS teleport spikes (>144 km/h)
+            accumMeters += seg
+            totalMeters += seg
+
+            while accumMeters >= 1000.0 {
+                let overshoot = accumMeters - 1000.0
+                let segDt = cur.timestamp.timeIntervalSince(prev.timestamp)
+                let overshootFrac = seg > 0 ? min(max(overshoot / seg, 0), 1) : 0
+                let exactSplitEnd = cur.timestamp.addingTimeInterval(-segDt * overshootFrac)
+                let durSec = max(Int(exactSplitEnd.timeIntervalSince(splitStartTime).rounded()), 1)
+                let speedKmh = (1.0 / (Double(durSec) / 3600.0))
+                splits.append(WorkoutKmSplit(
+                    index: splitIdx,
+                    segmentKm: 1.0,
+                    cumulativeKm: Double(splitIdx),
+                    durationSec: durSec,
+                    avgSpeedKmh: (speedKmh * 10.0).rounded() / 10.0,
+                    avgHrBpm: avgHrBetween(splitStartTime, exactSplitEnd)
+                ))
+                splitIdx += 1
+                accumMeters = overshoot
+                splitStartTime = exactSplitEnd
+            }
+        }
+
+        // Final partial km split if >= 100m
+        if accumMeters >= 100.0, let lastLoc = locations.last {
+            let durSec = max(Int(lastLoc.timestamp.timeIntervalSince(splitStartTime).rounded()), 1)
+            let segKm = accumMeters / 1000.0
+            let cumKm = totalMeters / 1000.0
+            let speedKmh = segKm / (Double(durSec) / 3600.0)
+            splits.append(WorkoutKmSplit(
+                index: splitIdx,
+                segmentKm: (segKm * 100.0).rounded() / 100.0,
+                cumulativeKm: (cumKm * 10.0).rounded() / 10.0,
+                durationSec: durSec,
+                avgSpeedKmh: (speedKmh * 10.0).rounded() / 10.0,
+                avgHrBpm: avgHrBetween(splitStartTime, lastLoc.timestamp)
+            ))
+        }
+        return splits
+    }
+
+    private func downsampleRouteLocations(_ locs: [CLLocation], maxPoints: Int) -> [WorkoutRouteCoordinate] {
+        guard !locs.isEmpty else { return [] }
+        let strideStep = max(1, Int(ceil(Double(locs.count) / Double(maxPoints))))
+        var out: [WorkoutRouteCoordinate] = []
+        out.reserveCapacity(min(locs.count, maxPoints + 1))
+        for i in stride(from: 0, to: locs.count, by: strideStep) {
+            let l = locs[i]
+            out.append(WorkoutRouteCoordinate(
+                latitude: l.coordinate.latitude,
+                longitude: l.coordinate.longitude,
+                altitudeM: l.verticalAccuracy >= 0 ? (l.altitude * 10.0).rounded() / 10.0 : nil,
+                speedMps: l.speed >= 0 ? (l.speed * 10.0).rounded() / 10.0 : nil,
+                epochSec: Int64(l.timestamp.timeIntervalSince1970)
+            ))
+        }
+        if let last = locs.last, out.last?.epochSec != Int64(last.timestamp.timeIntervalSince1970) {
+            out.append(WorkoutRouteCoordinate(
+                latitude: last.coordinate.latitude,
+                longitude: last.coordinate.longitude,
+                altitudeM: last.verticalAccuracy >= 0 ? (last.altitude * 10.0).rounded() / 10.0 : nil,
+                speedMps: last.speed >= 0 ? (last.speed * 10.0).rounded() / 10.0 : nil,
+                epochSec: Int64(last.timestamp.timeIntervalSince1970)
+            ))
+        }
+        return out
+    }
+
+    private func downsampleTimedSamples(_ samples: [TimedHealthSample], maxPoints: Int) -> [TimedHealthSample] {
+        guard samples.count > maxPoints, maxPoints >= 2 else { return samples }
+        let step = Double(samples.count - 1) / Double(maxPoints - 1)
+        return (0..<maxPoints).map { i in
+            let idx = min(Int((Double(i) * step).rounded()), samples.count - 1)
+            return samples[idx]
+        }
+    }
+
     public func computeWorkoutHRZones(workout: HKWorkout, age: Int? = nil, restingHr: Double? = nil) async -> WorkoutZoneDistribution {
         guard let hrType = HKQuantityType.quantityType(forIdentifier: .heartRate) else {
-            return WorkoutZoneDistribution(workoutId: workout.uuid, activityType: workout.workoutActivityType, durationMinutes: workout.duration / 60.0, activeCalories: 0, z1Minutes: 0, z2Minutes: 0, z3Minutes: 0, z4Minutes: 0, z5Minutes: 0, avgHeartRate: 0, maxHeartRate: 0)
+            return WorkoutZoneDistribution(
+                workoutId: workout.uuid, activityType: workout.workoutActivityType, durationMinutes: workout.duration / 60.0,
+                activeCalories: 0, z0Seconds: 0, z1Seconds: 0, z2Seconds: 0, z3Seconds: 0, z4Seconds: 0, z5Seconds: 0,
+                avgHeartRate: 0, minHeartRate: 0, maxHeartRate: 0, samples: [], reachedZone4: false
+            )
         }
         let pred = HKQuery.predicateForSamples(withStart: workout.startDate, end: workout.endDate, options: [])
         let sortAsc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
         let bpmUnit = HKUnit.count().unitDivided(by: .minute())
-        let samples: [HKQuantitySample] = await withCheckedContinuation { continuation in
+        let rawSamples: [HKQuantitySample] = await withCheckedContinuation { continuation in
             let q = HKSampleQuery(sampleType: hrType, predicate: pred, limit: HKObjectQueryNoLimit, sortDescriptors: [sortAsc]) { _, res, _ in
                 continuation.resume(returning: (res as? [HKQuantitySample]) ?? [])
             }
             healthStore.execute(q)
         }
-        guard !samples.isEmpty else {
-            return WorkoutZoneDistribution(workoutId: workout.uuid, activityType: workout.workoutActivityType, durationMinutes: workout.duration / 60.0, activeCalories: workout.totalEnergyBurned?.doubleValue(for: .kilocalorie()) ?? 0, z1Minutes: 0, z2Minutes: 0, z3Minutes: 0, z4Minutes: 0, z5Minutes: 0, avgHeartRate: 0, maxHeartRate: 0)
+        let timedSamples: [TimedHealthSample] = rawSamples.compactMap { s in
+            let bpm = s.quantity.doubleValue(for: bpmUnit)
+            return (28...235).contains(bpm) ? TimedHealthSample(date: s.startDate, value: bpm) : nil
+        }
+        guard !timedSamples.isEmpty else {
+            let fallbackAct: Double = {
+                if let actType = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned),
+                   let v = workout.statistics(for: actType)?.sumQuantity()?.doubleValue(for: .kilocalorie()) {
+                    return v
+                }
+                return 0
+            }()
+            return WorkoutZoneDistribution(
+                workoutId: workout.uuid, activityType: workout.workoutActivityType, durationMinutes: workout.duration / 60.0,
+                activeCalories: fallbackAct,
+                z0Seconds: 0, z1Seconds: 0, z2Seconds: 0, z3Seconds: 0, z4Seconds: 0, z5Seconds: 0,
+                avgHeartRate: 0, minHeartRate: 0, maxHeartRate: 0, samples: [], reachedZone4: false
+            )
         }
 
         let effAge = Double(min(max(age ?? configuredAgeYears, 13), 95))
-        let maxHR = max(125.0, 208.0 - 0.7 * effAge)
+        let maxHR: Double = {
+            if let ov = configuredMaxHrOverride, ov >= 120 && ov <= 230 { return Double(ov) }
+            return max(125.0, 208.0 - 0.7 * effAge)
+        }()
         let rhr = min(max(restingHr ?? configuredRestingHrBpm, 38.0), 95.0)
         let hrr = max(maxHR - rhr, 40.0)
 
-        // True dt-weighted Karvonen HRR zone integration (handles irregular Apple Watch sampling cadence!)
-        var z1Min = 0.0, z2Min = 0.0, z3Min = 0.0, z4Min = 0.0, z5Min = 0.0
-        var weightedBpmSum = 0.0, totalDtMin = 0.0, peakBpm = 0.0
-        for idx in 0..<samples.count {
-            let s = samples[idx]
-            let bpm = s.quantity.doubleValue(for: bpmUnit)
+        // True dt-weighted Karvonen HRR zone integration in EXACT SECONDS (Z0..Z5)
+        var z0Sec = 0.0, z1Sec = 0.0, z2Sec = 0.0, z3Sec = 0.0, z4Sec = 0.0, z5Sec = 0.0
+        var weightedBpmSum = 0.0, totalDtSec = 0.0
+        var peakBpm = 0.0, minBpm = 999.0
+        var hitZone4 = false
+
+        for idx in 0..<timedSamples.count {
+            let s = timedSamples[idx]
+            let bpm = s.value
             if bpm > peakBpm { peakBpm = bpm }
-            let nextTime: Date = (idx + 1 < samples.count) ? samples[idx + 1].startDate : workout.endDate
-            let dtMin = min(max(nextTime.timeIntervalSince(s.startDate) / 60.0, 0.05), 2.5)
-            weightedBpmSum += bpm * dtMin
-            totalDtMin += dtMin
+            if bpm < minBpm { minBpm = bpm }
+            let nextTime: Date = (idx + 1 < timedSamples.count) ? timedSamples[idx + 1].date : workout.endDate
+            let dtSec = min(max(nextTime.timeIntervalSince(s.date), 1.0), 150.0)
+            weightedBpmSum += bpm * dtSec
+            totalDtSec += dtSec
 
             let hrrFrac = (bpm - rhr) / hrr
-            if hrrFrac >= 0.90 { z5Min += dtMin }
-            else if hrrFrac >= 0.80 { z4Min += dtMin }
-            else if hrrFrac >= 0.70 { z3Min += dtMin }
-            else if hrrFrac >= 0.60 { z2Min += dtMin }
-            else if hrrFrac >= 0.50 { z1Min += dtMin }
+            if hrrFrac >= 0.90 {
+                z5Sec += dtSec
+                hitZone4 = true
+            } else if hrrFrac >= 0.80 {
+                z4Sec += dtSec
+                hitZone4 = true
+            } else if hrrFrac >= 0.70 {
+                z3Sec += dtSec
+            } else if hrrFrac >= 0.60 {
+                z2Sec += dtSec
+            } else if hrrFrac >= 0.50 {
+                z1Sec += dtSec
+            } else {
+                z0Sec += dtSec
+            }
         }
         let durMin = workout.duration / 60.0
-        let avgBpm = totalDtMin > 0 ? (weightedBpmSum / totalDtMin) : samples.map { $0.quantity.doubleValue(for: bpmUnit) }.reduce(0, +) / Double(samples.count)
+        let avgBpm = totalDtSec > 0
+            ? (weightedBpmSum / totalDtSec)
+            : (timedSamples.map(\.value).reduce(0, +) / Double(timedSamples.count))
+
+        let workoutActKcal: Double = {
+            if let actType = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned),
+               let v = workout.statistics(for: actType)?.sumQuantity()?.doubleValue(for: .kilocalorie()) {
+                return v
+            }
+            return 0
+        }()
+
         return WorkoutZoneDistribution(
             workoutId: workout.uuid,
             activityType: workout.workoutActivityType,
             durationMinutes: durMin,
-            activeCalories: workout.totalEnergyBurned?.doubleValue(for: .kilocalorie()) ?? 0,
-            z1Minutes: z1Min,
-            z2Minutes: z2Min,
-            z3Minutes: z3Min,
-            z4Minutes: z4Min,
-            z5Minutes: z5Min,
+            activeCalories: workoutActKcal,
+            z0Seconds: Int(z0Sec.rounded()),
+            z1Seconds: Int(z1Sec.rounded()),
+            z2Seconds: Int(z2Sec.rounded()),
+            z3Seconds: Int(z3Sec.rounded()),
+            z4Seconds: Int(z4Sec.rounded()),
+            z5Seconds: Int(z5Sec.rounded()),
             avgHeartRate: avgBpm,
-            maxHeartRate: peakBpm
+            minHeartRate: minBpm < 900 ? minBpm : 0,
+            maxHeartRate: peakBpm,
+            samples: timedSamples,
+            reachedZone4: hitZone4
         )
     }
 
@@ -1036,7 +1756,7 @@ public final class HealthKitReader: ObservableObject {
 
     private func queryMeanQuantity(_ id: HKQuantityTypeIdentifier, unit: HKUnit, start: Date, end: Date) async -> Double? {
         guard let t = HKQuantityType.quantityType(forIdentifier: id) else { return nil }
-        let pred = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
+        let pred = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
         let samples: [HKQuantitySample] = await withCheckedContinuation { continuation in
             let q = HKSampleQuery(sampleType: t, predicate: pred, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, res, _ in
                 continuation.resume(returning: (res as? [HKQuantitySample]) ?? [])
@@ -1048,23 +1768,73 @@ public final class HealthKitReader: ObservableObject {
         return vals.reduce(0, +) / Double(vals.count)
     }
 
-    private func workoutMetadata(for type: HKWorkoutActivityType) -> (icon: String, name: String, isStrength: Bool) {
+    private func workoutMetadata(for type: HKWorkoutActivityType, isIndoor: Bool) -> (icon: String, name: String, category: String, isStrength: Bool) {
         switch type {
-        case .running: return ("figure.run", "Carrera", false)
-        case .cycling: return ("figure.outdoor.cycle", "Bici al aire libre", false)
-        case .swimming: return ("figure.pool.swim", "Natación", false)
-        case .traditionalStrengthTraining, .functionalStrengthTraining, .coreTraining:
-            return ("dumbbell.fill", "Entrenamiento de fuerza", true)
-        case .highIntensityIntervalTraining: return ("flame.fill", "HIIT", false)
-        case .walking, .hiking: return ("figure.walk", "Caminata", false)
-        case .yoga, .pilates: return ("figure.mind.and.body", "Movilidad / Yoga", false)
-        default: return ("figure.cross.training", "Entrenamiento", false)
+        case .running:
+            return ("figure.run", isIndoor ? "Carrera en cinta" : "Carrera al aire libre", "Carrera", false)
+        case .cycling:
+            return (isIndoor ? "figure.indoor.cycle" : "figure.outdoor.cycle", isIndoor ? "Bici indoor" : "Bici al aire libre", "Ciclismo", false)
+        case .swimming:
+            return ("figure.pool.swim", "Natación", "Cardio", false)
+        case .traditionalStrengthTraining:
+            return ("figure.strengthtraining.traditional", "Entrenamiento de fuerza tradicional", "Fuerza", true)
+        case .functionalStrengthTraining:
+            return ("figure.strengthtraining.functional", "Entrenamiento de fuerza funcional", "Fuerza", true)
+        case .coreTraining:
+            return ("figure.core.training", "Entrenamiento de core", "Fuerza", true)
+        case .highIntensityIntervalTraining:
+            return ("flame.fill", "HIIT", "Cardio", false)
+        case .walking:
+            return ("figure.walk", isIndoor ? "Caminata indoor" : "Caminata al aire libre", "Cardio", false)
+        case .hiking:
+            return ("figure.hiking", "Senderismo", "Cardio", false)
+        case .rowing:
+            return ("figure.rower", "Remo", "Cardio", false)
+        case .yoga, .pilates, .flexibility, .cooldown:
+            return ("figure.mind.and.body", "Movilidad / Yoga", "Movilidad", false)
+        default:
+            return ("figure.cross.training", "Entrenamiento", "Actividad", false)
         }
     }
 }
 #endif
 
 // MARK: - Pure Shared Physiology Types (macOS + iOS)
+
+public enum HRVCalculationMethod: String, Codable, CaseIterable, Identifiable, Sendable {
+    case bevel = "bevel"
+    case whoop = "whoop"
+    case appleHealth = "appleHealth"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .bevel: return "Bevel"
+        case .whoop: return "WHOOP"
+        case .appleHealth: return "Apple Salud"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .bevel: return "RMSSD · Bevel (Todo el sueño)"
+        case .whoop: return "RMSSD · WHOOP (Sueño profundo)"
+        case .appleHealth: return "SDNN · Apple Salud"
+        }
+    }
+
+    public var technicalSubtitle: String {
+        switch self {
+        case .bevel:
+            return "RMSSD latido a latido promediado en todas las fases dormidas (excluye despierto y en cama)."
+        case .whoop:
+            return "RMSSD latido a latido ponderado en tu última fase de sueño profundo (SWS)."
+        case .appleHealth:
+            return "SDNN nativo de Apple Watch durante el sueño, exactamente igual que la app Salud."
+        }
+    }
+}
 
 public enum BiologicalSexProfile: String, Codable, Sendable {
     case male = "male"

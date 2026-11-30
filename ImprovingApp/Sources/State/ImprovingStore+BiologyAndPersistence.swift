@@ -491,7 +491,7 @@ extension ImprovingStore {
             dateLabel: dateLbl,
             strainPct: targetDay?.strainPct ?? 0,
             recoveryPct: validRecoveryPct(for: targetDay),
-            sleepPct: targetDay?.sleepPct,
+            sleepPct: validSleepPct(for: targetDay),
             energyPct: targetDay?.energyBankPercent,
             stressScore: targetDay?.stressSamples5m.last.map { Int($0.value.rounded()) } ?? targetDay?.stressScore,
             hrvMs: targetDay?.hrvMs,
@@ -615,7 +615,8 @@ extension ImprovingStore {
             archivedAiInsights: Array(archivedAiInsights.prefix(120)),
             dynamicStrainNutritionEnabled: dynamicStrainNutritionEnabled,
             activeGoalEventPlan: activeGoalEventPlan,
-            voiceReadoutAutoEnabled: voiceReadoutAutoEnabled
+            voiceReadoutAutoEnabled: voiceReadoutAutoEnabled,
+            hrvCalculationMethod: hrvCalculationMethod
         )
     }
 
@@ -783,6 +784,7 @@ extension ImprovingStore {
         if let dynNut = snap.dynamicStrainNutritionEnabled { dynamicStrainNutritionEnabled = dynNut }
         if let gPlan = snap.activeGoalEventPlan { activeGoalEventPlan = gPlan }
         if let vAuto = snap.voiceReadoutAutoEnabled { voiceReadoutAutoEnabled = vAuto }
+        if let hrvMethod = snap.hrvCalculationMethod { hrvCalculationMethod = hrvMethod }
 
         // Automatically migrate retired Gemini 2.0 / 2.5-flash-lite defaults to live Auto-Discovery ("auto")
         if snap.selectedGeminiModel == "gemini-2.5-flash-lite" || snap.selectedGeminiModel == "gemini-2.0-flash" || snap.selectedGeminiModel.isEmpty {
@@ -848,11 +850,11 @@ extension ImprovingStore {
                 mutated = true
                 sanitizedCorruptStrain = true
             }
-            // Enforce WHOOP sleep-gated recovery rule on previously synced real days without sleep
-            if !clean.hasRecordedSleep,
-               clean.recoveryPct != nil,
-               (clean.hrvMethodLabel != nil || clean.syncDiagnosticLine != nil) {
+            // Strictly enforce real-sleep gating on ALL persisted days: never keep sleep score or recovery without real recorded sleep!
+            if !clean.hasRecordedSleep && (clean.recoveryPct != nil || clean.sleepPct != nil || clean.sleepDebtMinutes != nil) {
                 clean.recoveryPct = nil
+                clean.sleepPct = nil
+                clean.sleepDebtMinutes = nil
                 mutated = true
             }
             if mutated {
