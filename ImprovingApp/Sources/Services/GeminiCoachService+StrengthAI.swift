@@ -366,7 +366,7 @@ extension GeminiCoachService {
             .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ",-:@·")))
         if clean.isEmpty { clean = raw.trimmingCharacters(in: .whitespacesAndNewlines) }
         if let first = clean.first, first.isLowercase {
-            clean = first.uppercased() + clean.dropFirst()
+            clean = first.uppercased() + String(clean.dropFirst())
         }
         return (clean, detectedMode, sets)
     }

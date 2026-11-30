@@ -351,7 +351,12 @@ struct WorkoutAIExerciseLoggerSheet: View {
                         if trackingMode == .time {
                             Menu {
                                 ForEach([30, 45, 60, 90, 120], id: \.self) { sec in
-                                    Button("\(sec >= 60 ? "\(sec / 60) min\(sec % 60 > 0 ? " \(sec % 60) s" : "")" : "\(sec) s") en todas") {
+                                    let minPart = sec / 60
+                                    let remPart = sec % 60
+                                    let secLabel = sec >= 60
+                                        ? (remPart > 0 ? "\(minPart) min \(remPart) s en todas" : "\(minPart) min en todas")
+                                        : "\(sec) s en todas"
+                                    Button(secLabel) {
                                         for i in setsDraft.indices {
                                             setsDraft[i].durationSeconds = sec
                                         }
@@ -606,6 +611,7 @@ struct WorkoutAIExerciseLoggerSheet: View {
 
     // MARK: - Actions
 
+    @MainActor
     private func runGuidedAIAnalysis() async {
         let name = exerciseNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
@@ -622,31 +628,30 @@ struct WorkoutAIExerciseLoggerSheet: View {
             allowKeylessFallback: store.allowKeylessAIFallback
         )
 
-        await MainActor.run {
-            isAnalyzingExercise = false
-            if let first = res.exercises.first {
-                exerciseNameDraft = first.name
-                detectedMuscles = first.muscleBreakdown
-                aiNote = first.aiExplanation
-                detectedByLiveAI = res.usedLiveAI
-                if !first.sets.isEmpty {
-                    trackingMode = first.trackingMode
-                    setsDraft = first.sets
-                } else {
-                    trackingMode = first.trackingMode
-                    if trackingMode == .time {
-                        setsDraft = setsDraft.map { s in
-                            WorkoutExerciseSetEntry(id: s.id, weightKg: s.weightKg, reps: nil, durationSeconds: s.durationSeconds ?? 45)
-                        }
+        isAnalyzingExercise = false
+        if let first = res.exercises.first {
+            exerciseNameDraft = first.name
+            detectedMuscles = first.muscleBreakdown
+            aiNote = first.aiExplanation
+            detectedByLiveAI = res.usedLiveAI
+            if !first.sets.isEmpty {
+                trackingMode = first.trackingMode
+                setsDraft = first.sets
+            } else {
+                trackingMode = first.trackingMode
+                if trackingMode == .time {
+                    setsDraft = setsDraft.map { s in
+                        WorkoutExerciseSetEntry(id: s.id, weightKg: s.weightKg, reps: nil, durationSeconds: s.durationSeconds ?? 45)
                     }
                 }
-                analysisBanner = res.usedLiveAI
-                    ? "Músculos detectados con Gemini IA (\(res.modelUsed))."
-                    : "Músculos detectados con motor biomecánico local."
             }
+            analysisBanner = res.usedLiveAI
+                ? "Músculos detectados con Gemini IA (\(res.modelUsed))."
+                : "Músculos detectados con motor biomecánico local."
         }
     }
 
+    @MainActor
     private func runFreeTextAIAnalysis() async {
         let raw = freeTextDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return }
@@ -661,13 +666,11 @@ struct WorkoutAIExerciseLoggerSheet: View {
             allowKeylessFallback: store.allowKeylessAIFallback
         )
 
-        await MainActor.run {
-            isAnalyzingFreeText = false
-            freeTextParsed = res.exercises
-            freeTextStatus = res.usedLiveAI
-                ? "✓ \(res.exercises.count) ejercicio(s) interpretados con Gemini IA (\(res.modelUsed))."
-                : "✓ \(res.exercises.count) ejercicio(s) interpretados en local."
-        }
+        isAnalyzingFreeText = false
+        freeTextParsed = res.exercises
+        freeTextStatus = res.usedLiveAI
+            ? "✓ \(res.exercises.count) ejercicio(s) interpretados con Gemini IA (\(res.modelUsed))."
+            : "✓ \(res.exercises.count) ejercicio(s) interpretados en local."
     }
 
     private func toggleManualMuscle(_ muscle: MuscleGroupKind) {
@@ -683,6 +686,7 @@ struct WorkoutAIExerciseLoggerSheet: View {
         }
     }
 
+    @MainActor
     private func saveGuidedExercise() async {
         let cleanName = exerciseNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanName.isEmpty else { return }
@@ -740,7 +744,13 @@ struct WorkoutAIExerciseLoggerSheet: View {
 
     private func formatSetsSummary(_ ex: WorkoutExerciseEntry) -> String {
         ex.sets.enumerated().map { idx, s in
-            let wStr = s.weightKg > 0 ? "\(s.weightKg.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(s.weightKg))" : String(format: "%.1f", s.weightKg)) kg" : "Corporal"
+            let wStr: String = {
+                guard s.weightKg > 0 else { return "Corporal" }
+                if s.weightKg.truncatingRemainder(dividingBy: 1) == 0 {
+                    return "\(Int(s.weightKg)) kg"
+                }
+                return String(format: "%.1f kg", s.weightKg)
+            }()
             if ex.trackingMode == .time {
                 let sec = s.durationSeconds ?? 0
                 let tStr = sec >= 60 ? "\(sec / 60):\(String(format: "%02d", sec % 60))" : "\(sec) s"
@@ -1133,15 +1143,12 @@ struct WorkoutRouteMapCanvas: View {
     }
 
     var body: some View {
-        Map(initialPosition: initialCamera, interactionModes: interactive ? .all : []) {
+        let modes: MapInteractionModes = interactive ? .all : []
+        Map(initialPosition: initialCamera, interactionModes: modes) {
             if coordinates.count >= 2 {
                 MapPolyline(coordinates: coordinates)
                     .stroke(
-                        LinearGradient(
-                            colors: [Color(hex: 0x38BDF8), Color(hex: 0x22C55E), Color(hex: 0x818CF8)],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        ),
+                        Gradient(colors: [Color(hex: 0x38BDF8), Color(hex: 0x22C55E), Color(hex: 0x818CF8)]),
                         style: StrokeStyle(lineWidth: 4.5, lineCap: .round, lineJoin: .round)
                     )
             }
@@ -1252,7 +1259,7 @@ struct WorkoutZoneColoredHRChart: View {
                         return h - 6 - CGFloat(min(max(norm, 0), 1)) * (h - 12)
                     }
                     ZStack(alignment: .trailing) {
-                        ForEach(thresholds, id: \.bpm) { th in
+                        ForEach(Array(thresholds.enumerated()), id: \.offset) { _, th in
                             Text("\(th.bpm)")
                                 .font(ImprovingFont.caption(10.5))
                                 .monospacedDigit()

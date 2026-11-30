@@ -20,7 +20,8 @@ struct ImprovingApp: App {
             Self.scheduleBackgroundRefresh()
             let work = Task {
                 await ShortcutsHealthSyncImporter.processPendingInboxInBackground()
-                if await HealthKitReader.shared.isAuthorized {
+                let hkAuthorized = await MainActor.run { HealthKitReader.shared.isAuthorized }
+                if hkAuthorized {
                     _ = await HealthKitReader.shared.syncLatestMetrics()
                 }
                 refreshTask.setTaskCompleted(success: true)
