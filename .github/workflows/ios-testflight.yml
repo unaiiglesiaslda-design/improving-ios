@@ -157,7 +157,7 @@ jobs:
           ]
           idx = 0
           def repl(_m):
-              nonlocal idx
+              global idx
               out = replacements[idx] if idx < len(replacements) else _m.group(0)
               idx += 1
               return out
