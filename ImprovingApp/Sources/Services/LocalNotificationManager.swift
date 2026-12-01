@@ -32,6 +32,7 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
     private let bedtimeId = "com.improving.notif.sleep.bedtime"
     private let bedtimeDayPrefix = "com.improving.notif.sleep.bedtime.d"
     private let smartAlarmId = "com.improving.notif.sleep.smartalarm"
+    private let smartAlarmDayPrefix = "com.improving.notif.sleep.smartalarm.d"
     private let testId = "com.improving.notif.test"
     private let journalDayPrefix = "com.improving.notif.journal.d"
     private var isSyncingSchedules = false
@@ -42,8 +43,17 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         for i in 0...7 {
             ids.append("\(journalDayPrefix)\(i)")
             ids.append("\(bedtimeDayPrefix)\(i)")
+            ids.append("\(smartAlarmDayPrefix)\(i)")
         }
         return ids
+    }
+
+    /// Cancels today's iPhone backup wake notification cleanly when Apple Watch already woke the user
+    /// earlier inside the light-sleep window (preserves tomorrow's rolling d1...d7 backups!).
+    func cancelSmartAlarmBackupForToday() {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: ["\(smartAlarmDayPrefix)0", smartAlarmId])
+        center.removeDeliveredNotifications(withIdentifiers: ["\(smartAlarmDayPrefix)0", smartAlarmId])
     }
 
     func registerDelegate() {
@@ -332,27 +342,51 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
             activeParts.append("Dormir \(plan.notifyLabel) → \(plan.bedtimeLabel)")
         }
 
-        // 3. Time-Sensitive Wake-Up Reminder tied to SleepNeedDetailScreen's `smartAlarmEnabled`
+        // 3. Rolling 7-day Weekday-Aware Time-Sensitive Wake-Up Backup (24s custom chime crescendo on iPhone!)
+        //    Cancelled automatically for today if Apple Watch already woke the user earlier in light sleep.
         if smartAlarmEnabled {
-            let winMin = min(max(settings.smartAlarmWindowMinutes, 0), 45)
+            let winMin = settings.smartAlarmMode == .exactTime ? 0 : min(max(settings.smartAlarmWindowMinutes, 0), 30)
             let winStartTotal = (((settings.smartAlarmHour * 60 + settings.smartAlarmMinute - winMin) % 1440) + 1440) % 1440
             let winStartLabel = String(format: "%02d:%02d", winStartTotal / 60, winStartTotal % 60)
+            let allowedWeekdays = Set(settings.smartAlarmWeekdays.filter { (1...7).contains($0) })
+            let todayStart = cal.startOfDay(for: now)
 
-            let content = UNMutableNotificationContent()
-            content.title = "⏰ Buenos días · Despertar Improving (\(plan.wakeLabel))"
-            content.subtitle = winMin > 0 ? "Ventana óptima \(winStartLabel)–\(plan.wakeLabel)" : "Objetivo de sueño \(plan.sleepNeedLabel)"
-            content.body = Self.smartAlarmBody(userName: userName, usesLiveHealthKit: usesLiveHealthKit)
-            content.sound = .default
-            content.interruptionLevel = .timeSensitive
-            content.userInfo = ["route": "sleep"]
+            let alarmSound: UNNotificationSound = settings.smartAlarmBackupSoundEnabled
+                ? UNNotificationSound(named: UNNotificationSoundName("smart_wake_chime.wav"))
+                : .default
 
-            var comps = DateComponents()
-            comps.hour = min(max(settings.smartAlarmHour, 0), 23)
-            comps.minute = min(max(settings.smartAlarmMinute, 0), 59)
-            let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
-            let req = UNNotificationRequest(identifier: smartAlarmId, content: content, trigger: trigger)
-            do { try await center.add(req) } catch { scheduleErrors += 1 }
-            activeParts.append("Alarma \(plan.wakeLabel)")
+            for dayOffset in 0...7 {
+                guard let targetDay = cal.date(byAdding: .day, value: dayOffset, to: todayStart) else { continue }
+                if !allowedWeekdays.isEmpty {
+                    let wd = cal.component(.weekday, from: targetDay)
+                    if !allowedWeekdays.contains(wd) { continue }
+                }
+                var comps = cal.dateComponents([.year, .month, .day], from: targetDay)
+                comps.hour = min(max(settings.smartAlarmHour, 0), 23)
+                comps.minute = min(max(settings.smartAlarmMinute, 0), 59)
+                comps.second = 0
+
+                guard let fireDate = cal.date(from: comps), fireDate > now else { continue }
+
+                let content = UNMutableNotificationContent()
+                content.title = "⏰ Buenos días · Despertar Improving (\(plan.wakeLabel))"
+                content.subtitle = winMin > 0
+                    ? "Ventana \(winStartLabel)–\(plan.wakeLabel) · \(settings.smartAlarmMode.title)"
+                    : "Objetivo de sueño \(plan.sleepNeedLabel)"
+                content.body = Self.smartAlarmBody(userName: userName, usesLiveHealthKit: usesLiveHealthKit)
+                content.sound = alarmSound
+                content.interruptionLevel = .timeSensitive
+                content.userInfo = ["route": "sleep"]
+
+                let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+                let req = UNNotificationRequest(
+                    identifier: "\(smartAlarmDayPrefix)\(dayOffset)",
+                    content: content,
+                    trigger: trigger
+                )
+                do { try await center.add(req) } catch { scheduleErrors += 1 }
+            }
+            activeParts.append(winMin > 0 ? "Alarma \(winStartLabel)–\(plan.wakeLabel)" : "Alarma \(plan.wakeLabel)")
         }
 
         if scheduleErrors > 0 {

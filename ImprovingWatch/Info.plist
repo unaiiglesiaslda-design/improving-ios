@@ -26,11 +26,14 @@
 	<string>Improving lee tu frecuencia cardíaca en vivo y métricas de entrenamiento en el Apple Watch.</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>Improving guarda tus sesiones de fuerza y cardio registradas en el Apple Watch directamente en Apple Salud.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>Improving analiza micro-movimientos de tu muñeca durante la ventana de alarma inteligente para despertarte en fase de sueño ligero.</string>
 	<key>WKApplication</key>
 	<true/>
 	<key>WKBackgroundModes</key>
 	<array>
 		<string>workout-processing</string>
+		<string>alarm</string>
 	</array>
 	<key>WKCompanionAppBundleIdentifier</key>
 	<string>$(COMPANION_BUNDLE_IDENTIFIER)</string>

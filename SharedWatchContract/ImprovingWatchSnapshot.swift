@@ -3,6 +3,282 @@ import Foundation
 import WidgetKit
 #endif
 
+// MARK: - Smart Alarm Shared Contract (iPhone <-> Apple Watch <-> Watch Complications)
+
+enum WatchSmartAlarmMode: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
+    case lightSleep = "light_sleep"
+    case sleepGoal = "sleep_goal"
+    case exactTime = "exact_time"
+
+    var title: String {
+        switch self {
+        case .lightSleep: return "Sueño ligero"
+        case .sleepGoal: return "Meta de sueño"
+        case .exactTime: return "Hora exacta"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .lightSleep: return "Ligero"
+        case .sleepGoal: return "Meta"
+        case .exactTime: return "Exacta"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .lightSleep:
+            return "Detecta tu fase más ligera en la ventana con actigrafía + FC (estilo Bevel)."
+        case .sleepGoal:
+            return "Despierta al cumplir tu necesidad de sueño dentro de la ventana (estilo WHOOP)."
+        case .exactTime:
+            return "Vibración háptica silenciosa progresiva exactamente a tu hora objetivo."
+        }
+    }
+
+    var sfSymbol: String {
+        switch self {
+        case .lightSleep: return "waveform.path.ecg"
+        case .sleepGoal: return "moon.stars.fill"
+        case .exactTime: return "alarm.fill"
+        }
+    }
+}
+
+enum WatchSmartAlarmHapticProfile: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
+    case gentleRamp = "gentle_ramp"
+    case standard = "standard"
+    case strong = "strong"
+
+    var title: String {
+        switch self {
+        case .gentleRamp: return "Suave progresiva"
+        case .standard: return "Estándar"
+        case .strong: return "Firme"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .gentleRamp: return "Suave"
+        case .standard: return "Media"
+        case .strong: return "Firme"
+        }
+    }
+}
+
+enum WatchSmartAlarmTriggerReason: String, Codable, Equatable, Hashable, Sendable {
+    case lightSleepMotionAndHr = "light_sleep_motion_hr"
+    case lightSleepMotion = "light_sleep_motion"
+    case sleepGoalReached = "sleep_goal_reached"
+    case hardDeadline = "hard_deadline"
+    case exactTime = "exact_time"
+    case sessionExpiringFailSafe = "session_expiring"
+    case snoozeComplete = "snooze_complete"
+
+    var label: String {
+        switch self {
+        case .lightSleepMotionAndHr: return "Fase ligera (mov. + FC)"
+        case .lightSleepMotion: return "Fase ligera (actigrafía)"
+        case .sleepGoalReached: return "Meta de sueño alcanzada"
+        case .hardDeadline: return "Hora límite alcanzada"
+        case .exactTime: return "Hora exacta"
+        case .sessionExpiringFailSafe: return "Respaldo límite Watch"
+        case .snoozeComplete: return "Tras posponer"
+        }
+    }
+}
+
+/// Smart Alarm configuration synced from iPhone <-> Apple Watch.
+/// Enforces watchOS's 30-minute `WKExtendedRuntimeSession` Smart Alarm window cap cleanly.
+struct WatchSmartAlarmConfig: Codable, Equatable, Hashable, Sendable {
+    var enabled: Bool
+    var targetHour: Int
+    var targetMinute: Int
+    var windowMinutes: Int
+    var mode: WatchSmartAlarmMode
+    var hapticProfile: WatchSmartAlarmHapticProfile
+    /// Empty = todos los días. Otherwise Calendar weekday integers (1 = Dom, 2 = Lun ... 7 = Sáb).
+    var weekdays: [Int]
+    var snoozeMinutes: Int
+    var sleepNeedMinutes: Int
+    var backupSoundEnabled: Bool
+
+    init(
+        enabled: Bool = false,
+        targetHour: Int = 7,
+        targetMinute: Int = 30,
+        windowMinutes: Int = 20,
+        mode: WatchSmartAlarmMode = .lightSleep,
+        hapticProfile: WatchSmartAlarmHapticProfile = .gentleRamp,
+        weekdays: [Int] = [],
+        snoozeMinutes: Int = 5,
+        sleepNeedMinutes: Int = 480,
+        backupSoundEnabled: Bool = true
+    ) {
+        self.enabled = enabled
+        self.targetHour = min(max(targetHour, 0), 23)
+        self.targetMinute = min(max(targetMinute, 0), 59)
+        self.windowMinutes = min(max(windowMinutes, 0), 30)
+        self.mode = mode
+        self.hapticProfile = hapticProfile
+        self.weekdays = Array(Set(weekdays.filter { (1...7).contains($0) })).sorted()
+        self.snoozeMinutes = [0, 5, 9].contains(snoozeMinutes) ? snoozeMinutes : min(max(snoozeMinutes, 0), 15)
+        self.sleepNeedMinutes = min(max(sleepNeedMinutes, 300), 720)
+        self.backupSoundEnabled = backupSoundEnabled
+    }
+
+    var effectiveWindowMinutes: Int {
+        mode == .exactTime ? 0 : min(max(windowMinutes, 0), 30)
+    }
+
+    var targetTimeText: String {
+        String(format: "%02d:%02d", targetHour, targetMinute)
+    }
+
+    var windowStartTimeText: String {
+        let win = effectiveWindowMinutes
+        let total = (((targetHour * 60 + targetMinute - win) % 1440) + 1440) % 1440
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+
+    var windowRangeText: String {
+        effectiveWindowMinutes > 0 ? "\(windowStartTimeText)–\(targetTimeText)" : targetTimeText
+    }
+
+    /// Stable fingerprint so Watch and iPhone know whether the currently armed `WKExtendedRuntimeSession`
+    /// matches the user's latest hour/window/mode configuration.
+    var configSignature: String {
+        let days = weekdays.map(String.init).joined(separator: ",")
+        return "\(enabled ? 1 : 0)|\(targetHour):\(targetMinute)|w\(effectiveWindowMinutes)|\(mode.rawValue)|\(hapticProfile.rawValue)|d[\(days)]|s\(snoozeMinutes)"
+    }
+}
+
+/// Completed Smart Alarm wake event recorded on Apple Watch and synced back to iPhone history.
+struct WatchSmartAlarmWakeRecord: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: String
+    var dateIso: String
+    var targetWakeDate: Date
+    var actualWakeDate: Date
+    var windowMinutes: Int
+    var minutesBeforeDeadline: Int
+    var lightSleepScore: Double
+    var peakMotionG: Double
+    var hrElevationBpm: Double?
+    var reason: WatchSmartAlarmTriggerReason
+    var mode: WatchSmartAlarmMode
+    var snoozeCount: Int
+
+    init(
+        id: String = UUID().uuidString,
+        dateIso: String,
+        targetWakeDate: Date,
+        actualWakeDate: Date,
+        windowMinutes: Int,
+        minutesBeforeDeadline: Int,
+        lightSleepScore: Double,
+        peakMotionG: Double,
+        hrElevationBpm: Double? = nil,
+        reason: WatchSmartAlarmTriggerReason,
+        mode: WatchSmartAlarmMode,
+        snoozeCount: Int = 0
+    ) {
+        self.id = id
+        self.dateIso = dateIso
+        self.targetWakeDate = targetWakeDate
+        self.actualWakeDate = actualWakeDate
+        self.windowMinutes = windowMinutes
+        self.minutesBeforeDeadline = max(minutesBeforeDeadline, 0)
+        self.lightSleepScore = lightSleepScore
+        self.peakMotionG = peakMotionG
+        self.hrElevationBpm = hrElevationBpm
+        self.reason = reason
+        self.mode = mode
+        self.snoozeCount = max(snoozeCount, 0)
+    }
+}
+
+/// Watch-local App Group state tracking whether `WKExtendedRuntimeSession` is actively armed/monitoring,
+/// read directly by both `ImprovingWatch` and `ImprovingWatchWidgets` complications!
+struct WatchSmartAlarmArmedState: Codable, Equatable, Sendable {
+    var isArmed: Bool
+    var isMonitoring: Bool
+    var isRinging: Bool
+    var windowStartDate: Date?
+    var targetWakeDate: Date?
+    var configSignature: String
+    var lastWakeRecord: WatchSmartAlarmWakeRecord?
+    var updatedAt: Date
+
+    static let storageKey = "improving.watch.smart_alarm_armed.v1"
+    static let fileName = "improving_watch_smart_alarm_armed_v1.json"
+
+    static func empty() -> WatchSmartAlarmArmedState {
+        WatchSmartAlarmArmedState(
+            isArmed: false,
+            isMonitoring: false,
+            isRinging: false,
+            windowStartDate: nil,
+            targetWakeDate: nil,
+            configSignature: "",
+            lastWakeRecord: nil,
+            updatedAt: Date()
+        )
+    }
+
+    func isCurrentlyValid(for config: WatchSmartAlarmConfig?, now: Date = Date()) -> Bool {
+        guard isArmed, let target = targetWakeDate else { return false }
+        if target < now.addingTimeInterval(-15 * 60) { return false }
+        if let cfg = config, !configSignature.isEmpty, cfg.configSignature != configSignature {
+            return false
+        }
+        return true
+    }
+
+    private static func containerFileURL(groupId: String) -> URL? {
+        FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: groupId)?
+            .appendingPathComponent(fileName)
+    }
+
+    static func save(_ state: WatchSmartAlarmArmedState, reloadWidgets: Bool = true) {
+        guard let data = try? JSONEncoder().encode(state) else { return }
+        let groupId = WatchSnapshotStore.resolveAppGroupId()
+        if let url = containerFileURL(groupId: groupId) {
+            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+        if let defaults = UserDefaults(suiteName: groupId) {
+            defaults.set(data, forKey: storageKey)
+        }
+        UserDefaults.standard.set(data, forKey: storageKey)
+        guard reloadWidgets else { return }
+        #if canImport(WidgetKit)
+        WidgetCenter.shared.reloadAllTimelines()
+        #endif
+    }
+
+    static func load() -> WatchSmartAlarmArmedState? {
+        let groupId = WatchSnapshotStore.resolveAppGroupId()
+        let decoder = JSONDecoder()
+        if let url = containerFileURL(groupId: groupId),
+           let data = try? Data(contentsOf: url),
+           let decoded = try? decoder.decode(WatchSmartAlarmArmedState.self, from: data) {
+            return decoded
+        }
+        if let defaults = UserDefaults(suiteName: groupId),
+           let data = defaults.data(forKey: storageKey),
+           let decoded = try? decoder.decode(WatchSmartAlarmArmedState.self, from: data) {
+            return decoded
+        }
+        if let data = UserDefaults.standard.data(forKey: storageKey),
+           let decoded = try? decoder.decode(WatchSmartAlarmArmedState.self, from: data) {
+            return decoded
+        }
+        return nil
+    }
+}
+
 /// Lightweight strength routine exercise synced from iPhone -> Apple Watch.
 struct WatchRoutineExerciseSummary: Codable, Equatable, Hashable, Identifiable, Sendable {
     var id: String
@@ -53,7 +329,100 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
     var routines: [WatchRoutineSummary]
     var maxHrBpm: Int
     var restingHrForZones: Double
+    var smartAlarm: WatchSmartAlarmConfig?
     var updatedAt: Date
+
+    init(
+        dateIso: String,
+        dateLabel: String,
+        strainPct: Int?,
+        recoveryPct: Int?,
+        sleepPct: Int?,
+        energyPct: Int?,
+        stressScore: Int?,
+        hrvMs: Double?,
+        restingHrBpm: Double?,
+        sleepDurationText: String,
+        sleepNeedText: String,
+        optimalStrainLowPct: Int?,
+        optimalStrainHighPct: Int?,
+        caffeineCutoffText: String?,
+        caloriesToday: Int,
+        caloriesGoal: Int,
+        waterGlassesToday: Int,
+        waterGoalGlasses: Int,
+        stepsCount: Int?,
+        checkedHabitIds: [String],
+        routines: [WatchRoutineSummary],
+        maxHrBpm: Int,
+        restingHrForZones: Double,
+        smartAlarm: WatchSmartAlarmConfig? = nil,
+        updatedAt: Date
+    ) {
+        self.dateIso = dateIso
+        self.dateLabel = dateLabel
+        self.strainPct = strainPct
+        self.recoveryPct = recoveryPct
+        self.sleepPct = sleepPct
+        self.energyPct = energyPct
+        self.stressScore = stressScore
+        self.hrvMs = hrvMs
+        self.restingHrBpm = restingHrBpm
+        self.sleepDurationText = sleepDurationText
+        self.sleepNeedText = sleepNeedText
+        self.optimalStrainLowPct = optimalStrainLowPct
+        self.optimalStrainHighPct = optimalStrainHighPct
+        self.caffeineCutoffText = caffeineCutoffText
+        self.caloriesToday = caloriesToday
+        self.caloriesGoal = caloriesGoal
+        self.waterGlassesToday = waterGlassesToday
+        self.waterGoalGlasses = waterGoalGlasses
+        self.stepsCount = stepsCount
+        self.checkedHabitIds = checkedHabitIds
+        self.routines = routines
+        self.maxHrBpm = maxHrBpm
+        self.restingHrForZones = restingHrForZones
+        self.smartAlarm = smartAlarm
+        self.updatedAt = updatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case dateIso, dateLabel, strainPct, recoveryPct, sleepPct, energyPct, stressScore
+        case hrvMs, restingHrBpm, sleepDurationText, sleepNeedText
+        case optimalStrainLowPct, optimalStrainHighPct, caffeineCutoffText
+        case caloriesToday, caloriesGoal, waterGlassesToday, waterGoalGlasses
+        case stepsCount, checkedHabitIds, routines, maxHrBpm, restingHrForZones
+        case smartAlarm, updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        dateIso = try c.decode(String.self, forKey: .dateIso)
+        dateLabel = try c.decode(String.self, forKey: .dateLabel)
+        strainPct = try c.decodeIfPresent(Int.self, forKey: .strainPct)
+        recoveryPct = try c.decodeIfPresent(Int.self, forKey: .recoveryPct)
+        sleepPct = try c.decodeIfPresent(Int.self, forKey: .sleepPct)
+        energyPct = try c.decodeIfPresent(Int.self, forKey: .energyPct)
+        stressScore = try c.decodeIfPresent(Int.self, forKey: .stressScore)
+        hrvMs = try c.decodeIfPresent(Double.self, forKey: .hrvMs)
+        restingHrBpm = try c.decodeIfPresent(Double.self, forKey: .restingHrBpm)
+        sleepDurationText = try c.decodeIfPresent(String.self, forKey: .sleepDurationText) ?? "--"
+        sleepNeedText = try c.decodeIfPresent(String.self, forKey: .sleepNeedText) ?? "8h 00m"
+        optimalStrainLowPct = try c.decodeIfPresent(Int.self, forKey: .optimalStrainLowPct)
+        optimalStrainHighPct = try c.decodeIfPresent(Int.self, forKey: .optimalStrainHighPct)
+        caffeineCutoffText = try c.decodeIfPresent(String.self, forKey: .caffeineCutoffText)
+        caloriesToday = try c.decodeIfPresent(Int.self, forKey: .caloriesToday) ?? 0
+        caloriesGoal = try c.decodeIfPresent(Int.self, forKey: .caloriesGoal) ?? 2200
+        waterGlassesToday = try c.decodeIfPresent(Int.self, forKey: .waterGlassesToday) ?? 0
+        waterGoalGlasses = try c.decodeIfPresent(Int.self, forKey: .waterGoalGlasses) ?? 8
+        stepsCount = try c.decodeIfPresent(Int.self, forKey: .stepsCount)
+        checkedHabitIds = try c.decodeIfPresent([String].self, forKey: .checkedHabitIds) ?? []
+        routines = try c.decodeIfPresent([WatchRoutineSummary].self, forKey: .routines) ?? []
+        maxHrBpm = try c.decodeIfPresent(Int.self, forKey: .maxHrBpm) ?? 190
+        restingHrForZones = try c.decodeIfPresent(Double.self, forKey: .restingHrForZones) ?? 55.0
+        smartAlarm = try c.decodeIfPresent(WatchSmartAlarmConfig.self, forKey: .smartAlarm)
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
 
     var isEmpty: Bool {
         strainPct == nil && recoveryPct == nil && sleepPct == nil && energyPct == nil && hrvMs == nil
@@ -88,7 +457,8 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
             checkedHabitIds == other.checkedHabitIds &&
             routines == other.routines &&
             maxHrBpm == other.maxHrBpm &&
-            restingHrForZones == other.restingHrForZones
+            restingHrForZones == other.restingHrForZones &&
+            smartAlarm == other.smartAlarm
     }
 
     static let placeholder = ImprovingWatchSnapshot(
@@ -140,6 +510,14 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
         ],
         maxHrBpm: 192,
         restingHrForZones: 52.0,
+        smartAlarm: WatchSmartAlarmConfig(
+            enabled: true,
+            targetHour: 7,
+            targetMinute: 30,
+            windowMinutes: 20,
+            mode: .lightSleep,
+            hapticProfile: .gentleRamp
+        ),
         updatedAt: Date()
     )
 }

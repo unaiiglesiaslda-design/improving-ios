@@ -43,6 +43,8 @@ targets:
         buildPhase: resources
       - path: ImprovingApp/Resources/Fonts
       - path: ImprovingApp/Resources/Images
+      - path: ImprovingApp/Resources/Sounds/smart_wake_chime.wav
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.improving.health.ios

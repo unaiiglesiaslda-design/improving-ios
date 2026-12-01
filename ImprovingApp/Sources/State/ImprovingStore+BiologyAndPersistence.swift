@@ -613,6 +613,10 @@ extension ImprovingStore {
             routines: watchRoutines,
             maxHrBpm: maxHr,
             restingHrForZones: rhrZones,
+            smartAlarm: notificationSettings.toWatchConfig(
+                enabled: smartAlarmEnabled,
+                sleepNeedMinutes: needMin
+            ),
             updatedAt: Date()
         )
     }

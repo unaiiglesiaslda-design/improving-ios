@@ -1311,59 +1311,12 @@ struct SleepNeedDetailScreen: View {
                 sleepCoachSummaryCard(need: need, plan: plan, activeMode: activeMode, consistencyOpt: consistencyOpt)
                 napCreditSelectorCard(todayIso: todayIso, currentNapMin: currentNapMin, napCreditMin: need.napCreditMin)
 
-                // Real Wake-Up Alarm Card
-                BevelCard {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Toggle(isOn: Binding(
-                            get: { store.smartAlarmEnabled },
-                            set: { store.setSmartAlarmEnabled($0, promptPermission: true) }
-                        )) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Alarma de Despertar Inteligente")
-                                    .font(ImprovingFont.cardTitle(15))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                Text("Programa aviso real en iOS a tu hora objetivo")
-                                    .font(ImprovingFont.caption(12))
-                                    .foregroundColor(BevelColors.textSecondary)
-                            }
-                        }
+                // Smart Wake Alarm Studio Card (Bevel Light-Sleep + WHOOP Sleep Goal + Apple Watch WKExtendedRuntimeSession)
+                smartAlarmStudioCard(need: need, plan: plan)
 
-                        Divider().background(BevelColors.divider)
-
-                        HStack {
-                            Text("Hora objetivo de despertar")
-                                .font(ImprovingFont.body(13.5))
-                                .foregroundColor(BevelColors.textSecondary)
-                            Spacer()
-                            DatePicker("", selection: wakeTimeBinding, displayedComponents: .hourAndMinute)
-                                .labelsHidden()
-                        }
-
-                        HStack {
-                            Text("Ventana de sueño ligero")
-                                .font(ImprovingFont.body(13.5))
-                                .foregroundColor(BevelColors.textSecondary)
-                            Spacer()
-                            Picker("Ventana", selection: Binding(
-                                get: { store.notificationSettings.smartAlarmWindowMinutes },
-                                set: { val in
-                                    var cfg = store.notificationSettings
-                                    cfg.smartAlarmWindowMinutes = val
-                                    store.updateNotificationSettings(cfg, promptPermission: store.smartAlarmEnabled)
-                                }
-                            )) {
-                                Text("Exacta").tag(0)
-                                Text("15 min").tag(15)
-                                Text("20 min").tag(20)
-                                Text("30 min").tag(30)
-                            }
-                            .pickerStyle(.menu)
-                            .tint(BevelColors.skyBlue)
-                        }
-                    }
-                    .padding(16)
+                if !store.notificationSettings.smartAlarmWakeHistory.isEmpty {
+                    smartAlarmHistoryCard(records: store.notificationSettings.smartAlarmWakeHistory)
                 }
-                .padding(.horizontal, 16)
 
                 // Bedtime Wind-Down Notification Card
                 BevelCard {
@@ -1553,6 +1506,354 @@ struct SleepNeedDetailScreen: View {
                             }
                             .buttonStyle(.plain)
                         }
+                    }
+                }
+            }
+            .padding(16)
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private func smartAlarmStudioCard(
+        need: (baseMin: Int, debtMin: Int, strainExtraMin: Int, napCreditMin: Int, goalPct: Int, totalMin: Int),
+        plan: ComputedSleepNotificationPlan
+    ) -> some View {
+        let cfg = store.notificationSettings
+        let watchCfg = store.currentWatchAlarmConfig
+        let armedOnWatch = store.isSmartAlarmArmedOnWatch()
+
+        return BevelCard {
+            VStack(alignment: .leading, spacing: 14) {
+                // Header + Master Toggle
+                Toggle(isOn: Binding(
+                    get: { store.smartAlarmEnabled },
+                    set: { store.setSmartAlarmEnabled($0, promptPermission: true) }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "alarm.waves.left.and.right")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(BevelColors.periwinkleStart)
+                            Text("Alarma Inteligente")
+                                .font(ImprovingFont.cardTitle(15.5))
+                                .foregroundColor(BevelColors.textPrimary)
+                        }
+                        Text(store.smartAlarmEnabled
+                             ? "Ventana óptima \(watchCfg.windowRangeText) · \(cfg.smartAlarmMode.title)"
+                             : "Despierta en sueño ligero con Apple Watch + respaldo iPhone")
+                            .font(ImprovingFont.caption(12))
+                            .foregroundColor(BevelColors.textSecondary)
+                    }
+                }
+
+                // Honest Apple Watch Armed Status Banner
+                if store.smartAlarmEnabled {
+                    smartAlarmWatchStatusBanner(armedOnWatch: armedOnWatch, watchCfg: watchCfg)
+                }
+
+                Divider().background(BevelColors.divider)
+
+                // Target wake-up time picker
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Hora límite de despertar")
+                            .font(ImprovingFont.body(13.5))
+                            .foregroundColor(BevelColors.textPrimary)
+                        Text(watchCfg.effectiveWindowMinutes > 0
+                             ? "Te despertará entre \(watchCfg.windowStartTimeText) y \(watchCfg.targetTimeText)"
+                             : "Disparo exacto a las \(watchCfg.targetTimeText)")
+                            .font(ImprovingFont.caption(11.5))
+                            .foregroundColor(BevelColors.skyBlue)
+                    }
+                    Spacer()
+                    DatePicker("", selection: wakeTimeBinding, displayedComponents: .hourAndMinute)
+                        .labelsHidden()
+                }
+
+                // 3-Mode Selector (Bevel Light Sleep / WHOOP Sleep Goal / Exact Time)
+                smartAlarmModePicker(currentMode: cfg.smartAlarmMode)
+
+                // Optimal Window Chips (watchOS 30-min WKExtendedRuntimeSession sweet spot)
+                if cfg.smartAlarmMode != .exactTime {
+                    smartAlarmWindowChips(currentWindow: cfg.smartAlarmWindowMinutes)
+                }
+
+                // Weekday schedule chips (empty = every day)
+                smartAlarmWeekdayChips(selectedWeekdays: cfg.smartAlarmWeekdays)
+
+                Divider().background(BevelColors.divider)
+
+                // Progressive Haptic Profile + Snooze
+                HStack {
+                    Text("Vibración en Apple Watch")
+                        .font(ImprovingFont.body(13))
+                        .foregroundColor(BevelColors.textSecondary)
+                    Spacer()
+                    Picker("Vibración", selection: Binding(
+                        get: { store.notificationSettings.smartAlarmHapticProfile },
+                        set: { val in
+                            var next = store.notificationSettings
+                            next.smartAlarmHapticProfile = val
+                            store.updateNotificationSettings(next, promptPermission: store.smartAlarmEnabled)
+                        }
+                    )) {
+                        ForEach(WatchSmartAlarmHapticProfile.allCases, id: \.self) { p in
+                            Text(p.title).tag(p)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .tint(BevelColors.periwinkleStart)
+                }
+
+                HStack {
+                    Text("Posponer en Watch")
+                        .font(ImprovingFont.body(13))
+                        .foregroundColor(BevelColors.textSecondary)
+                    Spacer()
+                    Picker("Posponer", selection: Binding(
+                        get: { store.notificationSettings.smartAlarmSnoozeMinutes },
+                        set: { val in
+                            var next = store.notificationSettings
+                            next.smartAlarmSnoozeMinutes = val
+                            store.updateNotificationSettings(next, promptPermission: store.smartAlarmEnabled)
+                        }
+                    )) {
+                        Text("Desactivado").tag(0)
+                        Text("5 min").tag(5)
+                        Text("9 min").tag(9)
+                    }
+                    .pickerStyle(.menu)
+                    .tint(BevelColors.skyBlue)
+                }
+
+                Toggle(isOn: Binding(
+                    get: { store.notificationSettings.smartAlarmBackupSoundEnabled },
+                    set: { val in
+                        var next = store.notificationSettings
+                        next.smartAlarmBackupSoundEnabled = val
+                        store.updateNotificationSettings(next, promptPermission: store.smartAlarmEnabled)
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Sonido de respaldo en iPhone (24s crescendo)")
+                            .font(ImprovingFont.body(13))
+                            .foregroundColor(BevelColors.textPrimary)
+                        Text("Solo suena a las \(plan.wakeLabel) si el Watch no te ha despertado antes")
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(BevelColors.textMuted)
+                    }
+                }
+
+                // Shortcuts Automation Tip (same frictionless pattern as Bevel)
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "applewatch.radiowaves.left.and.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(BevelColors.periwinkleStart)
+                        .padding(.top, 2)
+                    Text("Consejo: abre Improving en el Apple Watch y pulsa «Armar para dormir», o crea en Apple Atajos la automatización «Al empezar Descanso → Armar Alarma Inteligente».")
+                        .font(ImprovingFont.caption(11.5))
+                        .foregroundColor(BevelColors.textSecondary)
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.cardSubtle))
+            }
+            .padding(16)
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private func smartAlarmWatchStatusBanner(armedOnWatch: Bool, watchCfg: WatchSmartAlarmConfig) -> some View {
+        let tint: Color = armedOnWatch ? BevelColors.greenPrimary : BevelColors.amberStart
+        return HStack(spacing: 10) {
+            Image(systemName: armedOnWatch ? "checkmark.shield.fill" : "exclamationmark.applewatch")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(tint)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(armedOnWatch ? "Armada en Apple Watch ✓" : "Pendiente de armar en Apple Watch")
+                    .font(ImprovingFont.caption(12.5))
+                    .fontWeight(.bold)
+                    .foregroundColor(tint)
+                Text(armedOnWatch
+                     ? "Sesión de fase ligera lista (\(watchCfg.windowRangeText)). Respaldo iPhone activo a las \(watchCfg.targetTimeText)."
+                     : "Respaldo iPhone programado a las \(watchCfg.targetTimeText). Toca «Armar» en el Watch antes de dormir.")
+                    .font(ImprovingFont.caption(11))
+                    .foregroundColor(BevelColors.textSecondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(11)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(tint.opacity(0.11)))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(tint.opacity(0.28), lineWidth: 1))
+    }
+
+    private func smartAlarmModePicker(currentMode: WatchSmartAlarmMode) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("MODO DE DESPERTAR")
+                .font(ImprovingFont.microLabel(10))
+                .foregroundColor(BevelColors.textMuted)
+            HStack(spacing: 8) {
+                ForEach(WatchSmartAlarmMode.allCases, id: \.self) { mode in
+                    let selected = currentMode == mode
+                    Button {
+                        AppHaptics.selection()
+                        var next = store.notificationSettings
+                        next.smartAlarmMode = mode
+                        if mode != .exactTime && next.smartAlarmWindowMinutes == 0 {
+                            next.smartAlarmWindowMinutes = 20
+                        }
+                        store.updateNotificationSettings(next, promptPermission: store.smartAlarmEnabled)
+                    } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: mode.sfSymbol)
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(mode.shortTitle)
+                                .font(ImprovingFont.caption(11.5))
+                                .fontWeight(.bold)
+                        }
+                        .foregroundColor(selected ? .white : BevelColors.textSecondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(selected ? BevelColors.indigoEnd : BevelColors.cardSubtle))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Text(currentMode.subtitle)
+                .font(ImprovingFont.caption(11.5))
+                .foregroundColor(BevelColors.textMuted)
+        }
+    }
+
+    private func smartAlarmWindowChips(currentWindow: Int) -> some View {
+        let options = [10, 15, 20, 30]
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("VENTANA ÓPTIMA DE SUEÑO LIGERO")
+                    .font(ImprovingFont.microLabel(10))
+                    .foregroundColor(BevelColors.textMuted)
+                Spacer()
+                Text("Máx. 30 min (watchOS)")
+                    .font(ImprovingFont.microLabel(9.5))
+                    .foregroundColor(BevelColors.textMuted)
+            }
+            HStack(spacing: 8) {
+                ForEach(options, id: \.self) { mins in
+                    let active = currentWindow == mins
+                    Button {
+                        AppHaptics.selection()
+                        var next = store.notificationSettings
+                        next.smartAlarmWindowMinutes = mins
+                        store.updateNotificationSettings(next, promptPermission: store.smartAlarmEnabled)
+                    } label: {
+                        Text("\(mins) min")
+                            .font(ImprovingFont.caption(12))
+                            .fontWeight(.bold)
+                            .foregroundColor(active ? .white : BevelColors.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(Capsule().fill(active ? BevelColors.skyBlue : BevelColors.cardSubtle))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func smartAlarmWeekdayChips(selectedWeekdays: [Int]) -> some View {
+        // Spanish week order Mon(2)..Sun(1)
+        let days: [(id: Int, label: String)] = [
+            (2, "L"), (3, "M"), (4, "X"), (5, "J"), (6, "V"), (7, "S"), (1, "D")
+        ]
+        let activeSet = Set(selectedWeekdays)
+        let summaryLabel: String = {
+            if activeSet.isEmpty || activeSet.count == 7 { return "Todos los días" }
+            if activeSet == Set([2, 3, 4, 5, 6]) { return "Lunes a viernes" }
+            if activeSet == Set([7, 1]) { return "Fines de semana" }
+            return days.filter { activeSet.contains($0.id) }.map(\.label).joined(separator: " · ")
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("REPETICIÓN")
+                    .font(ImprovingFont.microLabel(10))
+                    .foregroundColor(BevelColors.textMuted)
+                Spacer()
+                Text(summaryLabel)
+                    .font(ImprovingFont.caption(11.5))
+                    .fontWeight(.semibold)
+                    .foregroundColor(BevelColors.textSecondary)
+            }
+            HStack(spacing: 6) {
+                ForEach(days, id: \.id) { d in
+                    let isOn = activeSet.isEmpty || activeSet.contains(d.id)
+                    Button {
+                        AppHaptics.selection()
+                        var nextSet = activeSet.isEmpty ? Set(days.map(\.id)) : activeSet
+                        if nextSet.contains(d.id) {
+                            nextSet.remove(d.id)
+                        } else {
+                            nextSet.insert(d.id)
+                        }
+                        var next = store.notificationSettings
+                        next.smartAlarmWeekdays = (nextSet.isEmpty || nextSet.count == 7) ? [] : Array(nextSet).sorted()
+                        store.updateNotificationSettings(next, promptPermission: store.smartAlarmEnabled)
+                    } label: {
+                        Text(d.label)
+                            .font(ImprovingFont.caption(12))
+                            .fontWeight(.bold)
+                            .foregroundColor(isOn ? .white : BevelColors.textMuted)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(Circle().fill(isOn ? BevelColors.periwinkleStart : BevelColors.cardSubtle))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func smartAlarmHistoryCard(records: [WatchSmartAlarmWakeRecord]) -> some View {
+        let recent = Array(records.prefix(5))
+        let avgEarly: Int = {
+            let early = records.prefix(14).map(\.minutesBeforeDeadline)
+            guard !early.isEmpty else { return 0 }
+            return Int((Double(early.reduce(0, +)) / Double(early.count)).rounded())
+        }()
+
+        return BevelCard {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("HISTORIAL DE DESPERTARES INTELIGENTES")
+                        .font(ImprovingFont.microLabel(10))
+                        .foregroundColor(BevelColors.periwinkleStart)
+                    Spacer()
+                    if avgEarly > 0 {
+                        Text("Media −\(avgEarly) min")
+                            .font(ImprovingFont.caption(11))
+                            .fontWeight(.bold)
+                            .foregroundColor(BevelColors.greenPrimary)
+                    }
+                }
+                ForEach(recent) { rec in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(rec.dateIso) · \(AppFormatters.hhmm.string(from: rec.actualWakeDate))")
+                                .font(ImprovingFont.body(13))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.textPrimary)
+                                .monospacedDigit()
+                            Text(rec.reason.label)
+                                .font(ImprovingFont.caption(11))
+                                .foregroundColor(BevelColors.textSecondary)
+                        }
+                        Spacer()
+                        Text(rec.minutesBeforeDeadline > 0 ? "−\(rec.minutesBeforeDeadline)m" : "Límite")
+                            .font(ImprovingFont.caption(11.5))
+                            .fontWeight(.bold)
+                            .foregroundColor(rec.minutesBeforeDeadline > 0 ? BevelColors.greenPrimary : BevelColors.textMuted)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill((rec.minutesBeforeDeadline > 0 ? BevelColors.greenPrimary : BevelColors.textMuted).opacity(0.14)))
                     }
                 }
             }

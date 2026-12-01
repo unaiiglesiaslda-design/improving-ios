@@ -266,11 +266,107 @@ struct ImprovingWatchStrainWidget: Widget {
     }
 }
 
+// MARK: - 4. Smart Alarm Complication (Circular / Corner / Rectangular / Inline)
+
+struct ImprovingWatchAlarmWidgetView: View {
+    let entry: ImprovingWatchEntry
+    @Environment(\.widgetFamily) private var family
+
+    private var alarmConfig: WatchSmartAlarmConfig? {
+        entry.snapshot?.smartAlarm
+    }
+
+    private var armedState: WatchSmartAlarmArmedState? {
+        WatchSmartAlarmArmedState.load()
+    }
+
+    private var isArmed: Bool {
+        armedState?.isCurrentlyValid(for: alarmConfig, now: entry.date) == true
+    }
+
+    var body: some View {
+        let cfg = alarmConfig
+        let enabled = cfg?.enabled == true
+        let tint: Color = isArmed
+            ? ComplicationColors.green
+            : (enabled ? ComplicationColors.sleep : .secondary)
+        let targetText = enabled ? (cfg?.targetTimeText ?? "--:--") : "Off"
+        let rangeText = enabled ? (cfg?.windowRangeText ?? "--:--") : "Desactivada"
+
+        switch family {
+        case .accessoryRectangular:
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Image(systemName: isArmed ? "alarm.waves.left.and.right" : "alarm")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(tint)
+                    Text(isArmed ? "Alarma armada" : (enabled ? "Armar en Watch" : "Alarma"))
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .foregroundColor(tint)
+                        .lineLimit(1)
+                }
+                Text(rangeText)
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                Text(enabled ? (cfg?.mode.title ?? "Sueño ligero") : "Toca para configurar")
+                    .font(.system(size: 9.5, design: .rounded))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .containerBackground(.black, for: .widget)
+
+        case .accessoryCorner:
+            Text(targetText)
+                .widgetCurvesContent()
+                .font(.system(size: 15, weight: .bold, design: .rounded))
+                .foregroundColor(tint)
+                .monospacedDigit()
+                .widgetLabel {
+                    Text(isArmed ? "Armada" : "Alarma")
+                }
+                .containerBackground(.black, for: .widget)
+
+        case .accessoryInline:
+            Text(isArmed ? "⏰ \(rangeText) ✓" : (enabled ? "⏰ \(rangeText)" : "⏰ Alarma Off"))
+                .containerBackground(.black, for: .widget)
+
+        default:
+            VStack(spacing: 1) {
+                Image(systemName: isArmed ? "alarm.waves.left.and.right" : "alarm")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundColor(tint)
+                Text(targetText)
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(.primary)
+            }
+            .containerBackground(.black, for: .widget)
+        }
+    }
+}
+
+struct ImprovingWatchAlarmWidget: Widget {
+    let kind: String = "ImprovingWatchAlarmWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: ImprovingWatchTimelineProvider()) { entry in
+            ImprovingWatchAlarmWidgetView(entry: entry)
+        }
+        .configurationDisplayName("Alarma Inteligente")
+        .description("Hora objetivo, ventana de sueño ligero y estado armado.")
+        .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryRectangular, .accessoryInline])
+    }
+}
+
 @main
 struct ImprovingWatchWidgetBundle: WidgetBundle {
     var body: some Widget {
         ImprovingWatchRingsWidget()
         ImprovingWatchEnergyWidget()
         ImprovingWatchStrainWidget()
+        ImprovingWatchAlarmWidget()
     }
 }

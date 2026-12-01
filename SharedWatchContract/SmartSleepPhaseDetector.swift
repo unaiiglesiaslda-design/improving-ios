@@ -1,0 +1,320 @@
+import Foundation
+
+// MARK: - Smart Alarm Schedule & Biometric Light-Sleep Phase Detector (Pure Foundation, Shared by Watch & Tests)
+
+/// Resolved concrete wake window & watchOS `WKExtendedRuntimeSession` launch date.
+struct SmartAlarmWindowSchedule: Equatable, Sendable {
+    /// Exact time watchOS should wake the app via `WKExtendedRuntimeSession.start(at:)`.
+    /// For smart windows (10..30 min) this equals `windowStartDate`.
+    /// For exact alarms (`windowMinutes == 0`) this is 60s before `targetWakeDate` so haptics fire right on time.
+    let sessionStartDate: Date
+    let windowStartDate: Date
+    let targetWakeDate: Date
+    let effectiveWindowMinutes: Int
+    let withinWatch36hHorizon: Bool
+}
+
+/// Compact 15-second wrist actigraphy summary derived from 3-axis accelerometer samples (`CMMotionManager`).
+struct SmartMotionEpoch: Equatable, Sendable {
+    let timestamp: Date
+    /// Mean Euclidean Norm Minus One (g): `mean(max(sqrt(x^2 + y^2 + z^2) - 1, 0))`.
+    let enmoG: Double
+    /// Peak dynamic acceleration deviation from 1g across the epoch.
+    let peakDeltaG: Double
+    /// Fraction [0...1] of samples with `|norm - 1| >= 0.020 g`.
+    let activeSampleFraction: Double
+
+    /// Normalized actigraphy wakefulness score [0...1]:
+    /// - Deep sleep (SWS): ENMO < 0.008g, peak < 0.03g -> ~0.0...0.15
+    /// - Light sleep / postural shift: ENMO 0.022..0.065g, sustained micro-motion -> 0.45...0.85
+    /// - Micro-awakening / active wrist move: ENMO > 0.075g or peak > 0.18g -> 0.85...1.0
+    var motionScore: Double {
+        let enmoComponent = min(max((enmoG - 0.007) / 0.065, 0.0), 1.0)
+        let peakComponent = min(max((peakDeltaG - 0.028) / 0.160, 0.0), 1.0)
+        let fracComponent = min(max((activeSampleFraction - 0.04) / 0.42, 0.0), 1.0)
+        return min(max(0.50 * enmoComponent + 0.30 * peakComponent + 0.20 * fracComponent, 0.0), 1.0)
+    }
+
+    static func summarizeAccelerometerSamples(
+        _ samples: [(x: Double, y: Double, z: Double)],
+        timestamp: Date = Date()
+    ) -> SmartMotionEpoch {
+        guard !samples.isEmpty else {
+            return SmartMotionEpoch(timestamp: timestamp, enmoG: 0, peakDeltaG: 0, activeSampleFraction: 0)
+        }
+        var enmoSum = 0.0
+        var peakDelta = 0.0
+        var activeCount = 0
+        for s in samples {
+            let norm = sqrt(s.x * s.x + s.y * s.y + s.z * s.z)
+            let absDelta = abs(norm - 1.0)
+            enmoSum += max(norm - 1.0, 0.0)
+            if absDelta > peakDelta { peakDelta = absDelta }
+            if absDelta >= 0.020 { activeCount += 1 }
+        }
+        let n = Double(samples.count)
+        return SmartMotionEpoch(
+            timestamp: timestamp,
+            enmoG: enmoSum / n,
+            peakDeltaG: peakDelta,
+            activeSampleFraction: Double(activeCount) / n
+        )
+    }
+}
+
+/// Output of each 15-second Smart Alarm evaluation step.
+struct SmartWakeEvaluation: Equatable, Sendable {
+    let shouldTrigger: Bool
+    let reason: WatchSmartAlarmTriggerReason?
+    let lightSleepScore: Double
+    let adaptiveThreshold: Double
+    let windowProgress: Double
+    let motionScore: Double
+    let hrElevationBpm: Double?
+}
+
+/// Pure, deterministic Smart Alarm scheduling + sensor fusion light-sleep detector + progressive haptic ramp.
+/// Compiled identically in `ImprovingWatch` (runtime) and `ImprovingTests` (CI verification).
+enum SmartWakeEngine {
+    /// watchOS caps schedulable `WKExtendedRuntimeSession` (`alarm`) at 36 hours ahead and ~30 min runtime.
+    static let maxWatchHorizonSeconds: TimeInterval = 36 * 3600
+    static let maxWatchWindowMinutes: Int = 30
+    static let exactAlarmLeadSeconds: TimeInterval = 60
+
+    /// Computes the next upcoming Smart Alarm schedule respecting weekday filters, midnight crossing,
+    /// and watchOS's 30-min runtime / 36-hour scheduling limits.
+    static func computeNextSchedule(
+        config: WatchSmartAlarmConfig,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> SmartAlarmWindowSchedule? {
+        let winMin = config.effectiveWindowMinutes
+        let allowedDays = Set(config.weekdays.filter { (1...7).contains($0) })
+        let todayStart = calendar.startOfDay(for: now)
+
+        for offset in 0...7 {
+            guard let candidateDay = calendar.date(byAdding: .day, value: offset, to: todayStart) else { continue }
+            if !allowedDays.isEmpty {
+                let wd = calendar.component(.weekday, from: candidateDay)
+                if !allowedDays.contains(wd) { continue }
+            }
+            var comps = calendar.dateComponents([.year, .month, .day], from: candidateDay)
+            comps.hour = min(max(config.targetHour, 0), 23)
+            comps.minute = min(max(config.targetMinute, 0), 59)
+            comps.second = 0
+            guard let targetDate = calendar.date(from: comps) else { continue }
+            // Must be strictly in the future (at least 30s ahead so session can arm cleanly)
+            guard targetDate > now.addingTimeInterval(30) else { continue }
+
+            let rawWindowStart = targetDate.addingTimeInterval(-TimeInterval(winMin * 60))
+            let rawSessionStart: Date
+            if winMin > 0 {
+                rawSessionStart = rawWindowStart
+            } else {
+                rawSessionStart = targetDate.addingTimeInterval(-exactAlarmLeadSeconds)
+            }
+            // If we are already inside the wake window when user taps "Arm", clamp start to now + 2s
+            let clampedSessionStart = max(rawSessionStart, now.addingTimeInterval(2))
+            let withinHorizon = clampedSessionStart.timeIntervalSince(now) <= maxWatchHorizonSeconds
+            return SmartAlarmWindowSchedule(
+                sessionStartDate: clampedSessionStart,
+                windowStartDate: rawWindowStart,
+                targetWakeDate: targetDate,
+                effectiveWindowMinutes: winMin,
+                withinWatch36hHorizon: withinHorizon
+            )
+        }
+        return nil
+    }
+
+    /// Adaptive light-sleep detection threshold across normalized window progress `p` in `[0, 1]`:
+    /// - Early window (`0.0..0.5`): strict (`0.76 -> 0.54`) so a single twitch never steals 25 min of deep sleep.
+    /// - Mid window (`0.5..0.85`): prime transition zone (`0.54 -> 0.38`).
+    /// - Late window (`0.85..1.0`): gentle exit (`0.38 -> 0.28`) before the guaranteed hard deadline.
+    static func adaptiveLightSleepThreshold(progress: Double) -> Double {
+        let p = min(max(progress, 0.0), 1.0)
+        if p < 0.50 {
+            return 0.76 - 0.22 * (p / 0.50)
+        } else if p < 0.85 {
+            return 0.54 - 0.16 * ((p - 0.50) / 0.35)
+        } else {
+            return 0.38 - 0.10 * ((p - 0.85) / 0.15)
+        }
+    }
+
+    /// Progressive silent haptic escalation step for `WKExtendedRuntimeSession.notifyUser(repeatHandler:)`:
+    /// - tier 0: soft gentle wake pulse (`.directionUp`)
+    /// - tier 1: medium wake tap (`.notification`)
+    /// - tier 2: firm unmistakable wake tap (`.retry`)
+    static func hapticRampStep(
+        elapsedSeconds: Double,
+        profile: WatchSmartAlarmHapticProfile
+    ) -> (tier: Int, intervalSeconds: TimeInterval) {
+        let t = max(elapsedSeconds, 0.0)
+        switch profile {
+        case .gentleRamp:
+            if t < 12.0 { return (0, 3.0) }
+            if t < 28.0 { return (1, 2.0) }
+            return (2, 1.2)
+        case .standard:
+            if t < 10.0 { return (1, 2.2) }
+            return (2, 1.3)
+        case .strong:
+            return (2, 1.0)
+        }
+    }
+}
+
+/// Stateful light-sleep detector executed inside `WatchSmartAlarmManager` every 15 seconds during the wake window.
+struct SmartSleepPhaseDetector: Sendable {
+    let config: WatchSmartAlarmConfig
+    let schedule: SmartAlarmWindowSchedule
+    private(set) var baselineSleepingHrBpm: Double
+    private var recentMotionScores: [Double] = []
+    private var recentNocturnalHr: [Double] = []
+    private var consecutiveLightEpochs: Int = 0
+    private(set) var maxObservedMotionG: Double = 0.0
+
+    init(
+        config: WatchSmartAlarmConfig,
+        schedule: SmartAlarmWindowSchedule,
+        baselineSleepingHrBpm: Double
+    ) {
+        self.config = config
+        self.schedule = schedule
+        self.baselineSleepingHrBpm = (35.0...95.0).contains(baselineSleepingHrBpm) ? baselineSleepingHrBpm : 55.0
+    }
+
+    /// Seeds nocturnal baseline HR from recent HealthKit samples collected over the last 60–90 minutes before the window.
+    mutating func ingestPreWindowNocturnalHrSamples(_ bpmSamples: [Double]) {
+        let valid = bpmSamples.filter { (34.0...105.0).contains($0) && $0.isFinite }
+        guard !valid.isEmpty else { return }
+        recentNocturnalHr = Array(valid.suffix(24))
+        let sorted = recentNocturnalHr.sorted()
+        // 30th percentile approximates true deep-sleep HR floor better than mean (which includes REM peaks)
+        let idx = min(max(Int(Double(sorted.count - 1) * 0.30), 0), sorted.count - 1)
+        baselineSleepingHrBpm = sorted[idx]
+    }
+
+    mutating func evaluate(
+        now: Date,
+        motionEpoch: SmartMotionEpoch,
+        recentHrBpm: Double? = nil,
+        hrSampleAgeSeconds: Double? = nil,
+        estimatedAsleepMinutes: Int? = nil
+    ) -> SmartWakeEvaluation {
+        if motionEpoch.peakDeltaG > maxObservedMotionG {
+            maxObservedMotionG = motionEpoch.peakDeltaG
+        }
+
+        let totalWindowSec = max(schedule.targetWakeDate.timeIntervalSince(schedule.windowStartDate), 1.0)
+        let progress = min(max(now.timeIntervalSince(schedule.windowStartDate) / totalWindowSec, 0.0), 1.0)
+        let threshold = SmartWakeEngine.adaptiveLightSleepThreshold(progress: progress)
+
+        // Compute smoothed motion score across last 2 epochs to reject single-beat wrist bumps
+        let rawMotion = motionEpoch.motionScore
+        recentMotionScores.append(rawMotion)
+        if recentMotionScores.count > 4 { recentMotionScores.removeFirst() }
+        let smoothedMotion: Double = {
+            if recentMotionScores.count >= 2 {
+                let prev = recentMotionScores[recentMotionScores.count - 2]
+                return 0.65 * rawMotion + 0.35 * prev
+            }
+            return rawMotion
+        }()
+
+        // Compute HR elevation relative to nocturnal deep-sleep HR floor (only if HR sample is fresh <= 8 min)
+        var hrElevation: Double? = nil
+        var hrScore: Double? = nil
+        if let hr = recentHrBpm, (34.0...140.0).contains(hr), (hrSampleAgeSeconds ?? 0) <= 480.0 {
+            let delta = hr - baselineSleepingHrBpm
+            hrElevation = delta
+            hrScore = min(max((delta - 1.5) / 7.5, 0.0), 1.0)
+            // Keep adapting floor downward slowly if user drops even deeper during early window
+            if delta < -1.0 && rawMotion < 0.12 {
+                baselineSleepingHrBpm = 0.85 * baselineSleepingHrBpm + 0.15 * hr
+            }
+        }
+
+        let fusedScore: Double
+        if let hs = hrScore {
+            fusedScore = min(max(0.62 * smoothedMotion + 0.38 * hs, 0.0), 1.0)
+        } else {
+            fusedScore = smoothedMotion
+        }
+
+        // 1. Absolute guaranteed hard deadline (NEVER oversleep past targetWakeDate!)
+        if now >= schedule.targetWakeDate {
+            let reason: WatchSmartAlarmTriggerReason = config.mode == .exactTime ? .exactTime : .hardDeadline
+            return SmartWakeEvaluation(
+                shouldTrigger: true,
+                reason: reason,
+                lightSleepScore: fusedScore,
+                adaptiveThreshold: threshold,
+                windowProgress: 1.0,
+                motionScore: smoothedMotion,
+                hrElevationBpm: hrElevation
+            )
+        }
+
+        // 2. Never trigger before wake window opens (e.g. during exact-alarm 60s warm-up)
+        if now < schedule.windowStartDate || config.mode == .exactTime || config.effectiveWindowMinutes == 0 {
+            return SmartWakeEvaluation(
+                shouldTrigger: false,
+                reason: nil,
+                lightSleepScore: fusedScore,
+                adaptiveThreshold: threshold,
+                windowProgress: progress,
+                motionScore: smoothedMotion,
+                hrElevationBpm: hrElevation
+            )
+        }
+
+        // 3. WHOOP-inspired Sleep Goal mode: wake once sleepNeedMinutes is reached & user isn't in deep SWS
+        if config.mode == .sleepGoal, let asleep = estimatedAsleepMinutes, asleep >= config.sleepNeedMinutes {
+            if fusedScore >= 0.34 || progress >= 0.50 {
+                return SmartWakeEvaluation(
+                    shouldTrigger: true,
+                    reason: .sleepGoalReached,
+                    lightSleepScore: fusedScore,
+                    adaptiveThreshold: threshold,
+                    windowProgress: progress,
+                    motionScore: smoothedMotion,
+                    hrElevationBpm: hrElevation
+                )
+            }
+        }
+
+        // 4. Bevel-inspired Light Sleep detection with consecutive-epoch hysteresis in early window
+        if fusedScore >= threshold {
+            consecutiveLightEpochs += 1
+        } else {
+            consecutiveLightEpochs = 0
+        }
+
+        let requiredConsecutive = (progress < 0.50 && rawMotion < 0.85) ? 2 : 1
+        if consecutiveLightEpochs >= requiredConsecutive {
+            let hrHelped = (hrScore ?? 0.0) >= 0.25
+            let reason: WatchSmartAlarmTriggerReason = hrHelped ? .lightSleepMotionAndHr : .lightSleepMotion
+            return SmartWakeEvaluation(
+                shouldTrigger: true,
+                reason: reason,
+                lightSleepScore: fusedScore,
+                adaptiveThreshold: threshold,
+                windowProgress: progress,
+                motionScore: smoothedMotion,
+                hrElevationBpm: hrElevation
+            )
+        }
+
+        return SmartWakeEvaluation(
+            shouldTrigger: false,
+            reason: nil,
+            lightSleepScore: fusedScore,
+            adaptiveThreshold: threshold,
+            windowProgress: progress,
+            motionScore: smoothedMotion,
+            hrElevationBpm: hrElevation
+        )
+    }
+}

@@ -133,6 +133,43 @@ final class WatchStore: NSObject, ObservableObject {
         showToast("Sesión enviada al iPhone")
     }
 
+    func updateSmartAlarmConfig(_ config: WatchSmartAlarmConfig) {
+        let iso = currentIsoDay()
+        if var snap = snapshot {
+            snap.smartAlarm = config
+            snap.updatedAt = Date()
+            applySnapshot(snap)
+        }
+        let event = WatchInboundEvent(
+            kind: .updateSmartAlarmConfig,
+            dateIso: iso,
+            alarmConfig: config
+        )
+        sendEventToPhone(event)
+        showToast("Alarma \(config.targetTimeText) sincronizada")
+    }
+
+    func reportSmartAlarmArmed(config: WatchSmartAlarmConfig, windowStart: Date, target: Date) {
+        let iso = currentIsoDay()
+        let event = WatchInboundEvent(
+            kind: .smartAlarmArmed,
+            dateIso: iso,
+            alarmConfig: config,
+            alarmWindowStartDate: windowStart,
+            alarmTargetDate: target
+        )
+        sendEventToPhone(event)
+    }
+
+    func reportSmartAlarmDismissed(record: WatchSmartAlarmWakeRecord) {
+        let event = WatchInboundEvent(
+            kind: .smartAlarmDismissed,
+            dateIso: record.dateIso,
+            wakeRecord: record
+        )
+        sendEventToPhone(event)
+    }
+
     private func sendEventToPhone(_ event: WatchInboundEvent) {
         guard WCSession.isSupported(), let payload = event.encodedUserInfo() else { return }
         let session = WCSession.default

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct WatchTodayRingsView: View {
     @EnvironmentObject var store: WatchStore
+    @EnvironmentObject var alarmManager: WatchSmartAlarmManager
     @Environment(\.isLuminanceReduced) private var isLuminanceReduced
 
     var body: some View {
@@ -93,6 +94,19 @@ struct WatchTodayRingsView: View {
                         Text(isStale ? "--" : (snap?.sleepDurationText ?? "--"))
                             .font(.system(size: 11, weight: .bold, design: .rounded))
                             .monospacedDigit()
+                    }
+                    if let alarmCfg = snap?.smartAlarm, alarmCfg.enabled {
+                        let armed = alarmManager.armedState.isCurrentlyValid(for: alarmCfg)
+                        HStack {
+                            Label(armed ? "Alarma ✓" : "Alarma", systemImage: "alarm.waves.left.and.right")
+                                .font(.system(size: 10, weight: .medium, design: .rounded))
+                                .foregroundColor(armed ? WatchPalette.recoveryGreen : WatchPalette.strainAmber)
+                            Spacer()
+                            Text(alarmCfg.windowRangeText)
+                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(armed ? .white : WatchPalette.textSecondary)
+                        }
                     }
                 }
                 .padding(.horizontal, 10)

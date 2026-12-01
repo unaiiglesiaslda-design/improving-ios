@@ -3,11 +3,14 @@ import SwiftUI
 struct WatchRootView: View {
     @EnvironmentObject var store: WatchStore
     @EnvironmentObject var workoutManager: WatchWorkoutManager
+    @EnvironmentObject var alarmManager: WatchSmartAlarmManager
     @State private var selectedTab: Int = 0
 
     var body: some View {
         ZStack(alignment: .top) {
-            if workoutManager.isActive {
+            if alarmManager.isRinging {
+                WatchSmartAlarmRingingView()
+            } else if workoutManager.isActive {
                 WatchActiveWorkoutView()
             } else {
                 NavigationStack {
@@ -18,8 +21,10 @@ struct WatchRootView: View {
                             .tag(1)
                         WatchWorkoutLauncherView()
                             .tag(2)
-                        WatchQuickLogView()
+                        WatchSmartAlarmView()
                             .tag(3)
+                        WatchQuickLogView()
+                            .tag(4)
                     }
                     .tabViewStyle(.verticalPage)
                 }

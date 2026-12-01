@@ -1088,16 +1088,110 @@ extension ImprovingStore {
         )
     }
 
+    var currentWatchAlarmConfig: WatchSmartAlarmConfig {
+        notificationSettings.toWatchConfig(
+            enabled: smartAlarmEnabled,
+            sleepNeedMinutes: tonightSleepNeedBreakdown.totalMin
+        )
+    }
+
+    func isSmartAlarmArmedOnWatch(now: Date = Date()) -> Bool {
+        guard smartAlarmEnabled,
+              let targetEp = notificationSettings.smartAlarmWatchArmedTargetEpoch,
+              let armedSig = notificationSettings.smartAlarmWatchArmedConfigSignature else {
+            return false
+        }
+        let targetDate = Date(timeIntervalSince1970: targetEp)
+        guard targetDate > now.addingTimeInterval(-15 * 60) else { return false }
+        return armedSig == currentWatchAlarmConfig.configSignature
+    }
+
     func setSmartAlarmEnabled(_ enabled: Bool, promptPermission: Bool = true) {
         smartAlarmEnabled = enabled
+        if !enabled {
+            notificationSettings.smartAlarmWatchArmedTargetEpoch = nil
+            notificationSettings.smartAlarmWatchArmedWindowStartEpoch = nil
+            notificationSettings.smartAlarmWatchArmedConfigSignature = nil
+        }
         persistState()
         refreshSmartNotificationSchedules(promptPermission: promptPermission && enabled)
+        pushWatchSnapshotNow(force: true)
     }
 
     func updateNotificationSettings(_ updated: SmartNotificationSettings, promptPermission: Bool = true) {
-        notificationSettings = updated
+        var clean = updated
+        clean.smartAlarmWindowMinutes = min(max(clean.smartAlarmWindowMinutes, 0), 30)
+        // If user modified alarm timing/mode on iPhone, clear stale Watch armed confirmation until re-armed
+        let newSig = clean.toWatchConfig(enabled: smartAlarmEnabled, sleepNeedMinutes: tonightSleepNeedBreakdown.totalMin).configSignature
+        if let prevSig = clean.smartAlarmWatchArmedConfigSignature, prevSig != newSig {
+            clean.smartAlarmWatchArmedTargetEpoch = nil
+            clean.smartAlarmWatchArmedWindowStartEpoch = nil
+            clean.smartAlarmWatchArmedConfigSignature = nil
+        }
+        notificationSettings = clean
         persistState()
         refreshSmartNotificationSchedules(promptPermission: promptPermission)
+        pushWatchSnapshotNow(force: true)
+    }
+
+    func recordWatchSmartAlarmArmed(config: WatchSmartAlarmConfig, windowStart: Date, target: Date) {
+        var cfg = notificationSettings
+        cfg.smartAlarmHour = config.targetHour
+        cfg.smartAlarmMinute = config.targetMinute
+        cfg.smartAlarmWindowMinutes = config.effectiveWindowMinutes
+        cfg.smartAlarmMode = config.mode
+        cfg.smartAlarmHapticProfile = config.hapticProfile
+        cfg.smartAlarmWeekdays = config.weekdays
+        cfg.smartAlarmSnoozeMinutes = config.snoozeMinutes
+        cfg.smartAlarmWatchArmedWindowStartEpoch = windowStart.timeIntervalSince1970
+        cfg.smartAlarmWatchArmedTargetEpoch = target.timeIntervalSince1970
+        cfg.smartAlarmWatchArmedConfigSignature = config.configSignature
+        smartAlarmEnabled = true
+        notificationSettings = cfg
+        dataRevision += 1
+        persistState()
+        refreshSmartNotificationSchedules(promptPermission: false)
+    }
+
+    func recordWatchSmartAlarmDismissed(record: WatchSmartAlarmWakeRecord) {
+        var cfg = notificationSettings
+        cfg.smartAlarmWatchArmedWindowStartEpoch = nil
+        cfg.smartAlarmWatchArmedTargetEpoch = nil
+        cfg.smartAlarmWatchArmedConfigSignature = nil
+        if !cfg.smartAlarmWakeHistory.contains(where: { $0.id == record.id }) {
+            cfg.smartAlarmWakeHistory.insert(record, at: 0)
+            if cfg.smartAlarmWakeHistory.count > 30 {
+                cfg.smartAlarmWakeHistory = Array(cfg.smartAlarmWakeHistory.prefix(30))
+            }
+        }
+        notificationSettings = cfg
+        dataRevision += 1
+        persistState()
+        // Cancel today's iPhone backup alarm so it doesn't ring again after Watch woke you early in light sleep!
+        LocalNotificationManager.shared.cancelSmartAlarmBackupForToday()
+    }
+
+    func applyWatchSmartAlarmConfigUpdate(_ config: WatchSmartAlarmConfig) {
+        var cfg = notificationSettings
+        cfg.smartAlarmHour = config.targetHour
+        cfg.smartAlarmMinute = config.targetMinute
+        cfg.smartAlarmWindowMinutes = config.effectiveWindowMinutes
+        cfg.smartAlarmMode = config.mode
+        cfg.smartAlarmHapticProfile = config.hapticProfile
+        cfg.smartAlarmWeekdays = config.weekdays
+        cfg.smartAlarmSnoozeMinutes = config.snoozeMinutes
+        cfg.smartAlarmBackupSoundEnabled = config.backupSoundEnabled
+        smartAlarmEnabled = config.enabled
+        if !config.enabled {
+            cfg.smartAlarmWatchArmedWindowStartEpoch = nil
+            cfg.smartAlarmWatchArmedTargetEpoch = nil
+            cfg.smartAlarmWatchArmedConfigSignature = nil
+        }
+        notificationSettings = cfg
+        dataRevision += 1
+        persistState()
+        refreshSmartNotificationSchedules(promptPermission: false)
+        pushWatchSnapshotNow(force: true)
     }
 
     func refreshSmartNotificationSchedules(promptPermission: Bool = false) {

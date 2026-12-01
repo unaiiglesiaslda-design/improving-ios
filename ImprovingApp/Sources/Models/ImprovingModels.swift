@@ -1379,11 +1379,24 @@ struct SmartNotificationSettings: Codable, Equatable {
     var smartAlarmHour: Int = 7
     var smartAlarmMinute: Int = 30
     var smartAlarmWindowMinutes: Int = 20
+    var smartAlarmMode: WatchSmartAlarmMode = .lightSleep
+    var smartAlarmHapticProfile: WatchSmartAlarmHapticProfile = .gentleRamp
+    var smartAlarmWeekdays: [Int] = []
+    var smartAlarmSnoozeMinutes: Int = 5
+    var smartAlarmBackupSoundEnabled: Bool = true
+    var smartAlarmWatchArmedTargetEpoch: Double? = nil
+    var smartAlarmWatchArmedWindowStartEpoch: Double? = nil
+    var smartAlarmWatchArmedConfigSignature: String? = nil
+    var smartAlarmWakeHistory: [WatchSmartAlarmWakeRecord] = []
 
     enum CodingKeys: String, CodingKey {
         case journalReminderEnabled, journalReminderHour, journalReminderMinute
         case bedtimeReminderEnabled, bedtimeLeadMinutes
         case smartAlarmHour, smartAlarmMinute, smartAlarmWindowMinutes
+        case smartAlarmMode, smartAlarmHapticProfile, smartAlarmWeekdays
+        case smartAlarmSnoozeMinutes, smartAlarmBackupSoundEnabled
+        case smartAlarmWatchArmedTargetEpoch, smartAlarmWatchArmedWindowStartEpoch
+        case smartAlarmWatchArmedConfigSignature, smartAlarmWakeHistory
     }
 
     init(
@@ -1394,7 +1407,16 @@ struct SmartNotificationSettings: Codable, Equatable {
         bedtimeLeadMinutes: Int = 30,
         smartAlarmHour: Int = 7,
         smartAlarmMinute: Int = 30,
-        smartAlarmWindowMinutes: Int = 20
+        smartAlarmWindowMinutes: Int = 20,
+        smartAlarmMode: WatchSmartAlarmMode = .lightSleep,
+        smartAlarmHapticProfile: WatchSmartAlarmHapticProfile = .gentleRamp,
+        smartAlarmWeekdays: [Int] = [],
+        smartAlarmSnoozeMinutes: Int = 5,
+        smartAlarmBackupSoundEnabled: Bool = true,
+        smartAlarmWatchArmedTargetEpoch: Double? = nil,
+        smartAlarmWatchArmedWindowStartEpoch: Double? = nil,
+        smartAlarmWatchArmedConfigSignature: String? = nil,
+        smartAlarmWakeHistory: [WatchSmartAlarmWakeRecord] = []
     ) {
         self.journalReminderEnabled = journalReminderEnabled
         self.journalReminderHour = journalReminderHour
@@ -1404,6 +1426,15 @@ struct SmartNotificationSettings: Codable, Equatable {
         self.smartAlarmHour = smartAlarmHour
         self.smartAlarmMinute = smartAlarmMinute
         self.smartAlarmWindowMinutes = smartAlarmWindowMinutes
+        self.smartAlarmMode = smartAlarmMode
+        self.smartAlarmHapticProfile = smartAlarmHapticProfile
+        self.smartAlarmWeekdays = smartAlarmWeekdays
+        self.smartAlarmSnoozeMinutes = smartAlarmSnoozeMinutes
+        self.smartAlarmBackupSoundEnabled = smartAlarmBackupSoundEnabled
+        self.smartAlarmWatchArmedTargetEpoch = smartAlarmWatchArmedTargetEpoch
+        self.smartAlarmWatchArmedWindowStartEpoch = smartAlarmWatchArmedWindowStartEpoch
+        self.smartAlarmWatchArmedConfigSignature = smartAlarmWatchArmedConfigSignature
+        self.smartAlarmWakeHistory = smartAlarmWakeHistory
     }
 
     init(from decoder: Decoder) throws {
@@ -1416,6 +1447,30 @@ struct SmartNotificationSettings: Codable, Equatable {
         smartAlarmHour = try c.decodeIfPresent(Int.self, forKey: .smartAlarmHour) ?? 7
         smartAlarmMinute = try c.decodeIfPresent(Int.self, forKey: .smartAlarmMinute) ?? 30
         smartAlarmWindowMinutes = try c.decodeIfPresent(Int.self, forKey: .smartAlarmWindowMinutes) ?? 20
+        smartAlarmMode = try c.decodeIfPresent(WatchSmartAlarmMode.self, forKey: .smartAlarmMode) ?? .lightSleep
+        smartAlarmHapticProfile = try c.decodeIfPresent(WatchSmartAlarmHapticProfile.self, forKey: .smartAlarmHapticProfile) ?? .gentleRamp
+        smartAlarmWeekdays = try c.decodeIfPresent([Int].self, forKey: .smartAlarmWeekdays) ?? []
+        smartAlarmSnoozeMinutes = try c.decodeIfPresent(Int.self, forKey: .smartAlarmSnoozeMinutes) ?? 5
+        smartAlarmBackupSoundEnabled = try c.decodeIfPresent(Bool.self, forKey: .smartAlarmBackupSoundEnabled) ?? true
+        smartAlarmWatchArmedTargetEpoch = try c.decodeIfPresent(Double.self, forKey: .smartAlarmWatchArmedTargetEpoch)
+        smartAlarmWatchArmedWindowStartEpoch = try c.decodeIfPresent(Double.self, forKey: .smartAlarmWatchArmedWindowStartEpoch)
+        smartAlarmWatchArmedConfigSignature = try c.decodeIfPresent(String.self, forKey: .smartAlarmWatchArmedConfigSignature)
+        smartAlarmWakeHistory = try c.decodeIfPresent([WatchSmartAlarmWakeRecord].self, forKey: .smartAlarmWakeHistory) ?? []
+    }
+
+    func toWatchConfig(enabled: Bool, sleepNeedMinutes: Int) -> WatchSmartAlarmConfig {
+        WatchSmartAlarmConfig(
+            enabled: enabled,
+            targetHour: smartAlarmHour,
+            targetMinute: smartAlarmMinute,
+            windowMinutes: min(max(smartAlarmWindowMinutes, 0), 30),
+            mode: smartAlarmMode,
+            hapticProfile: smartAlarmHapticProfile,
+            weekdays: smartAlarmWeekdays,
+            snoozeMinutes: smartAlarmSnoozeMinutes,
+            sleepNeedMinutes: sleepNeedMinutes,
+            backupSoundEnabled: smartAlarmBackupSoundEnabled
+        )
     }
 }
 

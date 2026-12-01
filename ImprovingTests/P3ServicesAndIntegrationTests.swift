@@ -2492,5 +2492,196 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertTrue(store.realHistory[todayIso]?.workouts.contains(where: { $0.title == "Empuje Watch" }) == true)
         XCTAssertEqual(store.strengthLogs.count, 2)
     }
+
+    @MainActor
+    func testSmartAlarmLightSleepDetectorSchedulingHapticRampAndBridgeSync() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+
+        // 1. Midnight-crossing schedule (22:00 -> target 00:15 with 30m window => 23:45..00:15)
+        var nightComps = DateComponents()
+        nightComps.year = 2026
+        nightComps.month = 12
+        nightComps.day = 1
+        nightComps.hour = 22
+        nightComps.minute = 0
+        let nightNow = try XCTUnwrap(cal.date(from: nightComps))
+
+        let midnightCfg = WatchSmartAlarmConfig(
+            enabled: true,
+            targetHour: 0,
+            targetMinute: 15,
+            windowMinutes: 30,
+            mode: .lightSleep,
+            hapticProfile: .gentleRamp
+        )
+        let midnightSched = try XCTUnwrap(SmartWakeEngine.computeNextSchedule(config: midnightCfg, now: nightNow, calendar: cal))
+        XCTAssertEqual(midnightSched.effectiveWindowMinutes, 30)
+        XCTAssertEqual(Int(midnightSched.targetWakeDate.timeIntervalSince(midnightSched.windowStartDate)), 1800)
+        XCTAssertEqual(midnightSched.sessionStartDate, midnightSched.windowStartDate)
+        XCTAssertTrue(midnightSched.withinWatch36hHorizon)
+
+        // Exact-time schedule opens 60s before targetWakeDate for crisp on-the-dot haptics
+        let exactCfg = WatchSmartAlarmConfig(enabled: true, targetHour: 7, targetMinute: 30, windowMinutes: 20, mode: .exactTime)
+        let exactSched = try XCTUnwrap(SmartWakeEngine.computeNextSchedule(config: exactCfg, now: nightNow, calendar: cal))
+        XCTAssertEqual(exactSched.effectiveWindowMinutes, 0)
+        XCTAssertEqual(Int(exactSched.targetWakeDate.timeIntervalSince(exactSched.sessionStartDate)), 60)
+
+        // Weekday filter (Mon-Fri on Saturday 09:00 -> Monday > 36h horizon!)
+        var satComps = DateComponents()
+        satComps.year = 2026
+        satComps.month = 12
+        satComps.day = 5 // Saturday
+        satComps.hour = 9
+        satComps.minute = 0
+        let satNow = try XCTUnwrap(cal.date(from: satComps))
+        let weekdayCfg = WatchSmartAlarmConfig(enabled: true, targetHour: 7, targetMinute: 0, windowMinutes: 20, mode: .lightSleep, weekdays: [2, 3, 4, 5, 6])
+        let weekdaySched = try XCTUnwrap(SmartWakeEngine.computeNextSchedule(config: weekdayCfg, now: satNow, calendar: cal))
+        XCTAssertEqual(cal.component(.weekday, from: weekdaySched.targetWakeDate), 2) // Monday
+        XCTAssertFalse(weekdaySched.withinWatch36hHorizon)
+
+        // 2. Deep sleep stillness + flat HR MUST NOT trigger early; hard deadline MUST ALWAYS trigger
+        let morningCfg = WatchSmartAlarmConfig(enabled: true, targetHour: 7, targetMinute: 30, windowMinutes: 30, mode: .lightSleep)
+        let morningSched = try XCTUnwrap(SmartWakeEngine.computeNextSchedule(config: morningCfg, now: nightNow, calendar: cal))
+        var deepDetector = SmartSleepPhaseDetector(config: morningCfg, schedule: morningSched, baselineSleepingHrBpm: 52.0)
+        deepDetector.ingestPreWindowNocturnalHrSamples([50.0, 51.0, 51.5, 52.0, 50.5, 51.0])
+
+        let stillSamples: [(x: Double, y: Double, z: Double)] = Array(repeating: (0.0, 0.0, 1.001), count: 50)
+        let stillEpoch = SmartMotionEpoch.summarizeAccelerometerSamples(stillSamples, timestamp: morningSched.windowStartDate.addingTimeInterval(300))
+        XCTAssertLessThan(stillEpoch.motionScore, 0.05)
+
+        for frac in [0.15, 0.45, 0.75, 0.95] {
+            let t = morningSched.windowStartDate.addingTimeInterval(1800.0 * frac)
+            let ev = deepDetector.evaluate(now: t, motionEpoch: stillEpoch, recentHrBpm: 51.0, hrSampleAgeSeconds: 60.0)
+            XCTAssertFalse(ev.shouldTrigger)
+        }
+        let deadlineEv = deepDetector.evaluate(now: morningSched.targetWakeDate, motionEpoch: stillEpoch, recentHrBpm: 51.0, hrSampleAgeSeconds: 60.0)
+        XCTAssertTrue(deadlineEv.shouldTrigger)
+        XCTAssertEqual(deadlineEv.reason, .hardDeadline)
+
+        // 3. Real light-sleep transition (wrist motion + HR elevation +6.5 bpm) at mid-window triggers immediately!
+        var lightDetector = SmartSleepPhaseDetector(config: morningCfg, schedule: morningSched, baselineSleepingHrBpm: 52.0)
+        lightDetector.ingestPreWindowNocturnalHrSamples([50.0, 51.0, 50.5, 52.0, 51.0, 50.0])
+
+        var activeSamples: [(x: Double, y: Double, z: Double)] = []
+        for i in 0..<60 {
+            let boost: Double = (i % 2 == 0) ? 0.11 : 0.04
+            activeSamples.append((boost, 0.03, 1.0 + boost))
+        }
+        let midTime = morningSched.windowStartDate.addingTimeInterval(1800.0 * 0.55)
+        let activeEpoch = SmartMotionEpoch.summarizeAccelerometerSamples(activeSamples, timestamp: midTime)
+        XCTAssertGreaterThan(activeEpoch.motionScore, 0.55)
+
+        let lightEv = lightDetector.evaluate(now: midTime, motionEpoch: activeEpoch, recentHrBpm: 57.5, hrSampleAgeSeconds: 45.0)
+        XCTAssertTrue(lightEv.shouldTrigger)
+        XCTAssertEqual(lightEv.reason, .lightSleepMotionAndHr)
+
+        // 4. WHOOP-style Sleep Goal mode wakes once sleepNeedMinutes is achieved without deep SWS
+        let goalCfg = WatchSmartAlarmConfig(enabled: true, targetHour: 7, targetMinute: 30, windowMinutes: 30, mode: .sleepGoal, sleepNeedMinutes: 460)
+        let goalSched = try XCTUnwrap(SmartWakeEngine.computeNextSchedule(config: goalCfg, now: nightNow, calendar: cal))
+        var goalDetector = SmartSleepPhaseDetector(config: goalCfg, schedule: goalSched, baselineSleepingHrBpm: 52.0)
+        let goalEv = goalDetector.evaluate(
+            now: goalSched.windowStartDate.addingTimeInterval(1800.0 * 0.55),
+            motionEpoch: stillEpoch,
+            recentHrBpm: 52.0,
+            hrSampleAgeSeconds: 30.0,
+            estimatedAsleepMinutes: 470
+        )
+        XCTAssertTrue(goalEv.shouldTrigger)
+        XCTAssertEqual(goalEv.reason, .sleepGoalReached)
+
+        // 5. Progressive silent haptic ramp escalates smoothly on gentleRamp and starts firm on strong
+        let g0 = SmartWakeEngine.hapticRampStep(elapsedSeconds: 2.0, profile: .gentleRamp)
+        let g1 = SmartWakeEngine.hapticRampStep(elapsedSeconds: 18.0, profile: .gentleRamp)
+        let g2 = SmartWakeEngine.hapticRampStep(elapsedSeconds: 35.0, profile: .gentleRamp)
+        XCTAssertEqual(g0.tier, 0)
+        XCTAssertEqual(g1.tier, 1)
+        XCTAssertEqual(g2.tier, 2)
+        XCTAssertGreaterThan(g0.intervalSeconds, g2.intervalSeconds)
+        XCTAssertEqual(SmartWakeEngine.hapticRampStep(elapsedSeconds: 0.0, profile: .strong).tier, 2)
+
+        // 6. Full iPhone <-> WatchConnectivityBridge Smart Alarm armed/config/dismissed round-trip & dedup
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_smart_alarm_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+        let bridge = WatchConnectivityBridge.shared
+        bridge.resetForTests()
+
+        var cfg = store.notificationSettings
+        cfg.smartAlarmHour = 7
+        cfg.smartAlarmMinute = 15
+        cfg.smartAlarmWindowMinutes = 20
+        cfg.smartAlarmMode = .lightSleep
+        store.updateNotificationSettings(cfg, promptPermission: false)
+        store.setSmartAlarmEnabled(true, promptPermission: false)
+
+        let snap = store.buildWatchSnapshot()
+        XCTAssertEqual(snap.smartAlarm?.enabled, true)
+        XCTAssertEqual(snap.smartAlarm?.targetTimeText, "07:15")
+        XCTAssertEqual(snap.smartAlarm?.windowRangeText, "06:55–07:15")
+        XCTAssertFalse(store.isSmartAlarmArmedOnWatch())
+
+        // Watch confirms WKExtendedRuntimeSession armed -> iPhone displays armed ✓
+        let futureTarget = Date().addingTimeInterval(8 * 3600)
+        let futureStart = futureTarget.addingTimeInterval(-20 * 60)
+        let armedEv = WatchInboundEvent(
+            eventId: "alarm_arm_1",
+            kind: .smartAlarmArmed,
+            dateIso: store.isoFormatter.string(from: Date()),
+            alarmConfig: snap.smartAlarm,
+            alarmWindowStartDate: futureStart,
+            alarmTargetDate: futureTarget
+        )
+        XCTAssertTrue(bridge.handleInboundEvent(armedEv, into: store))
+        XCTAssertTrue(store.isSmartAlarmArmedOnWatch())
+
+        // Editing time on iPhone invalidates stale Watch armed confirmation honestly!
+        var editedCfg = store.notificationSettings
+        editedCfg.smartAlarmMinute = 45
+        store.updateNotificationSettings(editedCfg, promptPermission: false)
+        XCTAssertFalse(store.isSmartAlarmArmedOnWatch())
+
+        // Watch quick-edit syncs back to iPhone cleanly
+        let watchUpdatedCfg = WatchSmartAlarmConfig(enabled: true, targetHour: 6, targetMinute: 50, windowMinutes: 15, mode: .sleepGoal)
+        let updateEv = WatchInboundEvent(
+            eventId: "alarm_cfg_1",
+            kind: .updateSmartAlarmConfig,
+            dateIso: store.isoFormatter.string(from: Date()),
+            alarmConfig: watchUpdatedCfg
+        )
+        XCTAssertTrue(bridge.handleInboundEvent(updateEv, into: store))
+        XCTAssertEqual(store.notificationSettings.smartAlarmHour, 6)
+        XCTAssertEqual(store.notificationSettings.smartAlarmMinute, 50)
+        XCTAssertEqual(store.notificationSettings.smartAlarmMode, .sleepGoal)
+
+        // Watch dismisses alarm -> saves wake record, clears armed state, and deduplicates!
+        let rec = WatchSmartAlarmWakeRecord(
+            id: "wake_rec_1",
+            dateIso: store.isoFormatter.string(from: Date()),
+            targetWakeDate: futureTarget,
+            actualWakeDate: futureTarget.addingTimeInterval(-12 * 60),
+            windowMinutes: 20,
+            minutesBeforeDeadline: 12,
+            lightSleepScore: 0.72,
+            peakMotionG: 0.14,
+            hrElevationBpm: 5.5,
+            reason: .lightSleepMotionAndHr,
+            mode: .lightSleep
+        )
+        let dismissEv = WatchInboundEvent(
+            eventId: "alarm_dismiss_1",
+            kind: .smartAlarmDismissed,
+            dateIso: rec.dateIso,
+            wakeRecord: rec
+        )
+        XCTAssertTrue(bridge.handleInboundEvent(dismissEv, into: store))
+        XCTAssertFalse(bridge.handleInboundEvent(dismissEv, into: store)) // Dedup!
+        XCTAssertEqual(store.notificationSettings.smartAlarmWakeHistory.count, 1)
+        XCTAssertEqual(store.notificationSettings.smartAlarmWakeHistory.first?.minutesBeforeDeadline, 12)
+        XCTAssertFalse(store.isSmartAlarmArmedOnWatch())
+    }
     #endif
 }

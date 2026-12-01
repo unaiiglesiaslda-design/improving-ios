@@ -1,6 +1,6 @@
 import Foundation
 
-/// Single completed strength set recorded on Apple Watch and synced back to iPhone.
+/// Single completed strength set sent from Apple Watch -> iPhone.
 struct WatchCompletedSetPayload: Codable, Equatable, Sendable {
     var exercise: String
     var reps: Int
@@ -9,7 +9,7 @@ struct WatchCompletedSetPayload: Codable, Equatable, Sendable {
 }
 
 /// Idempotent event transferred from Apple Watch -> iPhone via `WCSession.transferUserInfo`.
-/// Every event carries a unique `eventId` so retries never create duplicate workouts or water glasses.
+/// Every event carries a unique `eventId` so retries never create duplicate workouts, water glasses, or wake records.
 struct WatchInboundEvent: Codable, Equatable, Sendable {
     static let userInfoKey = "improving_watch_event_json"
 
@@ -17,6 +17,9 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
         case addWaterGlass
         case toggleHabit
         case completeStrengthSession
+        case smartAlarmArmed
+        case smartAlarmDismissed
+        case updateSmartAlarmConfig
     }
 
     var eventId: String
@@ -31,6 +34,10 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
     var kcal: Int?
     var rpe: Int?
     var completedSets: [WatchCompletedSetPayload]?
+    var alarmConfig: WatchSmartAlarmConfig?
+    var alarmWindowStartDate: Date?
+    var alarmTargetDate: Date?
+    var wakeRecord: WatchSmartAlarmWakeRecord?
 
     init(
         eventId: String = UUID().uuidString,
@@ -44,7 +51,11 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
         durationMin: Int? = nil,
         kcal: Int? = nil,
         rpe: Int? = nil,
-        completedSets: [WatchCompletedSetPayload]? = nil
+        completedSets: [WatchCompletedSetPayload]? = nil,
+        alarmConfig: WatchSmartAlarmConfig? = nil,
+        alarmWindowStartDate: Date? = nil,
+        alarmTargetDate: Date? = nil,
+        wakeRecord: WatchSmartAlarmWakeRecord? = nil
     ) {
         self.eventId = eventId
         self.kind = kind
@@ -58,6 +69,10 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
         self.kcal = kcal
         self.rpe = rpe
         self.completedSets = completedSets
+        self.alarmConfig = alarmConfig
+        self.alarmWindowStartDate = alarmWindowStartDate
+        self.alarmTargetDate = alarmTargetDate
+        self.wakeRecord = wakeRecord
     }
 
     func encodedUserInfo() -> [String: Any]? {
