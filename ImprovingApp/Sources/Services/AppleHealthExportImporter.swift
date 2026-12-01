@@ -987,6 +987,15 @@ enum AppleHealthExportImporter {
     /// - Pauses autonomic stress during active workouts + 15-min post-workout cooldown (prevents exercise HR from faking mental stress!)
     /// - Filters physical ambulation using 5-minute step buckets (`stepBuckets5m`), offsetting expected locomotion HR lift
     /// - Integrates real intraday daytime HRV readings (within ±45 min) against the rolling 14-day daytime baseline when measured
+    static func dynamicPostWorkoutCooldownSeconds(forStrainPct strainPct: Int) -> Int64 {
+        switch strainPct {
+        case 80...: return 45 * 60
+        case 55..<80: return 30 * 60
+        case 30..<55: return 20 * 60
+        default: return 15 * 60
+        }
+    }
+
     static func buildFiveMinuteStressSamples(
         hrSamples: [(Int64, Int, Double)],
         rhrRef: Double,
@@ -998,7 +1007,9 @@ enum AppleHealthExportImporter {
         stepBuckets5m: [Int: Int] = [:],
         daytimeHrvSamples: [(Int64, Double)] = [],
         daytimeLnHrvBaselineMean: Double? = nil,
-        method: HRVCalculationMethod = .bevel
+        method: HRVCalculationMethod = .bevel,
+        workoutLoadSpans: [(span: ClosedRange<Int64>, strainPct: Int)] = [],
+        activeKcalBuckets5m: [Int: Double] = [:]
     ) -> [TimedBiometricPoint] {
         guard !hrSamples.isEmpty else { return [] }
         var buckets: [Int: (sumBpm: Double, count: Int, epoch: Int64)] = [:]
@@ -1014,7 +1025,12 @@ enum AppleHealthExportImporter {
         }
         let hrr = max(maxHr - rhrRef, 45.0)
         let sortedDayHrv = daytimeHrvSamples.sorted { $0.0 < $1.0 }
-        let cooldownSec: Int64 = 15 * 60
+        // Tighten daytime HRV coupling window to ±20 min on high-density AFib days (>= 8 readings), else ±45 min
+        let hrvMaxDistSec: Int64 = sortedDayHrv.count >= 8 ? (20 * 60) : (45 * 60)
+        let defaultCooldownSec: Int64 = 15 * 60
+
+        var prevAwakeBin: Int? = nil
+        var prevAwakeStress: Double? = nil
 
         return buckets.keys.sorted().compactMap { bin -> TimedBiometricPoint? in
             let item = buckets[bin]!
@@ -1026,30 +1042,49 @@ enum AppleHealthExportImporter {
                 return false
             }()
 
-            // 1. Bevel/WHOOP workout + 15-min cooldown exclusion: physical exercise is Strain, NOT autonomic stress!
-            if !isSleeping && !workoutSpans.isEmpty {
-                let inWorkoutOrCooldown = workoutSpans.contains { span in
-                    item.epoch >= span.lowerBound && item.epoch <= span.upperBound + cooldownSec
+            // 1. Dynamic EPOC workout cooldown exclusion (15–45 min scaled by workout Strain): exercise is Strain, NOT autonomic stress!
+            if !isSleeping {
+                if !workoutLoadSpans.isEmpty {
+                    let inLoadWorkoutOrCooldown = workoutLoadSpans.contains { entry in
+                        let cd = dynamicPostWorkoutCooldownSeconds(forStrainPct: entry.strainPct)
+                        return item.epoch >= entry.span.lowerBound && item.epoch <= entry.span.upperBound + cd
+                    }
+                    if inLoadWorkoutOrCooldown {
+                        prevAwakeBin = nil
+                        prevAwakeStress = nil
+                        return nil
+                    }
                 }
-                if inWorkoutOrCooldown {
-                    return nil
+                if !workoutSpans.isEmpty {
+                    let inWorkoutOrCooldown = workoutSpans.contains { span in
+                        item.epoch >= span.lowerBound && item.epoch <= span.upperBound + defaultCooldownSec
+                    }
+                    if inWorkoutOrCooldown {
+                        prevAwakeBin = nil
+                        prevAwakeStress = nil
+                        return nil
+                    }
                 }
             }
 
-            // 2. Motion/Steps filtering (5-min step bucket): offset locomotion HR lift or exclude intense ambulation
+            // 2. Dual Motion/Exertion filtering (5-min steps + 5-min active kcal): catches stairs, carrying weight, chores & unlogged cycling
             var effectiveBpm = avgBpm
             let steps5m = stepBuckets5m[bin] ?? 0
-            if !isSleeping && steps5m >= 80 {
-                // Walking >= 16 steps/min elevates HR via skeletal muscle pump, not sympathetic stress
-                let locomotionHrOffset = min(Double(steps5m - 75) * 0.14, 34.0)
-                effectiveBpm = max(rhrRef, avgBpm - locomotionHrOffset)
+            let kcal5m = activeKcalBuckets5m[bin] ?? 0.0
+            if !isSleeping {
+                let locomotionHrOffset = steps5m >= 80 ? min(Double(steps5m - 75) * 0.14, 34.0) : 0.0
+                let activeEnergyHrOffset = kcal5m >= 12.0 ? min((kcal5m - 10.0) * 1.15, 36.0) : 0.0
+                let motionOffset = max(locomotionHrOffset, activeEnergyHrOffset)
+                if motionOffset > 0 {
+                    effectiveBpm = max(rhrRef, avgBpm - motionOffset)
+                }
             }
 
-            // 3. Local intraday daytime HRV coupling (±45 min window) vs rolling 14-day daytime HRV baseline
+            // 3. Proximity-weighted local intraday daytime HRV coupling (±20m AFib / ±45m standard) vs 14d daytime HRV baseline
             var localHrvFactor = hrvFactor
             if !isSleeping && !sortedDayHrv.isEmpty {
                 var bestHrv: Double? = nil
-                var bestDist: Int64 = 45 * 60 + 1
+                var bestDist: Int64 = hrvMaxDistSec + 1
                 for (hEp, hVal) in sortedDayHrv where hVal > 2.0 {
                     let dist = abs(item.epoch - hEp)
                     if dist < bestDist {
@@ -1057,26 +1092,37 @@ enum AppleHealthExportImporter {
                         bestHrv = hVal
                     }
                 }
-                if let nearHrv = bestHrv {
+                if let nearHrv = bestHrv, bestDist <= hrvMaxDistSec {
                     let refLnMean = daytimeLnHrvBaselineMean ?? log(max(nearHrv, 15.0))
                     let localGain = WhoopPhysiologyEngine.computeStressHrvFactor(
                         hrvMs: nearHrv,
                         lnHrvBaselineMean: refLnMean,
                         method: method
                     )
-                    // Blend 65% local intraday HRV + 35% overnight autonomic readiness factor
-                    localHrvFactor = 0.65 * localGain + 0.35 * hrvFactor
+                    // Decay local weight smoothly by distance so closer readings dominate
+                    let proximity = 1.0 - 0.35 * (Double(bestDist) / Double(max(hrvMaxDistSec, 60)))
+                    let localWeight = 0.65 * proximity
+                    localHrvFactor = localWeight * localGain + (1.0 - localWeight) * hrvFactor
                 }
             }
 
             let excess = max(effectiveBpm - rhrRef, 0.0)
             var stress = (excess / (hrr * 0.56)) * 86.0 * localHrvFactor
-            if !isSleeping && steps5m >= 280 {
-                // High unlogged ambulation (brisk walk/stairs >= 56 steps/min) capped so movement never fakes high stress
+            if !isSleeping && (steps5m >= 280 || kcal5m >= 28.0) {
+                // High unlogged ambulation/exertion (brisk walk, stairs, chores) capped so physical motion never fakes high autonomic stress
                 stress = min(stress, 32.0)
             }
             if isSleeping {
                 stress = min(stress * 0.40 + 2.0, 26.0)
+                prevAwakeBin = nil
+                prevAwakeStress = nil
+            } else {
+                // Gentle EWMA smoothing across contiguous awake 5-min bins (<= 10m apart) eliminates single-sample PPG spikes
+                if let pb = prevAwakeBin, let ps = prevAwakeStress, (bin - pb) <= 2 {
+                    stress = 0.72 * stress + 0.28 * ps
+                }
+                prevAwakeBin = bin
+                prevAwakeStress = stress
             }
             stress = min(max(stress, 1.0), 99.0)
             return TimedBiometricPoint(minuteOfDay: bin * 5, value: round1(stress), epochSec: item.epoch)
@@ -1098,7 +1144,9 @@ enum AppleHealthExportImporter {
         asleepMinutes: Int? = nil,
         dayStartEpoch: Int64? = nil,
         nextSleepStartEpoch: Int64? = nil,
-        napSpans: [ClosedRange<Int64>] = []
+        napSpans: [ClosedRange<Int64>] = [],
+        workoutLoadSpans: [(span: ClosedRange<Int64>, strainPct: Int)] = [],
+        heatStressLevel: Int = 0
     ) -> [TimedBiometricPoint] {
         let hasRecordedSleepSpan: Bool = {
             if let s = sleepStartEpoch, let e = sleepEndEpoch, e > s { return true }
@@ -1261,9 +1309,12 @@ enum AppleHealthExportImporter {
         }
 
         // Inject knots for workouts (so Energy Bank drains cleanly even when Stress is paused during exercise!)
+        let allWorkoutSpansForKnots: [ClosedRange<Int64>] = workoutLoadSpans.isEmpty
+            ? workoutSpans
+            : workoutLoadSpans.map(\.span) + workoutSpans
         if let dStart = resolvedDayStartEp {
             let dEnd = dStart + 86_400
-            for span in workoutSpans {
+            for span in allWorkoutSpansForKnots {
                 let sEp = max(span.lowerBound, dStart)
                 let eEp = min(span.upperBound, dEnd - 60)
                 guard eEp > sEp else { continue }
@@ -1363,8 +1414,24 @@ enum AppleHealthExportImporter {
                 return false
             }()
 
+            let matchedWorkoutStrainPct: Int? = {
+                guard !segmentIsSleeping, !segmentIsNap, let ep = ev.epochSec else { return nil }
+                if let hit = workoutLoadSpans.first(where: { $0.span.contains(ep) }) {
+                    return hit.strainPct
+                }
+                if let prevEp = prev.epochSec, prevEp < ep {
+                    let midEp = (prevEp + ep) / 2
+                    if let hit = workoutLoadSpans.first(where: { $0.span.contains(midEp) }) {
+                        return hit.strainPct
+                    }
+                }
+                return nil
+            }()
+
             let isWorkout: Bool = {
-                guard !segmentIsSleeping, !segmentIsNap, !workoutSpans.isEmpty else { return false }
+                guard !segmentIsSleeping, !segmentIsNap else { return false }
+                if matchedWorkoutStrainPct != nil { return true }
+                guard !workoutSpans.isEmpty else { return false }
                 if let ep = ev.epochSec {
                     if workoutSpans.contains(where: { $0.contains(ep) }) { return true }
                     if let prevEp = prev.epochSec, prevEp < ep {
@@ -1374,6 +1441,8 @@ enum AppleHealthExportImporter {
                 }
                 return false
             }()
+
+            let heatDrainMult: Double = 1.0 + Double(min(max(heatStressLevel, 0), 2)) * 0.07
 
             if segmentIsSleeping {
                 // Exponential Bevel recharge curve: fast refill when depleted, asymptotically smooth near maxSleepCeiling
@@ -1394,12 +1463,19 @@ enum AppleHealthExportImporter {
                     cur = min(maxSleepCeiling, cur + napGain)
                 }
             } else if isWorkout {
-                // Exponential workout drain: avoids double penalty with paused Stress & resists crashing linearly to floor
+                // Exponential workout drain scaled by real physiological Strain % (light walk vs brutal HIIT!) + thermal load
                 let dtMin = min(rawDtMin, 90.0)
                 let steps = dtMin / 5.0
-                let stressVal = ev.measuredStress ?? 58.0
                 let reserveFactor = pow(max(cur / 100.0, 0.08), 0.32)
-                let drain = (0.58 + (stressVal / 100.0) * 1.10) * reserveFactor * steps
+                let drainRate: Double
+                if let wkStrain = matchedWorkoutStrainPct, wkStrain > 0 {
+                    let intensityFactor = 0.48 + min(max(Double(wkStrain) / 100.0, 0.10), 1.35) * 1.32
+                    drainRate = 1.15 * intensityFactor
+                } else {
+                    let stressVal = ev.measuredStress ?? 58.0
+                    drainRate = 0.58 + (stressVal / 100.0) * 1.10
+                }
+                let drain = drainRate * reserveFactor * heatDrainMult * steps
                 cur = max(5.0, cur - drain)
             } else {
                 // Cap unmeasured daytime gaps (e.g. watch on charger) so energy never cliff-drops
@@ -1411,9 +1487,9 @@ enum AppleHealthExportImporter {
                     let headroom = max(0.0, (99.0 - cur) / 99.0)
                     cur = min(99.0, cur + 0.10 * pow(max(headroom, 0.10), 0.45) * steps)
                 } else {
-                    // Exponential awake drain proportional to motion-filtered physiological stress
+                    // Exponential awake drain proportional to motion-filtered physiological stress + thermal load
                     let reserveFactor = pow(max(cur / 100.0, 0.08), 0.35)
-                    let drain = (0.06 + (stressVal / 100.0) * 0.72) * reserveFactor * steps
+                    let drain = (0.06 + (stressVal / 100.0) * 0.72) * reserveFactor * heatDrainMult * steps
                     cur = max(5.0, cur - drain)
                 }
             }

@@ -2264,5 +2264,152 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(hkNoisy, groundTruth, accuracy: 12.0)
         XCTAssertEqual(engNoisy, groundTruth, accuracy: 12.0)
     }
+
+    func testPhase1PurePersonalRecoveryBeatWeightedHrvAndSleepConsistency() throws {
+        // 1. Mature baseline (>= 14 days): 0% population cohort bias! High-HRV athlete (base 110 ms) fatigued at 82 ms
+        // MUST get identical pure-personal score regardless of population profile!
+        var athlete = UserPhysiologyProfile()
+        athlete.ageYears = 24.0
+        athlete.sex = .male
+        let hrvBase = PersonalBaselineStats(mean: log(110.0), sigma: 0.16, count: 30)
+        let rhrBase = PersonalBaselineStats(mean: 49.0, sigma: 2.0, count: 30)
+        let respBase = PersonalBaselineStats(mean: 14.2, sigma: 0.6, count: 30)
+
+        let recWithProfile = try XCTUnwrap(WhoopPhysiologyEngine.computeBevelRecoveryPercent(
+            hrvMs: 82.0, rhrBpm: 52.0, respRpm: 14.5, spo2Pct: 98.0, wristTempDeltaC: 0.0,
+            lnHrvBaseline: hrvBase, rhrBaseline: rhrBase, respBaseline: respBase,
+            profile: athlete, method: .bevel
+        ))
+        let recNoProfile = try XCTUnwrap(WhoopPhysiologyEngine.computeBevelRecoveryPercent(
+            hrvMs: 82.0, rhrBpm: 52.0, respRpm: 14.5, spo2Pct: 98.0, wristTempDeltaC: 0.0,
+            lnHrvBaseline: hrvBase, rhrBaseline: rhrBase, respBaseline: respBase,
+            profile: nil, method: .bevel
+        ))
+        XCTAssertEqual(recWithProfile, recNoProfile)
+        XCTAssertLessThan(recWithProfile, 45)
+
+        // 2. Beat-quality-weighted HRV gives full 60-beat Watch strips higher weight than choppy 10-beat strips
+        let now = Date()
+        let weightedSamples: [TimedHealthSample] = [
+            TimedHealthSample(date: now, value: 90.0, cleanPairCount: 60),
+            TimedHealthSample(date: now.addingTimeInterval(900), value: 90.0, cleanPairCount: 60),
+            TimedHealthSample(date: now.addingTimeInterval(1800), value: 50.0, cleanPairCount: 10)
+        ]
+        let unweightedGeom: Double = exp((log(90.0) + log(90.0) + log(50.0)) / 3.0)
+        let weightedGeom: Double = HealthKitReader.aggregateWeightedHrv(weightedSamples)
+        XCTAssertGreaterThan(weightedGeom, unweightedGeom + 8.0)
+
+        // 3. Circadian Sleep Consistency integrates cleanly into Bevel Sleep Score
+        let consistentSleep: Int = WhoopPhysiologyEngine.computeBevelSleepScore(
+            asleepMinutes: 465, inBedMinutes: 490, deepMinutes: 82, remMinutes: 100,
+            awakeMinutes: 12, awakeCount: 1, hrDipPct: 14.0, targetMinutes: 480.0,
+            consistencyPct: 92
+        )
+        let erraticSleep: Int = WhoopPhysiologyEngine.computeBevelSleepScore(
+            asleepMinutes: 465, inBedMinutes: 490, deepMinutes: 82, remMinutes: 100,
+            awakeMinutes: 12, awakeCount: 1, hrDipPct: 14.0, targetMinutes: 480.0,
+            consistencyPct: 38
+        )
+        XCTAssertGreaterThan(consistentSleep, erraticSleep + 3)
+
+        // 4. Learned personal sleep need adapts toward top-recovery nights once >= 21 real nights exist
+        var history: [RealBiometricDaySummary] = []
+        history.reserveCapacity(30)
+        for i in 1...30 {
+            let isTop: Bool = (i % 3 == 0)
+            let day = RealBiometricDaySummary(
+                dateIso: String(format: "2026-11-%02d", i),
+                asleepMinutes: isTop ? 430 : 380,
+                recoveryPct: isTop ? 89 : 54
+            )
+            history.append(day)
+        }
+        let learned: Int = WhoopPhysiologyEngine.computeLearnedBaseSleepMinutes(history: history, fallbackMinutes: 480)
+        XCTAssertLessThan(learned, 468)
+        XCTAssertGreaterThanOrEqual(learned, 420)
+    }
+
+    func testPhase2DynamicStressCooldownActiveKcalAndStrainScaledEnergy() throws {
+        // 1. Dynamic post-workout EPOC cooldown scales with workout Strain
+        XCTAssertEqual(AppleHealthExportImporter.dynamicPostWorkoutCooldownSeconds(forStrainPct: 88), 45 * 60)
+        XCTAssertEqual(AppleHealthExportImporter.dynamicPostWorkoutCooldownSeconds(forStrainPct: 65), 30 * 60)
+        XCTAssertEqual(AppleHealthExportImporter.dynamicPostWorkoutCooldownSeconds(forStrainPct: 40), 20 * 60)
+        XCTAssertEqual(AppleHealthExportImporter.dynamicPostWorkoutCooldownSeconds(forStrainPct: 18), 15 * 60)
+
+        let baseDay: Int64 = 1_764_547_200 // 00:00 UTC
+        let wkStart: Int64 = baseDay + 10 * 3600
+        let wkEnd: Int64 = baseDay + 11 * 3600
+        let tPost25: Int64 = wkEnd + 25 * 60
+        let t1400: Int64 = baseDay + 14 * 3600
+        let bin1400: Int = (14 * 60) / 5
+
+        let hrSamples: [(Int64, Int, Double)] = [
+            (tPost25, 11 * 60 + 25, 112.0),
+            (t1400, 14 * 60, 112.0)
+        ]
+
+        // 25 min after brutal 88% workout -> excluded (inside 45m EPOC cooldown!)
+        let stressHard = AppleHealthExportImporter.buildFiveMinuteStressSamples(
+            hrSamples: hrSamples, rhrRef: 54.0, maxHr: 192.0, hrvFactor: 1.0,
+            sleepStartEpoch: nil, sleepEndEpoch: nil,
+            workoutLoadSpans: [(span: wkStart...wkEnd, strainPct: 88)]
+        )
+        XCTAssertEqual(stressHard.count, 1)
+        XCTAssertEqual(stressHard.first?.minuteOfDay, 14 * 60)
+
+        // 25 min after light 18% walk -> included (past 15m cooldown!)
+        let stressLight = AppleHealthExportImporter.buildFiveMinuteStressSamples(
+            hrSamples: hrSamples, rhrRef: 54.0, maxHr: 192.0, hrvFactor: 1.0,
+            sleepStartEpoch: nil, sleepEndEpoch: nil,
+            workoutLoadSpans: [(span: wkStart...wkEnd, strainPct: 18)]
+        )
+        XCTAssertEqual(stressLight.count, 2)
+
+        // Non-step physical exertion (0 steps, 24 active kcal in 5m) lowers stress dramatically vs stationary HR
+        let stationaryStress = AppleHealthExportImporter.buildFiveMinuteStressSamples(
+            hrSamples: [(t1400, 14 * 60, 112.0)], rhrRef: 54.0, maxHr: 192.0, hrvFactor: 1.0,
+            sleepStartEpoch: nil, sleepEndEpoch: nil
+        ).first?.value ?? 0.0
+        let activeExertionStress = AppleHealthExportImporter.buildFiveMinuteStressSamples(
+            hrSamples: [(t1400, 14 * 60, 112.0)], rhrRef: 54.0, maxHr: 192.0, hrvFactor: 1.0,
+            sleepStartEpoch: nil, sleepEndEpoch: nil,
+            activeKcalBuckets5m: [bin1400: 24.0]
+        ).first?.value ?? 0.0
+        XCTAssertLessThan(activeExertionStress, stationaryStress - 10.0)
+
+        // 2. Energy Bank drains strictly MORE for high-strain workouts & extreme heat stress
+        let morningAnchor = TimedBiometricPoint(minuteOfDay: 9 * 60, value: 18.0, epochSec: baseDay + 9 * 3600)
+        let eveningAnchor = TimedBiometricPoint(minuteOfDay: 18 * 60, value: 38.0, epochSec: baseDay + 18 * 3600)
+
+        let energyLightWk = AppleHealthExportImporter.buildContinuousFiveMinuteEnergySamples(
+            stressSamples: [morningAnchor, eveningAnchor],
+            startingEnergy: 90.0, recoveryPct: 80, sleepPct: 82,
+            sleepStartEpoch: nil, sleepEndEpoch: nil,
+            dayStartEpoch: baseDay,
+            workoutLoadSpans: [(span: wkStart...wkEnd, strainPct: 18)],
+            heatStressLevel: 0
+        )
+        let energyHardWk = AppleHealthExportImporter.buildContinuousFiveMinuteEnergySamples(
+            stressSamples: [morningAnchor, eveningAnchor],
+            startingEnergy: 90.0, recoveryPct: 80, sleepPct: 82,
+            sleepStartEpoch: nil, sleepEndEpoch: nil,
+            dayStartEpoch: baseDay,
+            workoutLoadSpans: [(span: wkStart...wkEnd, strainPct: 90)],
+            heatStressLevel: 0
+        )
+        let energyHardHeat = AppleHealthExportImporter.buildContinuousFiveMinuteEnergySamples(
+            stressSamples: [morningAnchor, eveningAnchor],
+            startingEnergy: 90.0, recoveryPct: 80, sleepPct: 82,
+            sleepStartEpoch: nil, sleepEndEpoch: nil,
+            dayStartEpoch: baseDay,
+            workoutLoadSpans: [(span: wkStart...wkEnd, strainPct: 90)],
+            heatStressLevel: 2
+        )
+        let endLight = try XCTUnwrap(energyLightWk.last?.value)
+        let endHard = try XCTUnwrap(energyHardWk.last?.value)
+        let endHeat = try XCTUnwrap(energyHardHeat.last?.value)
+        XCTAssertLessThan(endHard, endLight - 4.0)
+        XCTAssertLessThan(endHeat, endHard - 1.5)
+    }
     #endif
 }

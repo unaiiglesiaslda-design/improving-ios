@@ -1255,16 +1255,18 @@ enum WhoopPhysiologyEngine {
             return min(max(Int(score.rounded()), 15), 92)
         }
 
-        // Avoid cold-start double-dipping: when count < 7, `computeRollingBaseline` ALREADY blends
-        // population prior into `.mean`. Ramp cohort weight smoothly from 0% (count=0) to 15% (count>=7),
-        // independently for HRV and RHR using their own sample counts!
+        // Pure personal baseline once mature (>= 14 nights), eliminating population bias on high-HRV athletes!
+        // For count < 7, `computeRollingBaseline` ALREADY blends population prior into `.mean` (avoid double-dipping!).
+        // Between days 7...13, gently taper a small 8% -> 0% stabilization anchor down to pure 100% personal calibration.
         let hrvCohortWeight: Double = {
             guard profileNorms != nil else { return 0.0 }
-            return min(Double(lnHrvBaseline.count) / 7.0, 1.0) * 0.15
+            if lnHrvBaseline.count < 7 || lnHrvBaseline.count >= 14 { return 0.0 }
+            return Double(14 - lnHrvBaseline.count) / 7.0 * 0.08
         }()
         let rhrCohortWeight: Double = {
             guard profileNorms != nil else { return 0.0 }
-            return min(Double(rhrBaseline.count) / 7.0, 1.0) * 0.15
+            if rhrBaseline.count < 7 || rhrBaseline.count >= 14 { return 0.0 }
+            return Double(14 - rhrBaseline.count) / 7.0 * 0.08
         }()
 
         // Method-specific Recovery weights & scales (Bevel 62/33/0/5, WHOOP 55/25/15/5, Apple Salud 52/33/10/5)
@@ -1725,7 +1727,35 @@ enum WhoopPhysiologyEngine {
         )
     }
 
-    // MARK: - Bevel-Calibrated Sleep Score % (Strictly Measured Components + Age/Sex Restorative Targets!)
+    /// Learns the user's true personal baseline sleep need (in minutes) from their highest-recovery nights
+    /// once >= 21 real nights exist, smoothly blending up to 75% weight by 45 nights (clamped ±60 min vs age norm).
+    static func computeLearnedBaseSleepMinutes(
+        history: [RealBiometricDaySummary],
+        fallbackMinutes: Int
+    ) -> Int {
+        let valid = history.compactMap { day -> (asleep: Double, recovery: Int)? in
+            guard day.hasRecordedSleep,
+                  let asleep = day.asleepMinutes, asleep >= 240, asleep <= 660,
+                  let rec = day.recoveryPct else { return nil }
+            return (Double(asleep), rec)
+        }
+        guard valid.count >= 21 else { return fallbackMinutes }
+
+        let sortedByRec = valid.sorted { $0.recovery > $1.recovery }
+        let topCount = max(7, Int((Double(sortedByRec.count) * 0.35).rounded()))
+        let topSlice = sortedByRec.prefix(topCount).map(\.asleep)
+        guard let learnedMed = robustMedian(topSlice) else { return fallbackMinutes }
+
+        // Blend weight ramps smoothly from 0.25 (at 21 nights) to 0.75 (at 45+ nights)
+        let maturity = min(max(Double(valid.count - 21) / 24.0, 0.0), 1.0)
+        let blend = 0.25 + 0.50 * maturity
+        let raw = Double(fallbackMinutes) * (1.0 - blend) + learnedMed * blend
+        let lo = max(390.0, Double(fallbackMinutes - 60))
+        let hi = min(570.0, Double(fallbackMinutes + 60))
+        return Int(min(max(raw, lo), hi).rounded())
+    }
+
+    // MARK: - Bevel-Calibrated Sleep Score % (Strictly Measured Components + Age/Sex Restorative Targets + Circadian Consistency!)
 
     static func computeBevelSleepScore(
         asleepMinutes: Int,
@@ -1737,12 +1767,13 @@ enum WhoopPhysiologyEngine {
         hrDipPct: Double?,
         targetMinutes: Double = 480.0,
         deepTargetPct: Double = 16.0,
-        remTargetPct: Double = 20.0
+        remTargetPct: Double = 20.0,
+        consistencyPct: Int? = nil
     ) -> Int {
         var scoreSum = 0.0
         var weightSum = 0.0
 
-        // 1. Duration (45% weight) — 100% at age-personalized targetMinutes
+        // 1. Duration (45% weight) — 100% at personalized targetMinutes
         let durScore = min(max(Double(asleepMinutes) / max(targetMinutes, 300.0), 0.10), 1.0) * 100.0
         scoreSum += 0.45 * durScore
         weightSum += 0.45
@@ -1782,6 +1813,13 @@ enum WhoopPhysiologyEngine {
             let dipScore = min(max(dip / 15.0, 0.0), 1.0) * 100.0
             scoreSum += 0.10 * dipScore
             weightSum += 0.10
+        }
+
+        // 6. Circadian Sleep Consistency (8% weight when trailing schedule history exists; >= 82% scores 100!)
+        if let cons = consistencyPct {
+            let consScore = min(max((Double(cons) - 25.0) / 57.0, 0.0), 1.0) * 100.0
+            scoreSum += 0.08 * consScore
+            weightSum += 0.08
         }
 
         let finalScore = weightSum > 0 ? (scoreSum / weightSum) : durScore

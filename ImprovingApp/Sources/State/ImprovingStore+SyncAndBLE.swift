@@ -821,25 +821,31 @@ extension ImprovingStore {
         let popRhr = norms.restingHrExpected
         let popResp = (norms.respLowRpm + norms.respHighRpm) / 2.0
 
-        let timeFmt = DateFormatter()
-        timeFmt.locale = Locale(identifier: "en_US_POSIX")
-        timeFmt.dateFormat = "HH:mm"
+        let timeFmt = AppFormatters.hhmm
         let fullFmt = DateFormatter()
         fullFmt.locale = Locale(identifier: "es_ES")
         fullFmt.dateFormat = "dd/MM/yy 'a las' H:mm"
 
         // Seed causal baselines from any existing realHistory strictly BEFORE the first synced snapshot
-        // Keep Bevel RMSSD, WHOOP SWS RMSSD, Bevel Mindfulness RMSSD, and Apple Salud SDNN pools strictly separated!
+        // Keep Bevel RMSSD, WHOOP SWS RMSSD, Bevel Mindfulness RMSSD, Apple Salud SDNN, and high-density AFib pools separated!
         let activeMethod = hrvCalculationMethod
         let firstIso = isoFormatter.string(from: sorted[0].day)
+        let learnedBaseSleepMin = WhoopPhysiologyEngine.computeLearnedBaseSleepMinutes(
+            history: Array(realHistory.values),
+            fallbackMinutes: Int((norms.sleepTargetHours * 60.0).rounded())
+        )
         var priorLnHrvBevel: [Double] = []
+        var priorLnHrvBevelHighDensity: [Double] = []
         var priorLnHrvWhoop: [Double] = []
+        var priorLnHrvWhoopHighDensity: [Double] = []
         var priorLnHrvMindful: [Double] = []
         var priorLnHrvSdnn: [Double] = []
         var priorRhr: [Double] = []
         var priorResp: [Double] = []
         var priorTemp: [Double] = []
+        var priorDaytimeHr: [Double] = []
         var priorDaytimeLnHrv: [Double] = []
+        var priorSleepSchedules: [(startMinuteOfDay: Int, endMinuteOfDay: Int)] = []
         var runningSleepDebtMin: Double = 0.0
         var prevDayStrain21: Double = 0.0
         var prevDayStrainPct: Int = 0
@@ -847,22 +853,39 @@ extension ImprovingStore {
         var prevDayEndEnergy: Double? = nil
         var prevDayIso: String? = nil
 
+        func sleepScheduleFromEpochs(_ sEp: Int64?, _ eEp: Int64?) -> (startMinuteOfDay: Int, endMinuteOfDay: Int)? {
+            guard let s = sEp, let e = eEp, e > s else { return nil }
+            let sc = cal.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(s)))
+            let ec = cal.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(e)))
+            return ((sc.hour ?? 0) * 60 + (sc.minute ?? 0), (ec.hour ?? 0) * 60 + (ec.minute ?? 0))
+        }
+
         for iso in realHistory.keys.sorted() where iso < firstIso {
             if let old = realHistory[iso] {
                 if let h = old.hrvMs, h > 2 {
+                    let isAfibDense = (old.hrvSampleCount ?? 0) >= 12
                     if old.hrvMethodLabel?.uppercased().contains("MINDFULNESS") == true {
                         priorLnHrvMindful.append(log(h))
                     } else {
                         switch HRVCalculationMethod.inferFromLabel(old.hrvMethodLabel, fallback: .bevel) {
-                        case .appleHealth: priorLnHrvSdnn.append(log(h))
-                        case .whoop: priorLnHrvWhoop.append(log(h))
-                        case .bevel: priorLnHrvBevel.append(log(h))
+                        case .appleHealth:
+                            priorLnHrvSdnn.append(log(h))
+                        case .whoop:
+                            priorLnHrvWhoop.append(log(h))
+                            if isAfibDense { priorLnHrvWhoopHighDensity.append(log(h)) }
+                        case .bevel:
+                            priorLnHrvBevel.append(log(h))
+                            if isAfibDense { priorLnHrvBevelHighDensity.append(log(h)) }
                         }
                     }
                 }
                 if let r = old.restingHrBpm { priorRhr.append(r) }
                 if let rr = old.respRateRpm { priorResp.append(rr) }
                 if let t = old.wristTempAbsoluteC { priorTemp.append(t) }
+                if let live = old.liveHrBpm, live > 35 { priorDaytimeHr.append(Double(live)) }
+                if old.hasRecordedSleep, let sched = sleepScheduleFromEpochs(old.sleepSession?.startEpochSec, old.sleepSession?.endEpochSec) {
+                    priorSleepSchedules.append(sched)
+                }
                 if let debt = old.sleepDebtMinutes { runningSleepDebtMin = Double(debt) }
                 if let s21 = old.strain21 { prevDayStrain21 = s21 }
                 if let sPct = old.strainPct { prevDayStrainPct = sPct }
@@ -979,9 +1002,12 @@ extension ImprovingStore {
                     ? max(20, min(100, 100 - awakeBlocks * 7 - Int((sl.awakeMinutes) * 0.8)))
                     : nil
 
+                // Stable 7-day daytime resting HR reference so HR Dip is accurate immediately on wake-up and doesn't drift during the day!
                 let hrDipPct: Double? = {
-                    guard let dayHr = d.liveHrBpm, dayHr > 0, snap.heartRate.sleepingMeanHR > 25 else { return nil }
-                    return AppleHealthExportImporter.round1(max(-10.0, min(40.0, (Double(dayHr) - snap.heartRate.sleepingMeanHR) / Double(dayHr) * 100.0)))
+                    let refDayHr = WhoopPhysiologyEngine.robustMedian(Array(priorDaytimeHr.suffix(7)))
+                        ?? d.liveHrBpm.map { Double($0) }
+                    guard let dayHr = refDayHr, dayHr > 35.0, snap.heartRate.sleepingMeanHR > 25 else { return nil }
+                    return AppleHealthExportImporter.round1(max(-10.0, min(40.0, (dayHr - snap.heartRate.sleepingMeanHR) / dayHr * 100.0)))
                 }()
 
                 let stageBlocks: [SleepStageBlock] = sl.stages.enumerated().map { idx, st in
@@ -1030,7 +1056,7 @@ extension ImprovingStore {
                 let todayNapMin = max(napMinutesByDate[iso] ?? 0, d.detectedNapMinutes ?? 0)
                 let todayNapCredit = todayNapMin > 0 ? min(Int((Double(todayNapMin) * 0.85).rounded()), 90) : 0
                 let sleepNeedToday = WhoopPhysiologyEngine.computeDynamicSleepNeed(
-                    baseTargetMinutes: Int((norms.sleepTargetHours * 60.0).rounded()),
+                    baseTargetMinutes: learnedBaseSleepMin,
                     accumulatedDebtMinutes: Int(runningSleepDebtMin.rounded()),
                     strain21: prevDayStrain21,
                     strainPct: prevDayStrainPct,
@@ -1048,7 +1074,7 @@ extension ImprovingStore {
                 let updatedDebt = WhoopPhysiologyEngine.updateCumulativeSleepDebt(
                     previousDebtMinutes: runningSleepDebtMin,
                     asleepMinutes: asleepMin,
-                    targetMinutes: norms.sleepTargetHours * 60.0,
+                    targetMinutes: Double(learnedBaseSleepMin),
                     napMinutes: todayNapMin
                 )
                 runningSleepDebtMin = Double(updatedDebt)
@@ -1058,6 +1084,13 @@ extension ImprovingStore {
                     asleepMinutes: asleepMin,
                     sleepNeedMinutes: sleepNeedToday.totalMin
                 )
+                let todaySched = sleepScheduleFromEpochs(sleepStartEp, sleepEndEp)
+                let trailingSchedules = todaySched.map { priorSleepSchedules + [$0] } ?? priorSleepSchedules
+                let consistencyToday = WhoopPhysiologyEngine.computeSleepConsistencyPercent(
+                    sessions: trailingSchedules,
+                    method: activeMethod
+                )
+                if let ts = todaySched { priorSleepSchedules.append(ts) }
                 d.sleepPct = WhoopPhysiologyEngine.computeBevelSleepScore(
                     asleepMinutes: asleepMin,
                     inBedMinutes: inBedMin > 0 ? inBedMin : nil,
@@ -1068,7 +1101,8 @@ extension ImprovingStore {
                     hrDipPct: hrDipPct,
                     targetMinutes: Double(sleepNeedToday.totalMin),
                     deepTargetPct: norms.deepTargetPct,
-                    remTargetPct: norms.remTargetPct
+                    remTargetPct: norms.remTargetPct,
+                    consistencyPct: consistencyToday
                 )
                 d.sleepSession = SleepSessionDetail(
                     startEpochSec: sleepStartEp,
@@ -1146,13 +1180,21 @@ extension ImprovingStore {
             if let noise = snap.sleepNoiseOver50Db { d.sleepNoiseOver50Db = noise; hasReal = true }
 
             let dayIsMindful = (d.hrvMethodLabel?.uppercased().contains("MINDFULNESS") == true)
+            let dayIsAfibHighDensity = (d.hrvSampleCount ?? 0) >= 12
             let poolMethod = HRVCalculationMethod.inferFromLabel(d.hrvMethodLabel, fallback: activeMethod)
             let activePriorHrv: [Double] = {
                 if dayIsMindful { return priorLnHrvMindful }
                 switch poolMethod {
-                case .appleHealth: return priorLnHrvSdnn
-                case .whoop: return priorLnHrvWhoop
-                case .bevel: return priorLnHrvBevel
+                case .appleHealth:
+                    return priorLnHrvSdnn
+                case .whoop:
+                    return (dayIsAfibHighDensity && priorLnHrvWhoopHighDensity.count >= 7)
+                        ? priorLnHrvWhoopHighDensity
+                        : priorLnHrvWhoop
+                case .bevel:
+                    return (dayIsAfibHighDensity && priorLnHrvBevelHighDensity.count >= 7)
+                        ? priorLnHrvBevelHighDensity
+                        : priorLnHrvBevel
                 }
             }()
             let effectiveHrvScale = dayIsMindful ? 1.15 : poolMethod.hrvPopulationScale
@@ -1370,7 +1412,11 @@ extension ImprovingStore {
                 prevDayStrainPct = 0
             }
 
-            // 9. Motion-Filtered 5-Minute Stress (Steps + Workout Exclusion + Daytime HRV 14d Baseline at 0.72x awake prior) + Exponential Energy Bank!
+            // 9. Motion-Filtered 5-Minute Stress (Steps + Active Kcal 5m + Dynamic EPOC Cooldown + ±20m AFib Daytime HRV) + Strain-Scaled Energy Bank!
+            let workoutLoadSpans: [(span: ClosedRange<Int64>, strainPct: Int)] = d.workouts.compactMap { w in
+                guard let sEp = w.startEpochSec, w.durationMin > 0 else { return nil }
+                return (sEp...(sEp + Int64(w.durationMin * 60)), max(w.strainPct, 1))
+            }
             let daytimeHrvTuples: [(Int64, Double)] = snap.intradayHrvSamples.map { (Int64($0.date.timeIntervalSince1970), $0.value) }
             let daytimeHrvPopMean = log(max(norms.hrvExpectedMs * poolMethod.hrvPopulationScale * 0.72, 12.0))
             let daytimeLnHrvBaseline = WhoopPhysiologyEngine.computeRollingBaseline(
@@ -1401,11 +1447,13 @@ extension ImprovingStore {
                     hrvFactor: hrvFactor,
                     sleepStartEpoch: sleepStartEp,
                     sleepEndEpoch: sleepEndEp,
-                    workoutSpans: workoutSpans,
+                    workoutSpans: workoutLoadSpans.isEmpty ? workoutSpans : [],
                     stepBuckets5m: snap.intradayStepBuckets5m,
                     daytimeHrvSamples: daytimeHrvTuples,
                     daytimeLnHrvBaselineMean: daytimeLnHrvBaseline.mean,
-                    method: activeMethod
+                    method: activeMethod,
+                    workoutLoadSpans: workoutLoadSpans,
+                    activeKcalBuckets5m: snap.intradayActiveKcalBuckets5m
                 )
                 if !stress5m.isEmpty {
                     d.stressSamples5m = stress5m
@@ -1441,6 +1489,7 @@ extension ImprovingStore {
                     return Double(d.recoveryPct ?? d.sleepPct ?? 58)
                 }()
 
+                let heatLevelToday = cal.isDateInToday(snap.day) ? (weatherSnapshot?.heatStressLevel ?? 0) : 0
                 let energy5m = AppleHealthExportImporter.buildContinuousFiveMinuteEnergySamples(
                     stressSamples: stress5m,
                     startingEnergy: startingEnergy,
@@ -1448,10 +1497,12 @@ extension ImprovingStore {
                     sleepPct: d.sleepPct,
                     sleepStartEpoch: sleepStartEp,
                     sleepEndEpoch: sleepEndEp,
-                    workoutSpans: workoutSpans,
+                    workoutSpans: workoutLoadSpans.isEmpty ? workoutSpans : [],
                     asleepMinutes: d.asleepMinutes,
                     dayStartEpoch: Int64(cal.startOfDay(for: snap.day).timeIntervalSince1970),
-                    napSpans: napSpansToday
+                    napSpans: napSpansToday,
+                    workoutLoadSpans: workoutLoadSpans,
+                    heatStressLevel: heatLevelToday
                 )
                 if let lastPt = energy5m.last {
                     d.energySamples5m = energy5m
@@ -1462,21 +1513,27 @@ extension ImprovingStore {
                 }
             }
 
-            // Advance causal baselines AFTER computing today (strictly keep Mindfulness pool separate from All-Sleep RMSSD)
+            // Advance causal baselines AFTER computing today (strictly keep Mindfulness & high-density AFib pools separate)
             if let h = d.hrvMs, h > 2 {
                 if dayIsMindful {
                     priorLnHrvMindful.append(log(h))
                 } else {
                     switch poolMethod {
-                    case .appleHealth: priorLnHrvSdnn.append(log(h))
-                    case .whoop: priorLnHrvWhoop.append(log(h))
-                    case .bevel: priorLnHrvBevel.append(log(h))
+                    case .appleHealth:
+                        priorLnHrvSdnn.append(log(h))
+                    case .whoop:
+                        priorLnHrvWhoop.append(log(h))
+                        if dayIsAfibHighDensity { priorLnHrvWhoopHighDensity.append(log(h)) }
+                    case .bevel:
+                        priorLnHrvBevel.append(log(h))
+                        if dayIsAfibHighDensity { priorLnHrvBevelHighDensity.append(log(h)) }
                     }
                 }
             }
             if let r = d.restingHrBpm { priorRhr.append(r) }
             if let rr = d.respRateRpm { priorResp.append(rr) }
             if let t = d.wristTempAbsoluteC { priorTemp.append(t) }
+            if let live = d.liveHrBpm, live > 35 { priorDaytimeHr.append(Double(live)) }
 
             if hasReal {
                 realHistory[iso] = d

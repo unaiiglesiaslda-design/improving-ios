@@ -143,10 +143,12 @@ public struct WorkoutSummary: Sendable {
 public struct TimedHealthSample: Sendable {
     public let date: Date
     public let value: Double
+    public let cleanPairCount: Int?
 
-    public init(date: Date, value: Double) {
+    public init(date: Date, value: Double, cleanPairCount: Int? = nil) {
         self.date = date
         self.value = value
+        self.cleanPairCount = cleanPairCount
     }
 }
 
@@ -176,6 +178,7 @@ public struct DailyHealthSnapshot: Sendable {
     public let liveHeartRate: Double?
     public let intradayHrSamples: [TimedHealthSample]
     public let intradayStepBuckets5m: [Int: Int]
+    public let intradayActiveKcalBuckets5m: [Int: Double]
     public let intradayHrvSamples: [TimedHealthSample]
     public let morningMindfulHrvSamples: [TimedHealthSample]
     public let sleepHrSamples: [TimedHealthSample]
@@ -206,6 +209,7 @@ public struct DailyHealthSnapshot: Sendable {
         liveHeartRate: Double?,
         intradayHrSamples: [TimedHealthSample],
         intradayStepBuckets5m: [Int: Int] = [:],
+        intradayActiveKcalBuckets5m: [Int: Double] = [:],
         intradayHrvSamples: [TimedHealthSample] = [],
         morningMindfulHrvSamples: [TimedHealthSample] = [],
         sleepHrSamples: [TimedHealthSample],
@@ -235,6 +239,7 @@ public struct DailyHealthSnapshot: Sendable {
         self.liveHeartRate = liveHeartRate
         self.intradayHrSamples = intradayHrSamples
         self.intradayStepBuckets5m = intradayStepBuckets5m
+        self.intradayActiveKcalBuckets5m = intradayActiveKcalBuckets5m
         self.intradayHrvSamples = intradayHrvSamples
         self.morningMindfulHrvSamples = morningMindfulHrvSamples
         self.sleepHrSamples = sleepHrSamples
@@ -706,16 +711,17 @@ public final class HealthKitReader: ObservableObject {
         // 1. Primary sleep session + automatic naps (needed to scope nocturnal HRV, HR & vitals accurately)
         let (sleepSession, naps) = await extractSleepAndNaps(around: dayStart)
 
-        // 2. Run all 6 independent physiological domain queries concurrently in parallel!
+        // 2. Run all 7 independent physiological domain queries concurrently in parallel!
         async let hrvBundleTask = extractCombinedDayAndNightHRV(sleepSession: sleepSession, targetDay: dayStart)
         async let hrBundleTask = extractHeartRates(sleepSession: sleepSession, targetDay: dayStart)
         async let vitalsBundleTask = extractNocturnalVitals(sleepSession: sleepSession, targetDay: dayStart)
         async let activityBundleTask = extractDailyActivity(targetDay: dayStart, includeRoute: includeWorkoutRoutes)
         async let stepBucketsTask = extractFiveMinuteStepBuckets(for: dayStart)
+        async let activeKcalBucketsTask = extractFiveMinuteActiveKcalBuckets(for: dayStart)
         async let scalarsTask = extractDailyScalarMetrics(dayStart: dayStart, dayEnd: dayEnd)
 
-        let (hrvBundle, hrBundle, vitalsBundle, activityBundle, stepBuckets5m, scalars) = await (
-            hrvBundleTask, hrBundleTask, vitalsBundleTask, activityBundleTask, stepBucketsTask, scalarsTask
+        let (hrvBundle, hrBundle, vitalsBundle, activityBundle, stepBuckets5m, activeKcalBuckets5m, scalars) = await (
+            hrvBundleTask, hrBundleTask, vitalsBundleTask, activityBundleTask, stepBucketsTask, activeKcalBucketsTask, scalarsTask
         )
 
         let (hrvData, sleepHrvSamples, daytimeHrvSamples, morningMindfulHrv) = hrvBundle
@@ -737,6 +743,7 @@ public final class HealthKitReader: ObservableObject {
             liveHeartRate: daytimeMeanHr,
             intradayHrSamples: intradayHrSamples,
             intradayStepBuckets5m: stepBuckets5m,
+            intradayActiveKcalBuckets5m: activeKcalBuckets5m,
             intradayHrvSamples: daytimeHrvSamples,
             morningMindfulHrvSamples: morningMindfulHrv,
             sleepHrSamples: sleepHrSamples,
@@ -1016,8 +1023,8 @@ public final class HealthKitReader: ObservableObject {
                 }
                 healthStore.execute(q)
             }
-            if let rmssd = Self.computeBeatSeriesRmssd(beats: beats) {
-                results.append(TimedHealthSample(date: sample.endDate, value: rmssd))
+            if let detail = Self.computeBeatSeriesRmssdDetailed(beats: beats) {
+                results.append(TimedHealthSample(date: sample.endDate, value: detail.rmssd, cleanPairCount: detail.cleanPairCount))
             }
         }
         return results
@@ -1028,6 +1035,10 @@ public final class HealthKitReader: ObservableObject {
     /// adaptive quartile-deviation artifact filtering (`5.2 * QD`) so ectopic/missed beats are rejected
     /// WITHOUT clipping genuine high-HRV respiratory sinus arrhythmia (> 90 ms) in fit athletes!
     nonisolated public static func computeBeatSeriesRmssd(beats: [(TimeInterval, Bool)]) -> Double? {
+        computeBeatSeriesRmssdDetailed(beats: beats)?.rmssd
+    }
+
+    nonisolated public static func computeBeatSeriesRmssdDetailed(beats: [(TimeInterval, Bool)]) -> (rmssd: Double, cleanPairCount: Int)? {
         guard beats.count >= 6 else { return nil }
         var segments: [[Double]] = []
         var cur: [Double] = []
@@ -1126,25 +1137,33 @@ public final class HealthKitReader: ObservableObject {
         }
         guard count >= 4 else { return nil }
         let rmssd = sqrt(sqSum / Double(count))
-        return (3.0...350.0).contains(rmssd) ? rmssd : nil
+        return (3.0...350.0).contains(rmssd) ? (rmssd, count) : nil
     }
 
-    /// Log-normal geometric mean with MAD outlier rejection in log-space (matches WHOOP & Bevel lnRMSSD physiology).
-    private func aggregateCleanedHrv(_ values: [Double]) -> Double {
-        let valid = values.filter { (3.0...350.0).contains($0) && $0.isFinite }
+    /// Beat-quality-weighted log-normal geometric mean with MAD outlier rejection in log-space:
+    /// Full 50-beat Watch strips receive higher weight than fragmented 12-beat strips after optical dropouts.
+    nonisolated public static func aggregateWeightedHrv(_ samples: [TimedHealthSample]) -> Double {
+        let valid = samples.filter { (3.0...350.0).contains($0.value) && $0.value.isFinite }
         guard !valid.isEmpty else { return 0 }
-        let lnVals = valid.map { log($0) }
-        if lnVals.count < 4 {
-            return exp(lnVals.reduce(0, +) / Double(lnVals.count))
+        let entries: [(ln: Double, weight: Double)] = valid.map { s in
+            let w = Double(min(max(s.cleanPairCount ?? 30, 8), 75))
+            return (log(s.value), w)
         }
-        let sorted = lnVals.sorted()
-        let med = sorted.count % 2 == 1 ? sorted[sorted.count / 2] : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2.0
-        let absDevs = sorted.map { abs($0 - med) }.sorted()
+        if entries.count < 4 {
+            let wSum = entries.reduce(0.0) { $0 + $1.weight }
+            let lnMean = entries.reduce(0.0) { $0 + $1.ln * $1.weight } / max(wSum, 1.0)
+            return exp(lnMean)
+        }
+        let sortedLn = entries.map(\.ln).sorted()
+        let med = sortedLn.count % 2 == 1 ? sortedLn[sortedLn.count / 2] : (sortedLn[sortedLn.count / 2 - 1] + sortedLn[sortedLn.count / 2]) / 2.0
+        let absDevs = sortedLn.map { abs($0 - med) }.sorted()
         let mad = absDevs.count % 2 == 1 ? absDevs[absDevs.count / 2] : (absDevs[absDevs.count / 2 - 1] + absDevs[absDevs.count / 2]) / 2.0
         let sigma = max(1.4826 * mad, 0.16)
-        let cleaned = lnVals.filter { abs($0 - med) <= 2.8 * sigma }
-        let pool = cleaned.isEmpty ? lnVals : cleaned
-        return exp(pool.reduce(0, +) / Double(pool.count))
+        let cleaned = entries.filter { abs($0.ln - med) <= 2.8 * sigma }
+        let pool = cleaned.isEmpty ? entries : cleaned
+        let wSum = pool.reduce(0.0) { $0 + $1.weight }
+        let lnMean = pool.reduce(0.0) { $0 + $1.ln * $1.weight } / max(wSum, 1.0)
+        return exp(lnMean)
     }
 
     /// Robust sleeping HR aggregator that strips transient micro-arousal HR spikes before averaging.
@@ -1312,6 +1331,44 @@ public final class HealthKitReader: ObservableObject {
         }
     }
 
+    /// Aggregates 5-minute active energy buckets (kcal) via a single fast `HKStatisticsCollectionQuery`
+    /// so non-step physical exertion (stairs, carrying weight, chores, unlogged cycling) isn't misread as autonomic stress!
+    private func extractFiveMinuteActiveKcalBuckets(for targetDay: Date) async -> [Int: Double] {
+        guard let activeType = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned) else { return [:] }
+        let cal = Calendar.current
+        let dayStart = cal.startOfDay(for: targetDay)
+        let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart)!
+        let pred = HKQuery.predicateForSamples(withStart: dayStart, end: dayEnd, options: .strictStartDate)
+        var interval = DateComponents()
+        interval.minute = 5
+
+        return await withCheckedContinuation { continuation in
+            let q = HKStatisticsCollectionQuery(
+                quantityType: activeType,
+                quantitySamplePredicate: pred,
+                options: .cumulativeSum,
+                anchorDate: dayStart,
+                intervalComponents: interval
+            )
+            q.initialResultsHandler = { _, results, _ in
+                guard let results else {
+                    continuation.resume(returning: [:])
+                    return
+                }
+                var out: [Int: Double] = [:]
+                results.enumerateStatistics(from: dayStart, to: dayEnd) { stats, _ in
+                    if let sum = stats.sumQuantity()?.doubleValue(for: .kilocalorie()), sum > 0.5 {
+                        let mins = Int(stats.startDate.timeIntervalSince(dayStart) / 60.0)
+                        let bin = min(max(mins / 5, 0), 287)
+                        out[bin] = sum
+                    }
+                }
+                continuation.resume(returning: out)
+            }
+            healthStore.execute(q)
+        }
+    }
+
     private func extractNocturnalHRV(
         sleepSession: NightlySleepSession?,
         targetDay: Date,
@@ -1430,7 +1487,7 @@ public final class HealthKitReader: ObservableObject {
                             if !earlierSws.isEmpty {
                                 // WHOOP temporal SWS weighting: 70% last SWS + 30% earlier SWS in log-space (eliminates 1-sample Apple Watch noise!)
                                 let lastLn = log(max(lastSws[0].value, 3.0))
-                                let earlierGeom = aggregateCleanedHrv(earlierSws.map(\.value))
+                                let earlierGeom = Self.aggregateWeightedHrv(earlierSws)
                                 let earlierLn = log(max(earlierGeom, 3.0))
                                 weightedOverrideMs = exp(0.70 * lastLn + 0.30 * earlierLn)
                                 anchorSamples = anySws
@@ -1511,7 +1568,14 @@ public final class HealthKitReader: ObservableObject {
                     .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) && !isDuringBedMindfulness($0.date) }
                 if !rmssdSleep.isEmpty {
                     sleepChartSamples = rmssdSleep
-                    anchorSamples = rmssdSleep
+                    // On high-density AFib nights (>= 10 readings), exclude the unstable first 12 min sleep-onset transition
+                    if rmssdSleep.count >= 10 {
+                        let onsetCutoff = sl.startDate.addingTimeInterval(12 * 60)
+                        let consolidated = rmssdSleep.filter { $0.date >= onsetCutoff }
+                        anchorSamples = consolidated.count >= 8 ? consolidated : rmssdSleep
+                    } else {
+                        anchorSamples = rmssdSleep
+                    }
                     methodLabel = "RMSSD · Bevel (Todo el sueño)"
                 } else {
                     let sdnnSleep = (await querySdnn(from: winStart, to: winEnd))
@@ -1557,7 +1621,7 @@ public final class HealthKitReader: ObservableObject {
             if selectedMethod == .appleHealth {
                 return vals.reduce(0, +) / Double(vals.count)
             }
-            return aggregateCleanedHrv(vals)
+            return Self.aggregateWeightedHrv(anchorSamples)
         }()
         let totalNightSamples = max(sleepChartSamples.count, anchorSamples.count)
         let conf: DataConfidence = totalNightSamples >= 3 ? .high : (!sleepChartSamples.isEmpty ? .medium : .low)
