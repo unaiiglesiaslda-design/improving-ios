@@ -1752,4 +1752,162 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertTrue(store.displayEffortCenterText.contains("%"))
         XCTAssertEqual(store.displaySleepPercent, store.sleepPercent)
     }
+
+    // MARK: - 17. Early-Morning (01:00 AM Madrugada) Zero Sleep/Recovery Leakage Tests
+
+    func testEarlyMorningMadrugadaRejectsPrevEveningNapInBedAndShortMicroSleep() throws {
+        // Simulates 01:00 AM on 2026-11-25 before the user has actually slept:
+        // - 2026-11-24 had a full real night (00:30–08:00) + an evening nap (18:30–19:15 ending BEFORE midnight)
+        // - Bedtime InBed schedule ("En la cama" + rawValue "0") + Awake ("2") + 40-min couch doze (23:50–00:30)
+        // - Awake HR/HRV/RHR readings at 00:15–01:00 on 2026-11-25
+        let env = ShortcutsSyncEnvelope(
+            source: "Atajos de Apple",
+            hrValues: ["50", "52", "72", "70", "68"],
+            hrDates: [
+                "24/11/2026, 3:00",
+                "24/11/2026, 5:00",
+                "25/11/2026, 0:15",
+                "25/11/2026, 0:45",
+                "25/11/2026, 1:00"
+            ],
+            hrvValues: ["74,0 ms", "42,0 ms"],
+            hrvDates: ["24/11/2026, 4:00", "25/11/2026, 0:30"],
+            rhrValues: ["49,0", "54,0"],
+            rhrDates: ["24/11/2026, 6:00", "25/11/2026, 0:50"],
+            sleepValues: [
+                "Dormido (Profundo)",
+                "Dormido (REM)",
+                "Dormido (Esencial)",
+                "Dormido",
+                "En la cama",
+                "0",
+                "2",
+                "Dormido (Esencial)"
+            ],
+            sleepStarts: [
+                "24/11/2026, 0:30",
+                "24/11/2026, 2:00",
+                "24/11/2026, 3:45",
+                "24/11/2026, 18:00",
+                "24/11/2026, 23:30",
+                "25/11/2026, 0:00",
+                "25/11/2026, 0:30",
+                "24/11/2026, 23:50"
+            ],
+            sleepEnds: [
+                "24/11/2026, 2:00",
+                "24/11/2026, 3:45",
+                "24/11/2026, 8:00",
+                "24/11/2026, 20:30",
+                "25/11/2026, 1:00",
+                "25/11/2026, 0:55",
+                "25/11/2026, 0:55",
+                "25/11/2026, 0:30"
+            ]
+        )
+
+        let res = ShortcutsHealthSyncImporter.parseEnvelope(env)
+        XCTAssertNil(res.errorMessage)
+
+        let yesterday = try XCTUnwrap(res.days["2026-11-24"])
+        XCTAssertTrue(yesterday.hasRecordedSleep)
+        XCTAssertNotNil(yesterday.sleepPct)
+        XCTAssertNotNil(yesterday.recoveryPct)
+
+        let madrugada = try XCTUnwrap(res.days["2026-11-25"])
+        XCTAssertFalse(madrugada.hasRecordedSleep)
+        XCTAssertNil(madrugada.asleepMinutes)
+        XCTAssertNil(madrugada.sleepPct)
+        XCTAssertNil(madrugada.recoveryPct)
+        XCTAssertNil(madrugada.sleepSession)
+    }
+
+    @MainActor
+    func testMadrugadaStoreWidgetAndPersistenceNeverLeakYesterdayOrMicroSleep() throws {
+        let tmpUrl = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_madrugada_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmpUrl) }
+
+        let store = ImprovingStore(persistenceURL: tmpUrl)
+        store.hasImportedOrPairedRealData = true
+        store.hrvCalculationMethod = .whoop
+
+        let todayIso = store.isoFormatter.string(from: Date())
+        let yesterdayDate = Calendar.current.date(byAdding: .day, value: -1, to: Date())!
+        let yesterdayIso = store.isoFormatter.string(from: yesterdayDate)
+
+        // Yesterday has full sleep + recovery; today (01:00 AM) has NO record yet!
+        store.realHistory[yesterdayIso] = RealBiometricDaySummary(
+            dateIso: yesterdayIso,
+            restingHrBpm: 50.0,
+            hrvMs: 74.0,
+            asleepMinutes: 450,
+            inBedMinutes: 480,
+            deepMinutes: 90,
+            remMinutes: 105,
+            coreMinutes: 255,
+            sleepPct: 88,
+            recoveryPct: 82,
+            sleepPerformancePct: 92
+        )
+        store.recomputeMetricsForCurrentProfile()
+
+        // Today MUST show ZERO Sleep & Recovery scores (neither from yesterday nor fabricated!)
+        XCTAssertFalse(store.dataAvailability.hasSleepData)
+        XCTAssertFalse(store.dataAvailability.hasRecoveryData)
+        XCTAssertEqual(store.sleepPercent, 0)
+        XCTAssertEqual(store.displaySleepPercent, 0)
+        XCTAssertEqual(store.recoveryPercent, 0)
+        XCTAssertEqual(store.sleepDurationText, "--")
+        XCTAssertEqual(store.sleepInBedText, "--")
+
+        // Widget snapshot MUST NOT fall back to yesterday's Sleep % or Recovery %!
+        store.publishWidgetSnapshot(triggerReload: false, forceReload: true)
+        if let widgetSnap = WidgetSnapshotStore.load() {
+            XCTAssertEqual(widgetSnap.dateIso, todayIso)
+            XCTAssertEqual(widgetSnap.dateLabel, "Hoy")
+            XCTAssertNil(widgetSnap.recoveryPct)
+            XCTAssertNil(widgetSnap.sleepPct)
+            XCTAssertEqual(widgetSnap.sleepDurationText, "--")
+        }
+
+        // Sub-primary micro-sleep (45 min) merged or persisted on disk must be purged cleanly on reload!
+        let staleMicro = RealBiometricDaySummary(
+            dateIso: todayIso,
+            restingHrBpm: 53.0,
+            hrvMs: 65.0,
+            asleepMinutes: 45,
+            sleepPct: 35,
+            recoveryPct: 68,
+            sleepPerformancePct: 12
+        )
+        let merged = WhoopExportImporter.mergeDays(
+            existing: [todayIso: staleMicro],
+            imported: [todayIso: RealBiometricDaySummary(dateIso: todayIso, liveHrBpm: 68)]
+        )
+        XCTAssertNil(merged[todayIso]?.sleepPct)
+        XCTAssertNil(merged[todayIso]?.sleepPerformancePct)
+        XCTAssertNil(merged[todayIso]?.recoveryPct)
+
+        store.realHistory[todayIso] = staleMicro
+        store.flushPersistenceNow()
+        let reloaded = ImprovingStore(persistenceURL: tmpUrl)
+        XCTAssertFalse(reloaded.dataAvailability.hasSleepData)
+        XCTAssertFalse(reloaded.dataAvailability.hasRecoveryData)
+        XCTAssertNil(reloaded.realHistory[todayIso]?.sleepPct)
+        XCTAssertNil(reloaded.realHistory[todayIso]?.recoveryPct)
+        XCTAssertNil(reloaded.realHistory[todayIso]?.asleepMinutes)
+
+        // Once a genuine primary sleep (>= 120 min) is recorded, Sleep & Recovery unlock immediately!
+        reloaded.realHistory[todayIso]?.asleepMinutes = 420
+        reloaded.realHistory[todayIso]?.inBedMinutes = 450
+        reloaded.realHistory[todayIso]?.deepMinutes = 80
+        reloaded.realHistory[todayIso]?.remMinutes = 95
+        reloaded.realHistory[todayIso]?.coreMinutes = 245
+        reloaded.recomputeMetricsForCurrentProfile()
+        XCTAssertTrue(reloaded.dataAvailability.hasSleepData)
+        XCTAssertTrue(reloaded.dataAvailability.hasRecoveryData)
+        XCTAssertGreaterThan(reloaded.displaySleepPercent, 0)
+        XCTAssertGreaterThan(reloaded.recoveryPercent, 0)
+    }
 }

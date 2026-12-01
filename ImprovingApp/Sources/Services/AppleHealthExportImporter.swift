@@ -354,14 +354,18 @@ enum AppleHealthExportImporter {
             let candAllSpans = candAsleepSpans + candAwake + candInBed
 
             // Cluster contiguous ACTUAL ASLEEP intervals first (gap <= 60 min) so iPhone `InBed` schedules,
-            // afternoon naps, and secondary "Durmiendo" blocks NEVER stretch the sleep window into daytime hours!
+            // afternoon naps, yesterday's pre-midnight naps, and secondary "Durmiendo" blocks NEVER stretch
+            // or falsely fabricate a primary sleep session at 01:00 AM!
+            let minPrimaryAsleepSec: Int64 = Int64(RealBiometricDaySummary.minimumPrimarySleepMinutes) * 60
             let primaryAsleepRange: ClosedRange<Int64>? = primarySleepSessionRange(
-                allSpans: !candAsleepSpans.isEmpty ? candAsleepSpans : candAllSpans,
-                asleepSpans: candAsleepSpans
+                allSpans: candAsleepSpans,
+                asleepSpans: candAsleepSpans,
+                dayStartEpoch: dayStartEp,
+                minAsleepSec: minPrimaryAsleepSec
             )
 
             func strictlyInPrimaryAsleep(_ spans: [ClosedRange<Int64>]) -> [ClosedRange<Int64>] {
-                guard let pr = primaryAsleepRange else { return spans }
+                guard let pr = primaryAsleepRange else { return [] }
                 return spans.filter { $0.lowerBound >= pr.lowerBound && $0.upperBound <= pr.upperBound }
             }
 
@@ -372,7 +376,7 @@ enum AppleHealthExportImporter {
             let primaryAwake = strictlyInPrimaryAsleep(candAwake)
             // Clamp InBed blocks strictly within [45m before falling asleep .. 15m after waking] so giant iPhone schedules cannot stretch sleep!
             let primaryInBed: [ClosedRange<Int64>] = {
-                guard let pr = primaryAsleepRange else { return candInBed }
+                guard let pr = primaryAsleepRange else { return [] }
                 let lo = pr.lowerBound - 45 * 60
                 let hi = pr.upperBound + 15 * 60
                 return candInBed.compactMap { sp in
@@ -395,13 +399,14 @@ enum AppleHealthExportImporter {
             let stagedSec = stagedMergedSec > 0 ? stagedMergedSec : (deepSec + remSec + coreSec)
             let asleepSec = stagedSec > 0 ? stagedSec : unspecSec
             let asleepMin = Int((Double(asleepSec) / 60.0).rounded())
+            let hasGenuinePrimarySleep = asleepMin >= RealBiometricDaySummary.minimumPrimarySleepMinutes
             let inBedSec = max(inBedSecRaw, asleepSec + awakeSec)
-            let inBedMin: Int? = (asleepSec > 0 || inBedSecRaw > 0) ? Int((Double(inBedSec) / 60.0).rounded()) : nil
-            let asleepOrNil: Int? = asleepMin > 0 ? asleepMin : nil
-            let deepOrNil: Int? = deepSec > 0 ? Int((Double(deepSec) / 60.0).rounded()) : nil
-            let remOrNil: Int? = remSec > 0 ? Int((Double(remSec) / 60.0).rounded()) : nil
-            let coreOrNil: Int? = coreSec > 0 ? Int((Double(coreSec) / 60.0).rounded()) : nil
-            let awakeOrNil: Int? = awakeSec > 0 ? Int((Double(awakeSec) / 60.0).rounded()) : nil
+            let inBedMin: Int? = hasGenuinePrimarySleep ? Int((Double(inBedSec) / 60.0).rounded()) : nil
+            let asleepOrNil: Int? = hasGenuinePrimarySleep ? asleepMin : nil
+            let deepOrNil: Int? = (hasGenuinePrimarySleep && deepSec > 0) ? Int((Double(deepSec) / 60.0).rounded()) : nil
+            let remOrNil: Int? = (hasGenuinePrimarySleep && remSec > 0) ? Int((Double(remSec) / 60.0).rounded()) : nil
+            let coreOrNil: Int? = (hasGenuinePrimarySleep && coreSec > 0) ? Int((Double(coreSec) / 60.0).rounded()) : nil
+            let awakeOrNil: Int? = (hasGenuinePrimarySleep && awakeSec > 0) ? Int((Double(awakeSec) / 60.0).rounded()) : nil
 
             let efficiencyPct: Int? = {
                 guard let asleep = asleepOrNil, let bed = inBedMin, bed > 0 else { return nil }
@@ -687,8 +692,8 @@ enum AppleHealthExportImporter {
                 windowDays: dayMethod.baselineWindowDays
             )
 
-            // Strict real-sleep rule: NEVER compute Sleep Score or Recovery % until genuine asleep minutes exist for that day!
-            let hasSleepForRecovery = (asleepOrNil ?? 0) > 0 && sleepPct != nil
+            // Strict real-sleep rule: NEVER compute Sleep Score or Recovery % until a genuine primary sleep (>= 120 min) exists for that day!
+            let hasSleepForRecovery = (asleepOrNil ?? 0) >= RealBiometricDaySummary.minimumPrimarySleepMinutes && sleepPct != nil
             let recPct: Int? = hasSleepForRecovery ? WhoopPhysiologyEngine.computeBevelRecoveryPercent(
                 hrvMs: hrvMs,
                 rhrBpm: rhrBpm,
@@ -2107,11 +2112,16 @@ enum AppleHealthExportImporter {
     }
 
     /// Clusters sleep intervals separated by <= 60 min gaps and picks the primary overnight sleep cluster
-    /// (longest total asleep duration). Prevents afternoon naps or next-night bedtimes from stretching the
-    /// sleep window across daytime hours and dragging sleeping HRV/RHR down.
+    /// (longest total asleep duration). Strictly enforces:
+    /// 1. Cluster MUST end on or after `00:00` of `dateIso` (`upperBound >= dayStartEpoch`), so yesterday's
+    ///    evening naps or pre-midnight blocks NEVER leak into today at 01:00 AM!
+    /// 2. Cluster MUST contain at least `minAsleepSec` (default 2 hours / 7200 s) of real asleep time, so
+    ///    micro-sleeps, couch dozes, or partial early-night fragments NEVER unlock Sleep % or Recovery %.
     private static func primarySleepSessionRange(
         allSpans: [ClosedRange<Int64>],
-        asleepSpans: [ClosedRange<Int64>]
+        asleepSpans: [ClosedRange<Int64>],
+        dayStartEpoch: Int64? = nil,
+        minAsleepSec: Int64 = Int64(RealBiometricDaySummary.minimumPrimarySleepMinutes) * 60
     ) -> ClosedRange<Int64>? {
         let validSpans = allSpans.filter { ($0.upperBound - $0.lowerBound) > 0 && ($0.upperBound - $0.lowerBound) <= 14 * 3600 }
         guard !validSpans.isEmpty else { return nil }
@@ -2131,17 +2141,19 @@ enum AppleHealthExportImporter {
             }
         }
         clusters.append(curStart...curEnd)
-        guard clusters.count > 1 else { return clusters.first }
 
-        // Score each cluster by its deduplicated asleep duration (fall back to span duration)
-        var best = clusters[0]
+        // Score each cluster by its deduplicated asleep duration, strictly enforcing midnight ownership + minimum primary duration
+        var best: ClosedRange<Int64>? = nil
         var bestScore: Int64 = -1
         for c in clusters {
+            if let dStart = dayStartEpoch, c.upperBound < dStart {
+                continue
+            }
             let inside = asleepSpans.filter { $0.lowerBound >= c.lowerBound && $0.upperBound <= c.upperBound }
             let asleepDur = mergeIntervalSeconds(inside)
-            let score = asleepDur > 0 ? asleepDur : max(c.upperBound - c.lowerBound, 0)
-            if score > bestScore {
-                bestScore = score
+            guard asleepDur >= minAsleepSec else { continue }
+            if asleepDur > bestScore {
+                bestScore = asleepDur
                 best = c
             }
         }

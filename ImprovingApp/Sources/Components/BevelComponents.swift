@@ -294,14 +294,16 @@ struct BevelRecessedRingGauge: View {
 
     private var centerReadoutView: some View {
         VStack(spacing: 1) {
-            Text(effectiveHasVisualValue ? centerText : "--%")
+            Text(effectiveHasVisualValue ? centerText : "--")
                 .font(ImprovingFont.metricHero(size >= 140 ? 38 : (size >= 100 ? 26 : 19)))
                 .foregroundColor(effectiveHasVisualValue ? BevelColors.textPrimary : BevelColors.textMuted)
                 .monospacedDigit()
             if let cSub = centerSubtitle {
-                Text(effectiveHasVisualValue ? cSub : "Sin datos")
+                Text(cSub)
                     .font(ImprovingFont.caption(size >= 140 ? 13.5 : 10.5))
                     .foregroundColor(BevelColors.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
             }
         }
     }

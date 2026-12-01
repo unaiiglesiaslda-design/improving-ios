@@ -348,15 +348,15 @@ extension ImprovingStore {
             return vals.reduce(0, +) / Double(vals.count)
         }
 
-        let avgRec = avgInt(curDays.compactMap(\.recoveryPct))
-        let prevRec = avgInt(prevDays.compactMap(\.recoveryPct))
+        let avgRec = avgInt(curDays.compactMap { validRecoveryPct(for: $0) })
+        let prevRec = avgInt(prevDays.compactMap { validRecoveryPct(for: $0) })
         let avgHrv = avgDbl(curDays.compactMap(\.hrvMs))
         let prevHrv = avgDbl(prevDays.compactMap(\.hrvMs))
         let avgRhr = avgDbl(curDays.compactMap(\.restingHrBpm))
         let prevRhr = avgDbl(prevDays.compactMap(\.restingHrBpm))
-        let avgSleepMin = avgInt(curDays.compactMap(\.asleepMinutes).filter { $0 > 0 })
-        let prevSleepMin = avgInt(prevDays.compactMap(\.asleepMinutes).filter { $0 > 0 })
-        let avgSleepPct = avgInt(curDays.compactMap(\.sleepPct))
+        let avgSleepMin = avgInt(curDays.filter(\.hasRecordedSleep).compactMap(\.asleepMinutes))
+        let prevSleepMin = avgInt(prevDays.filter(\.hasRecordedSleep).compactMap(\.asleepMinutes))
+        let avgSleepPct = avgInt(curDays.compactMap { validSleepPct(for: $0) })
         let sleepDebt = curDays.last?.sleepDebtMinutes ?? curDays.compactMap(\.sleepDebtMinutes).last ?? 0
         let avgStrain = avgInt(curDays.compactMap(\.strainPct))
         let prevStrain = avgInt(prevDays.compactMap(\.strainPct))
@@ -473,31 +473,29 @@ extension ImprovingStore {
         let cal = Calendar.current
         let todayStart = cal.startOfDay(for: Date())
         let todayIso = isoFormatter.string(from: todayStart)
-        let yesterdayIso = cal.date(byAdding: .day, value: -1, to: todayStart).map { isoFormatter.string(from: $0) } ?? ""
         let goals = effectiveNutritionGoals
 
-        // Strict preview-mode isolation: NEVER push fabricated `simulatedHistory` numbers onto the user's Home/Lock Screen widgets!
+        // Strict preview-mode & midnight isolation:
+        // - NEVER push fabricated `simulatedHistory` numbers onto Home/Lock Screen widgets.
+        // - NEVER fall back to yesterday's Sleep % or Recovery % at 00:00–05:00 AM before today has real sleep!
         let hasReal = hasImportedOrPairedRealData || !realHistory.isEmpty
-        let targetDay: RealBiometricDaySummary? = hasReal
-            ? (realHistory[todayIso] ?? realHistory.keys.max().flatMap { realHistory[$0] })
-            : nil
-        let targetIso = targetDay?.dateIso ?? todayIso
-        let dateLbl: String = {
-            if !hasReal { return "Sin sincronizar" }
-            if targetIso == todayIso { return "Hoy" }
-            if targetIso == yesterdayIso { return "Ayer" }
-            if let dt = AppFormatters.parseIsoDay(targetIso) {
-                return AppFormatters.dMMM.string(from: dt).replacingOccurrences(of: ".", with: "")
-            }
-            return "Hoy"
-        }()
+        let targetDay: RealBiometricDaySummary? = hasReal ? realHistory[todayIso] : nil
+        let targetIso = todayIso
+        let dateLbl = hasReal ? "Hoy" : "Sin sincronizar"
 
         let nutTotals = hasReal ? nutritionDayTotals(for: todayIso) : (kcal: 0, fatG: 0.0, carbsG: 0.0, proteinG: 0.0, score: nil as Int?, mealCount: 0)
         let sleepDur: String = {
-            if let m = targetDay?.asleepMinutes, m > 0 {
+            if let d = targetDay, d.hasRecordedSleep, let m = d.asleepMinutes, m > 0 {
                 return "\(m / 60)h \(String(format: "%02d", m % 60))m"
             }
             return "--"
+        }()
+        let widgetSleepPct: Int? = {
+            guard let d = targetDay, d.hasRecordedSleep else { return nil }
+            if isWhoopMode, let perf = d.sleepPerformancePct {
+                return perf
+            }
+            return validSleepPct(for: d)
         }()
 
         let optRange = personalizedEffortTarget(for: targetIso).range
@@ -509,7 +507,7 @@ extension ImprovingStore {
             dateLabel: dateLbl,
             strainPct: targetDay?.strainPct ?? 0,
             recoveryPct: validRecoveryPct(for: targetDay),
-            sleepPct: validSleepPct(for: targetDay),
+            sleepPct: widgetSleepPct,
             energyPct: targetDay?.energyBankPercent,
             stressScore: targetDay?.stressSamples5m.last.map { Int($0.value.rounded()) } ?? targetDay?.stressScore,
             hrvMs: targetDay?.hrvMs,
@@ -770,7 +768,27 @@ extension ImprovingStore {
         }
         BevelColors.isDarkMode = snap.isDarkMode
         hasImportedOrPairedRealData = snap.hasImportedOrPairedRealData
-        realHistory = snap.realHistory
+        // Sanitize persisted history on launch: purge any stale or sub-primary (< 120 min) Sleep / Recovery scores
+        // that may have been cached by earlier builds or pre-sleep madrugada syncs!
+        var cleanedHistory = snap.realHistory
+        for (iso, rawDay) in cleanedHistory where !rawDay.hasRecordedSleep {
+            var day = rawDay
+            if day.asleepMinutes != nil || day.sleepPct != nil || day.sleepPerformancePct != nil || day.recoveryPct != nil || day.sleepSession != nil {
+                day.asleepMinutes = nil
+                day.inBedMinutes = nil
+                day.deepMinutes = nil
+                day.remMinutes = nil
+                day.coreMinutes = nil
+                day.awakeMinutes = nil
+                day.sleepPct = nil
+                day.sleepPerformancePct = nil
+                day.sleepDebtMinutes = nil
+                day.sleepSession = nil
+                day.recoveryPct = nil
+                cleanedHistory[iso] = day
+            }
+        }
+        realHistory = cleanedHistory
         journalCheckinsByDate = snap.journalCheckins
         journalMoodByDate = snap.journalMoodByDate
 

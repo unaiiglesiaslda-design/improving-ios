@@ -209,10 +209,10 @@ extension ImprovingStore {
                 let outcomeOpt: Double? = {
                     switch target {
                     case .recovery:
-                        guard idx + 1 < windowIsos.count, let nextDay = activeHistory[windowIsos[idx + 1]], let v = nextDay.recoveryPct else { return nil }
+                        guard idx + 1 < windowIsos.count, let v = validRecoveryPct(for: activeHistory[windowIsos[idx + 1]]) else { return nil }
                         return Double(v)
                     case .sleep:
-                        guard idx + 1 < windowIsos.count, let nextDay = activeHistory[windowIsos[idx + 1]], let v = nextDay.sleepPct else { return nil }
+                        guard idx + 1 < windowIsos.count, let v = validSleepPct(for: activeHistory[windowIsos[idx + 1]]) else { return nil }
                         return Double(v)
                     case .hrv:
                         guard idx + 1 < windowIsos.count, let nextDay = activeHistory[windowIsos[idx + 1]], let v = nextDay.hrvMs, v > 2 else { return nil }
@@ -386,11 +386,11 @@ extension ImprovingStore {
                 }
                 prevDayDate = curDate
 
-                // 1. Strictly causal Sleep Score, WHOOP Sleep Performance & Cumulative Rolling 7d Sleep Debt (strictly gated on real sleep!)
+                // 1. Strictly causal Sleep Score, WHOOP Sleep Performance & Cumulative Rolling 7d Sleep Debt (strictly gated on real primary sleep >= 120 min!)
                 let stagedMin = (day.deepMinutes ?? 0) + (day.remMinutes ?? 0) + (day.coreMinutes ?? 0)
                 let recordedAsleepMin: Int? = {
-                    if let a = day.asleepMinutes, a > 0 { return a }
-                    if stagedMin > 0 { return stagedMin }
+                    if let a = day.asleepMinutes, a >= RealBiometricDaySummary.minimumPrimarySleepMinutes { return a }
+                    if stagedMin >= RealBiometricDaySummary.minimumPrimarySleepMinutes { return stagedMin }
                     return nil
                 }()
                 let todayNapMin = max(napMinutesByDate[iso] ?? 0, day.detectedNapMinutes ?? 0)
@@ -431,9 +431,16 @@ extension ImprovingStore {
                     runningSleepDebtMin = Double(debt)
                     day.sleepDebtMinutes = debt
                 } else {
+                    day.asleepMinutes = nil
+                    day.inBedMinutes = nil
+                    day.deepMinutes = nil
+                    day.remMinutes = nil
+                    day.coreMinutes = nil
+                    day.awakeMinutes = nil
                     day.sleepPct = nil
                     day.sleepPerformancePct = nil
                     day.sleepDebtMinutes = nil
+                    day.sleepSession = nil
                     day.recoveryPct = nil
                     runningSleepDebtMin = WhoopPhysiologyEngine.decaySleepDebtAcrossUnrecordedDays(
                         previousDebtMinutes: runningSleepDebtMin,

@@ -1859,14 +1859,19 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
     var detectedNapSpans: [SleepStageBlock]? = nil
     var sleepPerformancePct: Int? = nil
 
-    /// True strictly when real asleep duration or real staged sleep (Deep/REM/Core) exists for this date.
-    /// Never satisfied by `inBed` alone, empty `sleepSession`, or stale `sleepPct` without real sleep!
+    /// Minimum real asleep duration (2 hours) required for a session to qualify as a genuine primary sleep
+    /// rather than a short couch doze, sensor glitch, or partial early-night fragment at ~01:00 AM.
+    /// Aligns 1:1 with `NightlySleepSession.isPrimary` (`>= 120 min`) and prevents phantom Sleep/Recovery scores.
+    static let minimumPrimarySleepMinutes: Int = 120
+
+    /// True strictly when a genuine primary sleep record (>= 120 min asleep or staged Deep/REM/Core) exists for this date.
+    /// Never satisfied by `inBed` alone, empty `sleepSession`, short micro-sleeps, or stale `sleepPct` without real sleep!
     var hasRecordedSleep: Bool {
-        if let m = asleepMinutes, m > 0 { return true }
-        if (deepMinutes ?? 0) + (remMinutes ?? 0) + (coreMinutes ?? 0) > 0 { return true }
+        if let m = asleepMinutes, m >= Self.minimumPrimarySleepMinutes { return true }
+        if (deepMinutes ?? 0) + (remMinutes ?? 0) + (coreMinutes ?? 0) >= Self.minimumPrimarySleepMinutes { return true }
         if let s = sleepSession {
             let stagedSec = (s.deepSeconds ?? 0) + (s.remSeconds ?? 0) + (s.coreSeconds ?? 0)
-            if stagedSec > 0 { return true }
+            if stagedSec >= Self.minimumPrimarySleepMinutes * 60 { return true }
         }
         return false
     }

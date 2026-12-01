@@ -292,8 +292,17 @@ final class ImprovingStore: ObservableObject {
             Self.activeSharedStore = self
         }
         // Strict zero-fabrication policy: NEVER generate fake simulatedHistory or fake meals/strength sets!
+        lastActiveCalendarDayIso = isoFormatter.string(from: Date())
         bindWhoopBle()
         bindHealthKit()
+        if persistenceURL == nil {
+            NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)
+                .receive(on: RunLoop.main)
+                .sink { [weak self] _ in
+                    self?.handleCalendarDayRolloverIfNeeded()
+                }
+                .store(in: &cancellables)
+        }
         // Ensure `En mi iPhone / Improving` folder is visible in Files app & watch live filesystem writes!
         _ = ShortcutsHealthSyncImporter.autoSyncInboxURL
         if persistenceURL == nil {
@@ -433,7 +442,7 @@ final class ImprovingStore: ObservableObject {
         return DataAvailabilitySnapshot(
             hasRecoveryData: validRecoveryPct(for: d) != nil,
             hasStrainData: d?.strainPct != nil,
-            hasSleepData: d?.hasRecordedSleep == true && (validSleepPct(for: d) != nil || (d?.asleepMinutes ?? 0) > 0),
+            hasSleepData: d?.hasRecordedSleep == true && (validSleepPct(for: d) != nil || (d?.asleepMinutes ?? 0) >= RealBiometricDaySummary.minimumPrimarySleepMinutes),
             hasHrvData: d?.hrvMs != nil,
             hasRestingHrData: d?.restingHrBpm != nil,
             hasRespData: d?.respRateRpm != nil,
@@ -1265,12 +1274,12 @@ final class ImprovingStore: ObservableObject {
     }
 
     var sleepDurationText: String {
-        guard let m = currentDaySummary?.asleepMinutes, m > 0 else { return "--" }
+        guard let d = currentDaySummary, d.hasRecordedSleep, let m = d.asleepMinutes, m > 0 else { return "--" }
         return "\(m / 60) h \(String(format: "%02d", m % 60)) min"
     }
 
     var sleepInBedText: String {
-        guard let m = currentDaySummary?.inBedMinutes, m > 0 else { return "--" }
+        guard let d = currentDaySummary, d.hasRecordedSleep, let m = d.inBedMinutes, m > 0 else { return "--" }
         return "\(m / 60) h \(String(format: "%02d", m % 60)) min"
     }
 

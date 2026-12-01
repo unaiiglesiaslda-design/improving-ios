@@ -608,8 +608,12 @@ enum ShortcutsHealthSyncImporter {
             return (now, wallClock(for: now))
         }()
 
-        // Optional scalar sleep_minutes / deep_minutes / rem_minutes
-        if let slMin = anyToDouble(dict["sleep_minutes"] ?? dict["sueno_min"]), slMin > 10 {
+        // Optional scalar sleep_minutes / sueno_min: require explicit date AND genuine primary duration (>= 120 min)
+        // so dateless sync payloads at 01:00 AM never fabricate a phantom sleep session ending at 01:00 AM!
+        let hasExplicitDate = (dict["date"] as? String ?? dict["fecha"] as? String) != nil
+        if hasExplicitDate,
+           let slMin = anyToDouble(dict["sleep_minutes"] ?? dict["sueno_min"]),
+           slMin >= Double(RealBiometricDaySummary.minimumPrimarySleepMinutes) {
             let endDt = defaultDatePair.date
             let startDt = endDt.addingTimeInterval(-slMin * 60.0)
             let sEp = Int64(startDt.timeIntervalSince1970)
@@ -1078,21 +1082,21 @@ enum ShortcutsHealthSyncImporter {
             .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        if low.contains("deep") || low.contains("profund") {
+        if low == "4" || low.contains("deep") || low.contains("profund") {
             day.deepIntervals.append(span)
             day.rawStageBlocks.append(SleepStageBlock(id: "sh_d_\(s)", stage: .deep, startEpochSec: s, endEpochSec: e))
-        } else if low.contains("rem") || low.contains("mor") {
+        } else if low == "5" || low.contains("rem") || low.contains("mor") {
             day.remIntervals.append(span)
             day.rawStageBlocks.append(SleepStageBlock(id: "sh_r_\(s)", stage: .rem, startEpochSec: s, endEpochSec: e))
-        } else if low.contains("core") || low.contains("esencial") || low.contains("central") || low.contains("liger") {
+        } else if low == "3" || low.contains("core") || low.contains("esencial") || low.contains("central") || low.contains("liger") {
             day.coreIntervals.append(span)
             day.rawStageBlocks.append(SleepStageBlock(id: "sh_c_\(s)", stage: .core, startEpochSec: s, endEpochSec: e))
-        } else if low.contains("inbed") || low.contains("in bed") || low.contains("en cama") || low.contains("en la cama") || low.contains("acostad") {
+        } else if low == "0" || low.contains("inbed") || low.contains("in bed") || low.contains("en cama") || low.contains("en la cama") || low.contains("acostad") || low.contains("cama") || low.contains("bed") {
             day.inBedIntervals.append(span)
-        } else if low.contains("awake") || low.contains("despiert") || low.contains("vigilia") {
+        } else if low == "2" || low.contains("awake") || low.contains("despiert") || low.contains("vigilia") {
             day.awakeIntervals.append(span)
             day.rawStageBlocks.append(SleepStageBlock(id: "sh_a_\(s)", stage: .awake, startEpochSec: s, endEpochSec: e))
-        } else {
+        } else if low == "1" || low.contains("asleep") || low.contains("dormid") || low.contains("durmiend") || low.contains("sleep") || low.contains("sueno") || low.contains("unspecified") || low.contains("sin especificar") {
             day.asleepAnyIntervals.append(span)
         }
     }

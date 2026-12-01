@@ -21,18 +21,19 @@ struct ImprovingWidgetProvider: TimelineProvider {
         guard !raw.dateIso.isEmpty && raw.dateIso != todayIso else {
             return (raw, false)
         }
-        // Midnight rollover: never display yesterday's calories/strain labeled as "Hoy"!
+        // Midnight rollover: NEVER carry yesterday's Sleep %, Recovery %, vitals, calories, or strain into the new day
+        // before a real primary sleep session is recorded for today!
         let rolled = ImprovingWidgetSnapshot(
-            dateIso: raw.dateIso,
-            dateLabel: "Ayer",
+            dateIso: todayIso,
+            dateLabel: "Hoy",
             strainPct: 0,
-            recoveryPct: raw.recoveryPct,
-            sleepPct: raw.sleepPct,
+            recoveryPct: nil,
+            sleepPct: nil,
             energyPct: raw.energyPct,
             stressScore: nil,
-            hrvMs: raw.hrvMs,
-            restingHrBpm: raw.restingHrBpm,
-            sleepDurationText: raw.sleepDurationText,
+            hrvMs: nil,
+            restingHrBpm: nil,
+            sleepDurationText: "--",
             nutritionScore: nil,
             caloriesToday: 0,
             caloriesGoal: raw.caloriesGoal,

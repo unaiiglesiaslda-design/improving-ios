@@ -427,8 +427,8 @@ struct HoyScreen: View {
 
                         Button { onNavigate(.recuperacion) } label: {
                             BevelRecessedRingGauge(
-                                progress: Double(store.recoveryPercent) / 100.0,
-                                centerText: "\(store.recoveryPercent)%",
+                                progress: avail.hasRecoveryData ? Double(store.recoveryPercent) / 100.0 : 0.0,
+                                centerText: avail.hasRecoveryData ? "\(store.recoveryPercent)%" : "--",
                                 label: "Recuperación",
                                 kind: .recovery,
                                 size: ringSz,
@@ -438,7 +438,7 @@ struct HoyScreen: View {
                         }
                         .frame(maxWidth: .infinity)
                         .accessibilityLabel("Recuperación")
-                        .accessibilityValue(avail.hasRecoveryData ? "\(store.recoveryPercent) por ciento" : "Sin datos")
+                        .accessibilityValue(avail.hasRecoveryData ? "\(store.recoveryPercent) por ciento" : "Sin sueño registrado")
 
                         Rectangle()
                             .fill(BevelColors.divider)
@@ -447,8 +447,8 @@ struct HoyScreen: View {
 
                         Button { onNavigate(.suenoDetail) } label: {
                             BevelRecessedRingGauge(
-                                progress: Double(store.displaySleepPercent) / 100.0,
-                                centerText: "\(store.displaySleepPercent)%",
+                                progress: avail.hasSleepData ? Double(store.displaySleepPercent) / 100.0 : 0.0,
+                                centerText: avail.hasSleepData ? "\(store.displaySleepPercent)%" : "--",
                                 label: "Sueño",
                                 kind: .sleep,
                                 size: ringSz,
@@ -458,7 +458,7 @@ struct HoyScreen: View {
                         }
                         .frame(maxWidth: .infinity)
                         .accessibilityLabel("Sueño")
-                        .accessibilityValue(avail.hasSleepData ? "\(store.displaySleepPercent) por ciento" : "Sin datos")
+                        .accessibilityValue(avail.hasSleepData ? "\(store.displaySleepPercent) por ciento" : "Sin sueño registrado")
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, compact ? 12 : 18)

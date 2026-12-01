@@ -28,7 +28,7 @@ extension ImprovingStore {
         let styleSig = "\(coachPersonalityTone.rawValue)_\(coachDetailLevel.rawValue)_\(globalGoalMode.rawValue)"
         switch section {
         case .sueno:
-            return "\(styleSig)_slp_\(d?.asleepMinutes ?? -1)_\(d?.sleepPct ?? -1)_\(d?.deepMinutes ?? -1)_\(d?.remMinutes ?? -1)"
+            return "\(styleSig)_slp_\(d?.hasRecordedSleep == true ? (d?.asleepMinutes ?? -1) : -1)_\(validSleepPct(for: d) ?? -1)_\(d?.deepMinutes ?? -1)_\(d?.remMinutes ?? -1)"
         case .recuperacion:
             return "\(styleSig)_rec_\(validRecoveryPct(for: d) ?? -1)_\(Int((d?.hrvMs ?? -1) * 10))_\(Int((d?.restingHrBpm ?? -1) * 10))_\(wSig)"
         case .esfuerzo:
@@ -43,7 +43,7 @@ extension ImprovingStore {
             let nHash = journalNote(for: selectedDateIso).hashValue
             return "\(styleSig)_dia_\(nHash)_\(totalCaloriesToday)_\(Int(totalHydrationTodayMl))_\(labReports.count)_\(wSig)"
         case .hoy:
-            return "\(styleSig)_hoy_\(validRecoveryPct(for: d) ?? -1)_\(d?.strainPct ?? -1)_\(d?.sleepPct ?? -1)_\(d?.workouts.count ?? 0)_\(totalCaloriesToday)"
+            return "\(styleSig)_hoy_\(validRecoveryPct(for: d) ?? -1)_\(d?.strainPct ?? -1)_\(validSleepPct(for: d) ?? -1)_\(d?.workouts.count ?? 0)_\(totalCaloriesToday)"
         }
     }
 
@@ -481,7 +481,7 @@ extension ImprovingStore {
             case .wristTemperature:
                 return d.wristTempAbsoluteC ?? d.wristTempDeltaC.map { AppleHealthExportImporter.round1(35.8 + $0) }
             case .sleepDuration:
-                return d.asleepMinutes.map { Double($0) / 60.0 }
+                return d.hasRecordedSleep ? d.asleepMinutes.map { Double($0) / 60.0 } : nil
             }
         }
         // Prefer strictly prior days when >= 7 prior days exist so today's anomaly doesn't mask itself
@@ -565,52 +565,53 @@ extension ImprovingStore {
             let m = Int(mins.rounded())
             return "\(m / 60) h \(m % 60) min"
         }
+        let curSleepDay = (currentDaySummary?.hasRecordedSleep == true) ? currentDaySummary : nil
         return [
             buildTrendItem(
                 id: "s_score", title: "Puntuación del Sueño",
-                currentValue: currentDaySummary?.sleepPct.map { Double($0) },
+                currentValue: validSleepPct(for: curSleepDay).map { Double($0) },
                 valueFormatter: { "\(Int($0.rounded()))" }, unitText: "%",
-                series: window.map { $0.summary?.sleepPct.map { Double($0) } },
+                series: window.map { validSleepPct(for: $0.summary).map { Double($0) } },
                 bandLow: 75, bandHigh: 96, lineColorHex: 0xA78BFA,
                 detailNote: "Puntuación combinada de duración, eficiencia y fases reparadoras."
             ),
             buildTrendItem(
                 id: "s_dur", title: "Duración del sueño",
-                currentValue: currentDaySummary?.asleepMinutes.map { Double($0) },
+                currentValue: curSleepDay?.asleepMinutes.map { Double($0) },
                 valueFormatter: hmFmt, unitText: "",
-                series: window.map { $0.summary?.asleepMinutes.map { Double($0) } },
+                series: window.map { ($0.summary?.hasRecordedSleep == true) ? $0.summary?.asleepMinutes.map { Double($0) } : nil },
                 bandLow: norms.sleepLowHours * 60.0, bandHigh: norms.sleepHighHours * 60.0, lineColorHex: 0x93A8F8,
                 detailNote: "Horas netas de sueño excluyendo despertares nocturnos."
             ),
             buildTrendItem(
                 id: "s_rem", title: "Sueño REM",
-                currentValue: currentDaySummary?.remMinutes.flatMap { $0 > 0 ? Double($0) : nil },
+                currentValue: curSleepDay?.remMinutes.flatMap { $0 > 0 ? Double($0) : nil },
                 valueFormatter: hmFmt, unitText: "",
-                series: window.map { $0.summary?.remMinutes.flatMap { $0 > 0 ? Double($0) : nil } },
+                series: window.map { ($0.summary?.hasRecordedSleep == true) ? $0.summary?.remMinutes.flatMap { $0 > 0 ? Double($0) : nil } : nil },
                 bandLow: 70, bandHigh: 130, lineColorHex: 0x93A8F8,
                 detailNote: "Tiempo en fase de movimiento ocular rápido (REM)."
             ),
             buildTrendItem(
                 id: "s_deep", title: "Sueño profundo",
-                currentValue: currentDaySummary?.deepMinutes.flatMap { $0 > 0 ? Double($0) : nil },
+                currentValue: curSleepDay?.deepMinutes.flatMap { $0 > 0 ? Double($0) : nil },
                 valueFormatter: hmFmt, unitText: "",
-                series: window.map { $0.summary?.deepMinutes.flatMap { $0 > 0 ? Double($0) : nil } },
+                series: window.map { ($0.summary?.hasRecordedSleep == true) ? $0.summary?.deepMinutes.flatMap { $0 > 0 ? Double($0) : nil } : nil },
                 bandLow: 55, bandHigh: 115, lineColorHex: 0x93A8F8,
                 detailNote: "Sueño de ondas lentas restaurador."
             ),
             buildTrendItem(
                 id: "s_dip", title: "Disminución de la FC",
-                currentValue: currentDaySummary?.sleepSession?.hrDipPct,
+                currentValue: curSleepDay?.sleepSession?.hrDipPct,
                 valueFormatter: { String(format: "%.0f", $0) }, unitText: "%",
-                series: window.map { $0.summary?.sleepSession?.hrDipPct },
+                series: window.map { ($0.summary?.hasRecordedSleep == true) ? $0.summary?.sleepSession?.hrDipPct : nil },
                 bandLow: 10, bandHigh: 20, lineColorHex: 0x93A8F8,
                 detailNote: "Descenso de la frecuencia cardíaca nocturna respecto al día."
             ),
             buildTrendItem(
                 id: "s_eff", title: "Eficiencia del sueño",
-                currentValue: currentDaySummary?.sleepSession?.efficiencyPct.map { Double($0) },
+                currentValue: curSleepDay?.sleepSession?.efficiencyPct.map { Double($0) },
                 valueFormatter: { "\(Int($0.rounded()))" }, unitText: "%",
-                series: window.map { $0.summary?.sleepSession?.efficiencyPct.map { Double($0) } },
+                series: window.map { ($0.summary?.hasRecordedSleep == true) ? $0.summary?.sleepSession?.efficiencyPct.map { Double($0) } : nil },
                 bandLow: 85, bandHigh: 98, lineColorHex: 0x3BD671,
                 detailNote: "Porcentaje del tiempo en cama que pasaste dormido."
             ),
@@ -624,9 +625,9 @@ extension ImprovingStore {
             ),
             buildTrendItem(
                 id: "s_lat", title: "Tiempo que tardas en dormirte",
-                currentValue: currentDaySummary?.sleepSession?.latencyMinutes.map { Double($0) },
+                currentValue: curSleepDay?.sleepSession?.latencyMinutes.map { Double($0) },
                 valueFormatter: { "\(Int($0.rounded())) min" }, unitText: "",
-                series: window.map { $0.summary?.sleepSession?.latencyMinutes.map { Double($0) } },
+                series: window.map { ($0.summary?.hasRecordedSleep == true) ? $0.summary?.sleepSession?.latencyMinutes.map { Double($0) } : nil },
                 bandLow: 5, bandHigh: 25, lineColorHex: 0x93A8F8,
                 detailNote: "Latencia desde que te acuestas hasta conciliar el sueño."
             )
@@ -723,17 +724,17 @@ extension ImprovingStore {
                 return self.validSleepPct(for: d).map { Double($0) }
             }
         case "s_dur":
-            return { $0.asleepMinutes.map { Double($0) } }
+            return { $0.hasRecordedSleep ? $0.asleepMinutes.map { Double($0) } : nil }
         case "s_rem":
-            return { $0.remMinutes.flatMap { $0 > 0 ? Double($0) : nil } }
+            return { $0.hasRecordedSleep ? $0.remMinutes.flatMap { $0 > 0 ? Double($0) : nil } : nil }
         case "s_deep":
-            return { $0.deepMinutes.flatMap { $0 > 0 ? Double($0) : nil } }
+            return { $0.hasRecordedSleep ? $0.deepMinutes.flatMap { $0 > 0 ? Double($0) : nil } : nil }
         case "s_dip":
-            return { $0.sleepSession?.hrDipPct }
+            return { $0.hasRecordedSleep ? $0.sleepSession?.hrDipPct : nil }
         case "s_eff":
-            return { $0.sleepSession?.efficiencyPct.map { Double($0) } }
+            return { $0.hasRecordedSleep ? $0.sleepSession?.efficiencyPct.map { Double($0) } : nil }
         case "s_lat":
-            return { $0.sleepSession?.latencyMinutes.map { Double($0) } }
+            return { $0.hasRecordedSleep ? $0.sleepSession?.latencyMinutes.map { Double($0) } : nil }
         case "st_score":
             return { $0.stressScore.map { Double($0) } }
         case "st_sleep":
@@ -786,7 +787,7 @@ extension ImprovingStore {
             case .hrv: summary?.hrvMs
             case .oxygenSaturation: summary?.spo2Percent
             case .wristTemperature: summary?.wristTempAbsoluteC ?? summary?.wristTempDeltaC.map { AppleHealthExportImporter.round1(35.8 + $0) }
-            case .sleepDuration: summary?.asleepMinutes.map { Double($0) / 60.0 }
+            case .sleepDuration: (summary?.hasRecordedSleep == true) ? summary?.asleepMinutes.map { Double($0) / 60.0 } : nil
             }
             values.append(v)
             if let v { realPts.append(v) }

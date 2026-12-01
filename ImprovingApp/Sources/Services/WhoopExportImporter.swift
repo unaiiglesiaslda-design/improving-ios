@@ -237,7 +237,7 @@ enum WhoopExportImporter {
                 // Preserve richer staged sleep session rather than letting a sparse sync downgrade it
                 let keepCurSleepSession = (cur.sleepSession?.stages.count ?? 0) > (imp.sleepSession?.stages.count ?? 0)
 
-                merged[iso] = RealBiometricDaySummary(
+                var combined = RealBiometricDaySummary(
                     dateIso: iso,
                     liveHrBpm: imp.liveHrBpm ?? cur.liveHrBpm,
                     restingHrBpm: imp.restingHrBpm ?? cur.restingHrBpm,
@@ -287,8 +287,19 @@ enum WhoopExportImporter {
                     stressSamples5m: mergedStress5m,
                     energySamples5m: mergedEnergy5m,
                     strengthMinutes: max(cur.strengthMinutes, imp.strengthMinutes),
-                    workouts: combinedWorkouts
+                    workouts: combinedWorkouts,
+                    hrvSampleCount: preserveExistingRmssd ? (cur.hrvSampleCount ?? imp.hrvSampleCount) : (imp.hrvSampleCount ?? cur.hrvSampleCount),
+                    detectedNapMinutes: imp.detectedNapMinutes ?? cur.detectedNapMinutes,
+                    detectedNapSpans: imp.detectedNapSpans ?? cur.detectedNapSpans,
+                    sleepPerformancePct: imp.sleepPerformancePct ?? cur.sleepPerformancePct
                 )
+                // Strict real-sleep gating: never let stale or micro-sleep scores survive a merge!
+                if !combined.hasRecordedSleep {
+                    combined.sleepPct = nil
+                    combined.sleepPerformancePct = nil
+                    combined.recoveryPct = nil
+                }
+                merged[iso] = combined
             } else {
                 merged[iso] = cur
             }

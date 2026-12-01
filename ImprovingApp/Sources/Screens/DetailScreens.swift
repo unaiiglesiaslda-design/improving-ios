@@ -402,13 +402,13 @@ struct RecuperacionScreen: View {
                     onRightSecondary: { showInfoSheet = true }
                 ) {
                     BevelRecessedRingGauge(
-                        progress: Double(store.recoveryPercent) / 100.0,
-                        centerText: "\(store.recoveryPercent)%",
+                        progress: avail.hasRecoveryData ? Double(store.recoveryPercent) / 100.0 : 0.0,
+                        centerText: avail.hasRecoveryData ? "\(store.recoveryPercent)%" : "--",
                         label: "",
                         kind: .recovery,
                         size: 170,
                         strokeWidth: 16,
-                        centerSubtitle: avail.hasRecoveryData ? store.recoveryStatusText : (avail.hasSleepData ? "Sin datos" : "Pendiente sueño"),
+                        centerSubtitle: avail.hasRecoveryData ? store.recoveryStatusText : (avail.hasSleepData ? "Sin datos" : "Sin sueño"),
                         hasData: avail.hasRecoveryData
                     )
                 }
@@ -498,7 +498,7 @@ struct RecuperacionScreen: View {
                                             Text(t).font(ImprovingFont.caption(12)).foregroundColor(BevelColors.textMuted)
                                         }
                                         Text("Sueño principal").font(ImprovingFont.cardTitle(15)).foregroundColor(BevelColors.textPrimary)
-                                        Text("○ \(store.sleepPercent)%   🛏 \(store.sleepDurationText)")
+                                        Text("○ \(store.displaySleepPercent)%   🛏 \(store.sleepDurationText)")
                                             .font(ImprovingFont.caption(12.5))
                                             .foregroundColor(BevelColors.textSecondary)
                                     }
@@ -583,14 +583,14 @@ struct SuenoDetailScreen: View {
                     onRightSecondary: onOpenSleepNeed
                 ) {
                     BevelRecessedRingGauge(
-                        progress: Double(store.displaySleepPercent) / 100.0,
-                        centerText: "\(store.displaySleepPercent)%",
+                        progress: avail.hasSleepData ? Double(store.displaySleepPercent) / 100.0 : 0.0,
+                        centerText: avail.hasSleepData ? "\(store.displaySleepPercent)%" : "--",
                         label: "",
                         kind: .sleep,
                         size: 170,
                         strokeWidth: 16,
                         subLabel: (store.isWhoopMode && avail.hasSleepData) ? "Rendimiento · \(store.sleepDurationText) / \(needText)" : nil,
-                        centerSubtitle: avail.hasSleepData ? (store.isWhoopMode ? "Rendimiento" : store.sleepStatusText) : "Sin datos",
+                        centerSubtitle: avail.hasSleepData ? (store.isWhoopMode ? "Rendimiento" : store.sleepStatusText) : "Sin sueño",
                         hasData: avail.hasSleepData
                     )
                 }
@@ -618,8 +618,8 @@ struct SuenoDetailScreen: View {
                         )
                     }
 
-                    // Latencia de Sueño y Alineación Circadiana (Apartado 1.7)
-                    if avail.hasSleepData || store.circadianAndLatencySnapshot.alignmentPct != nil {
+                    // Latencia de Sueño y Alineación Circadiana (Apartado 1.7) — solo si hay sueño real hoy
+                    if avail.hasSleepData {
                         CircadianAndSleepLatencyCard(store: store)
                     }
 
@@ -757,10 +757,10 @@ struct SleepSessionDetailScreen: View {
 
     var body: some View {
         let d = store.currentDaySummary
-        let sess = d?.sleepSession
-        let asleepMin = d?.asleepMinutes ?? 0
-        let inBedMin = d?.inBedMinutes ?? 0
-        let sleepPct = d?.sleepPct
+        let sess = d?.hasRecordedSleep == true ? d?.sleepSession : nil
+        let asleepMin = d?.hasRecordedSleep == true ? (d?.asleepMinutes ?? 0) : 0
+        let inBedMin = d?.hasRecordedSleep == true ? (d?.inBedMinutes ?? 0) : 0
+        let sleepPct = store.validSleepPct(for: d)
 
         // Build quality sub-ratings ONLY for variables that actually exist!
         let subRatings: [SubRatingItem] = {
@@ -1945,7 +1945,7 @@ struct EnergiaScreen: View {
                                             Text("\(s) - \(e)").font(ImprovingFont.caption(12)).foregroundColor(BevelColors.textMuted)
                                         }
                                         Text("Sueño principal").font(ImprovingFont.cardTitle(15)).foregroundColor(BevelColors.textPrimary)
-                                        Text("○ \(store.sleepPercent)%   🛏 \(store.sleepDurationText)")
+                                        Text("○ \(store.displaySleepPercent)%   🛏 \(store.sleepDurationText)")
                                             .font(ImprovingFont.caption(12.5))
                                             .foregroundColor(BevelColors.textSecondary)
                                     }

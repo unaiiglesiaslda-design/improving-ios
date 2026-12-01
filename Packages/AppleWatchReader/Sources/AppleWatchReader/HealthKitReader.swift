@@ -747,17 +747,14 @@ public final class HealthKitReader: ObservableObject {
             return (mins, s, e, pool.first?.sourceRevision.source.name)
         }
 
-        // Keep ONLY overnight clusters whose asleep ends >= 00:00 of targetDate and starts before 19:30 of targetDate
+        // Keep ONLY genuine primary overnight clusters (>= 120 min asleep) whose asleep ends >= 00:00 of targetDate
+        // and starts before 19:30 of targetDate. Short micro-sleeps / couch dozes (< 2h, e.g. 00:05–00:50 at 1 AM)
+        // must NEVER unlock a daily Sleep % or Recovery % before a real primary sleep session is recorded!
         let overnightCandidates = clusters.enumerated().compactMap { idx, cluster -> (Int, [HKCategorySample], Double)? in
             guard let info = clusterAsleepInfo(cluster),
                   info.end >= targetDate,
                   info.start < primaryNextNightCutoff else { return nil }
-            // Reject short daytime afternoon naps (< 2h starting after 11:00) from being promoted to primary overnight sleep!
-            if let lateMorning = cal.date(byAdding: .hour, value: 11, to: targetDate),
-               info.start >= lateMorning && info.minutes < 120.0 {
-                return nil
-            }
-            guard info.minutes >= 30.0 else { return nil }
+            guard info.minutes >= 120.0 else { return nil }
             return (idx, cluster, info.minutes)
         }
 
@@ -823,7 +820,7 @@ public final class HealthKitReader: ObservableObject {
 
         let stagedAsleep = deepMin + remMin + coreMin
         let totalAsleep = stagedAsleep > 0 ? stagedAsleep : unspecMin
-        guard totalAsleep >= 30.0 else { return (nil, detectedNaps) }
+        guard totalAsleep >= 120.0 else { return (nil, detectedNaps) }
 
         let allAsleep = stagedAsleep > 0 ? (deepRanges + remRanges + coreRanges) : unspecRanges
         guard let asleepStart = allAsleep.map(\.0).min(),
@@ -1198,6 +1195,13 @@ public final class HealthKitReader: ObservableObject {
             nocturnalMindfulSpans.contains { dt >= $0.0 && dt <= $0.1 }
         }
 
+        // Skip the 22:00–11:00 no-sleep fallback during early-morning hours (00:00–05:59) of TODAY when no
+        // primary sleep session exists yet — avoids pulling yesterday's awake 22:00–01:00 HRV into today at 01:00 AM!
+        let nowDate = Date()
+        let isTodayPreSleepMadrugada = sleepSession == nil
+            && cal.isDate(targetDay, inSameDayAs: nowDate)
+            && cal.component(.hour, from: nowDate) < 6
+
         switch selectedMethod {
         case .appleHealth:
             // Apple Salud native SDNN: strictly sleeping -> overnight window (never daytime stress readings!)
@@ -1212,7 +1216,7 @@ public final class HealthKitReader: ObservableObject {
                     methodLabel = "SDNN · Apple Salud"
                 }
             }
-            if anchorSamples.isEmpty {
+            if anchorSamples.isEmpty && !isTodayPreSleepMadrugada {
                 let dayStart = cal.startOfDay(for: targetDay)
                 let noctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart
                 let noctEnd = cal.date(byAdding: .hour, value: 11, to: dayStart) ?? dayStart
@@ -1287,7 +1291,7 @@ public final class HealthKitReader: ObservableObject {
                     }
                 }
             }
-            if anchorSamples.isEmpty {
+            if anchorSamples.isEmpty && !isTodayPreSleepMadrugada {
                 let dayStart = cal.startOfDay(for: targetDay)
                 let noctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart
                 let noctEnd = cal.date(byAdding: .hour, value: 11, to: dayStart) ?? dayStart
@@ -1341,7 +1345,7 @@ public final class HealthKitReader: ObservableObject {
                     }
                 }
             }
-            if anchorSamples.isEmpty {
+            if anchorSamples.isEmpty && !isTodayPreSleepMadrugada {
                 // Nocturnal-only fallback (22:00–11:00); strictly NEVER pollute resting nocturnal HRV baseline with daytime readings!
                 let dayStart = cal.startOfDay(for: targetDay)
                 let noctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart

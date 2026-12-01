@@ -134,13 +134,7 @@ extension ImprovingStore {
     /// Handles midnight calendar rollover, silent inbox check, and throttled silent HealthKit refresh (every 15 min).
     func handleAppBecameActive() {
         refreshBackgroundRestTimer()
-        let todayIso = isoFormatter.string(from: Date())
-        let dayChanged = !lastActiveCalendarDayIso.isEmpty && lastActiveCalendarDayIso != todayIso
-        if dayChanged {
-            dataRevision += 1
-            refreshSmartNotificationSchedules(promptPermission: false)
-        }
-        lastActiveCalendarDayIso = todayIso
+        let dayChanged = handleCalendarDayRolloverIfNeeded()
 
         if awaitingShortcutCallback {
             awaitingShortcutCallback = false
@@ -159,6 +153,21 @@ extension ImprovingStore {
             }
         }
         #endif
+    }
+
+    /// Detects midnight calendar day changes both on foreground resume and via `significantTimeChangeNotification`
+    /// while the app remains open across 00:00, immediately refreshing UI state & clearing stale yesterday widgets!
+    @discardableResult
+    func handleCalendarDayRolloverIfNeeded() -> Bool {
+        let todayIso = isoFormatter.string(from: Date())
+        let dayChanged = !lastActiveCalendarDayIso.isEmpty && lastActiveCalendarDayIso != todayIso
+        lastActiveCalendarDayIso = todayIso
+        if dayChanged {
+            dataRevision += 1
+            refreshSmartNotificationSchedules(promptPermission: false)
+            publishWidgetSnapshot(triggerReload: true, forceReload: true)
+        }
+        return dayChanged
     }
 
     func scheduleSilentAutomationRechecks() {
@@ -924,9 +933,12 @@ extension ImprovingStore {
             }
 
             // 5. Sleep session + hypnogram stages + overnight vitals + Bevel Sleep Score
+            // Strictly requires a genuine primary sleep session (>= 120 min) so early-night / couch micro-sleeps
+            // at ~01:00 AM NEVER unlock Sleep % or Recovery %!
+            let hadStaleSleepOrRecovery = (d.asleepMinutes != nil || d.sleepPct != nil || d.sleepPerformancePct != nil || d.recoveryPct != nil || d.sleepSession != nil)
             var sleepStartEp: Int64? = nil
             var sleepEndEp: Int64? = nil
-            if let sl = snap.sleep, sl.totalAsleepMinutes > 0 {
+            if let sl = snap.sleep, sl.isPrimary, sl.totalAsleepMinutes >= Double(RealBiometricDaySummary.minimumPrimarySleepMinutes) {
                 let asleepMin = Int(sl.totalAsleepMinutes.rounded())
                 let inBedMin = Int(sl.inBedMinutes.rounded())
                 let deepMin = sl.deepMinutes > 0 ? Int(sl.deepMinutes.rounded()) : nil
@@ -1069,6 +1081,9 @@ extension ImprovingStore {
                 d.sleepDebtMinutes = nil
                 d.sleepSession = nil
                 d.recoveryPct = nil
+                if hadStaleSleepOrRecovery {
+                    hasReal = true
+                }
                 // Decay carried sleep debt naturally across watch-off / unrecorded nights instead of freezing it
                 runningSleepDebtMin = WhoopPhysiologyEngine.decaySleepDebtAcrossUnrecordedDays(
                     previousDebtMinutes: runningSleepDebtMin,
