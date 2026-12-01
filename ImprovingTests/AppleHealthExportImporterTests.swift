@@ -2066,8 +2066,8 @@ final class AppleHealthExportImporterTests: XCTestCase {
         XCTAssertEqual(res.days["2026-11-20"]?.stepsCount, 6000)
         XCTAssertEqual(res.days["2026-11-20"]?.activeKcal, 420)
 
-        // 5. mergeDays never wipes activeKcal on partial sync & keeps RMSSD + RMSSD recovery consistent
-        let existingDay = RealBiometricDaySummary(dateIso: "2026-11-20", hrvMs: 74, hrvMethodLabel: "RMSSD · Apple Health", recoveryPct: 82, activeKcal: 510)
+        // 5. mergeDays never wipes activeKcal on partial sync & keeps RMSSD + RMSSD recovery consistent (when real primary sleep exists)
+        let existingDay = RealBiometricDaySummary(dateIso: "2026-11-20", hrvMs: 74, hrvMethodLabel: "RMSSD · Apple Health", asleepMinutes: 450, recoveryPct: 82, activeKcal: 510)
         let partialSync = RealBiometricDaySummary(dateIso: "2026-11-20", hrvMs: 48, hrvMethodLabel: "SDNN · Atajos", recoveryPct: 41, stressSamples5m: [TimedBiometricPoint(minuteOfDay: 600, value: 25)])
         let merged = WhoopExportImporter.mergeDays(existing: ["2026-11-20": existingDay], imported: ["2026-11-20": partialSync])
         XCTAssertEqual(merged["2026-11-20"]?.activeKcal, 510)
