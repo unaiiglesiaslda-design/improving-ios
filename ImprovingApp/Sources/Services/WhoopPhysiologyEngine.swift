@@ -811,34 +811,91 @@ enum WhoopPhysiologyEngine {
     // MARK: - Bevel / WHOOP Beat-to-Beat RMSSD & Entire Sleep HRV Engine
 
     /// Computes true beat-to-beat RMSSD (ms) from contiguous RR interval segments (ms),
-    /// applying Bevel/WHOOP absolute (300–2000 ms) and relative ectopic/artifact beat filtering.
+    /// applying Lipponen & Tarvainen (2019) / Kubios adaptive quartile-deviation artifact filtering (`5.2 * QD`)
+    /// so ectopic/missed beats are rejected WITHOUT clipping high-HRV athletes (> 90 ms).
     static func computeRmssdFromRRSegments(_ segments: [[Double]]) -> Double? {
-        let allValid = segments.flatMap { $0 }.filter { (300.0...2000.0).contains($0) }
+        var cleanSegments: [[Double]] = []
+        cleanSegments.reserveCapacity(segments.count)
+        for seg in segments {
+            var cur: [Double] = []
+            for rr in seg {
+                if (300.0...2000.0).contains(rr) {
+                    cur.append(rr)
+                } else if !cur.isEmpty {
+                    cleanSegments.append(cur)
+                    cur = []
+                }
+            }
+            if !cur.isEmpty { cleanSegments.append(cur) }
+        }
+
+        let allValid = cleanSegments.flatMap { $0 }
         guard allValid.count >= 5 else { return nil }
 
-        let sorted = allValid.sorted()
-        let medRR = sorted.count % 2 == 1
-            ? sorted[sorted.count / 2]
-            : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2.0
-        guard medRR >= 300.0 && medRR <= 2000.0 else { return nil }
+        let sortedAll = allValid.sorted()
+        let globalMedRR = sortedAll.count % 2 == 1
+            ? sortedAll[sortedAll.count / 2]
+            : (sortedAll[sortedAll.count / 2 - 1] + sortedAll[sortedAll.count / 2]) / 2.0
+        guard globalMedRR >= 300.0 && globalMedRR <= 2000.0 else { return nil }
 
-        // Bevel/WHOOP artifact filter: reject beats > 25% away from local median RR or jumps > 300 ms / 30% of median
-        let maxDev = medRR * 0.25
-        let maxJump = min(300.0, medRR * 0.30)
+        func sortedQuantile(_ s: [Double], _ q: Double) -> Double {
+            guard !s.isEmpty else { return 0 }
+            let pos = q * Double(s.count - 1)
+            let lo = Int(floor(pos))
+            let hi = min(lo + 1, s.count - 1)
+            let frac = pos - Double(lo)
+            return s[lo] * (1.0 - frac) + s[hi] * frac
+        }
+
+        var signedDiffs: [Double] = []
+        var localDevs: [Double] = []
+        var localMedsPerSeg: [[Double]] = []
+        localMedsPerSeg.reserveCapacity(cleanSegments.count)
+
+        for seg in cleanSegments {
+            var lmeds: [Double] = []
+            lmeds.reserveCapacity(seg.count)
+            for idx in 0..<seg.count {
+                let rr = seg[idx]
+                let lo = max(0, idx - 5)
+                let hi = min(seg.count - 1, idx + 5)
+                let localSlice = seg[lo...hi].sorted()
+                let lm = localSlice.count >= 5 ? localSlice[localSlice.count / 2] : globalMedRR
+                lmeds.append(lm)
+                localDevs.append(rr - lm)
+                if idx > 0 {
+                    signedDiffs.append(rr - seg[idx - 1])
+                }
+            }
+            localMedsPerSeg.append(lmeds)
+        }
+        guard signedDiffs.count >= 4 else { return nil }
+
+        let sDrr = signedDiffs.sorted()
+        let qdDrr = 0.5 * (sortedQuantile(sDrr, 0.75) - sortedQuantile(sDrr, 0.25))
+        let th1 = min(max(5.2 * qdDrr, 150.0), globalMedRR * 0.40, 480.0)
+
+        let sMrr = localDevs.sorted()
+        let qdMrr = 0.5 * (sortedQuantile(sMrr, 0.75) - sortedQuantile(sMrr, 0.25))
+        let th2 = min(max(5.2 * qdMrr, globalMedRR * 0.22), globalMedRR * 0.35)
+        let maxGlobalDev = min(max(th2 * 1.25, globalMedRR * 0.30), globalMedRR * 0.45)
 
         var sqDiffSum = 0.0
         var diffCount = 0
 
-        for seg in segments {
+        for (segIdx, seg) in cleanSegments.enumerated() {
+            let lmeds = localMedsPerSeg[segIdx]
             var prevClean: Double? = nil
-            for rr in seg {
-                guard (300.0...2000.0).contains(rr), abs(rr - medRR) <= maxDev else {
+            for idx in 0..<seg.count {
+                let rr = seg[idx]
+                let lm = lmeds[idx]
+                guard abs(rr - lm) <= th2 && abs(rr - globalMedRR) <= maxGlobalDev else {
                     prevClean = nil
                     continue
                 }
                 if let p = prevClean {
                     let d = abs(rr - p)
-                    if d <= maxJump {
+                    if d <= th1 {
                         sqDiffSum += d * d
                         diffCount += 1
                     }

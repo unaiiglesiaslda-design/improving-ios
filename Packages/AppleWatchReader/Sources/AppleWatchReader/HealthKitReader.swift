@@ -1016,7 +1016,7 @@ public final class HealthKitReader: ObservableObject {
                 }
                 healthStore.execute(q)
             }
-            if let rmssd = computeBeatSeriesRmssd(beats: beats) {
+            if let rmssd = Self.computeBeatSeriesRmssd(beats: beats) {
                 results.append(TimedHealthSample(date: sample.endDate, value: rmssd))
             }
         }
@@ -1024,8 +1024,10 @@ public final class HealthKitReader: ObservableObject {
     }
 
     /// Computes true beat-to-beat RMSSD (ms) from raw `HKHeartbeatSeriesQuery` beats,
-    /// splitting across sensor gaps (`precededByGap`) and rejecting ectopic/motion artifacts.
-    private func computeBeatSeriesRmssd(beats: [(TimeInterval, Bool)]) -> Double? {
+    /// splitting across sensor gaps (`precededByGap`) and applying Lipponen & Tarvainen (2019) / Kubios
+    /// adaptive quartile-deviation artifact filtering (`5.2 * QD`) so ectopic/missed beats are rejected
+    /// WITHOUT clipping genuine high-HRV respiratory sinus arrhythmia (> 90 ms) in fit athletes!
+    nonisolated public static func computeBeatSeriesRmssd(beats: [(TimeInterval, Bool)]) -> Double? {
         guard beats.count >= 6 else { return nil }
         var segments: [[Double]] = []
         var cur: [Double] = []
@@ -1052,32 +1054,69 @@ public final class HealthKitReader: ObservableObject {
 
         let allValid = segments.flatMap { $0 }
         guard allValid.count >= 5 else { return nil }
-        let sorted = allValid.sorted()
-        let globalMedRR = sorted.count % 2 == 1 ? sorted[sorted.count / 2] : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2.0
+        let sortedAll = allValid.sorted()
+        let globalMedRR = sortedAll.count % 2 == 1
+            ? sortedAll[sortedAll.count / 2]
+            : (sortedAll[sortedAll.count / 2 - 1] + sortedAll[sortedAll.count / 2]) / 2.0
+
+        func sortedQuantile(_ s: [Double], _ q: Double) -> Double {
+            guard !s.isEmpty else { return 0 }
+            let pos = q * Double(s.count - 1)
+            let lo = Int(floor(pos))
+            let hi = min(lo + 1, s.count - 1)
+            let frac = pos - Double(lo)
+            return s[lo] * (1.0 - frac) + s[hi] * frac
+        }
+
+        // Lipponen & Tarvainen (2019) Eq. 1 & 2: 11-beat rolling median (~2 breath cycles) + 5.2 * QD thresholds
+        var signedDiffs: [Double] = []
+        var localDevs: [Double] = []
+        var localMedsPerSeg: [[Double]] = []
+        localMedsPerSeg.reserveCapacity(segments.count)
+
+        for seg in segments {
+            var lmeds: [Double] = []
+            lmeds.reserveCapacity(seg.count)
+            for idx in 0..<seg.count {
+                let rr = seg[idx]
+                let lo = max(0, idx - 5)
+                let hi = min(seg.count - 1, idx + 5)
+                let localSlice = seg[lo...hi].sorted()
+                let lm = localSlice.count >= 5 ? localSlice[localSlice.count / 2] : globalMedRR
+                lmeds.append(lm)
+                localDevs.append(rr - lm)
+                if idx > 0 {
+                    signedDiffs.append(rr - seg[idx - 1])
+                }
+            }
+            localMedsPerSeg.append(lmeds)
+        }
+        guard signedDiffs.count >= 4 else { return nil }
+
+        let sDrr = signedDiffs.sorted()
+        let qdDrr = 0.5 * (sortedQuantile(sDrr, 0.75) - sortedQuantile(sDrr, 0.25))
+        let th1 = min(max(5.2 * qdDrr, 150.0), globalMedRR * 0.40, 480.0)
+
+        let sMrr = localDevs.sorted()
+        let qdMrr = 0.5 * (sortedQuantile(sMrr, 0.75) - sortedQuantile(sMrr, 0.25))
+        let th2 = min(max(5.2 * qdMrr, globalMedRR * 0.22), globalMedRR * 0.35)
+        let maxGlobalDev = min(max(th2 * 1.25, globalMedRR * 0.30), globalMedRR * 0.45)
 
         var sqSum = 0.0
         var count = 0
-        for seg in segments {
+        for (segIdx, seg) in segments.enumerated() {
+            let lmeds = localMedsPerSeg[segIdx]
             var prevClean: Double? = nil
             for idx in 0..<seg.count {
                 let rr = seg[idx]
-                // Local 5-beat median reference (Malik / Task Force ectopic & optical artifact rejection)
-                let lo = max(0, idx - 2)
-                let hi = min(seg.count - 1, idx + 2)
-                let localSlice = seg[lo...hi].sorted()
-                let localMed = localSlice.count >= 3
-                    ? localSlice[localSlice.count / 2]
-                    : globalMedRR
-                let maxLocalDev = localMed * 0.20
-                let maxGlobalDev = globalMedRR * 0.25
-                guard abs(rr - localMed) <= maxLocalDev && abs(rr - globalMedRR) <= maxGlobalDev else {
+                let lm = lmeds[idx]
+                guard abs(rr - lm) <= th2 && abs(rr - globalMedRR) <= maxGlobalDev else {
                     prevClean = nil
                     continue
                 }
                 if let p = prevClean {
                     let d = abs(rr - p)
-                    let maxJump = min(200.0, localMed * 0.22)
-                    if d <= maxJump {
+                    if d <= th1 {
                         sqSum += d * d
                         count += 1
                     }

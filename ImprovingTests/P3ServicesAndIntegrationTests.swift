@@ -2213,5 +2213,56 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertNil(d2.strain21)
         XCTAssertNil(d2.strainPct)
     }
+
+    func testKubiosAdaptiveRmssdPreservesHighHrvAthletesAndRejectsEctopicArtifacts() throws {
+        // Construct a clean 60-beat high-HRV athlete series (mean RR = 1200 ms / 50 bpm, strong RSA ~135 ms RMSSD)
+        let meanRr: Double = 1200.0
+        let period: Double = 4.6
+        let rsaAmp: Double = 152.0
+        var cleanRr: [Double] = []
+        cleanRr.reserveCapacity(60)
+        for i in 0..<60 {
+            let phase: Double = 2.0 * Double.pi * Double(i) / period
+            cleanRr.append(meanRr + rsaAmp * sin(phase))
+        }
+
+        // Compute exact ground-truth RMSSD directly from cleanRr
+        var gtSq: Double = 0.0
+        for i in 1..<cleanRr.count {
+            let d: Double = cleanRr[i] - cleanRr[i - 1]
+            gtSq += d * d
+        }
+        let groundTruth: Double = sqrt(gtSq / Double(cleanRr.count - 1))
+        XCTAssertGreaterThan(groundTruth, 120.0)
+
+        // Convert RR intervals to cumulative beat timestamps for HealthKitReader.computeBeatSeriesRmssd
+        func makeBeats(_ rrs: [Double]) -> [(TimeInterval, Bool)] {
+            var t: TimeInterval = 0.0
+            var out: [(TimeInterval, Bool)] = [(0.0, false)]
+            for rr in rrs {
+                t += rr / 1000.0
+                out.append((t, false))
+            }
+            return out
+        }
+
+        let hkClean = try XCTUnwrap(HealthKitReader.computeBeatSeriesRmssd(beats: makeBeats(cleanRr)))
+        let engClean = try XCTUnwrap(WhoopPhysiologyEngine.computeRmssdFromRRSegments([cleanRr]))
+        // Zero high-HRV downward clipping! (Previously fixed 200 ms cap crushed ~135 ms down to ~104 ms!)
+        XCTAssertEqual(hkClean, groundTruth, accuracy: 2.0)
+        XCTAssertEqual(engClean, groundTruth, accuracy: 2.0)
+
+        // Now inject an ectopic premature-compensatory pair (-38% / +42%) and a missed beat (+92%)
+        var noisyRr: [Double] = cleanRr
+        noisyRr[18] = meanRr * 0.62
+        noisyRr[19] = meanRr * 1.42
+        noisyRr[40] = 1980.0
+
+        let hkNoisy = try XCTUnwrap(HealthKitReader.computeBeatSeriesRmssd(beats: makeBeats(noisyRr)))
+        let engNoisy = try XCTUnwrap(WhoopPhysiologyEngine.computeRmssdFromRRSegments([noisyRr]))
+        // Ectopic & missed-beat spikes must be rejected cleanly (stay near ground truth, NOT blow up > 210 ms!)
+        XCTAssertEqual(hkNoisy, groundTruth, accuracy: 12.0)
+        XCTAssertEqual(engNoisy, groundTruth, accuracy: 12.0)
+    }
     #endif
 }
