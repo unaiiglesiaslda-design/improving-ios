@@ -582,6 +582,21 @@ extension ImprovingStore {
         HealthKitReader.shared.configuredRestingHrBpm = restingHrBpm > 30 ? restingHrBpm : 55.0
         HealthKitReader.shared.configuredMaxHrOverride = WhoopPhysiologyEngine.computeMaxHeartRate(profile: userProfile)
         HealthKitReader.shared.hrvCalculationMethod = hrvCalculationMethod
+        HealthKitReader.shared.useMindfulMorningHrv = useMindfulMorningHrv
+        #endif
+    }
+
+    func setUseMindfulMorningHrv(_ enabled: Bool) {
+        guard useMindfulMorningHrv != enabled else { return }
+        useMindfulMorningHrv = enabled
+        syncHealthKitConfiguration()
+        invalidateSectionCoachingCache(sections: [.hoy, .recuperacion, .sueno])
+        dataRevision += 1
+        persistState()
+        #if os(iOS)
+        if healthKitAuthorized && !healthKitSyncing {
+            connectAndSyncAppleHealth(days: 60)
+        }
         #endif
     }
 
@@ -814,6 +829,10 @@ extension ImprovingStore {
         var priorRhr: [Double] = []
         var priorResp: [Double] = []
         var priorTemp: [Double] = []
+        var priorDaytimeLnHrv: [Double] = []
+        var runningSleepDebtMin: Double = 0.0
+        var prevDayStrain21: Double = 0.0
+        var prevDayStrainPct: Int = 0
         var prevDayEndEnergy: Double? = nil
         var prevDayIso: String? = nil
 
@@ -829,11 +848,22 @@ extension ImprovingStore {
                 if let r = old.restingHrBpm { priorRhr.append(r) }
                 if let rr = old.respRateRpm { priorResp.append(rr) }
                 if let t = old.wristTempAbsoluteC { priorTemp.append(t) }
+                if let debt = old.sleepDebtMinutes { runningSleepDebtMin = Double(debt) }
+                if let s21 = old.strain21 { prevDayStrain21 = s21 }
+                if let sPct = old.strainPct { prevDayStrainPct = sPct }
                 if let lastE = old.energySamples5m.last?.value ?? old.energyBankPercent.map({ Double($0) }) {
                     prevDayEndEnergy = lastE
                     prevDayIso = iso
                 }
             }
+        }
+
+        // Build historical best 1RM map from logged strength sets for Biomechanical Muscular Load
+        var histBest1RM: [String: Double] = [:]
+        for s in strengthLogs where s.completed && s.weightKg > 0 && s.reps > 0 {
+            let k = s.exercise.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let e1rm = s.weightKg * (1.0 + Double(s.reps) / 30.0)
+            if e1rm > (histBest1RM[k] ?? 0) { histBest1RM[k] = e1rm }
         }
 
         var updatedAny = false
@@ -843,10 +873,11 @@ extension ImprovingStore {
             var d = realHistory[iso] ?? RealBiometricDaySummary(dateIso: iso)
             var hasReal = false
 
-            // 1. Sleeping HRV (Bevel All-Sleep RMSSD / WHOOP SWS RMSSD / Apple Salud SDNN)
+            // 1. Sleeping HRV (Bevel All-Sleep/Mindfulness RMSSD / WHOOP SWS RMSSD / Apple Salud SDNN)
             if snap.hrv.sampleCount > 0 && snap.hrv.weightedHRV > 2.0 {
                 d.hrvMs = AppleHealthExportImporter.round1(snap.hrv.weightedHRV)
                 d.hrvMethodLabel = snap.hrv.method
+                d.hrvSampleCount = snap.hrv.sampleCount
                 hasReal = true
             }
 
@@ -935,13 +966,50 @@ extension ImprovingStore {
                     }
                 }
 
+                // Capture automatic HealthKit daytime naps (if any) for Sleep Need, Sleep Debt & Energy Bank recharge
+                if !snap.naps.isEmpty {
+                    let autoNapMins = snap.naps.reduce(0) { $0 + $1.asleepMinutes }
+                    d.detectedNapMinutes = autoNapMins
+                    d.detectedNapSpans = snap.naps.enumerated().map { idx, n in
+                        let sEp = Int64(n.startDate.timeIntervalSince1970)
+                        let eEp = max(Int64(n.endDate.timeIntervalSince1970), sEp + Int64(max(n.asleepMinutes, 10) * 60))
+                        return SleepStageBlock(id: "hk_nap_\(iso)_\(idx)", stage: .core, startEpochSec: sEp, endEpochSec: eEp)
+                    }
+                } else {
+                    d.detectedNapMinutes = nil
+                    d.detectedNapSpans = nil
+                }
+
+                let effNapMin = max(napMinutesByDate[iso] ?? 0, d.detectedNapMinutes ?? 0)
+                let effNapCredit = effNapMin > 0 ? min(Int((Double(effNapMin) * 0.85).rounded()), 90) : 0
+                let sleepNeedToday = WhoopPhysiologyEngine.computeDynamicSleepNeed(
+                    baseTargetMinutes: Int((norms.sleepTargetHours * 60.0).rounded()),
+                    accumulatedDebtMinutes: Int(runningSleepDebtMin.rounded()),
+                    strain21: prevDayStrain21,
+                    strainPct: prevDayStrainPct,
+                    napCreditMinutes: effNapCredit,
+                    method: activeMethod,
+                    goalPct: 100
+                )
+
                 d.asleepMinutes = asleepMin
                 d.inBedMinutes = inBedMin
                 d.deepMinutes = deepMin
                 d.remMinutes = remMin
                 d.coreMinutes = coreMin
                 d.awakeMinutes = awakeMin
-                d.sleepDebtMinutes = max(Int((norms.sleepTargetHours * 60.0).rounded()) - asleepMin, 0)
+                let updatedDebt = WhoopPhysiologyEngine.updateCumulativeSleepDebt(
+                    previousDebtMinutes: runningSleepDebtMin,
+                    asleepMinutes: asleepMin,
+                    targetMinutes: norms.sleepTargetHours * 60.0,
+                    napMinutes: effNapMin
+                )
+                runningSleepDebtMin = Double(updatedDebt)
+                d.sleepDebtMinutes = updatedDebt
+                d.sleepPerformancePct = WhoopPhysiologyEngine.computeWhoopSleepPerformancePercent(
+                    asleepMinutes: asleepMin,
+                    sleepNeedMinutes: sleepNeedToday.totalMin
+                )
                 d.sleepPct = WhoopPhysiologyEngine.computeBevelSleepScore(
                     asleepMinutes: asleepMin,
                     inBedMinutes: inBedMin > 0 ? inBedMin : nil,
@@ -950,7 +1018,7 @@ extension ImprovingStore {
                     awakeMinutes: awakeMin,
                     awakeCount: awakeBlocks,
                     hrDipPct: hrDipPct,
-                    targetMinutes: norms.sleepTargetHours * 60.0,
+                    targetMinutes: Double(sleepNeedToday.totalMin),
                     deepTargetPct: norms.deepTargetPct,
                     remTargetPct: norms.remTargetPct
                 )
@@ -986,9 +1054,19 @@ extension ImprovingStore {
                 d.coreMinutes = nil
                 d.awakeMinutes = nil
                 d.sleepPct = nil
+                d.sleepPerformancePct = nil
                 d.sleepDebtMinutes = nil
                 d.sleepSession = nil
                 d.recoveryPct = nil
+                if !snap.naps.isEmpty {
+                    d.detectedNapMinutes = snap.naps.reduce(0) { $0 + $1.asleepMinutes }
+                    d.detectedNapSpans = snap.naps.enumerated().map { idx, n in
+                        let sEp = Int64(n.startDate.timeIntervalSince1970)
+                        let eEp = max(Int64(n.endDate.timeIntervalSince1970), sEp + Int64(max(n.asleepMinutes, 10) * 60))
+                        return SleepStageBlock(id: "hk_nap_\(iso)_\(idx)", stage: .core, startEpochSec: sEp, endEpochSec: eEp)
+                    }
+                    hasReal = true
+                }
             }
 
             // 6. Activity, Workouts, HR Zones & Bevel Strain
@@ -1017,21 +1095,27 @@ extension ImprovingStore {
                 populationMean: popRhr,
                 populationSigma: WhoopPhysiologyEngine.baselinePopulationRhrSigma,
                 floorSigma: WhoopPhysiologyEngine.baselineFloorRhrSigma,
-                windowDays: activeMethod.baselineWindowDays
+                windowDays: activeMethod.baselineWindowDays,
+                useEwmaDecay: activeMethod.usesEwmaBaselineDecay,
+                ewmaHalfLifeDays: activeMethod.ewmaHalfLifeDays
             )
             let lnHrvBaseline = WhoopPhysiologyEngine.computeRollingBaseline(
                 priorValues: activePriorHrv,
                 populationMean: hrvPopMean,
                 populationSigma: poolMethod.hrvPopulationSigma,
                 floorSigma: poolMethod.hrvFloorSigma,
-                windowDays: activeMethod.baselineWindowDays
+                windowDays: activeMethod.baselineWindowDays,
+                useEwmaDecay: activeMethod.usesEwmaBaselineDecay,
+                ewmaHalfLifeDays: activeMethod.ewmaHalfLifeDays
             )
             let respBaseline = WhoopPhysiologyEngine.computeRollingBaseline(
                 priorValues: priorResp,
                 populationMean: popResp,
                 populationSigma: WhoopPhysiologyEngine.baselinePopulationRespSigma,
                 floorSigma: WhoopPhysiologyEngine.baselineFloorRespSigma,
-                windowDays: activeMethod.baselineWindowDays
+                windowDays: activeMethod.baselineWindowDays,
+                useEwmaDecay: activeMethod.usesEwmaBaselineDecay,
+                ewmaHalfLifeDays: activeMethod.ewmaHalfLifeDays
             )
             let rhrRef = d.restingHrBpm ?? rhrBaseline.mean
 
@@ -1041,14 +1125,6 @@ extension ImprovingStore {
                     let sEp = Int64(w.startDate.timeIntervalSince1970)
                     let eEp = max(Int64(w.endDate.timeIntervalSince1970), sEp + Int64(w.durationMinutes * 60))
                     workoutSpans.append(sEp...eEp)
-                    let ws = WhoopPhysiologyEngine.computeWorkoutStrain(
-                        durationMin: w.durationMinutes,
-                        kcal: w.activeCalories,
-                        avgHrBpm: w.avgHeartRate,
-                        rhrBpm: rhrRef,
-                        maxHrBpm: maxHr,
-                        banisterB: userProfile.sex.banisterB
-                    )
                     let zSec6: [Int]? = (w.zoneSeconds6.count == 6 && w.zoneSeconds6.reduce(0, +) > 0) ? w.zoneSeconds6 : nil
                     let zMin6: [Int]? = zSec6.map { arr in arr.map { Int((Double($0) / 60.0).rounded()) } }
                     let hrPts: [TimedBiometricPoint]? = w.hrSamples.isEmpty ? nil : w.hrSamples.map { s in
@@ -1059,6 +1135,16 @@ extension ImprovingStore {
                             epochSec: Int64(s.date.timeIntervalSince1970)
                         )
                     }
+                    let ws = WhoopPhysiologyEngine.computeWorkoutStrain(
+                        durationMin: w.durationMinutes,
+                        kcal: w.activeCalories,
+                        avgHrBpm: w.avgHeartRate,
+                        rhrBpm: rhrRef,
+                        maxHrBpm: maxHr,
+                        banisterB: userProfile.sex.banisterB,
+                        hrSamples: hrPts,
+                        hrZoneSeconds6: zSec6
+                    )
                     let rPts: [WorkoutRoutePoint]? = w.routePoints.isEmpty ? nil : w.routePoints.map {
                         WorkoutRoutePoint(latitude: $0.latitude, longitude: $0.longitude, altitudeM: $0.altitudeM, speedMps: $0.speedMps, epochSec: $0.epochSec)
                     }
@@ -1097,7 +1183,31 @@ extension ImprovingStore {
                 var mergedWorkouts = importedWorkouts
                 for existingW in d.workouts {
                     if let dupIdx = mergedWorkouts.firstIndex(where: { $0.id == existingW.id || WhoopExportImporter.workoutsOverlapOrMatch($0, existingW) }) {
-                        mergedWorkouts[dupIdx] = Self.mergeWorkoutPreservingUserAnnotations(fresh: mergedWorkouts[dupIdx], existing: existingW)
+                        var combined = Self.mergeWorkoutPreservingUserAnnotations(fresh: mergedWorkouts[dupIdx], existing: existingW)
+                        if (combined.loggedExercises?.isEmpty == false) || (combined.totalSets ?? 0) > 0 || combined.rpe != nil {
+                            let bioLoad = WhoopPhysiologyEngine.computeBiomechanicalMuscularLoad(
+                                for: combined,
+                                userWeightKg: userProfile.weightKg,
+                                historicalBest1RMByExercise: histBest1RM
+                            )
+                            let updatedWs = WhoopPhysiologyEngine.computeWorkoutStrain(
+                                durationMin: combined.durationMin,
+                                kcal: combined.kcal,
+                                avgHrBpm: combined.avgHrBpm,
+                                rhrBpm: rhrRef,
+                                maxHrBpm: maxHr,
+                                banisterB: userProfile.sex.banisterB,
+                                totalSets: combined.totalSets ?? 0,
+                                totalVolumeKg: combined.totalVolumeKg ?? 0,
+                                rpe: combined.rpe,
+                                hrSamples: combined.hrSamples,
+                                hrZoneSeconds6: combined.hrZoneSeconds6,
+                                muscularLoadOverride: bioLoad > 0 ? bioLoad : nil
+                            )
+                            combined.strainScore = updatedWs.strain21
+                            combined.strainPct = updatedWs.strainPct
+                        }
+                        mergedWorkouts[dupIdx] = combined
                     } else {
                         mergedWorkouts.append(existingW)
                         if let sEp = existingW.startEpochSec {
@@ -1130,8 +1240,13 @@ extension ImprovingStore {
                 hasReal = true
             }
 
-            // 7. Method-Calibrated Adaptive Recovery % (strictly requires recorded sleep for the day — never show recovery without sleep!)
+            // 7. Method-Calibrated Adaptive Recovery % (strictly requires recorded sleep + luteal phase calibration + WHOOP Sleep Performance)
             let hasSleepForRecovery = d.hasRecordedSleep
+            let lutealActive = WhoopPhysiologyEngine.computeCyclePhase(
+                settings: cycleTrackingSettings,
+                referenceDate: snap.day
+            )?.isLutealCalibrationActive == true
+            let recoverySleepMetric = (activeMethod == .whoop) ? (d.sleepPerformancePct ?? d.sleepPct) : d.sleepPct
             d.recoveryPct = hasSleepForRecovery ? WhoopPhysiologyEngine.computeBevelRecoveryPercent(
                 hrvMs: d.hrvMs,
                 rhrBpm: d.restingHrBpm,
@@ -1142,25 +1257,39 @@ extension ImprovingStore {
                 rhrBaseline: rhrBaseline,
                 respBaseline: respBaseline,
                 profile: userProfile,
-                sleepPct: d.sleepPct,
+                sleepPct: recoverySleepMetric,
                 method: activeMethod,
-                hrvScaleOverride: poolMethod.hrvPopulationScale
+                hrvScaleOverride: poolMethod.hrvPopulationScale,
+                lutealPhaseActive: lutealActive
             ) : nil
 
-            // 8. Bevel Calibrated Strain
+            // 8. High-Resolution Cardio & Biomechanical Muscular Strain
             if let strainPair = WhoopPhysiologyEngine.computeBevelStrain(
                 profile: userProfile,
                 rhrBpm: rhrRef,
                 hrZoneMinutes: d.hrZoneMinutes,
                 workouts: d.workouts,
-                activeKcal: d.activeKcal.map { Double($0) }
+                activeKcal: d.activeKcal.map { Double($0) },
+                historicalBest1RMByExercise: histBest1RM
             ) {
                 d.strain21 = strainPair.strain21
                 d.strainPct = strainPair.strainPct
+                prevDayStrain21 = strainPair.strain21
+                prevDayStrainPct = strainPair.strainPct
                 hasReal = true
             }
 
-            // 9. 5-Minute Stress + CONTINUOUS Cross-Day Energy Bank (ZERO midnight jump + Low Power Mode sleep resilience!)
+            // 9. Motion-Filtered 5-Minute Stress (Steps + Workout Exclusion + Daytime HRV 14d Baseline) + Exponential Energy Bank!
+            let daytimeHrvTuples: [(Int64, Double)] = snap.intradayHrvSamples.map { (Int64($0.date.timeIntervalSince1970), $0.value) }
+            let daytimeLnHrvBaseline = WhoopPhysiologyEngine.computeRollingBaseline(
+                priorValues: priorDaytimeLnHrv,
+                populationMean: hrvPopMean,
+                populationSigma: poolMethod.hrvPopulationSigma,
+                floorSigma: poolMethod.hrvFloorSigma,
+                windowDays: 14,
+                useEwmaDecay: true,
+                ewmaHalfLifeDays: 6.0
+            )
             var stress5m: [TimedBiometricPoint] = []
             if !snap.intradayHrSamples.isEmpty {
                 let hrTuples: [(Int64, Int, Double)] = snap.intradayHrSamples.map { s in
@@ -1179,7 +1308,12 @@ extension ImprovingStore {
                     maxHr: maxHr,
                     hrvFactor: hrvFactor,
                     sleepStartEpoch: sleepStartEp,
-                    sleepEndEpoch: sleepEndEp
+                    sleepEndEpoch: sleepEndEp,
+                    workoutSpans: workoutSpans,
+                    stepBuckets5m: snap.intradayStepBuckets5m,
+                    daytimeHrvSamples: daytimeHrvTuples,
+                    daytimeLnHrvBaselineMean: daytimeLnHrvBaseline.mean,
+                    method: activeMethod
                 )
                 if !stress5m.isEmpty {
                     d.stressSamples5m = stress5m
@@ -1187,9 +1321,14 @@ extension ImprovingStore {
                     hasReal = true
                 }
             }
+            if !snap.intradayHrvSamples.isEmpty {
+                let dayMeanHrv = snap.intradayHrvSamples.map(\.value).reduce(0, +) / Double(snap.intradayHrvSamples.count)
+                if dayMeanHrv > 2.0 { priorDaytimeLnHrv.append(log(dayMeanHrv)) }
+            }
 
+            let napSpansToday: [ClosedRange<Int64>] = (d.detectedNapSpans ?? []).map { $0.startEpochSec...$0.endEpochSec }
             let hasRecordedSleepToday = (sleepStartEp != nil && sleepEndEp != nil) || ((d.asleepMinutes ?? 0) > 0)
-            if !stress5m.isEmpty || hasRecordedSleepToday {
+            if !stress5m.isEmpty || hasRecordedSleepToday || !napSpansToday.isEmpty {
                 let isConsecutiveDay: Bool = {
                     guard let prevIso = prevDayIso,
                           let prevDt = isoFormatter.date(from: prevIso),
@@ -1215,7 +1354,8 @@ extension ImprovingStore {
                     sleepEndEpoch: sleepEndEp,
                     workoutSpans: workoutSpans,
                     asleepMinutes: d.asleepMinutes,
-                    dayStartEpoch: Int64(cal.startOfDay(for: snap.day).timeIntervalSince1970)
+                    dayStartEpoch: Int64(cal.startOfDay(for: snap.day).timeIntervalSince1970),
+                    napSpans: napSpansToday
                 )
                 if let lastPt = energy5m.last {
                     d.energySamples5m = energy5m

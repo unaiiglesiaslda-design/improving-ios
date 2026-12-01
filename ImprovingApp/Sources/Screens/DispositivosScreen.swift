@@ -471,6 +471,58 @@ struct DispositivosScreen: View {
                                         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.6))
                                 }
                             }
+
+                            let maturity = store.baselineMaturityStatus
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(maturity.isMature ? BevelColors.greenPrimary : BevelColors.amberStart)
+                                    .frame(width: 7, height: 7)
+                                Text(maturity.label)
+                                    .font(ImprovingFont.caption(11.5))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(maturity.isMature ? BevelColors.greenPrimary : BevelColors.amberStart)
+                                Spacer()
+                                if store.hrvCalculationMethod.usesEwmaBaselineDecay {
+                                    Text("EWMA reciente")
+                                        .font(ImprovingFont.microLabel(9.5))
+                                        .foregroundColor(BevelColors.textMuted)
+                                }
+                            }
+                            .padding(.top, 2)
+
+                            if store.hrvCalculationMethod == .bevel {
+                                Toggle(isOn: Binding(
+                                    get: { store.useMindfulMorningHrv },
+                                    set: { store.setUseMindfulMorningHrv($0) }
+                                )) {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text("Usar Mindfulness («Respirar») al despertar")
+                                            .font(ImprovingFont.caption(12))
+                                            .fontWeight(.semibold)
+                                            .foregroundColor(BevelColors.textPrimary)
+                                        Text("Si haces 1–3 min de Atención Plena tras despertar, prioriza esa serie RMSSD limpia.")
+                                            .font(ImprovingFont.caption(10.5))
+                                            .foregroundColor(BevelColors.textSecondary)
+                                    }
+                                }
+                                .tint(BevelColors.emeraldEnd)
+                                .padding(.top, 4)
+                            }
+
+                            if let densityTip = store.hrvSamplingDensityDiagnostic.tipText {
+                                HStack(alignment: .top, spacing: 6) {
+                                    Image(systemName: "waveform.path.ecg")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(BevelColors.amberStart)
+                                        .padding(.top, 1)
+                                    Text(densityTip)
+                                        .font(ImprovingFont.caption(10.5))
+                                        .foregroundColor(BevelColors.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .padding(9)
+                                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.amberStart.opacity(0.09)))
+                            }
                         }
 
                         Divider().background(BevelColors.divider)

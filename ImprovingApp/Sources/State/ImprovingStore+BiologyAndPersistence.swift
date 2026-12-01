@@ -634,7 +634,8 @@ extension ImprovingStore {
             dynamicStrainNutritionEnabled: dynamicStrainNutritionEnabled,
             activeGoalEventPlan: activeGoalEventPlan,
             voiceReadoutAutoEnabled: voiceReadoutAutoEnabled,
-            hrvCalculationMethod: hrvCalculationMethod
+            hrvCalculationMethod: hrvCalculationMethod,
+            useMindfulMorningHrv: useMindfulMorningHrv
         )
     }
 
@@ -803,6 +804,7 @@ extension ImprovingStore {
         if let gPlan = snap.activeGoalEventPlan { activeGoalEventPlan = gPlan }
         if let vAuto = snap.voiceReadoutAutoEnabled { voiceReadoutAutoEnabled = vAuto }
         if let hrvMethod = snap.hrvCalculationMethod { hrvCalculationMethod = hrvMethod }
+        if let mindful = snap.useMindfulMorningHrv { useMindfulMorningHrv = mindful }
 
         // Automatically migrate retired Gemini 2.0 / 2.5-flash-lite defaults to live Auto-Discovery ("auto")
         if snap.selectedGeminiModel == "gemini-2.5-flash-lite" || snap.selectedGeminiModel == "gemini-2.0-flash" || snap.selectedGeminiModel.isEmpty {

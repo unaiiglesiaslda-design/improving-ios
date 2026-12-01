@@ -165,6 +165,7 @@ public struct SleepStageSample: Sendable {
 public struct DailyHealthSnapshot: Sendable {
     public let day: Date
     public let sleep: NightlySleepSession?
+    public let naps: [DetectedNapSession]
     public let hrv: ProcessedNightlyHRV
     public let heartRate: ProcessedNightlyHeartRate
     public let vitals: ProcessedNocturnalVitals
@@ -174,6 +175,9 @@ public struct DailyHealthSnapshot: Sendable {
     public let workouts: [WorkoutSummary]
     public let liveHeartRate: Double?
     public let intradayHrSamples: [TimedHealthSample]
+    public let intradayStepBuckets5m: [Int: Int]
+    public let intradayHrvSamples: [TimedHealthSample]
+    public let morningMindfulHrvSamples: [TimedHealthSample]
     public let sleepHrSamples: [TimedHealthSample]
     public let sleepHrvSamples: [TimedHealthSample]
     public let sleepRespSamples: [TimedHealthSample]
@@ -187,6 +191,66 @@ public struct DailyHealthSnapshot: Sendable {
     public let diastolicBp: Int?
     public let daylightMinutes: Int?
     public let sleepNoiseOver50Db: Bool?
+
+    public init(
+        day: Date,
+        sleep: NightlySleepSession?,
+        naps: [DetectedNapSession] = [],
+        hrv: ProcessedNightlyHRV,
+        heartRate: ProcessedNightlyHeartRate,
+        vitals: ProcessedNocturnalVitals,
+        steps: Int?,
+        activeCalories: Double?,
+        basalCalories: Double?,
+        workouts: [WorkoutSummary],
+        liveHeartRate: Double?,
+        intradayHrSamples: [TimedHealthSample],
+        intradayStepBuckets5m: [Int: Int] = [:],
+        intradayHrvSamples: [TimedHealthSample] = [],
+        morningMindfulHrvSamples: [TimedHealthSample] = [],
+        sleepHrSamples: [TimedHealthSample],
+        sleepHrvSamples: [TimedHealthSample],
+        sleepRespSamples: [TimedHealthSample],
+        sleepSpo2Samples: [TimedHealthSample],
+        vo2Max: Double?,
+        hrRecoveryBpm: Double?,
+        bodyWeightKg: Double?,
+        bodyFatPct: Double?,
+        leanMassKg: Double?,
+        systolicBp: Int?,
+        diastolicBp: Int?,
+        daylightMinutes: Int?,
+        sleepNoiseOver50Db: Bool?
+    ) {
+        self.day = day
+        self.sleep = sleep
+        self.naps = naps
+        self.hrv = hrv
+        self.heartRate = heartRate
+        self.vitals = vitals
+        self.steps = steps
+        self.activeCalories = activeCalories
+        self.basalCalories = basalCalories
+        self.workouts = workouts
+        self.liveHeartRate = liveHeartRate
+        self.intradayHrSamples = intradayHrSamples
+        self.intradayStepBuckets5m = intradayStepBuckets5m
+        self.intradayHrvSamples = intradayHrvSamples
+        self.morningMindfulHrvSamples = morningMindfulHrvSamples
+        self.sleepHrSamples = sleepHrSamples
+        self.sleepHrvSamples = sleepHrvSamples
+        self.sleepRespSamples = sleepRespSamples
+        self.sleepSpo2Samples = sleepSpo2Samples
+        self.vo2Max = vo2Max
+        self.hrRecoveryBpm = hrRecoveryBpm
+        self.bodyWeightKg = bodyWeightKg
+        self.bodyFatPct = bodyFatPct
+        self.leanMassKg = leanMassKg
+        self.systolicBp = systolicBp
+        self.diastolicBp = diastolicBp
+        self.daylightMinutes = daylightMinutes
+        self.sleepNoiseOver50Db = sleepNoiseOver50Db
+    }
 }
 
 public enum DataConfidence: String, Codable, Sendable {
@@ -365,6 +429,7 @@ public final class HealthKitReader: ObservableObject {
     public var configuredRestingHrBpm: Double = 55.0
     public var configuredMaxHrOverride: Int? = nil
     public var hrvCalculationMethod: HRVCalculationMethod = .bevel
+    public var useMindfulMorningHrv: Bool = false
 
     private var activeObserverQueries: [HKObserverQuery] = []
     private var lastObserverSyncAt: Date = .distantPast
@@ -419,6 +484,9 @@ public final class HealthKitReader: ObservableObject {
         }
         if let sleepType = HKCategoryType.categoryType(forIdentifier: .sleepAnalysis) {
             readTypes.insert(sleepType)
+        }
+        if let mindfulType = HKCategoryType.categoryType(forIdentifier: .mindfulSession) {
+            readTypes.insert(mindfulType)
         }
 
         try await healthStore.requestAuthorization(toShare: [], read: readTypes)
@@ -536,11 +604,17 @@ public final class HealthKitReader: ObservableObject {
         let dayStart = cal.startOfDay(for: targetDay)
         let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart)!
 
-        let sleepSession = await extractPrimarySleepSession(around: dayStart)
-        let (hrvData, sleepHrvSamples) = await extractNocturnalHRV(sleepSession: sleepSession, targetDay: dayStart)
+        let (sleepSession, naps) = await extractSleepAndNaps(around: dayStart)
+        let (daytimeHrvSamples, morningMindfulHrv) = await extractIntradayDaytimeHRV(sleepSession: sleepSession, targetDay: dayStart)
+        let (hrvData, sleepHrvSamples) = await extractNocturnalHRV(
+            sleepSession: sleepSession,
+            targetDay: dayStart,
+            morningMindfulHrv: morningMindfulHrv
+        )
         let (hrData, sleepHrSamples, intradayHrSamples, daytimeMeanHr) = await extractHeartRates(sleepSession: sleepSession, targetDay: dayStart)
         let (vitalsData, sleepRespSamples, sleepSpo2Samples, sleepNoiseOver50) = await extractNocturnalVitals(sleepSession: sleepSession, targetDay: dayStart)
         let (steps, cals, workouts) = await extractDailyActivity(targetDay: dayStart)
+        let stepBuckets5m = await extractFiveMinuteStepBuckets(for: dayStart)
         let basalCals = await querySumQuantity(.basalEnergyBurned, unit: .kilocalorie(), start: dayStart, end: dayEnd)
 
         let vo2 = await queryMeanQuantity(.vo2Max, unit: HKUnit(from: "mL/kg*min"), start: dayStart, end: dayEnd)
@@ -555,6 +629,7 @@ public final class HealthKitReader: ObservableObject {
         return DailyHealthSnapshot(
             day: dayStart,
             sleep: sleepSession,
+            naps: naps,
             hrv: hrvData,
             heartRate: hrData,
             vitals: vitalsData,
@@ -564,6 +639,9 @@ public final class HealthKitReader: ObservableObject {
             workouts: workouts,
             liveHeartRate: daytimeMeanHr,
             intradayHrSamples: intradayHrSamples,
+            intradayStepBuckets5m: stepBuckets5m,
+            intradayHrvSamples: daytimeHrvSamples,
+            morningMindfulHrvSamples: morningMindfulHrv,
             sleepHrSamples: sleepHrSamples,
             sleepHrvSamples: sleepHrvSamples,
             sleepRespSamples: sleepRespSamples,
@@ -580,14 +658,18 @@ public final class HealthKitReader: ObservableObject {
         )
     }
 
-    // MARK: - 4. Sleep Session with Interval Deduplication
+    // MARK: - 4. Sleep Session & Automatic Daytime Nap Detection with Interval Deduplication
 
     public func extractPrimarySleepSession(around targetDate: Date) async -> NightlySleepSession? {
-        guard let sleepType = HKCategoryType.categoryType(forIdentifier: .sleepAnalysis) else { return nil }
+        await extractSleepAndNaps(around: targetDate).primary
+    }
+
+    public func extractSleepAndNaps(around targetDate: Date) async -> (primary: NightlySleepSession?, naps: [DetectedNapSession]) {
+        guard let sleepType = HKCategoryType.categoryType(forIdentifier: .sleepAnalysis) else { return (nil, []) }
 
         let cal = Calendar.current
         guard let windowStart = cal.date(byAdding: .hour, value: -10, to: targetDate),
-              let windowEnd = cal.date(byAdding: .hour, value: 16, to: targetDate) else { return nil }
+              let windowEnd = cal.date(byAdding: .hour, value: 23, to: targetDate) else { return (nil, []) }
 
         let predicate = HKQuery.predicateForSamples(withStart: windowStart, end: windowEnd, options: [])
         let sortDescriptor = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
@@ -598,15 +680,17 @@ public final class HealthKitReader: ObservableObject {
             }
             healthStore.execute(query)
         }
-        guard !samples.isEmpty else { return nil }
+        guard !samples.isEmpty else { return (nil, []) }
 
-        // Keep sleep belonging to this night:
+        // Keep sleep belonging to this night + daytime naps on targetDate:
         // - Include pre-midnight evening blocks (>= 18:00 prev day)
-        // - Exclude next-night bedtime blocks starting >= 19:30 on targetDate so daytime HRV never leaks in!
+        // - Exclude next-night bedtime blocks starting >= 21:30 on targetDate so next night's sleep never leaks in
         guard let prevEveningCutoff = cal.date(byAdding: .hour, value: -6, to: targetDate),
-              let nextNightCutoff = cal.date(byAdding: .minute, value: 19 * 60 + 30, to: targetDate) else { return nil }
+              let nextNightCutoff = cal.date(byAdding: .minute, value: 21 * 60 + 30, to: targetDate),
+              let napMinStart = cal.date(byAdding: .hour, value: 9, to: targetDate),
+              let primaryNextNightCutoff = cal.date(byAdding: .minute, value: 19 * 60 + 30, to: targetDate) else { return (nil, []) }
         let daySamples = samples.filter { $0.endDate >= prevEveningCutoff && $0.startDate < nextNightCutoff }
-        guard !daySamples.isEmpty else { return nil }
+        guard !daySamples.isEmpty else { return (nil, []) }
 
         let isRealAsleepValue: (Int) -> Bool = { v in
             v == HKCategoryValueSleepAnalysis.asleepDeep.rawValue ||
@@ -628,11 +712,11 @@ public final class HealthKitReader: ObservableObject {
             }
         } else {
             // Must have at least one genuine asleep sample from any source (strictly ignore inBed-only / awake-only days!)
-            guard daySamples.contains(where: { isRealAsleepValue($0.value) }) else { return nil }
+            guard daySamples.contains(where: { isRealAsleepValue($0.value) }) else { return (nil, []) }
             sourceFiltered = daySamples
         }
 
-        // Cluster contiguous sleep blocks (gap <= 90 min) and pick the primary overnight session ending on targetDate
+        // Cluster contiguous sleep blocks (gap <= 90 min)
         let sortedByStart = sourceFiltered.sorted { $0.startDate < $1.startDate }
         var clusters: [[HKCategorySample]] = []
         var currentCluster: [HKCategorySample] = []
@@ -652,19 +736,50 @@ public final class HealthKitReader: ObservableObject {
         }
         if !currentCluster.isEmpty { clusters.append(currentCluster) }
 
-        // Keep ONLY clusters whose real asleep intervals actually wake up on `targetDate` (>= 00:00 of targetDate)
-        // so a previous-day afternoon/evening nap never leaks into today as fake overnight sleep!
-        let overnightClusters = clusters.filter { cluster in
-            let asleepSpans = cluster.filter { isRealAsleepValue($0.value) }
-            guard let maxAsleepEnd = asleepSpans.map(\.endDate).max() else { return false }
-            return maxAsleepEnd >= targetDate
+        // Helper to extract real asleep intervals + duration of a cluster
+        func clusterAsleepInfo(_ cluster: [HKCategorySample]) -> (minutes: Double, start: Date, end: Date, source: String?)? {
+            let asleep = cluster.filter { isRealAsleepValue($0.value) }
+            guard !asleep.isEmpty else { return nil }
+            let staged = asleep.filter { $0.value != HKCategoryValueSleepAnalysis.asleepUnspecified.rawValue }
+            let pool = staged.isEmpty ? asleep : staged
+            let mins = mergeMinutes(pool.map { ($0.startDate, $0.endDate) })
+            guard let s = pool.map(\.startDate).min(), let e = pool.map(\.endDate).max() else { return nil }
+            return (mins, s, e, pool.first?.sourceRevision.source.name)
         }
-        guard let cleanSamples: [HKCategorySample] = overnightClusters.max(by: { a, b in
-            let asleepA = mergeMinutes(a.filter { isRealAsleepValue($0.value) }.map { ($0.startDate, $0.endDate) })
-            let asleepB = mergeMinutes(b.filter { isRealAsleepValue($0.value) }.map { ($0.startDate, $0.endDate) })
-            return asleepA < asleepB
-        }) else {
-            return nil
+
+        // Keep ONLY overnight clusters whose asleep ends >= 00:00 of targetDate and starts before 19:30 of targetDate
+        let overnightCandidates = clusters.enumerated().compactMap { idx, cluster -> (Int, [HKCategorySample], Double)? in
+            guard let info = clusterAsleepInfo(cluster),
+                  info.end >= targetDate,
+                  info.start < primaryNextNightCutoff else { return nil }
+            // Reject short daytime afternoon naps (< 2h starting after 11:00) from being promoted to primary overnight sleep!
+            if let lateMorning = cal.date(byAdding: .hour, value: 11, to: targetDate),
+               info.start >= lateMorning && info.minutes < 120.0 {
+                return nil
+            }
+            guard info.minutes >= 30.0 else { return nil }
+            return (idx, cluster, info.minutes)
+        }
+
+        let bestPrimaryEntry = overnightCandidates.max { $0.2 < $1.2 }
+        let primaryIdx = bestPrimaryEntry?.0
+
+        // Extract genuine daytime naps from all non-primary clusters (15...210 min asleep, starting 09:00...21:00 on targetDate)
+        var detectedNaps: [DetectedNapSession] = []
+        for (idx, cluster) in clusters.enumerated() where idx != primaryIdx {
+            guard let info = clusterAsleepInfo(cluster) else { continue }
+            guard info.start >= napMinStart && info.start < nextNightCutoff else { continue }
+            guard (15.0...210.0).contains(info.minutes) else { continue }
+            detectedNaps.append(DetectedNapSession(
+                startDate: info.start,
+                endDate: info.end,
+                asleepMinutes: Int(info.minutes.rounded()),
+                sourceName: info.source
+            ))
+        }
+
+        guard let cleanSamples = bestPrimaryEntry?.1 else {
+            return (nil, detectedNaps)
         }
 
         var deepRanges: [(Date, Date)] = []
@@ -708,18 +823,12 @@ public final class HealthKitReader: ObservableObject {
 
         let stagedAsleep = deepMin + remMin + coreMin
         let totalAsleep = stagedAsleep > 0 ? stagedAsleep : unspecMin
-        // Require a real recorded sleep session (>= 30 min asleep); ignore short glitches or inBed-only entries!
-        guard totalAsleep >= 30.0 else { return nil }
+        guard totalAsleep >= 30.0 else { return (nil, detectedNaps) }
 
-        // Strict staged-sleep priority: when Watch staged sleep exists, drop overlapping iPhone `unspecRanges`!
         let allAsleep = stagedAsleep > 0 ? (deepRanges + remRanges + coreRanges) : unspecRanges
         guard let asleepStart = allAsleep.map(\.0).min(),
-              let asleepEnd = allAsleep.map(\.1).max() else { return nil }
-        // Reject short daytime afternoon naps (< 2h starting after 11:00) so they never fake overnight sleep & recovery!
-        if let lateMorning = cal.date(byAdding: .hour, value: 11, to: targetDate),
-           asleepStart >= lateMorning && totalAsleep < 120.0 {
-            return nil
-        }
+              let asleepEnd = allAsleep.map(\.1).max() else { return (nil, detectedNaps) }
+
         // Only keep InBed spans within 60m before falling asleep / 30m after waking (drops awake bedtime schedules)
         let nearInBed = inBedRanges.filter { $0.1 >= asleepStart.addingTimeInterval(-3600) && $0.0 <= asleepEnd.addingTimeInterval(1800) }
         let nearInBedMin = mergeMinutes(nearInBed)
@@ -735,7 +844,7 @@ public final class HealthKitReader: ObservableObject {
         let efficiency = inBedMin > 0 ? min(100.0, (totalAsleep / inBedMin) * 100.0) : 0.0
         let restorative = totalAsleep > 0 ? min(100.0, ((deepMin + remMin) / totalAsleep) * 100.0) : 0.0
 
-        return NightlySleepSession(
+        let primary = NightlySleepSession(
             startDate: overallStart,
             endDate: overallEnd,
             inBedMinutes: inBedMin,
@@ -754,6 +863,7 @@ public final class HealthKitReader: ObservableObject {
             awakeIntervals: awakeRanges,
             deepIntervals: deepRanges
         )
+        return (primary, detectedNaps)
     }
 
     private func mergeMinutes(_ ranges: [(Date, Date)]) -> Double {
@@ -887,7 +997,122 @@ public final class HealthKitReader: ObservableObject {
         return pool.reduce(0, +) / Double(pool.count)
     }
 
-    private func extractNocturnalHRV(sleepSession: NightlySleepSession?, targetDay: Date) async -> (ProcessedNightlyHRV, [TimedHealthSample]) {
+    /// Extracts daytime HRV readings (strictly outside sleep) for real-time Stress Monitor coupling,
+    /// plus optional post-wake Mindfulness ("Respirar") beat-to-beat RMSSD sessions (Bevel Wake-up HRV option).
+    private func extractIntradayDaytimeHRV(
+        sleepSession: NightlySleepSession?,
+        targetDay: Date
+    ) async -> (daytime: [TimedHealthSample], mindfulMorning: [TimedHealthSample]) {
+        let cal = Calendar.current
+        let dayStart = cal.startOfDay(for: targetDay)
+        let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart)!
+        let msUnit = HKUnit.secondUnit(with: .milli)
+        let sortAsc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
+        let selectedMethod = hrvCalculationMethod
+
+        func queryDaySdnn(from s: Date, to e: Date) async -> [TimedHealthSample] {
+            guard let hrvType = HKQuantityType.quantityType(forIdentifier: .heartRateVariabilitySDNN) else { return [] }
+            let pred = HKQuery.predicateForSamples(withStart: s, end: e, options: [])
+            let samples: [HKQuantitySample] = await withCheckedContinuation { continuation in
+                let q = HKSampleQuery(sampleType: hrvType, predicate: pred, limit: HKObjectQueryNoLimit, sortDescriptors: [sortAsc]) { _, res, _ in
+                    continuation.resume(returning: (res as? [HKQuantitySample]) ?? [])
+                }
+                healthStore.execute(q)
+            }
+            return samples.compactMap { s in
+                let v = s.quantity.doubleValue(for: msUnit)
+                return (3.0...350.0).contains(v) ? TimedHealthSample(date: s.startDate, value: v) : nil
+            }
+        }
+
+        // 1. Daytime HRV samples strictly outside sleep
+        let rawDayHrv: [TimedHealthSample]
+        if selectedMethod == .appleHealth {
+            rawDayHrv = await queryDaySdnn(from: dayStart, to: dayEnd)
+        } else {
+            let rmssd = await extractHeartbeatSeriesRmssd(from: dayStart, to: dayEnd)
+            rawDayHrv = rmssd.isEmpty ? await queryDaySdnn(from: dayStart, to: dayEnd) : rmssd
+        }
+        let daytimeOnly: [TimedHealthSample]
+        if let sl = sleepSession {
+            daytimeOnly = rawDayHrv.filter { !sl.isDuringAsleep($0.date, toleranceSec: 90) }
+        } else {
+            daytimeOnly = rawDayHrv
+        }
+
+        // 2. Post-wake Mindfulness ("Atención Plena / Respirar") sessions for optional Bevel Wake-up HRV anchor
+        var mindfulMorning: [TimedHealthSample] = []
+        if let mindfulType = HKCategoryType.categoryType(forIdentifier: .mindfulSession) {
+            let mStart: Date
+            let mEnd: Date
+            if let sl = sleepSession {
+                mStart = sl.endDate.addingTimeInterval(-300)
+                mEnd = sl.endDate.addingTimeInterval(75 * 60)
+            } else {
+                mStart = cal.date(byAdding: .hour, value: 5, to: dayStart) ?? dayStart
+                mEnd = cal.date(byAdding: .hour, value: 11, to: dayStart) ?? dayStart
+            }
+            let pred = HKQuery.predicateForSamples(withStart: mStart, end: mEnd, options: [])
+            let mSessions: [HKCategorySample] = await withCheckedContinuation { continuation in
+                let q = HKSampleQuery(sampleType: mindfulType, predicate: pred, limit: 10, sortDescriptors: [sortAsc]) { _, res, _ in
+                    continuation.resume(returning: (res as? [HKCategorySample]) ?? [])
+                }
+                healthStore.execute(q)
+            }
+            if !mSessions.isEmpty {
+                for ms in mSessions {
+                    let sWin = ms.startDate.addingTimeInterval(-60)
+                    let eWin = ms.endDate.addingTimeInterval(120)
+                    let matched = rawDayHrv.filter { $0.date >= sWin && $0.date <= eWin }
+                    mindfulMorning.append(contentsOf: matched)
+                }
+            }
+        }
+        return (daytimeOnly, mindfulMorning)
+    }
+
+    /// Aggregates 5-minute step buckets via a single fast `HKStatisticsCollectionQuery` for Stress motion filtering!
+    private func extractFiveMinuteStepBuckets(for targetDay: Date) async -> [Int: Int] {
+        guard let stepType = HKQuantityType.quantityType(forIdentifier: .stepCount) else { return [:] }
+        let cal = Calendar.current
+        let dayStart = cal.startOfDay(for: targetDay)
+        let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart)!
+        let pred = HKQuery.predicateForSamples(withStart: dayStart, end: dayEnd, options: .strictStartDate)
+        var interval = DateComponents()
+        interval.minute = 5
+
+        return await withCheckedContinuation { continuation in
+            let q = HKStatisticsCollectionQuery(
+                quantityType: stepType,
+                quantitySamplePredicate: pred,
+                options: .cumulativeSum,
+                anchorDate: dayStart,
+                intervalComponents: interval
+            )
+            q.initialResultsHandler = { _, results, _ in
+                guard let results else {
+                    continuation.resume(returning: [:])
+                    return
+                }
+                var out: [Int: Int] = [:]
+                results.enumerateStatistics(from: dayStart, to: dayEnd) { stats, _ in
+                    if let sum = stats.sumQuantity()?.doubleValue(for: .count()), sum > 0 {
+                        let mins = Int(stats.startDate.timeIntervalSince(dayStart) / 60.0)
+                        let bin = min(max(mins / 5, 0), 287)
+                        out[bin] = Int(sum.rounded())
+                    }
+                }
+                continuation.resume(returning: out)
+            }
+            healthStore.execute(q)
+        }
+    }
+
+    private func extractNocturnalHRV(
+        sleepSession: NightlySleepSession?,
+        targetDay: Date,
+        morningMindfulHrv: [TimedHealthSample] = []
+    ) async -> (ProcessedNightlyHRV, [TimedHealthSample]) {
         let cal = Calendar.current
         let msUnit = HKUnit.secondUnit(with: .milli)
         let sortDescriptor = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
@@ -1013,8 +1238,22 @@ public final class HealthKitReader: ObservableObject {
             }
 
         case .bevel:
+            // Optional Bevel Wake-up Mindfulness ("Respirar") anchor when user explicitly enabled it and performed a post-wake session
+            if useMindfulMorningHrv && !morningMindfulHrv.isEmpty {
+                anchorSamples = morningMindfulHrv
+                methodLabel = "RMSSD · Bevel (Mindfulness matinal)"
+                if let sl = sleepSession {
+                    let winStart = sl.startDate.addingTimeInterval(-120)
+                    let winEnd = sl.endDate.addingTimeInterval(120)
+                    let rmssdSleep = (await extractHeartbeatSeriesRmssd(from: winStart, to: winEnd))
+                        .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) }
+                    sleepChartSamples = rmssdSleep.isEmpty ? morningMindfulHrv : rmssdSleep
+                } else {
+                    sleepChartSamples = morningMindfulHrv
+                }
+            }
             // Bevel "Entire Sleep": beat-to-beat RMSSD across ALL asleep stages (Core + Deep + REM), SDNN fallback
-            if let sl = sleepSession {
+            if anchorSamples.isEmpty, let sl = sleepSession {
                 let winStart = sl.startDate.addingTimeInterval(-120)
                 let winEnd = sl.endDate.addingTimeInterval(120)
                 let rmssdSleep = (await extractHeartbeatSeriesRmssd(from: winStart, to: winEnd))
@@ -1953,12 +2192,69 @@ public enum HRVCalculationMethod: String, Codable, CaseIterable, Identifiable, S
         }
     }
 
+    public var usesEwmaBaselineDecay: Bool {
+        self == .whoop
+    }
+
+    public var ewmaHalfLifeDays: Double {
+        switch self {
+        case .whoop: return 11.0
+        case .bevel, .appleHealth: return 30.0
+        }
+    }
+
+    public var usesWhoopStressScale: Bool {
+        self == .whoop
+    }
+
+    public var sleepConsistencyWindowDays: Int {
+        switch self {
+        case .whoop: return 4
+        case .bevel, .appleHealth: return 14
+        }
+    }
+
+    /// Fraction of accumulated 7d sleep debt added to tonight's Sleep Need (WHOOP = 100%, Bevel amortizes ~38%/night).
+    public var sleepDebtAmortizationFactor: Double {
+        switch self {
+        case .whoop: return 1.00
+        case .bevel: return 0.38
+        case .appleHealth: return 0.50
+        }
+    }
+
+    public static func stress0to3Value(_ score0to100: Int) -> Double {
+        let clamped = min(max(Double(score0to100), 0.0), 100.0)
+        return ((clamped / 100.0) * 3.0 * 10.0).rounded() / 10.0
+    }
+
+    public static func formatStressValue(_ score0to100: Int, method: HRVCalculationMethod) -> String {
+        if method.usesWhoopStressScale {
+            return String(format: "%.1f", locale: Locale(identifier: "es_ES"), stress0to3Value(score0to100))
+        }
+        return "\(score0to100)"
+    }
+
     public static func inferFromLabel(_ label: String?, fallback: HRVCalculationMethod = .bevel) -> HRVCalculationMethod {
         guard let raw = label?.uppercased(), !raw.isEmpty else { return fallback }
         if raw.contains("SDNN") { return .appleHealth }
         if raw.contains("WHOOP") { return .whoop }
         if raw.contains("BEVEL") || raw.contains("RMSSD") { return .bevel }
         return fallback
+    }
+}
+
+public struct DetectedNapSession: Codable, Equatable, Hashable, Sendable {
+    public let startDate: Date
+    public let endDate: Date
+    public let asleepMinutes: Int
+    public let sourceName: String?
+
+    public init(startDate: Date, endDate: Date, asleepMinutes: Int, sourceName: String? = nil) {
+        self.startDate = startDate
+        self.endDate = endDate
+        self.asleepMinutes = asleepMinutes
+        self.sourceName = sourceName
     }
 }
 

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import AppleWatchReader
 
 extension View {
     /// Adds a native Spanish `"Listo"` toolbar button above `.numberPad` / `.decimalPad` keyboards
@@ -306,6 +307,7 @@ struct StressRadialDial: View {
     var size: CGFloat = 92
     var isHeroGauge: Bool = false
     var hasData: Bool = true
+    var useWhoopScale: Bool = false
 
     var body: some View {
         let frac = hasData ? min(max(Double(score) / 100.0, 0), 1) : 0
@@ -360,8 +362,11 @@ struct StressRadialDial: View {
             }
 
             VStack(spacing: 1) {
-                Text(hasData ? "\(score)" : "--")
-                    .font(ImprovingFont.metricHero(isHeroGauge ? 38 : 22))
+                let valueText = hasData
+                    ? (useWhoopScale ? HRVCalculationMethod.formatStressValue(score, method: .whoop) : "\(score)")
+                    : "--"
+                Text(valueText)
+                    .font(ImprovingFont.metricHero(isHeroGauge ? 38 : (useWhoopScale ? 20 : 22)))
                     .monospacedDigit()
                     .foregroundColor(hasData ? BevelColors.textPrimary : BevelColors.textMuted)
                 Text(!hasData ? "Sin datos" : statusLabel)
@@ -376,7 +381,7 @@ struct StressRadialDial: View {
                     HStack {
                         Text("0").font(ImprovingFont.caption(11)).foregroundColor(BevelColors.textMuted)
                         Spacer()
-                        Text("100").font(ImprovingFont.caption(11)).foregroundColor(BevelColors.textMuted)
+                        Text(useWhoopScale ? "3,0" : "100").font(ImprovingFont.caption(11)).foregroundColor(BevelColors.textMuted)
                     }
                     .padding(.horizontal, size * 0.22)
                     .padding(.bottom, size * 0.07)

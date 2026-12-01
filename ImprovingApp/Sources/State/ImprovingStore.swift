@@ -84,6 +84,7 @@ final class ImprovingStore: ObservableObject {
         var activeGoalEventPlan: GoalEventPlan?
         var voiceReadoutAutoEnabled: Bool?
         var hrvCalculationMethod: HRVCalculationMethod?
+        var useMindfulMorningHrv: Bool?
     }
 
     static weak var activeSharedStore: ImprovingStore?
@@ -160,6 +161,7 @@ final class ImprovingStore: ObservableObject {
     @Published var healthKitSyncing: Bool = false
     @Published var healthKitLastSyncText: String = "Listo"
     @Published var hrvCalculationMethod: HRVCalculationMethod = .bevel
+    @Published var useMindfulMorningHrv: Bool = false
     var healthKitPreviouslyAuthorized: Bool = false
     var lastForegroundHealthKitSyncAt: Date = .distantPast
     var lastWhoopHistoryCommitAt: Date? = nil
@@ -192,7 +194,7 @@ final class ImprovingStore: ObservableObject {
 
     func ensureDerivedCacheFresh() {
         let weatherKey = weatherSnapshot.map { "\($0.strainAdjustmentPct)#\($0.extraHydrationMl)" } ?? "none"
-        let fp = "\(dataRevision)#\(selectedDateIso)#\(hrvCalculationMethod.rawValue)#\(hasImportedOrPairedRealData)#\(realHistory.count)#\(strengthLogs.count)#\(labReports.count)#\(journalCheckinsByDate.count)#\(mealsByDate.count)#\(napMinutesByDate.count)#\(sleepGoalPct)#\(globalGoalMode.rawValue)#\(autoDeloadModeActive)#\(cycleTrackingSettings.isEnabled)#\(dynamicStrainNutritionEnabled)#\(weatherKey)"
+        let fp = "\(dataRevision)#\(selectedDateIso)#\(hrvCalculationMethod.rawValue)#\(useMindfulMorningHrv)#\(hasImportedOrPairedRealData)#\(realHistory.count)#\(strengthLogs.count)#\(labReports.count)#\(journalCheckinsByDate.count)#\(mealsByDate.count)#\(napMinutesByDate.count)#\(sleepGoalPct)#\(globalGoalMode.rawValue)#\(autoDeloadModeActive)#\(cycleTrackingSettings.isEnabled)#\(dynamicStrainNutritionEnabled)#\(weatherKey)"
         if derivedCacheFingerprint != fp {
             derivedCacheFingerprint = fp
             cachedTrainingLoad.removeAll(keepingCapacity: true)
@@ -523,9 +525,62 @@ final class ImprovingStore: ObservableObject {
     var stressStatusLabel: String {
         guard dataAvailability.hasStressData else { return "Sin datos" }
         let s = displayStressScore
+        if hrvCalculationMethod.usesWhoopStressScale {
+            let v3 = HRVCalculationMethod.stress0to3Value(s)
+            if v3 < 1.0 { return "Bajo" }
+            if v3 < 2.0 { return "Medio" }
+            return "Alto"
+        }
         if s < 30 { return "Bajo" }
         if s < 60 { return "Moderado" }
         return "Alto"
+    }
+
+    var displayStressFormatted: String {
+        HRVCalculationMethod.formatStressValue(displayStressScore, method: hrvCalculationMethod)
+    }
+
+    func formatStressScore(_ raw0to100: Int) -> String {
+        HRVCalculationMethod.formatStressValue(raw0to100, method: hrvCalculationMethod)
+    }
+
+    var stressScaleSuffix: String {
+        hrvCalculationMethod.usesWhoopStressScale ? "/3,0" : "/100"
+    }
+
+    var usesWhoopStressScale: Bool {
+        hrvCalculationMethod.usesWhoopStressScale
+    }
+
+    /// Transparent baseline maturity indicator (e.g. "Base madura · 30/30 d" vs "Calibrando · 8/30 d").
+    var baselineMaturityStatus: (daysLogged: Int, targetDays: Int, isMature: Bool, label: String) {
+        let target = hrvCalculationMethod.baselineWindowDays
+        let window = trailingCalendarSummaries(days: target)
+        let logged = window.filter { ($0.summary?.hrvMs ?? 0) > 2.0 }.count
+        let minMature = hrvCalculationMethod == .whoop ? 14 : 21
+        let mature = logged >= minMature
+        let text = mature
+            ? "Base madura · \(logged)/\(target) d"
+            : "Calibrando base · \(logged)/\(target) d"
+        return (logged, target, mature, text)
+    }
+
+    /// Evaluates overnight HRV sampling density across the last 7 nights so Apple Watch users get honest signal quality feedback.
+    var hrvSamplingDensityDiagnostic: (avgSamplesPerNight: Double, isLowDensity: Bool, tipText: String?) {
+        let recent = trailingCalendarSummaries(days: 7).compactMap(\.summary)
+        let counts: [Int] = recent.compactMap { d in
+            guard d.hasRecordedSleep else { return nil }
+            if let c = d.hrvSampleCount, c > 0 { return c }
+            let chartCnt = d.sleepSession?.sleepHrvSamples.count ?? 0
+            return chartCnt > 0 ? chartCnt : nil
+        }
+        guard !counts.isEmpty else { return (0, false, nil) }
+        let avg = Double(counts.reduce(0, +)) / Double(counts.count)
+        let low = avg <= 2.2 && hrvCalculationMethod != .appleHealth
+        let tip: String? = low
+            ? "Tu Apple Watch registró una media de \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), avg)) lecturas VFC/noche. Usa Modo Sueño cada noche o activa el ancla de Mindfulness matinal («Respirar» al despertar) para una serie latido a latido más estable."
+            : nil
+        return (avg, low, tip)
     }
 
     var latestVo2MaxRecord: (value: Double, dateIso: String)? {
@@ -1404,7 +1459,7 @@ final class ImprovingStore: ObservableObject {
     }
 
     var sleepConsistencyPct: Int? {
-        let recent = trailingCalendarSummaries(days: 6)
+        let recent = trailingCalendarSummaries(days: max(hrvCalculationMethod.sleepConsistencyWindowDays + 2, 6))
         let parseMin: (String) -> Int? = { txt in
             let parts = txt.split(separator: ":")
             guard parts.count == 2, let h = Int(parts[0]), let m = Int(parts[1]) else { return nil }
@@ -1416,7 +1471,7 @@ final class ImprovingStore: ObservableObject {
                   let e = sess.endTimeLabel.flatMap(parseMin) else { return nil }
             return (s, e)
         }
-        return WhoopPhysiologyEngine.computeSleepConsistencyPercent(sessions: pairs)
+        return WhoopPhysiologyEngine.computeSleepConsistencyPercent(sessions: pairs, method: hrvCalculationMethod)
     }
 
     var optimalEffortRange: ClosedRange<Double> {

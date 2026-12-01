@@ -242,13 +242,13 @@ struct ShareCardPayload {
                 title: "Balance Simpático",
                 subtitle: dateLine,
                 progress: avail.hasStressData ? Double(store.displayStressScore) / 100.0 : 0.0,
-                centerValue: avail.hasStressData ? "\(store.displayStressScore)" : "--",
+                centerValue: avail.hasStressData ? store.displayStressFormatted : "--",
                 centerCaption: store.stressStatusLabel,
                 ringColors: [Color(hex: 0x56D5C6), Color(hex: 0x38BDF8)],
                 backgroundColors: [Color(hex: 0x2A2338), Color(hex: 0x1A1826), Color(hex: 0x0F1219)],
                 metrics: [
-                    ShareCardMetricTile(icon: "chart.line.uptrend.xyaxis", label: "Media hoy", value: store.stressAvg.map { "\($0)/100" } ?? "--"),
-                    ShareCardMetricTile(icon: "arrow.up.to.line", label: "Pico máx.", value: store.stressMax.map { "\($0)/100" } ?? "--"),
+                    ShareCardMetricTile(icon: "chart.line.uptrend.xyaxis", label: "Media hoy", value: store.stressAvg.map { "\(store.formatStressScore($0))\(store.stressScaleSuffix)" } ?? "--"),
+                    ShareCardMetricTile(icon: "arrow.up.to.line", label: "Pico máx.", value: store.stressMax.map { "\(store.formatStressScore($0))\(store.stressScaleSuffix)" } ?? "--"),
                     ShareCardMetricTile(icon: "waveform.path.ecg", label: "VFC", value: avail.hasHrvData ? String(format: "%.1f ms", locale: Locale(identifier: "es_ES"), store.hrvMs) : "--"),
                     ShareCardMetricTile(icon: "bolt.fill", label: "Energía", value: avail.hasEnergyData ? "\(store.energyPercent)%" : "--")
                 ]

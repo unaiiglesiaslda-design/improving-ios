@@ -143,23 +143,75 @@ enum WhoopPhysiologyEngine {
     static let baselinePopulationRespSigma = 0.9
     static let baselineFloorRespSigma = 0.45
 
-    /// Cumulative rolling sleep debt (minutes) with exponential daily carry-over (0.70 decay)
-    /// so consecutive short nights accumulate realistic sleep debt and good nights pay it back smoothly!
+    /// Cumulative rolling 7-day weighted sleep debt (minutes) with exponential daily carry-over (0.72 decay)
+    /// and automatic nap credit so consecutive short nights accumulate realistic debt and good nights/naps pay it back smoothly!
     static func updateCumulativeSleepDebt(
         previousDebtMinutes: Double,
         asleepMinutes: Int,
-        targetMinutes: Double
+        targetMinutes: Double,
+        napMinutes: Int = 0
     ) -> Int {
-        let nightlyDiff = targetMinutes - Double(asleepMinutes) // >0 deficit, <0 surplus payback
-        let decayedPrev = max(0.0, previousDebtMinutes) * 0.70
+        let effectiveSleep = Double(asleepMinutes + max(napMinutes, 0))
+        let nightlyDiff = targetMinutes - effectiveSleep // >0 deficit, <0 surplus payback
+        let decayedPrev = max(0.0, previousDebtMinutes) * 0.72
         let updated: Double
         if nightlyDiff >= 0 {
             updated = min(decayedPrev + nightlyDiff, 360.0)
         } else {
-            // Surplus sleep pays down existing debt at 0.85x efficiency
+            // Surplus sleep/naps pay down existing debt at 0.85x efficiency (never builds infinite sleep credit)
             updated = max(0.0, decayedPrev + nightlyDiff * 0.85)
         }
         return Int(updated.rounded())
+    }
+
+    /// Continuous method-calibrated Sleep Need breakdown (WHOOP Sleep Planner vs Bevel Sleep Needed):
+    /// - Continuous Strain-to-Sleep curve (replaces 3-step staircase)
+    /// - Method-specific Sleep Debt amortization (WHOOP 100% up to 120m vs Bevel 38% amortized up to 60m)
+    /// - Automatic HealthKit + manual Nap credit deduction
+    static func computeDynamicSleepNeed(
+        baseTargetMinutes: Int,
+        accumulatedDebtMinutes: Int,
+        strain21: Double,
+        strainPct: Int,
+        napCreditMinutes: Int,
+        method: HRVCalculationMethod = .bevel,
+        goalPct: Int = 100
+    ) -> (baseMin: Int, debtMin: Int, strainExtraMin: Int, napCreditMin: Int, goalPct: Int, totalMin: Int) {
+        let baseMin = max(baseTargetMinutes, 360)
+        let rawDebt = max(accumulatedDebtMinutes, 0)
+        let appliedDebt: Int = {
+            switch method {
+            case .whoop:
+                return min(rawDebt, 120)
+            case .bevel:
+                return min(Int((Double(rawDebt) * method.sleepDebtAmortizationFactor).rounded()), 60)
+            case .appleHealth:
+                return min(Int((Double(rawDebt) * method.sleepDebtAmortizationFactor).rounded()), 75)
+            }
+        }()
+
+        let strainExtra: Int = {
+            if method == .whoop {
+                let extra = max(0.0, (strain21 - 7.5) * 6.2)
+                return min(Int(extra.rounded()), 75)
+            } else {
+                let extra = max(0.0, (Double(strainPct) - 30.0) * 0.72)
+                return min(Int(extra.rounded()), 65)
+            }
+        }()
+
+        let napCredit = min(max(napCreditMinutes, 0), 120)
+        let fullNeed = max(baseMin + appliedDebt + strainExtra - napCredit, 300)
+        let pct = min(max(goalPct, 70), 100)
+        let scaledNeed = max(Int((Double(fullNeed) * Double(pct) / 100.0).rounded()), 300)
+        return (baseMin, appliedDebt, strainExtra, napCredit, pct, scaledNeed)
+    }
+
+    /// WHOOP Sleep Performance % = actual asleep minutes / dynamic Sleep Need (capped 5...100%).
+    static func computeWhoopSleepPerformancePercent(asleepMinutes: Int, sleepNeedMinutes: Int) -> Int {
+        guard asleepMinutes > 0 else { return 0 }
+        let ratio = Double(asleepMinutes) / Double(max(sleepNeedMinutes, 300)) * 100.0
+        return min(max(Int(ratio.rounded()), 5), 100)
     }
 
     /// Master clinical & sports-physiology personalization engine (exact parity with Android `WhoopPhysiologyEngine.kt`).
@@ -883,7 +935,9 @@ enum WhoopPhysiologyEngine {
                 populationMean: log(max(norms.hrvExpectedMs * method.hrvPopulationScale, 15.0)),
                 populationSigma: method.hrvPopulationSigma,
                 floorSigma: method.hrvFloorSigma,
-                windowDays: windowDays
+                windowDays: windowDays,
+                useEwmaDecay: method.usesEwmaBaselineDecay,
+                ewmaHalfLifeDays: method.ewmaHalfLifeDays
             )
             let low = r1(max(exp(base.mean - 1.25 * base.sigma), 12.0))
             let high = r1(min(exp(base.mean + 1.25 * base.sigma), 220.0))
@@ -897,7 +951,9 @@ enum WhoopPhysiologyEngine {
                 populationMean: norms.restingHrExpected,
                 populationSigma: 3.5,
                 floorSigma: 2.2,
-                windowDays: windowDays
+                windowDays: windowDays,
+                useEwmaDecay: method.usesEwmaBaselineDecay,
+                ewmaHalfLifeDays: method.ewmaHalfLifeDays
             )
             let low = r1(max(base.mean - 1.35 * base.sigma, 34.0))
             let high = r1(min(base.mean + 1.35 * base.sigma, 105.0))
@@ -912,7 +968,9 @@ enum WhoopPhysiologyEngine {
                 populationMean: center,
                 populationSigma: 0.9,
                 floorSigma: 0.55,
-                windowDays: windowDays
+                windowDays: windowDays,
+                useEwmaDecay: method.usesEwmaBaselineDecay,
+                ewmaHalfLifeDays: method.ewmaHalfLifeDays
             )
             let low = r1(max(base.mean - 1.35 * base.sigma, 9.0))
             let high = r1(min(base.mean + 1.35 * base.sigma, 26.0))
@@ -926,7 +984,9 @@ enum WhoopPhysiologyEngine {
                 populationMean: max(norms.spo2LowPct + 1.8, 97.0),
                 populationSigma: 1.0,
                 floorSigma: 0.7,
-                windowDays: windowDays
+                windowDays: windowDays,
+                useEwmaDecay: method.usesEwmaBaselineDecay,
+                ewmaHalfLifeDays: method.ewmaHalfLifeDays
             )
             // Keep clinical safety floor so hypoxemia (< norms.spo2LowPct) is never labeled Normal
             let low = r1(max(norms.spo2LowPct, min(base.mean - 1.35 * base.sigma, 96.5)))
@@ -942,7 +1002,9 @@ enum WhoopPhysiologyEngine {
                 populationMean: center,
                 populationSigma: 0.35,
                 floorSigma: 0.25,
-                windowDays: windowDays
+                windowDays: windowDays,
+                useEwmaDecay: method.usesEwmaBaselineDecay,
+                ewmaHalfLifeDays: method.ewmaHalfLifeDays
             )
             let low = r1(max(base.mean - 1.40 * base.sigma, 33.5))
             let high = r1(min(base.mean + 1.40 * base.sigma, 38.5))
@@ -976,14 +1038,16 @@ enum WhoopPhysiologyEngine {
         return pool.reduce(0, +) / Double(pool.count)
     }
 
-    // MARK: - Causal Personal Rolling Baseline (30d WHOOP / 60d Bevel & Apple Salud)
+    // MARK: - Causal Personal Rolling Baseline (30d EWMA WHOOP / 60d Winsorized Bevel & Apple Salud)
 
     static func computeRollingBaseline(
         priorValues: [Double],
         populationMean: Double,
         populationSigma: Double,
         floorSigma: Double,
-        windowDays: Int = 60
+        windowDays: Int = 60,
+        useEwmaDecay: Bool = false,
+        ewmaHalfLifeDays: Double = 11.0
     ) -> PersonalBaselineStats {
         let window = Array(priorValues.suffix(max(windowDays, 7)))
         let n = window.count
@@ -996,17 +1060,44 @@ enum WhoopPhysiologyEngine {
         let mad = absDevs.count % 2 == 1 ? absDevs[absDevs.count / 2] : (absDevs[absDevs.count / 2 - 1] + absDevs[absDevs.count / 2]) / 2.0
         let robustSigma = max(1.4826 * mad, floorSigma)
 
-        // Winsorized mean (clamps extreme outliers > 3 SD so single illness nights don't skew baseline)
+        // Winsorize extreme outliers (> 3 SD) so single illness/alcohol nights never skew baseline
         let clamped = window.map { min(max($0, med - 3.0 * robustSigma), med + 3.0 * robustSigma) }
-        let wMean = clamped.reduce(0, +) / Double(clamped.count)
+
+        let wMean: Double
+        let effSigma: Double
+        if useEwmaDecay && n >= 2 {
+            // WHOOP recency-weighted exponential decay inside the rolling 30d window
+            let halfLife = max(ewmaHalfLifeDays, 3.0)
+            var weightedSum = 0.0
+            var weightTotal = 0.0
+            for (i, val) in clamped.enumerated() {
+                let ageDays = Double(n - 1 - i)
+                let w = pow(0.5, ageDays / halfLife)
+                weightedSum += w * val
+                weightTotal += w
+            }
+            wMean = weightTotal > 0 ? (weightedSum / weightTotal) : (clamped.reduce(0, +) / Double(n))
+            var varSum = 0.0
+            for (i, val) in clamped.enumerated() {
+                let ageDays = Double(n - 1 - i)
+                let w = pow(0.5, ageDays / halfLife)
+                let d = val - wMean
+                varSum += w * d * d
+            }
+            let weightedSd = weightTotal > 0 ? sqrt(varSum / weightTotal) : robustSigma
+            effSigma = max(0.55 * robustSigma + 0.45 * weightedSd, floorSigma)
+        } else {
+            wMean = clamped.reduce(0, +) / Double(clamped.count)
+            effSigma = robustSigma
+        }
 
         if n < 7 {
             let w = Double(n) / 7.0
             let blendedMean = (1.0 - w) * populationMean + w * wMean
-            let blendedSigma = (1.0 - w) * populationSigma + w * robustSigma
+            let blendedSigma = (1.0 - w) * populationSigma + w * effSigma
             return PersonalBaselineStats(mean: blendedMean, sigma: max(blendedSigma, floorSigma), count: n)
         }
-        return PersonalBaselineStats(mean: wMean, sigma: robustSigma, count: n)
+        return PersonalBaselineStats(mean: wMean, sigma: effSigma, count: n)
     }
 
     /// Method-calibrated damped HRV multiplier for 5-minute intraday stress.
@@ -1045,7 +1136,8 @@ enum WhoopPhysiologyEngine {
         profile: UserPhysiologyProfile? = nil,
         sleepPct: Int? = nil,
         method: HRVCalculationMethod = .bevel,
-        hrvScaleOverride: Double? = nil
+        hrvScaleOverride: Double? = nil,
+        lutealPhaseActive: Bool = false
     ) -> Int? {
         guard hrvMs != nil || rhrBpm != nil || sleepPct != nil else { return nil }
 
@@ -1083,16 +1175,22 @@ enum WhoopPhysiologyEngine {
         }()
 
         // Method-specific Recovery weights & scales (Bevel 62/33/0/5, WHOOP 55/25/15/5, Apple Salud 52/33/10/5)
+        // Luteal phase calibration (progesterone shifts: -8% expected HRV, +2.0 bpm expected RHR, +0.30 °C BBT tolerance)
+        let lutealLnHrvShift = lutealPhaseActive ? log(0.92) : 0.0
+        let lutealRhrShift = lutealPhaseActive ? 2.0 : 0.0
+        let lutealTempTolerance = lutealPhaseActive ? 0.30 : 0.0
+
         let weights = method.recoveryWeights
         let hrvScale = hrvScaleOverride ?? method.hrvPopulationScale
         var weightedZ = 0.0
         var totalWeight = 0.0
 
         if let hrv = hrvMs, hrv > 2.0 {
-            let personalZ = (log(hrv) - lnHrvBaseline.mean) / max(lnHrvBaseline.sigma, method.hrvFloorSigma)
+            let adjLnMean = lnHrvBaseline.mean + lutealLnHrvShift
+            let personalZ = (log(hrv) - adjLnMean) / max(lnHrvBaseline.sigma, method.hrvFloorSigma)
             let effZ: Double
             if let norms = profileNorms, hrvCohortWeight > 0 {
-                let expectedHrv = max(norms.hrvExpectedMs * hrvScale, 15.0)
+                let expectedHrv = max(norms.hrvExpectedMs * hrvScale * (lutealPhaseActive ? 0.92 : 1.0), 15.0)
                 let cohortZ = (log(hrv) - log(expectedHrv)) / max(method.hrvPopulationSigma, 0.24)
                 effZ = (1.0 - hrvCohortWeight) * personalZ + hrvCohortWeight * cohortZ
             } else {
@@ -1104,10 +1202,11 @@ enum WhoopPhysiologyEngine {
         }
 
         if let rhr = rhrBpm, rhr > 25.0 {
-            let personalZ = (rhrBaseline.mean - rhr) / max(rhrBaseline.sigma, 1.8)
+            let adjRhrMean = rhrBaseline.mean + lutealRhrShift
+            let personalZ = (adjRhrMean - rhr) / max(rhrBaseline.sigma, 1.8)
             let effZ: Double
             if let norms = profileNorms, rhrCohortWeight > 0 {
-                let cohortZ = (norms.restingHrExpected - rhr) / 5.0
+                let cohortZ = ((norms.restingHrExpected + lutealRhrShift) - rhr) / 5.0
                 effZ = (1.0 - rhrCohortWeight) * personalZ + rhrCohortWeight * cohortZ
             } else {
                 effZ = personalZ
@@ -1117,7 +1216,7 @@ enum WhoopPhysiologyEngine {
             totalWeight += weights.rhr
         }
 
-        // Sleep contribution: weighted in WHOOP (15%) & Apple Salud (10%), or Low Power Mode stabilization when HRV is nil
+        // Sleep contribution: weighted in WHOOP (15% Sleep Performance) & Apple Salud (10%), or Low Power Mode stabilization when HRV is nil
         if let slp = sleepPct {
             let sleepZ = min(max((Double(slp) - 68.0) / 18.0, -2.2), 2.0)
             if weights.sleep > 0 {
@@ -1149,8 +1248,11 @@ enum WhoopPhysiologyEngine {
         if let spo2 = spo2Pct, spo2 < spo2Floor {
             score -= (spo2Floor - spo2) * 3.2
         }
-        if let tempD = wristTempDeltaC, abs(tempD) > 0.55 {
-            score -= (abs(tempD) - 0.55) * 14.0
+        if let tempD = wristTempDeltaC {
+            let effDelta = tempD > 0 ? max(0.0, tempD - lutealTempTolerance) : abs(tempD)
+            if effDelta > 0.55 {
+                score -= (effDelta - 0.55) * 14.0
+            }
         }
 
         return min(max(Int(score.rounded()), 1), 99)
@@ -1185,19 +1287,175 @@ enum WhoopPhysiologyEngine {
         ) ?? 50
     }
 
-    // MARK: - Bevel-Calibrated Cardiovascular Strain (0–100% & WHOOP 0–21)
+    // MARK: - High-Resolution Cardiovascular & Biomechanical Muscular Strain (Bevel 0–150%+ & WHOOP 0–21)
 
-    /// Computes Strain strictly from real HR zone minutes, real workouts, and real active calories.
-    /// Calibrated to match original Bevel:
-    /// - Rest day (~250 kcal, 0 workouts): ~14–22%
-    /// - Single 300 kcal strength session (~500 kcal total): ~35–48% (workout itself ~24%)
-    /// - Hard 60-min cardio day (~900 kcal, Z2–Z4): ~70–82%
+    /// Biomechanical systemic factor for strength exercises using AI-detected muscle shares (WHOOP Strength Trainer / Bevel Strength Builder):
+    /// Heavy multi-joint lower/posterior/back/chest compounds (1.35x) carry much higher neuromuscular cost than single-joint isolations (0.65x).
+    static func biomechanicalMultiplier(for exercise: WorkoutExerciseEntry) -> Double {
+        let shares = exercise.muscleBreakdown
+        guard !shares.isEmpty else {
+            let lower = exercise.name.lowercased()
+            if lower.contains("sentadilla") || lower.contains("squat") || lower.contains("peso muerto") || lower.contains("deadlift")
+                || lower.contains("hip thrust") || lower.contains("zancada") || lower.contains("prensa")
+                || lower.contains("dominada") || lower.contains("remo") || lower.contains("press banca") {
+                return 1.35
+            }
+            if lower.contains("curl") || lower.contains("extensi") || lower.contains("gemelo") || lower.contains("elevac") || lower.contains("antebrazo") {
+                return 0.65
+            }
+            return 1.0
+        }
+        let majorMuscles: Set<MuscleGroupKind> = [.cuadriceps, .gluteos, .isquiotibiales, .dorsales, .espaldaAlta, .pectorales, .lumbares]
+        let isolationMuscles: Set<MuscleGroupKind> = [.biceps, .triceps, .pantorrillas, .antebrazo, .abductores, .aductores, .cuello, .manguitoRotador]
+        var majorShare = 0
+        var isoShare = 0
+        for m in shares {
+            if majorMuscles.contains(m.muscle) { majorShare += m.sharePct }
+            else if isolationMuscles.contains(m.muscle) { isoShare += m.sharePct }
+        }
+        if majorShare >= 45 || (shares.count >= 3 && majorShare >= 30) { return 1.35 }
+        if isoShare >= 65 && majorShare < 15 { return 0.65 }
+        return 1.0
+    }
+
+    /// Computes mechanical + neuromuscular strength load normalized to user body weight, RPE, and biomechanical movement cost.
+    static func computeBiomechanicalMuscularLoad(
+        for workout: EffortEventItem,
+        userWeightKg: Double,
+        historicalBest1RMByExercise: [String: Double] = [:]
+    ) -> Double {
+        let bw = max(userWeightKg, 45.0)
+        let rpeVal = workout.rpe.map { Double(min(max($0, 1), 10)) }
+        let rpeMult = rpeVal.map { 0.72 + 0.055 * $0 } ?? 1.0
+
+        if let exercises = workout.loggedExercises, !exercises.isEmpty {
+            var totalMech = 0.0
+            for ex in exercises {
+                let rawMech = ex.mechanicalLoadScore(userWeightKg: bw)
+                guard rawMech > 0 else { continue }
+                let bioMult = biomechanicalMultiplier(for: ex)
+                // Optional relative intensity scaling against personal historical 1RM when available
+                let key = ex.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                var relIntensityMult = 1.0
+                if let hist1RM = historicalBest1RMByExercise[key], hist1RM > 0, ex.trackingMode == .reps {
+                    let topE1RM = ex.sets.filter { $0.completed && $0.setKind != .warmup }.map { s -> Double in
+                        let r = max(s.reps ?? 0, 1)
+                        return s.weightKg * (1.0 + Double(r) / 30.0)
+                    }.max() ?? 0
+                    if topE1RM > 0 {
+                        relIntensityMult = min(max(0.75 + 0.45 * (topE1RM / hist1RM), 0.78), 1.35)
+                    }
+                }
+                // Calibrate mechanical work units into Banister-compatible Strain load units
+                totalMech += (rawMech * 0.26) * bioMult * relIntensityMult
+            }
+            if totalMech > 0 {
+                return min(totalMech * rpeMult, 165.0)
+            }
+        }
+
+        // Fallback for workouts with only summary sets / tonnage (normalized by personal bodyweight)
+        let setsBonus = Double(workout.totalSets ?? 0) * 1.65
+        let volBonus = min((workout.totalVolumeKg ?? 0) / max(bw * 5.5, 280.0), 28.0)
+        return (setsBonus + volBonus) * rpeMult
+    }
+
+    /// Integrates true sample-by-sample Banister TRIMP when real HR samples exist (or exact zone-seconds TRIMP),
+    /// capturing HIIT peaks accurately instead of flattening them into a single session mean HR.
+    private static func integrateCardioTrimp(
+        hrSamples: [TimedBiometricPoint]?,
+        hrZoneSeconds6: [Int]?,
+        durationMin: Int,
+        kcal: Int,
+        avgHrBpm: Int,
+        rhrBpm: Double,
+        maxHrBpm: Double,
+        banisterB: Double,
+        bmrKcal: Double? = nil,
+        ageZoneFactor: Double = 1.0
+    ) -> Double {
+        let hrr = max(maxHrBpm - rhrBpm, 40.0)
+
+        // 1. Highest fidelity: exact sample-by-sample TRIMP integration over real Watch HR samples
+        if let pts = hrSamples, pts.count >= 4 {
+            let sorted = pts.sorted { ($0.epochSec ?? Int64($0.minuteOfDay * 60)) < ($1.epochSec ?? Int64($1.minuteOfDay * 60)) }
+            var trimp = 0.0
+            var integratedSec = 0.0
+            for i in 0..<sorted.count {
+                let bpm = sorted[i].value
+                guard (40.0...235.0).contains(bpm) else { continue }
+                let dtSec: Double
+                if i + 1 < sorted.count {
+                    let e0 = sorted[i].epochSec ?? Int64(sorted[i].minuteOfDay * 60)
+                    let e1 = sorted[i + 1].epochSec ?? Int64(sorted[i + 1].minuteOfDay * 60)
+                    dtSec = min(max(Double(e1 - e0), 5.0), 120.0)
+                } else if i > 0 {
+                    let ePrev = sorted[i - 1].epochSec ?? Int64(sorted[i - 1].minuteOfDay * 60)
+                    let eCur = sorted[i].epochSec ?? Int64(sorted[i].minuteOfDay * 60)
+                    dtSec = min(max(Double(eCur - ePrev), 5.0), 60.0)
+                } else {
+                    dtSec = 10.0
+                }
+                let frac = min(max((bpm - rhrBpm) / hrr, 0.08), 1.00)
+                let rate = frac * 0.64 * exp(banisterB * frac)
+                trimp += (dtSec / 60.0) * rate * 1.15
+                integratedSec += dtSec
+            }
+            if integratedSec >= 60.0 {
+                // Scale proportionally if sample stream had minor mid-workout gaps vs real active duration
+                let activeSec = Double(max(durationMin * 60, 60))
+                let coverageScale = integratedSec < activeSec * 0.70 ? min(activeSec / integratedSec, 1.5) : 1.0
+                return trimp * coverageScale * ageZoneFactor
+            }
+        }
+
+        // 2. Second fidelity: exact 6-zone seconds integration [Z0, Z1, Z2, Z3, Z4, Z5]
+        if let z6 = hrZoneSeconds6, z6.count == 6, z6.reduce(0, +) >= 60 {
+            let zoneWeights = [0.18, 0.65, 1.35, 2.35, 3.80, 5.60]
+            var zTrimp = 0.0
+            for (idx, sec) in z6.enumerated() where sec > 0 {
+                zTrimp += (Double(sec) / 60.0) * zoneWeights[idx]
+            }
+            return zTrimp * ageZoneFactor
+        }
+
+        // 3. Fallback: mean HR Banister TRIMP -> active kcal -> duration
+        if avgHrBpm > 40 {
+            let frac = min(max((Double(avgHrBpm) - rhrBpm) / hrr, 0.22), 0.98)
+            return Double(durationMin) * frac * 0.64 * exp(banisterB * frac) * 1.15 * ageZoneFactor
+        } else if kcal > 0 {
+            if let bmr = bmrKcal {
+                return (Double(kcal) / max(bmr, 1100.0)) * 165.0
+            }
+            return Double(kcal) * 0.095
+        } else {
+            return Double(durationMin) * 0.55 * ageZoneFactor
+        }
+    }
+
+    /// Maps total physiological load to Bevel Strain % (smoothly exceeds 100% up to 150% on extreme ultra-endurance loads)
+    /// and WHOOP asymptotic Strain 0.0 – 21.0.
+    private static func mapLoadToStrainPair(_ totalLoad: Double, minPct: Int = 1, maxPct: Int = 150) -> (strain21: Double, strainPct: Int) {
+        let clampedLoad = max(totalLoad, 0.5)
+        let basePct = 100.0 * (1.0 - exp(-clampedLoad / 108.0))
+        // Bevel uncapped overflow above extreme endurance threshold (~load > 260, i.e., ~91% base)
+        let overflowPct = clampedLoad > 260.0 ? min(52.0, (clampedLoad - 260.0) * 0.14) : 0.0
+        let pctDouble = basePct + overflowPct
+        let pct = min(max(Int(pctDouble.rounded()), minPct), maxPct)
+        // WHOOP 0-21 logarithmic asymptote (never exceeds 21.0)
+        let s21Raw = 21.0 * (1.0 - exp(-clampedLoad / 112.0))
+        let strain21 = AppleHealthExportImporter.round1(min(max(s21Raw, 0.2), 21.0))
+        return (strain21, pct)
+    }
+
+    /// Computes Strain strictly from real HR samples, HR zone minutes, real workouts (cardio + biomechanical muscular load), and active calories.
     static func computeBevelStrain(
         profile: UserPhysiologyProfile,
         rhrBpm: Double,
         hrZoneMinutes: [Int],
         workouts: [EffortEventItem],
-        activeKcal: Double?
+        activeKcal: Double?,
+        historicalBest1RMByExercise: [String: Double] = [:]
     ) -> (strain21: Double, strainPct: Int)? {
         let hasZones = hrZoneMinutes.reduce(0, +) > 0
         let hasWorkouts = !workouts.isEmpty
@@ -1206,7 +1464,6 @@ enum WhoopPhysiologyEngine {
 
         let b = profile.sex.banisterB
         let maxHr = Double(computeMaxHeartRate(profile: profile))
-        let hrr = max(maxHr - rhrBpm, 40.0)
         let bmr = Double(computeBmrKcalPerDay(profile: profile))
 
         // 1. HR-zone Banister TRIMP (exact Z1..Z5 intensity weights, adjusted for age cardiovascular load)
@@ -1218,29 +1475,30 @@ enum WhoopPhysiologyEngine {
             zoneTrimp += Double(mins) * zoneWeights[idx] * ageZoneFactor
         }
 
-        // 2. Workout physiological load (HR TRIMP + mechanical/muscular strength tonnage, sets & RPE when logged)
+        // 2. Workout physiological load (sample/zone TRIMP + biomechanical strength load)
         var workoutLoad = 0.0
         for w in workouts {
-            var baseLoad = 0.0
-            if w.avgHrBpm > 0 {
-                let frac = min(max((Double(w.avgHrBpm) - rhrBpm) / hrr, 0.25), 0.98)
-                let rate = frac * 0.64 * exp(b * frac)
-                baseLoad = Double(w.durationMin) * rate * 1.15
-            } else if w.kcal > 0 {
-                baseLoad = (Double(w.kcal) / max(bmr, 1100.0)) * 165.0
-            } else {
-                baseLoad = Double(w.durationMin) * 0.55 * ageZoneFactor
+            var baseLoad = integrateCardioTrimp(
+                hrSamples: w.hrSamples,
+                hrZoneSeconds6: w.hrZoneSeconds6,
+                durationMin: w.durationMin,
+                kcal: w.kcal,
+                avgHrBpm: w.avgHrBpm,
+                rhrBpm: rhrBpm,
+                maxHrBpm: maxHr,
+                banisterB: b,
+                bmrKcal: bmr,
+                ageZoneFactor: ageZoneFactor
+            )
+            if w.avgHrBpm == 0 && (w.hrSamples?.isEmpty ?? true), let rv = w.rpe {
+                baseLoad *= (0.82 + 0.036 * Double(min(max(rv, 1), 10)))
             }
-            let rpeVal = w.rpe.map { Double(min(max($0, 1), 10)) }
-            let rpeMult = rpeVal.map { 0.72 + 0.055 * $0 } ?? 1.0
-            if w.avgHrBpm == 0, let rv = rpeVal {
-                baseLoad *= (0.82 + 0.036 * rv)
-            }
-            // Add neuromuscular load for logged strength sessions (sets, tonnage & RPE) so heavy lifting matches WHOOP Strength Trainer!
-            let setsBonus = Double(w.totalSets ?? 0) * 1.65
-            let volBonus = min((w.totalVolumeKg ?? 0) / 400.0, 24.0)
-            let muscularLoad = (setsBonus + volBonus) * rpeMult
-            workoutLoad += max(baseLoad, muscularLoad) + min(baseLoad, muscularLoad) * 0.35
+            let muscularLoad = computeBiomechanicalMuscularLoad(
+                for: w,
+                userWeightKg: profile.weightKg,
+                historicalBest1RMByExercise: historicalBest1RMByExercise
+            )
+            workoutLoad += muscularLoad > 0 ? (max(baseLoad, muscularLoad) + min(baseLoad, muscularLoad) * 0.35) : baseLoad
         }
 
         // 3. Passive daily active energy load (normalized to personal BMR)
@@ -1250,11 +1508,7 @@ enum WhoopPhysiologyEngine {
         let cardioCore = max(zoneTrimp, workoutLoad)
         let totalLoad = max(passiveKcalLoad, cardioCore + passiveKcalLoad * 0.35)
 
-        // Exponential diminishing-return Bevel curve: 100 * (1 - exp(-L / 108))
-        let pctDouble = 100.0 * (1.0 - exp(-max(totalLoad, 0.5) / 108.0))
-        let pct = min(max(Int(pctDouble.rounded()), 1), 100)
-        let strain21 = AppleHealthExportImporter.round1(min(max((pctDouble / 100.0) * 20.8, 0.2), 21.0))
-        return (strain21, pct)
+        return mapLoadToStrainPair(totalLoad, minPct: 1, maxPct: 150)
     }
 
     static func computeWorkoutStrain(
@@ -1266,36 +1520,60 @@ enum WhoopPhysiologyEngine {
         banisterB: Double = 1.92,
         totalSets: Int = 0,
         totalVolumeKg: Double = 0,
-        rpe: Int? = nil
+        rpe: Int? = nil,
+        hrSamples: [TimedBiometricPoint]? = nil,
+        hrZoneSeconds6: [Int]? = nil,
+        muscularLoadOverride: Double? = nil
     ) -> (strain21: Double, strainPct: Int) {
-        var cardioLoad: Double
-        if avgHrBpm > 40 {
-            let frac = min(max((Double(avgHrBpm) - rhrBpm) / max(maxHrBpm - rhrBpm, 40.0), 0.22), 0.98)
-            cardioLoad = Double(durationMin) * frac * 0.64 * exp(banisterB * frac) * 1.15
-        } else if kcal > 0 {
-            cardioLoad = Double(kcal) * 0.095
-        } else {
-            cardioLoad = Double(durationMin) * 0.52
-        }
+        var cardioLoad = integrateCardioTrimp(
+            hrSamples: hrSamples,
+            hrZoneSeconds6: hrZoneSeconds6,
+            durationMin: durationMin,
+            kcal: kcal,
+            avgHrBpm: avgHrBpm,
+            rhrBpm: rhrBpm,
+            maxHrBpm: maxHrBpm,
+            banisterB: banisterB
+        )
         let rpeVal = rpe.map { Double(min(max($0, 1), 10)) }
         let rpeMult = rpeVal.map { 0.72 + 0.055 * $0 } ?? 1.0
-        if avgHrBpm <= 40, let rv = rpeVal {
+        if avgHrBpm <= 40 && (hrSamples?.isEmpty ?? true), let rv = rpeVal {
             cardioLoad *= (0.82 + 0.036 * rv)
         }
-        let muscularLoad = (Double(max(totalSets, 0)) * 1.65 + min(max(totalVolumeKg, 0) / 400.0, 24.0)) * rpeMult
+        let muscularLoad: Double = muscularLoadOverride
+            ?? ((Double(max(totalSets, 0)) * 1.65 + min(max(totalVolumeKg, 0) / 400.0, 24.0)) * rpeMult)
         let load = muscularLoad > 0 ? (max(cardioLoad, muscularLoad) + min(cardioLoad, muscularLoad) * 0.35) : cardioLoad
-        let pctDouble = 100.0 * (1.0 - exp(-max(load, 1.0) / 108.0))
-        let pct = min(max(Int(pctDouble.rounded()), 2), 98)
-        let s21 = AppleHealthExportImporter.round1(min(max((pctDouble / 100.0) * 20.8, 0.4), 20.8))
-        return (s21, pct)
+        return mapLoadToStrainPair(max(load, 1.0), minPct: 2, maxPct: 150)
     }
 
-    /// WHOOP-style Sleep Consistency % (0–100%) from circular bedtime & wake-time standard deviation across trailing nights.
-    static func computeSleepConsistencyPercent(sessions: [(startMinuteOfDay: Int, endMinuteOfDay: Int)]) -> Int? {
+    /// Sleep Consistency % (0–100%):
+    /// - WHOOP protocol: rolling 4-night consecutive transition absolute drift (bedtime + wake-time night-to-night stability)
+    /// - Bevel / Apple Salud: circular standard deviation across trailing nights (up to 14 nights)
+    static func computeSleepConsistencyPercent(
+        sessions: [(startMinuteOfDay: Int, endMinuteOfDay: Int)],
+        method: HRVCalculationMethod = .bevel
+    ) -> Int? {
         guard sessions.count >= 2 else { return nil }
+        let windowSessions = Array(sessions.suffix(method.sleepConsistencyWindowDays))
         // Shift post-midnight bedtimes (00:00..08:00) by +1440 for circular continuity around midnight
-        let beds = sessions.map { Double($0.startMinuteOfDay < 480 ? $0.startMinuteOfDay + 1440 : $0.startMinuteOfDay) }
-        let wakes = sessions.map { Double($0.endMinuteOfDay) }
+        let beds = windowSessions.map { Double($0.startMinuteOfDay < 480 ? $0.startMinuteOfDay + 1440 : $0.startMinuteOfDay) }
+        let wakes = windowSessions.map { Double($0.endMinuteOfDay) }
+
+        if method == .whoop {
+            // WHOOP 4-day consecutive transition similarity
+            var bedDiffs: [Double] = []
+            var wakeDiffs: [Double] = []
+            for i in 1..<beds.count {
+                bedDiffs.append(abs(beds[i] - beds[i - 1]))
+                wakeDiffs.append(abs(wakes[i] - wakes[i - 1]))
+            }
+            let meanBedDrift = bedDiffs.reduce(0, +) / Double(max(bedDiffs.count, 1))
+            let meanWakeDrift = wakeDiffs.reduce(0, +) / Double(max(wakeDiffs.count, 1))
+            let avgDriftMin = (meanBedDrift + meanWakeDrift) / 2.0
+            // 0m -> 100%, 30m -> ~85%, 60m -> ~71%, 120m -> ~50%
+            let score = 100.0 * exp(-avgDriftMin / 175.0)
+            return min(max(Int(score.rounded()), 10), 100)
+        }
 
         func sd(_ vals: [Double]) -> Double {
             let mean = vals.reduce(0, +) / Double(vals.count)
@@ -1774,8 +2052,8 @@ enum WhoopPhysiologyEngine {
         let anchorStart = cal.startOfDay(for: anchorDate)
         let windowEnd = cal.date(byAdding: .day, value: -(windowPageOffset * spanDays), to: anchorStart) ?? anchorStart
         let windowStart = cal.date(byAdding: .day, value: -(spanDays - 1), to: windowEnd) ?? windowEnd
-        // Warmup 42 days prior to windowStart so chronic EWMA & calibration status are causal and smooth
-        let warmupDays = 42
+        // Warmup 56 days prior to windowStart so 42-day chronic CTL EWMA & calibration status are causal and smooth
+        let warmupDays = 56
         let simStart = cal.date(byAdding: .day, value: -warmupDays, to: windowStart) ?? windowStart
         let totalSimDays = (cal.dateComponents([.day], from: simStart, to: windowEnd).day ?? (spanDays + warmupDays)) + 1
 
@@ -1789,8 +2067,9 @@ enum WhoopPhysiologyEngine {
         let setsByDay = Dictionary(grouping: strengthLogs.filter(\.completed), by: \.dateIso)
         let firstHistoryIso = history.keys.sorted().first ?? isoFmt.string(from: anchorStart)
 
+        // Bevel / Banister standard: ATL = 7 days, CTL = 42 days (6 weeks)
         let alphaAcute = 2.0 / (7.0 + 1.0)
-        let alphaChronic = 2.0 / (28.0 + 1.0)
+        let alphaChronic = 2.0 / (42.0 + 1.0)
         var acute = 0.0
         var chronic = 0.0
         var activeDaysSeen = 0
@@ -1807,8 +2086,9 @@ enum WhoopPhysiologyEngine {
             let dailyStimulus: Double
             if tab == .cardio {
                 if let d = summary {
+                    // Bevel Cardio Load strictly tracks intentional workouts (with HR zone fallback only when workouts weren't exported separately)
                     let workoutStim = d.workouts.reduce(0.0) { acc, w in
-                        acc + Double(w.strainPct) * 0.42
+                        acc + Double(w.strainPct) * 0.44
                     }
                     let zoneSum = d.hrZoneMinutes.reduce(0, +)
                     let zoneStim: Double = {
@@ -1816,14 +2096,17 @@ enum WhoopPhysiologyEngine {
                         let weights = [0.22, 0.48, 0.85, 1.35, 1.95]
                         return d.hrZoneMinutes.prefix(5).enumerated().reduce(0.0) { $0 + Double($1.element) * weights[$1.offset] } * 0.55
                     }()
-                    let strainStim = d.strainPct.map { Double($0) * 0.28 } ?? 0
-                    dailyStimulus = max(workoutStim, max(zoneStim, strainStim))
+                    dailyStimulus = workoutStim > 0 ? max(workoutStim, zoneStim * 0.85) : zoneStim
                 } else {
                     dailyStimulus = 0.0
                 }
             } else {
-                // Muscular load: real strength workouts (HealthKit / Shortcuts) + logged strength sets & tonnage
+                // Muscular load: biomechanical logged exercises + real strength workouts + logged strength sets & tonnage
                 let wkStrengthStim: Double = (summary?.workouts ?? []).reduce(0.0) { acc, w in
+                    if let exList = w.loggedExercises, !exList.isEmpty {
+                        let bioLoad = computeBiomechanicalMuscularLoad(for: w, userWeightKg: 72.0)
+                        return acc + bioLoad * 0.85
+                    }
                     let isStr = w.categoryLabel.localizedCaseInsensitiveContains("fuerza")
                         || w.title.localizedCaseInsensitiveContains("fuerza")
                         || w.title.localizedCaseInsensitiveContains("strength")

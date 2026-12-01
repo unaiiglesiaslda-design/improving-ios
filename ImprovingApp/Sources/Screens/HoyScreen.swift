@@ -505,19 +505,19 @@ struct HoyScreen: View {
 
                                 HStack(spacing: 14) {
                                     stressStatColumn(
-                                        val: store.stressMax.map { "\($0)" } ?? "--",
+                                        val: store.stressMax.map { store.formatStressScore($0) } ?? "--",
                                         label: "Máximo",
                                         color: store.stressMax != nil ? BevelColors.coralHigh : BevelColors.textMuted
                                     )
                                     Rectangle().fill(BevelColors.divider).frame(width: 1, height: 34)
                                     stressStatColumn(
-                                        val: store.stressMin.map { "\($0)" } ?? "--",
+                                        val: store.stressMin.map { store.formatStressScore($0) } ?? "--",
                                         label: "Mínimo",
                                         color: store.stressMin != nil ? BevelColors.tealLow : BevelColors.textMuted
                                     )
                                     Rectangle().fill(BevelColors.divider).frame(width: 1, height: 34)
                                     stressStatColumn(
-                                        val: store.stressAvg.map { "\($0)" } ?? "--",
+                                        val: store.stressAvg.map { store.formatStressScore($0) } ?? "--",
                                         label: "Media",
                                         color: store.stressAvg != nil ? BevelColors.tealLow : BevelColors.textMuted
                                     )
@@ -525,7 +525,14 @@ struct HoyScreen: View {
                             }
                             Spacer()
                             ZStack(alignment: .topTrailing) {
-                                StressRadialDial(score: store.displayStressScore, statusLabel: store.stressStatusLabel, size: 96, isHeroGauge: false, hasData: avail.hasStressData)
+                                StressRadialDial(
+                                    score: store.displayStressScore,
+                                    statusLabel: store.stressStatusLabel,
+                                    size: 96,
+                                    isHeroGauge: false,
+                                    hasData: avail.hasStressData,
+                                    useWhoopScale: store.usesWhoopStressScale
+                                )
                                 Image(systemName: "arrow.right")
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundColor(BevelColors.textMuted)

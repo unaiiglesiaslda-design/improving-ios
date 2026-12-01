@@ -432,16 +432,34 @@ struct RecuperacionScreen: View {
                         )
                     }
 
-                    HStack(spacing: 6) {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(BevelColors.greenPrimary)
-                        Text("Protocolo \(store.hrvCalculationMethod.displayName) · \(store.hrvCalculationMethod.rhrMethodLabel) · Base \(store.hrvCalculationMethod.baselineWindowDays) d")
-                            .font(ImprovingFont.caption(11))
-                            .foregroundColor(BevelColors.textSecondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                        Spacer(minLength: 0)
+                    let maturity = store.baselineMaturityStatus
+                    let lutealOn = store.currentCyclePhaseSnapshot?.isLutealCalibrationActive == true
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(BevelColors.greenPrimary)
+                            Text("Protocolo \(store.hrvCalculationMethod.displayName) · \(store.hrvCalculationMethod.rhrMethodLabel)")
+                                .font(ImprovingFont.caption(11))
+                                .foregroundColor(BevelColors.textSecondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                            Spacer(minLength: 0)
+                        }
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(maturity.isMature ? BevelColors.greenPrimary : BevelColors.amberStart)
+                                .frame(width: 6, height: 6)
+                            Text(maturity.label)
+                                .font(ImprovingFont.microLabel(10))
+                                .foregroundColor(maturity.isMature ? BevelColors.greenPrimary : BevelColors.amberStart)
+                            if lutealOn {
+                                Text("· Calibración lútea")
+                                    .font(ImprovingFont.microLabel(10))
+                                    .foregroundColor(BevelColors.skyBlue)
+                            }
+                            Spacer(minLength: 0)
+                        }
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
@@ -1588,12 +1606,23 @@ struct EstresScreen: View {
                     onRightSecondary: { showInfoSheet = true }
                 ) {
                     VStack(spacing: 10) {
-                        StressRadialDial(score: store.displayStressScore, statusLabel: store.stressStatusLabel, size: 176, isHeroGauge: true, hasData: avail.hasStressData)
+                        StressRadialDial(
+                            score: store.displayStressScore,
+                            statusLabel: store.stressStatusLabel,
+                            size: 176,
+                            isHeroGauge: true,
+                            hasData: avail.hasStressData,
+                            useWhoopScale: store.usesWhoopStressScale
+                        )
                         if avail.hasStressData {
                             let labelPrefix = store.dayOffset == 0
                                 ? (store.lastStressSampleTimeLabel.map { "Actual \($0)" } ?? "Actual")
                                 : "Media del día"
-                            Text("\(labelPrefix) · Media \(store.stressAvg ?? store.stressScore) · Máx \(store.stressMax ?? 0) · Mín \(store.stressMin ?? 0)")
+                            let avgTxt = store.formatStressScore(store.stressAvg ?? store.stressScore)
+                            let maxTxt = store.formatStressScore(store.stressMax ?? 0)
+                            let minTxt = store.formatStressScore(store.stressMin ?? 0)
+                            let scaleHint = store.usesWhoopStressScale ? " · Escala WHOOP 0–3" : ""
+                            Text("\(labelPrefix) · Media \(avgTxt) · Máx \(maxTxt) · Mín \(minTxt)\(scaleHint)")
                                 .font(ImprovingFont.caption(12))
                                 .monospacedDigit()
                                 .foregroundColor(BevelColors.textSecondary)

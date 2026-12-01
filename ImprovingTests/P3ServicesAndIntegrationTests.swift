@@ -1352,4 +1352,180 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertGreaterThan(whoopBand.high, bevelBand.high)
         XCTAssertGreaterThan(appleBand.high, whoopBand.high)
     }
+
+    // MARK: - 15. Phases 1-5 WHOOP & Bevel Physiology Parity Upgrades
+
+    func testPhases1To5WhoopAndBevelPhysiologyUpgrades() {
+        let prof = UserPhysiologyProfile(ageYears: 28, sex: .female, weightKg: 62, heightCm: 168)
+        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: prof)
+        let dayStart: Int64 = 1_764_547_200 // 00:00 UTC reference day
+
+        // Fase 1: Motion-filtered & workout-paused Stress + Daytime HRV + WHOOP 0-3 scale
+        let wkStart = dayStart + 10 * 3600
+        let wkEnd = dayStart + 11 * 3600
+        let hrSamples: [(Int64, Int, Double)] = [
+            (dayStart + 9 * 3600, 9 * 60, 105.0),        // stationary elevated HR
+            (dayStart + 10 * 3600 + 600, 10 * 60 + 10, 158.0), // inside workout -> must be paused
+            (dayStart + 11 * 3600 + 300, 11 * 60 + 5, 118.0),  // 5m cooldown -> must be paused
+            (dayStart + 13 * 3600, 13 * 60, 105.0),      // same 105 bpm while briskly walking (220 steps/5m)
+            (dayStart + 15 * 3600, 15 * 60, 95.0)        // afternoon with low vs high daytime HRV
+        ]
+        let walkBin = (13 * 60) / 5
+        let stressNoHrv = AppleHealthExportImporter.buildFiveMinuteStressSamples(
+            hrSamples: hrSamples,
+            rhrRef: 54.0,
+            maxHr: 190.0,
+            hrvFactor: 1.0,
+            sleepStartEpoch: nil,
+            sleepEndEpoch: nil,
+            workoutSpans: [wkStart...wkEnd],
+            stepBuckets5m: [walkBin: 220],
+            method: .bevel
+        )
+        // Workout and cooldown bins excluded (only 9:00, 13:00, 15:00 remain)
+        XCTAssertEqual(stressNoHrv.count, 3)
+        let stationary9 = stressNoHrv.first { $0.minuteOfDay == 9 * 60 }!.value
+        let walking13 = stressNoHrv.first { $0.minuteOfDay == 13 * 60 }!.value
+        XCTAssertLessThan(walking13, stationary9 - 8.0)
+
+        // Daytime HRV coupling modulates local stress at 15:00
+        let stressLowDayHrv = AppleHealthExportImporter.buildFiveMinuteStressSamples(
+            hrSamples: [(dayStart + 15 * 3600, 15 * 60, 95.0)],
+            rhrRef: 54.0, maxHr: 190.0, hrvFactor: 1.0,
+            sleepStartEpoch: nil, sleepEndEpoch: nil,
+            daytimeHrvSamples: [(dayStart + 15 * 3600 - 300, 32.0)],
+            daytimeLnHrvBaselineMean: log(72.0),
+            method: .whoop
+        ).first!.value
+        let stressHighDayHrv = AppleHealthExportImporter.buildFiveMinuteStressSamples(
+            hrSamples: [(dayStart + 15 * 3600, 15 * 60, 95.0)],
+            rhrRef: 54.0, maxHr: 190.0, hrvFactor: 1.0,
+            sleepStartEpoch: nil, sleepEndEpoch: nil,
+            daytimeHrvSamples: [(dayStart + 15 * 3600 - 300, 110.0)],
+            daytimeLnHrvBaselineMean: log(72.0),
+            method: .whoop
+        ).first!.value
+        XCTAssertGreaterThan(stressLowDayHrv, stressHighDayHrv + 3.0)
+        XCTAssertEqual(HRVCalculationMethod.stress0to3Value(50), 1.5, accuracy: 0.05)
+        XCTAssertTrue(HRVCalculationMethod.formatStressValue(100, method: .whoop).hasPrefix("3"))
+
+        // Fase 2: Dynamic Sleep Need, Nap Debt Credit, WHOOP Sleep Performance & 4-night Consistency
+        let debtNoNap = WhoopPhysiologyEngine.updateCumulativeSleepDebt(previousDebtMinutes: 40, asleepMinutes: 400, targetMinutes: 480, napMinutes: 0)
+        let debtWithNap = WhoopPhysiologyEngine.updateCumulativeSleepDebt(previousDebtMinutes: 40, asleepMinutes: 400, targetMinutes: 480, napMinutes: 45)
+        XCTAssertLessThan(debtWithNap, debtNoNap)
+
+        let whoopNeedLowStrain = WhoopPhysiologyEngine.computeDynamicSleepNeed(baseTargetMinutes: 480, accumulatedDebtMinutes: 90, strain21: 6.0, strainPct: 25, napCreditMinutes: 0, method: .whoop)
+        let whoopNeedHighStrain = WhoopPhysiologyEngine.computeDynamicSleepNeed(baseTargetMinutes: 480, accumulatedDebtMinutes: 90, strain21: 18.0, strainPct: 86, napCreditMinutes: 0, method: .whoop)
+        let bevelNeed = WhoopPhysiologyEngine.computeDynamicSleepNeed(baseTargetMinutes: 480, accumulatedDebtMinutes: 90, strain21: 18.0, strainPct: 86, napCreditMinutes: 30, method: .bevel)
+        XCTAssertGreaterThan(whoopNeedHighStrain.strainExtraMin, whoopNeedLowStrain.strainExtraMin + 40)
+        XCTAssertGreaterThan(whoopNeedHighStrain.debtMin, bevelNeed.debtMin) // WHOOP 100% vs Bevel 38% amortized
+        XCTAssertEqual(WhoopPhysiologyEngine.computeWhoopSleepPerformancePercent(asleepMinutes: 420, sleepNeedMinutes: 480), 88)
+
+        // WHOOP 4-night consistency ignores erratic nights older than 4 nights
+        let nights: [(Int, Int)] = [
+            (21 * 60, 5 * 60),    // day -6 erratic
+            (2 * 60, 10 * 60),    // day -5 erratic
+            (23 * 60, 7 * 60),    // last 4 nights rock steady!
+            (23 * 60 + 5, 7 * 60 + 5),
+            (23 * 60, 7 * 60),
+            (23 * 60 + 5, 7 * 60)
+        ]
+        let whoopCons = WhoopPhysiologyEngine.computeSleepConsistencyPercent(sessions: nights, method: .whoop)!
+        let bevelCons = WhoopPhysiologyEngine.computeSleepConsistencyPercent(sessions: nights, method: .bevel)!
+        XCTAssertGreaterThan(whoopCons, 90)
+        XCTAssertGreaterThan(whoopCons, bevelCons + 20)
+
+        // Fase 3: EWMA Recency Decay (WHOOP) & Luteal Phase Calibration
+        let shiftedSeries = (0..<20).map { 54.0 + Double(($0 % 3) * 3) } + (0..<10).map { 72.0 + Double(($0 % 3) * 2) }
+        let ewmaBase = WhoopPhysiologyEngine.computeRollingBaseline(priorValues: shiftedSeries, populationMean: 60, populationSigma: 6, floorSigma: 2, windowDays: 30, useEwmaDecay: true, ewmaHalfLifeDays: 11.0)
+        let flatBase = WhoopPhysiologyEngine.computeRollingBaseline(priorValues: shiftedSeries, populationMean: 60, populationSigma: 6, floorSigma: 2, windowDays: 30, useEwmaDecay: false)
+        XCTAssertGreaterThan(ewmaBase.mean, flatBase.mean + 2.0)
+
+        let baseHrv = PersonalBaselineStats(mean: log(norms.hrvExpectedMs), sigma: 0.16, count: 30)
+        let baseRhr = PersonalBaselineStats(mean: norms.restingHrExpected, sigma: 2.2, count: 30)
+        let baseResp = PersonalBaselineStats(mean: 15.0, sigma: 0.6, count: 30)
+        let recNonLuteal = WhoopPhysiologyEngine.computeBevelRecoveryPercent(
+            hrvMs: norms.hrvExpectedMs * 0.90,
+            rhrBpm: norms.restingHrExpected + 2.2,
+            respRpm: 15.0, spo2Pct: 98.0, wristTempDeltaC: 0.65,
+            lnHrvBaseline: baseHrv, rhrBaseline: baseRhr, respBaseline: baseResp,
+            profile: prof, sleepPct: 82, method: .whoop, lutealPhaseActive: false
+        )!
+        let recLuteal = WhoopPhysiologyEngine.computeBevelRecoveryPercent(
+            hrvMs: norms.hrvExpectedMs * 0.90,
+            rhrBpm: norms.restingHrExpected + 2.2,
+            respRpm: 15.0, spo2Pct: 98.0, wristTempDeltaC: 0.65,
+            lnHrvBaseline: baseHrv, rhrBaseline: baseRhr, respBaseline: baseResp,
+            profile: prof, sleepPct: 82, method: .whoop, lutealPhaseActive: true
+        )!
+        XCTAssertGreaterThan(recLuteal, recNonLuteal + 8)
+
+        // Fase 4: Sample-by-sample TRIMP (HIIT > steady with identical mean HR), Biomechanical Load (compound > isolation) & Uncapped Strain > 100%
+        let steadySamples = (0..<40).map { i in
+            TimedBiometricPoint(minuteOfDay: 600 + i, value: 145.0, epochSec: dayStart + Int64((600 + i) * 60))
+        }
+        let hiitSamples = (0..<40).map { i in
+            TimedBiometricPoint(minuteOfDay: 600 + i, value: i % 2 == 0 ? 175.0 : 115.0, epochSec: dayStart + Int64((600 + i) * 60))
+        }
+        let steadyStrain = WhoopPhysiologyEngine.computeWorkoutStrain(durationMin: 40, kcal: 380, avgHrBpm: 145, rhrBpm: 54, maxHrBpm: 192, hrSamples: steadySamples)
+        let hiitStrain = WhoopPhysiologyEngine.computeWorkoutStrain(durationMin: 40, kcal: 380, avgHrBpm: 145, rhrBpm: 54, maxHrBpm: 192, hrSamples: hiitSamples)
+        XCTAssertGreaterThan(hiitStrain.strainPct, steadyStrain.strainPct)
+
+        let sets = [WorkoutExerciseSetEntry(weightKg: 60, reps: 10), WorkoutExerciseSetEntry(weightKg: 60, reps: 10), WorkoutExerciseSetEntry(weightKg: 60, reps: 10)]
+        let squatEx = WorkoutExerciseEntry(
+            name: "Sentadilla trasera",
+            sets: sets,
+            muscleBreakdown: [
+                MuscleShareEntry(muscle: .cuadriceps, sharePct: 50, isPrimary: true),
+                MuscleShareEntry(muscle: .gluteos, sharePct: 35, isPrimary: true),
+                MuscleShareEntry(muscle: .lumbares, sharePct: 15, isPrimary: false)
+            ]
+        )
+        let curlEx = WorkoutExerciseEntry(
+            name: "Curl de bíceps",
+            sets: sets,
+            muscleBreakdown: [
+                MuscleShareEntry(muscle: .biceps, sharePct: 80, isPrimary: true),
+                MuscleShareEntry(muscle: .antebrazo, sharePct: 20, isPrimary: false)
+            ]
+        )
+        XCTAssertGreaterThan(WhoopPhysiologyEngine.biomechanicalMultiplier(for: squatEx), WhoopPhysiologyEngine.biomechanicalMultiplier(for: curlEx))
+        let squatWk = EffortEventItem(id: "s1", title: "Fuerza", timeRange: "18:00 - 19:00", durationMin: 60, avgHrBpm: 118, strainScore: 0, strainPct: 0, categoryLabel: "Fuerza", kcal: 300, rpe: 8, loggedExercises: [squatEx])
+        let curlWk = EffortEventItem(id: "s2", title: "Fuerza", timeRange: "18:00 - 19:00", durationMin: 60, avgHrBpm: 118, strainScore: 0, strainPct: 0, categoryLabel: "Fuerza", kcal: 300, rpe: 8, loggedExercises: [curlEx])
+        let squatBio = WhoopPhysiologyEngine.computeBiomechanicalMuscularLoad(for: squatWk, userWeightKg: 62)
+        let curlBio = WhoopPhysiologyEngine.computeBiomechanicalMuscularLoad(for: curlWk, userWeightKg: 62)
+        XCTAssertGreaterThan(squatBio, curlBio * 1.5)
+
+        // Ultra-endurance effort can exceed 100% Bevel Strain while WHOOP Strain remains <= 21.0
+        let ultraStrain = WhoopPhysiologyEngine.computeWorkoutStrain(
+            durationMin: 240, kcal: 2400, avgHrBpm: 162, rhrBpm: 50, maxHrBpm: 192,
+            hrZoneSeconds6: [0, 600, 3000, 5400, 4200, 1200]
+        )
+        XCTAssertGreaterThan(ultraStrain.strainPct, 100)
+        XCTAssertLessThanOrEqual(ultraStrain.strain21, 21.0)
+
+        // Fase 5: Exponential Energy Bank with automatic nap recharge & paused-stress workout drain
+        let dayStress: [TimedBiometricPoint] = [
+            TimedBiometricPoint(minuteOfDay: 8 * 60, value: 25, epochSec: dayStart + 8 * 3600),
+            TimedBiometricPoint(minuteOfDay: 12 * 60, value: 30, epochSec: dayStart + 12 * 3600),
+            TimedBiometricPoint(minuteOfDay: 16 * 60, value: 28, epochSec: dayStart + 16 * 3600),
+            TimedBiometricPoint(minuteOfDay: 20 * 60, value: 30, epochSec: dayStart + 20 * 3600)
+        ]
+        let napSpan = (dayStart + 14 * 3600)...(dayStart + 14 * 3600 + 45 * 60)
+        let energyWithoutNap = AppleHealthExportImporter.buildContinuousFiveMinuteEnergySamples(
+            stressSamples: dayStress, startingEnergy: 75, recoveryPct: 80, sleepPct: 82,
+            sleepStartEpoch: nil, sleepEndEpoch: nil, workoutSpans: [wkStart...wkEnd],
+            dayStartEpoch: dayStart, napSpans: []
+        )
+        let energyWithNap = AppleHealthExportImporter.buildContinuousFiveMinuteEnergySamples(
+            stressSamples: dayStress, startingEnergy: 75, recoveryPct: 80, sleepPct: 82,
+            sleepStartEpoch: nil, sleepEndEpoch: nil, workoutSpans: [wkStart...wkEnd],
+            dayStartEpoch: dayStart, napSpans: [napSpan]
+        )
+        XCTAssertGreaterThan(energyWithNap.last!.value, energyWithoutNap.last!.value + 3.0)
+        // Workout drain occurs cleanly even though dayStress had no samples inside [10:00..11:00]
+        let preWk = energyWithoutNap.first { $0.minuteOfDay == 10 * 60 }!.value
+        let postWk = energyWithoutNap.first { $0.minuteOfDay == 11 * 60 }!.value
+        XCTAssertLessThan(postWk, preWk - 4.0)
+    }
 }

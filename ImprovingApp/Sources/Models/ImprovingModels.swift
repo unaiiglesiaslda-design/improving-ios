@@ -1854,6 +1854,10 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
     var energySamples5m: [TimedBiometricPoint]
     var strengthMinutes: Int
     var workouts: [EffortEventItem]
+    var hrvSampleCount: Int? = nil
+    var detectedNapMinutes: Int? = nil
+    var detectedNapSpans: [SleepStageBlock]? = nil
+    var sleepPerformancePct: Int? = nil
 
     /// True strictly when real asleep duration or real staged sleep (Deep/REM/Core) exists for this date.
     /// Never satisfied by `inBed` alone, empty `sleepSession`, or stale `sleepPct` without real sleep!
@@ -1873,12 +1877,13 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         case asleepMinutes, inBedMinutes, deepMinutes, remMinutes, coreMinutes, awakeMinutes
         case sleepPct, sleepDebtMinutes, sleepSession
         case strain21, strainPct, recoveryPct, stressScore, energyBankPercent
-        case stepsCount, vo2MaxMlKgMin, hrRecoveryBpm, glucoseMgDl, activeKcal
+        case stepsCount, vo2MaxMlKgMin, hrRecoveryBpm, glucoseMgDl, activeKcal, basalKcal
         case daylightMinutes, sleepNoiseOver50Db, bodyWeightKg, bodyFatPct, leanMassKg
         case systolicBp, diastolicBp, hrZoneMinutes, hrZone0Minutes
         case distanceKm, elevationM, avgPowerW, avgCadenceRpm
         case stressSeries24h, energySeries24h, stressSamples5m, energySamples5m
         case strengthMinutes, workouts
+        case hrvSampleCount, detectedNapMinutes, detectedNapSpans, sleepPerformancePct
     }
 
     init(
@@ -1929,7 +1934,11 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         stressSamples5m: [TimedBiometricPoint] = [],
         energySamples5m: [TimedBiometricPoint] = [],
         strengthMinutes: Int = 0,
-        workouts: [EffortEventItem] = []
+        workouts: [EffortEventItem] = [],
+        hrvSampleCount: Int? = nil,
+        detectedNapMinutes: Int? = nil,
+        detectedNapSpans: [SleepStageBlock]? = nil,
+        sleepPerformancePct: Int? = nil
     ) {
         self.dateIso = dateIso
         self.liveHrBpm = liveHrBpm
@@ -1979,6 +1988,10 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         self.energySamples5m = energySamples5m
         self.strengthMinutes = strengthMinutes
         self.workouts = workouts
+        self.hrvSampleCount = hrvSampleCount
+        self.detectedNapMinutes = detectedNapMinutes
+        self.detectedNapSpans = detectedNapSpans
+        self.sleepPerformancePct = sleepPerformancePct
     }
 
     init(from decoder: Decoder) throws {
@@ -2012,6 +2025,7 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         hrRecoveryBpm = try c.decodeIfPresent(Double.self, forKey: .hrRecoveryBpm)
         glucoseMgDl = try c.decodeIfPresent(Int.self, forKey: .glucoseMgDl)
         activeKcal = try c.decodeIfPresent(Int.self, forKey: .activeKcal)
+        basalKcal = try c.decodeIfPresent(Int.self, forKey: .basalKcal)
         daylightMinutes = try c.decodeIfPresent(Int.self, forKey: .daylightMinutes)
         sleepNoiseOver50Db = try c.decodeIfPresent(Bool.self, forKey: .sleepNoiseOver50Db)
         bodyWeightKg = try c.decodeIfPresent(Double.self, forKey: .bodyWeightKg)
@@ -2031,6 +2045,10 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         energySamples5m = try c.decodeIfPresent([TimedBiometricPoint].self, forKey: .energySamples5m) ?? []
         strengthMinutes = try c.decodeIfPresent(Int.self, forKey: .strengthMinutes) ?? 0
         workouts = try c.decodeIfPresent([EffortEventItem].self, forKey: .workouts) ?? []
+        hrvSampleCount = try c.decodeIfPresent(Int.self, forKey: .hrvSampleCount)
+        detectedNapMinutes = try c.decodeIfPresent(Int.self, forKey: .detectedNapMinutes)
+        detectedNapSpans = try c.decodeIfPresent([SleepStageBlock].self, forKey: .detectedNapSpans)
+        sleepPerformancePct = try c.decodeIfPresent(Int.self, forKey: .sleepPerformancePct)
     }
 }
 
