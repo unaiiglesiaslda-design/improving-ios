@@ -1741,16 +1741,20 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(perfAfter, perfBefore)
         XCTAssertLessThan(debtAfter, debtBefore)
 
-        // WHOOP visual display helpers: 0–21 Strain, Sleep Performance %, and 0–3 Stress
+        // Visual display stays unified in Bevel 0–100 / % style even when WHOOP physiology engine is active
         XCTAssertTrue(store.isWhoopMode)
-        XCTAssertFalse(store.displayEffortCenterText.contains("%"))
-        XCTAssertEqual(store.displaySleepPercent, perfAfter)
+        XCTAssertTrue(store.displayEffortCenterText.contains("%"))
+        XCTAssertEqual(store.displaySleepPercent, store.sleepPercent)
+        XCTAssertFalse(store.usesWhoopStressScale)
+        XCTAssertEqual(store.stressScaleSuffix, "/100")
+        XCTAssertEqual(store.formatStressScore(48), "48")
 
-        // Switching to Bevel restores % Strain and Bevel Sleep Score
+        // Switching to Bevel preserves the exact same 0–100 / % display format
         store.hrvCalculationMethod = .bevel
         XCTAssertFalse(store.isWhoopMode)
         XCTAssertTrue(store.displayEffortCenterText.contains("%"))
         XCTAssertEqual(store.displaySleepPercent, store.sleepPercent)
+        XCTAssertFalse(store.usesWhoopStressScale)
     }
 
     // MARK: - 17. Early-Morning (01:00 AM Madrugada) Zero Sleep/Recovery Leakage Tests

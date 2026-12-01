@@ -418,7 +418,7 @@ struct HoyScreen: View {
                         }
                         .frame(maxWidth: .infinity)
                         .accessibilityLabel("Esfuerzo")
-                        .accessibilityValue(avail.hasStrainData ? (store.isWhoopMode ? "\(store.displayEffortCenterText) sobre 21" : "\(store.strainPercent) por ciento") : "Sin esfuerzo")
+                        .accessibilityValue(avail.hasStrainData ? "\(store.strainPercent) por ciento" : "Sin esfuerzo")
 
                         Rectangle()
                             .fill(BevelColors.divider)

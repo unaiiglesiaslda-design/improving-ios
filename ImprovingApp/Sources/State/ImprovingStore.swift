@@ -537,71 +537,51 @@ final class ImprovingStore: ObservableObject {
     var stressStatusLabel: String {
         guard dataAvailability.hasStressData else { return "Sin datos" }
         let s = displayStressScore
-        if hrvCalculationMethod.usesWhoopStressScale {
-            let v3 = HRVCalculationMethod.stress0to3Value(s)
-            if v3 < 1.0 { return "Bajo" }
-            if v3 < 2.0 { return "Medio" }
-            return "Alto"
-        }
         if s < 30 { return "Bajo" }
         if s < 60 { return "Moderado" }
         return "Alto"
     }
 
+    /// Always displays stress in Bevel's unified 0–100 scale across all calculation modes (Bevel / WHOOP / Apple Salud).
     var displayStressFormatted: String {
-        HRVCalculationMethod.formatStressValue(displayStressScore, method: hrvCalculationMethod)
+        "\(displayStressScore)"
     }
 
     func formatStressScore(_ raw0to100: Int) -> String {
-        HRVCalculationMethod.formatStressValue(raw0to100, method: hrvCalculationMethod)
+        "\(raw0to100)"
     }
 
     var stressScaleSuffix: String {
-        hrvCalculationMethod.usesWhoopStressScale ? "/3,0" : "/100"
+        "/100"
     }
 
     var usesWhoopStressScale: Bool {
-        hrvCalculationMethod.usesWhoopStressScale
+        false
     }
 
     var isWhoopMode: Bool {
         hrvCalculationMethod == .whoop
     }
 
-    /// Ring progress (0...1) adapted to WHOOP (0–21) vs Bevel/Apple Salud (0–100%+).
+    /// Ring progress (0...1) always displayed on Bevel's unified 0–100% scale.
     var displayEffortProgress: Double {
         guard dataAvailability.hasStrainData else { return 0.0 }
-        if isWhoopMode {
-            return min(max(strain21 / 21.0, 0.0), 1.0)
-        }
         return Double(strainPercent) / 100.0
     }
 
-    /// Center readout on Strain ring: `"12,4"` in WHOOP mode vs `"58%"` in Bevel/Apple Salud.
+    /// Center readout on Strain ring: always Bevel percentage (`"58%"`) across all physiology modes.
     var displayEffortCenterText: String {
-        if isWhoopMode {
-            return String(format: "%.1f", locale: Locale(identifier: "es_ES"), dataAvailability.hasStrainData ? strain21 : 0.0)
-        }
-        return "\(dataAvailability.hasStrainData ? strainPercent : 0)%"
+        "\(dataAvailability.hasStrainData ? strainPercent : 0)%"
     }
 
-    /// Optimal target range formatted in WHOOP `0–21` scale or Bevel `%` scale.
+    /// Optimal target range always formatted on Bevel's `%` scale (`"45%–68%"`).
     var displayEffortTargetRangeText: String {
-        if isWhoopMode {
-            let r = optimalEffortRange
-            let lo21 = AppleHealthExportImporter.round1(r.lowerBound * 21.0)
-            let hi21 = AppleHealthExportImporter.round1(min(r.upperBound * 21.0, 20.5))
-            return String(format: "%.1f–%.1f", locale: Locale(identifier: "es_ES"), lo21, hi21)
-        }
-        return effortTargetRangeText
+        effortTargetRangeText
     }
 
-    /// Sleep ring %: shows authentic WHOOP Sleep Performance % (`asleep / Sleep Need`) in WHOOP mode, or Bevel Sleep Score % otherwise.
+    /// Sleep ring %: always displays Bevel Sleep Score (0–100%) across all physiology modes.
     var displaySleepPercent: Int {
         guard dataAvailability.hasSleepData else { return 0 }
-        if isWhoopMode, let perf = currentDaySummary?.sleepPerformancePct {
-            return perf
-        }
         return sleepPercent
     }
 

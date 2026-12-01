@@ -490,13 +490,7 @@ extension ImprovingStore {
             }
             return "--"
         }()
-        let widgetSleepPct: Int? = {
-            guard let d = targetDay, d.hasRecordedSleep else { return nil }
-            if isWhoopMode, let perf = d.sleepPerformancePct {
-                return perf
-            }
-            return validSleepPct(for: d)
-        }()
+        let widgetSleepPct: Int? = validSleepPct(for: targetDay)
 
         let optRange = personalizedEffortTarget(for: targetIso).range
         let optLo = Int((optRange.lowerBound * 100.0).rounded())

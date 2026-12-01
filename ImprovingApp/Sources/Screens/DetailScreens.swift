@@ -261,10 +261,8 @@ struct EsfuerzoScreen: View {
                     HStack(spacing: 12) {
                         HeaderedMetricCard(
                             icon: "flame.fill",
-                            title: store.isWhoopMode ? "Esfuerzo (%)" : "Strain (0–21)",
-                            value: store.isWhoopMode
-                                ? "\(avail.hasStrainData ? store.strainPercent : 0)%"
-                                : String(format: "%.1f", locale: Locale(identifier: "es_ES"), avail.hasStrainData ? store.strain21 : 0.0)
+                            title: "Strain (0–21)",
+                            value: String(format: "%.1f", locale: Locale(identifier: "es_ES"), avail.hasStrainData ? store.strain21 : 0.0)
                         )
                         HeaderedMetricCard(icon: "clock.fill", title: "Tiempo activo", value: totalActiveMin > 0 ? activeTimeText : "0 min")
                     }
@@ -589,8 +587,7 @@ struct SuenoDetailScreen: View {
                         kind: .sleep,
                         size: 170,
                         strokeWidth: 16,
-                        subLabel: (store.isWhoopMode && avail.hasSleepData) ? "Rendimiento · \(store.sleepDurationText) / \(needText)" : nil,
-                        centerSubtitle: avail.hasSleepData ? (store.isWhoopMode ? "Rendimiento" : store.sleepStatusText) : "Sin sueño",
+                        centerSubtitle: avail.hasSleepData ? store.sleepStatusText : "Sin sueño",
                         hasData: avail.hasSleepData
                     )
                 }
@@ -1624,8 +1621,7 @@ struct EstresScreen: View {
                             let avgTxt = store.formatStressScore(store.stressAvg ?? store.stressScore)
                             let maxTxt = store.formatStressScore(store.stressMax ?? 0)
                             let minTxt = store.formatStressScore(store.stressMin ?? 0)
-                            let scaleHint = store.usesWhoopStressScale ? " · Escala WHOOP 0–3" : ""
-                            Text("\(labelPrefix) · Media \(avgTxt) · Máx \(maxTxt) · Mín \(minTxt)\(scaleHint)")
+                            Text("\(labelPrefix) · Media \(avgTxt) · Máx \(maxTxt) · Mín \(minTxt)")
                                 .font(ImprovingFont.caption(12))
                                 .monospacedDigit()
                                 .foregroundColor(BevelColors.textSecondary)
