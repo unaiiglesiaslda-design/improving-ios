@@ -324,7 +324,7 @@ struct WatchSmartAlarmRingingView: View {
         }
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(WatchPalette.strainAmber.opacity(0.22).gradient.ignoresSafeArea())
+        .background(WatchPalette.strainAmber.opacity(0.22).gradient, ignoresSafeAreaEdges: .all)
     }
 }
 
