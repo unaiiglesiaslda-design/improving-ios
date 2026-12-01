@@ -6,7 +6,7 @@ import Foundation
 @available(watchOS 10.0, *)
 struct ArmSmartAlarmIntent: AppIntent {
     static var title: LocalizedStringResource = "Armar Alarma Inteligente"
-    static var description = IntentDescription("Registra la hora de acostarte y arma la alarma inteligente de sueño ligero en tu Apple Watch.")
+    static var description = IntentDescription("Registra la hora de acostarte y arma la alarma inteligente de sueño ligero en tu reloj.")
     static var openAppWhenRun: Bool = true
 
     @MainActor
