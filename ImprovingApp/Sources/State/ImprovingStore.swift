@@ -511,9 +511,12 @@ final class ImprovingStore: ObservableObject {
         return vals.min().map { Int($0.rounded()) }
     }
     var stressAvg: Int? {
-        let vals = stressSamplesToday.map(\.value)
-        if !vals.isEmpty {
-            return Int((vals.reduce(0, +) / Double(vals.count)).rounded())
+        if !stressSamplesToday.isEmpty {
+            return WhoopPhysiologyEngine.computeAwakeDailyStressScore(
+                stressSamples5m: stressSamplesToday,
+                sleepStartEpoch: currentDaySummary?.sleepSession?.startEpochSec,
+                sleepEndEpoch: currentDaySummary?.sleepSession?.endEpochSec
+            )
         }
         return currentDaySummary?.stressScore
     }
@@ -550,6 +553,47 @@ final class ImprovingStore: ObservableObject {
 
     var usesWhoopStressScale: Bool {
         hrvCalculationMethod.usesWhoopStressScale
+    }
+
+    var isWhoopMode: Bool {
+        hrvCalculationMethod == .whoop
+    }
+
+    /// Ring progress (0...1) adapted to WHOOP (0–21) vs Bevel/Apple Salud (0–100%+).
+    var displayEffortProgress: Double {
+        guard dataAvailability.hasStrainData else { return 0.0 }
+        if isWhoopMode {
+            return min(max(strain21 / 21.0, 0.0), 1.0)
+        }
+        return Double(strainPercent) / 100.0
+    }
+
+    /// Center readout on Strain ring: `"12,4"` in WHOOP mode vs `"58%"` in Bevel/Apple Salud.
+    var displayEffortCenterText: String {
+        if isWhoopMode {
+            return String(format: "%.1f", locale: Locale(identifier: "es_ES"), dataAvailability.hasStrainData ? strain21 : 0.0)
+        }
+        return "\(dataAvailability.hasStrainData ? strainPercent : 0)%"
+    }
+
+    /// Optimal target range formatted in WHOOP `0–21` scale or Bevel `%` scale.
+    var displayEffortTargetRangeText: String {
+        if isWhoopMode {
+            let r = optimalEffortRange
+            let lo21 = AppleHealthExportImporter.round1(r.lowerBound * 21.0)
+            let hi21 = AppleHealthExportImporter.round1(min(r.upperBound * 21.0, 20.5))
+            return String(format: "%.1f–%.1f", locale: Locale(identifier: "es_ES"), lo21, hi21)
+        }
+        return effortTargetRangeText
+    }
+
+    /// Sleep ring %: shows authentic WHOOP Sleep Performance % (`asleep / Sleep Need`) in WHOOP mode, or Bevel Sleep Score % otherwise.
+    var displaySleepPercent: Int {
+        guard dataAvailability.hasSleepData else { return 0 }
+        if isWhoopMode, let perf = currentDaySummary?.sleepPerformancePct {
+            return perf
+        }
+        return sleepPercent
     }
 
     /// Transparent baseline maturity indicator (e.g. "Base madura · 30/30 d" vs "Calibrando · 8/30 d").

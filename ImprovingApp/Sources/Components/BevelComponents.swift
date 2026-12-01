@@ -158,6 +158,14 @@ struct BevelRecessedRingGauge: View {
             }
             return [BevelColors.amberStart, BevelColors.orangeEnd, BevelColors.amberStart]
         case .recovery:
+            if hasData {
+                if progress < 0.34 {
+                    return [BevelColors.coralHigh, BevelColors.redAlert, BevelColors.coralHigh]
+                }
+                if progress < 0.67 {
+                    return [BevelColors.amberStart, BevelColors.orangeEnd, BevelColors.amberStart]
+                }
+            }
             return [BevelColors.limeStart, BevelColors.greenPrimary, BevelColors.emeraldEnd, BevelColors.limeStart]
         case .sleep:
             return [Color(hex: 0xC4D6FF), BevelColors.periwinkleStart, BevelColors.indigoEnd, Color(hex: 0xC4D6FF)]

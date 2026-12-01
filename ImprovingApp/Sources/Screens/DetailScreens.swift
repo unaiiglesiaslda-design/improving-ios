@@ -243,13 +243,13 @@ struct EsfuerzoScreen: View {
                     onRightSecondary: { showInfoSheet = true }
                 ) {
                     BevelRecessedRingGauge(
-                        progress: avail.hasStrainData ? Double(store.strainPercent) / 100.0 : 0.0,
-                        centerText: "\(avail.hasStrainData ? store.strainPercent : 0)%",
+                        progress: store.displayEffortProgress,
+                        centerText: store.displayEffortCenterText,
                         label: "",
                         kind: .strain,
                         size: 170,
                         strokeWidth: 16,
-                        subLabel: "Objetivo: \(store.effortTargetRangeText)",
+                        subLabel: "Objetivo: \(store.displayEffortTargetRangeText)",
                         centerSubtitle: store.strainStatusText,
                         targetRange: store.optimalEffortRange,
                         hasData: avail.hasStrainData,
@@ -261,8 +261,10 @@ struct EsfuerzoScreen: View {
                     HStack(spacing: 12) {
                         HeaderedMetricCard(
                             icon: "flame.fill",
-                            title: "Strain (0–21)",
-                            value: String(format: "%.1f", locale: Locale(identifier: "es_ES"), avail.hasStrainData ? store.strain21 : 0.0)
+                            title: store.isWhoopMode ? "Esfuerzo (%)" : "Strain (0–21)",
+                            value: store.isWhoopMode
+                                ? "\(avail.hasStrainData ? store.strainPercent : 0)%"
+                                : String(format: "%.1f", locale: Locale(identifier: "es_ES"), avail.hasStrainData ? store.strain21 : 0.0)
                         )
                         HeaderedMetricCard(icon: "clock.fill", title: "Tiempo activo", value: totalActiveMin > 0 ? activeTimeText : "0 min")
                     }
@@ -581,13 +583,14 @@ struct SuenoDetailScreen: View {
                     onRightSecondary: onOpenSleepNeed
                 ) {
                     BevelRecessedRingGauge(
-                        progress: Double(store.sleepPercent) / 100.0,
-                        centerText: "\(store.sleepPercent)%",
+                        progress: Double(store.displaySleepPercent) / 100.0,
+                        centerText: "\(store.displaySleepPercent)%",
                         label: "",
                         kind: .sleep,
                         size: 170,
                         strokeWidth: 16,
-                        centerSubtitle: avail.hasSleepData ? store.sleepStatusText : "Sin datos",
+                        subLabel: (store.isWhoopMode && avail.hasSleepData) ? "Rendimiento · \(store.sleepDurationText) / \(needText)" : nil,
+                        centerSubtitle: avail.hasSleepData ? (store.isWhoopMode ? "Rendimiento" : store.sleepStatusText) : "Sin datos",
                         hasData: avail.hasSleepData
                     )
                 }

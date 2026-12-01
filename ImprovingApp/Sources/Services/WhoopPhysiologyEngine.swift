@@ -143,6 +143,42 @@ enum WhoopPhysiologyEngine {
     static let baselinePopulationRespSigma = 0.9
     static let baselineFloorRespSigma = 0.45
 
+    /// Robust median helper (e.g., for 30-day wrist temperature baseline resistant to multi-day fevers).
+    static func robustMedian(_ values: [Double]) -> Double? {
+        let valid = values.filter(\.isFinite).sorted()
+        guard !valid.isEmpty else { return nil }
+        return valid.count % 2 == 1
+            ? valid[valid.count / 2]
+            : (valid[valid.count / 2 - 1] + valid[valid.count / 2]) / 2.0
+    }
+
+    /// Decays carried sleep debt cleanly across unrecorded/watch-off days so debt never freezes across multi-day gaps.
+    static func decaySleepDebtAcrossUnrecordedDays(previousDebtMinutes: Double, missedDays: Int = 1) -> Double {
+        guard previousDebtMinutes > 0, missedDays > 0 else { return max(previousDebtMinutes, 0.0) }
+        return max(0.0, previousDebtMinutes * pow(0.72, Double(min(missedDays, 14))))
+    }
+
+    /// Computes awake-only mean stress score (excluding sleeping hours so 8h of sleep never artificially depresses daytime stress).
+    static func computeAwakeDailyStressScore(
+        stressSamples5m: [TimedBiometricPoint],
+        sleepStartEpoch: Int64?,
+        sleepEndEpoch: Int64?
+    ) -> Int? {
+        guard !stressSamples5m.isEmpty else { return nil }
+        let awake: [TimedBiometricPoint]
+        if let s = sleepStartEpoch, let e = sleepEndEpoch, e > s {
+            let filtered = stressSamples5m.filter { pt in
+                guard let ep = pt.epochSec else { return true }
+                return ep < s || ep > e
+            }
+            awake = filtered.isEmpty ? stressSamples5m : filtered
+        } else {
+            awake = stressSamples5m
+        }
+        let mean = awake.map(\.value).reduce(0.0, +) / Double(awake.count)
+        return min(max(Int(mean.rounded()), 1), 99)
+    }
+
     /// Cumulative rolling 7-day weighted sleep debt (minutes) with exponential daily carry-over (0.72 decay)
     /// and automatic nap credit so consecutive short nights accumulate realistic debt and good nights/naps pay it back smoothly!
     static func updateCumulativeSleepDebt(
@@ -1501,12 +1537,20 @@ enum WhoopPhysiologyEngine {
             workoutLoad += muscularLoad > 0 ? (max(baseLoad, muscularLoad) + min(baseLoad, muscularLoad) * 0.35) : baseLoad
         }
 
-        // 3. Passive daily active energy load (normalized to personal BMR)
-        let passiveKcalLoad = kcal > 0 ? (kcal / max(bmr, 1100.0)) * 95.0 : 0.0
+        // 3. Strictly non-workout passive daily active energy load (prevents double-counting workout calories already scored via TRIMP!)
+        let workoutKcalSum = workouts.reduce(0.0) { $0 + Double(max($1.kcal, 0)) }
+        let nonWorkoutKcal = max(kcal - workoutKcalSum, 0.0)
+        let passiveKcalLoad = nonWorkoutKcal > 0 ? (nonWorkoutKcal / max(bmr, 1100.0)) * 95.0 : 0.0
+        let allDayKcalFloor = kcal > 0 ? (kcal / max(bmr, 1100.0)) * 95.0 : 0.0
 
-        // Smooth monotonic load: never drops when adding a small HR-zone signal on top of passive calories
+        // Separate Active Strain (TRIMP / biomechanical workout load) + Passive Strain (strictly non-workout active energy)
         let cardioCore = max(zoneTrimp, workoutLoad)
-        let totalLoad = max(passiveKcalLoad, cardioCore + passiveKcalLoad * 0.35)
+        let totalLoad: Double
+        if cardioCore > 0 {
+            totalLoad = max(allDayKcalFloor * 0.72, cardioCore + passiveKcalLoad * 0.65)
+        } else {
+            totalLoad = allDayKcalFloor
+        }
 
         return mapLoadToStrainPair(totalLoad, minPct: 1, maxPct: 150)
     }

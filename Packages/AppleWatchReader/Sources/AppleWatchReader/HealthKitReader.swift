@@ -959,18 +959,30 @@ public final class HealthKitReader: ObservableObject {
         let allValid = segments.flatMap { $0 }
         guard allValid.count >= 5 else { return nil }
         let sorted = allValid.sorted()
-        let medRR = sorted.count % 2 == 1 ? sorted[sorted.count / 2] : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2.0
-        let maxDev = medRR * 0.25
-        let maxJump = min(300.0, medRR * 0.30)
+        let globalMedRR = sorted.count % 2 == 1 ? sorted[sorted.count / 2] : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2.0
 
         var sqSum = 0.0
         var count = 0
         for seg in segments {
             var prevClean: Double? = nil
-            for rr in seg {
-                guard abs(rr - medRR) <= maxDev else { prevClean = nil; continue }
+            for idx in 0..<seg.count {
+                let rr = seg[idx]
+                // Local 5-beat median reference (Malik / Task Force ectopic & optical artifact rejection)
+                let lo = max(0, idx - 2)
+                let hi = min(seg.count - 1, idx + 2)
+                let localSlice = seg[lo...hi].sorted()
+                let localMed = localSlice.count >= 3
+                    ? localSlice[localSlice.count / 2]
+                    : globalMedRR
+                let maxLocalDev = localMed * 0.20
+                let maxGlobalDev = globalMedRR * 0.25
+                guard abs(rr - localMed) <= maxLocalDev && abs(rr - globalMedRR) <= maxGlobalDev else {
+                    prevClean = nil
+                    continue
+                }
                 if let p = prevClean {
                     let d = abs(rr - p)
+                    let maxJump = min(200.0, localMed * 0.22)
                     if d <= maxJump {
                         sqSum += d * d
                         count += 1
@@ -984,17 +996,53 @@ public final class HealthKitReader: ObservableObject {
         return (3.0...350.0).contains(rmssd) ? rmssd : nil
     }
 
+    /// Log-normal geometric mean with MAD outlier rejection in log-space (matches WHOOP & Bevel lnRMSSD physiology).
     private func aggregateCleanedHrv(_ values: [Double]) -> Double {
-        guard !values.isEmpty else { return 0 }
-        if values.count < 4 { return values.reduce(0, +) / Double(values.count) }
-        let sorted = values.sorted()
+        let valid = values.filter { (3.0...350.0).contains($0) && $0.isFinite }
+        guard !valid.isEmpty else { return 0 }
+        let lnVals = valid.map { log($0) }
+        if lnVals.count < 4 {
+            return exp(lnVals.reduce(0, +) / Double(lnVals.count))
+        }
+        let sorted = lnVals.sorted()
         let med = sorted.count % 2 == 1 ? sorted[sorted.count / 2] : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2.0
         let absDevs = sorted.map { abs($0 - med) }.sorted()
         let mad = absDevs.count % 2 == 1 ? absDevs[absDevs.count / 2] : (absDevs[absDevs.count / 2 - 1] + absDevs[absDevs.count / 2]) / 2.0
-        let sigma = max(1.4826 * mad, med * 0.18, 12.0)
-        let cleaned = values.filter { abs($0 - med) <= 3.0 * sigma }
-        let pool = cleaned.isEmpty ? values : cleaned
+        let sigma = max(1.4826 * mad, 0.16)
+        let cleaned = lnVals.filter { abs($0 - med) <= 2.8 * sigma }
+        let pool = cleaned.isEmpty ? lnVals : cleaned
+        return exp(pool.reduce(0, +) / Double(pool.count))
+    }
+
+    /// Robust sleeping HR aggregator that strips transient micro-arousal HR spikes before averaging.
+    private func robustTrimmedMeanHr(_ values: [Double]) -> Double {
+        let valid = values.filter { (28.0...160.0).contains($0) && $0.isFinite }
+        guard !valid.isEmpty else { return 0 }
+        if valid.count < 4 {
+            return valid.reduce(0, +) / Double(valid.count)
+        }
+        let sorted = valid.sorted()
+        let med = sorted.count % 2 == 1 ? sorted[sorted.count / 2] : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2.0
+        let absDevs = sorted.map { abs($0 - med) }.sorted()
+        let mad = absDevs.count % 2 == 1 ? absDevs[absDevs.count / 2] : (absDevs[absDevs.count / 2 - 1] + absDevs[absDevs.count / 2]) / 2.0
+        let upperBound = med + max(2.2 * 1.4826 * mad, 7.0)
+        let lowerBound = med - max(2.5 * 1.4826 * mad, 8.0)
+        let cleaned = valid.filter { $0 >= lowerBound && $0 <= upperBound }
+        let pool = cleaned.isEmpty ? valid : cleaned
         return pool.reduce(0, +) / Double(pool.count)
+    }
+
+    private func queryMindfulIntervals(from s: Date, to e: Date) async -> [(Date, Date)] {
+        guard let mindfulType = HKCategoryType.categoryType(forIdentifier: .mindfulSession) else { return [] }
+        let pred = HKQuery.predicateForSamples(withStart: s, end: e, options: [])
+        let sortAsc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
+        let samples: [HKCategorySample] = await withCheckedContinuation { continuation in
+            let q = HKSampleQuery(sampleType: mindfulType, predicate: pred, limit: 20, sortDescriptors: [sortAsc]) { _, res, _ in
+                continuation.resume(returning: (res as? [HKCategorySample]) ?? [])
+            }
+            healthStore.execute(q)
+        }
+        return samples.map { ($0.startDate.addingTimeInterval(-60), $0.endDate.addingTimeInterval(120)) }
     }
 
     /// Extracts daytime HRV readings (strictly outside sleep) for real-time Stress Monitor coupling,
@@ -1136,16 +1184,28 @@ public final class HealthKitReader: ObservableObject {
         // All samples across sleep (for overnight HRV chart) and active anchor pool (for the nightly headline value)
         var sleepChartSamples: [TimedHealthSample] = []
         var anchorSamples: [TimedHealthSample] = []
+        var weightedOverrideMs: Double? = nil
         var methodLabel = selectedMethod.shortLabel
+
+        // Exclude guided-breathing Mindfulness sessions during bed/night from spontaneous sleeping HRV
+        let nocturnalMindfulSpans: [(Date, Date)]
+        if let sl = sleepSession {
+            nocturnalMindfulSpans = await queryMindfulIntervals(from: sl.startDate.addingTimeInterval(-300), to: sl.endDate.addingTimeInterval(180))
+        } else {
+            nocturnalMindfulSpans = []
+        }
+        let isDuringBedMindfulness: (Date) -> Bool = { dt in
+            nocturnalMindfulSpans.contains { dt >= $0.0 && dt <= $0.1 }
+        }
 
         switch selectedMethod {
         case .appleHealth:
-            // Apple Salud native SDNN: strictly Apple Watch SDNN samples during sleep -> overnight -> full day
+            // Apple Salud native SDNN: strictly sleeping -> overnight window (never daytime stress readings!)
             if let sl = sleepSession {
                 let winStart = sl.startDate.addingTimeInterval(-120)
                 let winEnd = sl.endDate.addingTimeInterval(120)
                 let sdnnSleep = (await querySdnn(from: winStart, to: winEnd))
-                    .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) }
+                    .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) && !isDuringBedMindfulness($0.date) }
                 if !sdnnSleep.isEmpty {
                     sleepChartSamples = sdnnSleep
                     anchorSamples = sdnnSleep
@@ -1161,38 +1221,47 @@ public final class HealthKitReader: ObservableObject {
                     anchorSamples = noctSdnn
                     sleepChartSamples = noctSdnn
                     methodLabel = "SDNN · Apple Salud (Nocturna)"
-                } else {
-                    let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart)!
-                    let daySdnn = await querySdnn(from: dayStart, to: dayEnd)
-                    anchorSamples = daySdnn
-                    methodLabel = "SDNN · Apple Salud (Día)"
                 }
             }
 
         case .whoop:
-            // WHOOP protocol: RMSSD anchored on the last Slow-Wave (Deep) Sleep block -> all Deep Sleep -> final third of sleep -> full sleep
+            // WHOOP protocol: RMSSD weighted toward last Slow-Wave (Deep) Sleep block (70% last SWS / 30% earlier SWS when last SWS has only 1 sample)
             if let sl = sleepSession {
                 let winStart = sl.startDate.addingTimeInterval(-120)
                 let winEnd = sl.endDate.addingTimeInterval(120)
                 let allRmssd = (await extractHeartbeatSeriesRmssd(from: winStart, to: winEnd))
-                    .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) }
+                    .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) && !isDuringBedMindfulness($0.date) }
                 if !allRmssd.isEmpty {
                     sleepChartSamples = allRmssd
+                    let anySws = sl.deepIntervals.isEmpty
+                        ? []
+                        : allRmssd.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 90) }
                     if let lastDeep = sl.lastDeepSleepInterval {
                         let lastSws = allRmssd.filter {
-                            $0.date >= lastDeep.0.addingTimeInterval(-180) && $0.date <= lastDeep.1.addingTimeInterval(180)
+                            $0.date >= lastDeep.0.addingTimeInterval(-90) && $0.date <= lastDeep.1.addingTimeInterval(90)
                         }
-                        if !lastSws.isEmpty {
+                        if lastSws.count >= 2 {
                             anchorSamples = lastSws
                             methodLabel = "RMSSD · WHOOP (Último sueño profundo)"
+                        } else if lastSws.count == 1 {
+                            let earlierSws = anySws.filter { s in !lastSws.contains(where: { $0.date == s.date }) }
+                            if !earlierSws.isEmpty {
+                                // WHOOP temporal SWS weighting: 70% last SWS + 30% earlier SWS in log-space (eliminates 1-sample Apple Watch noise!)
+                                let lastLn = log(max(lastSws[0].value, 3.0))
+                                let earlierGeom = aggregateCleanedHrv(earlierSws.map(\.value))
+                                let earlierLn = log(max(earlierGeom, 3.0))
+                                weightedOverrideMs = exp(0.70 * lastLn + 0.30 * earlierLn)
+                                anchorSamples = anySws
+                                methodLabel = "RMSSD · WHOOP (SWS ponderado)"
+                            } else {
+                                anchorSamples = lastSws
+                                methodLabel = "RMSSD · WHOOP (Último sueño profundo)"
+                            }
                         }
                     }
-                    if anchorSamples.isEmpty && !sl.deepIntervals.isEmpty {
-                        let anySws = allRmssd.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 150) }
-                        if !anySws.isEmpty {
-                            anchorSamples = anySws
-                            methodLabel = "RMSSD · WHOOP (Sueño profundo)"
-                        }
+                    if anchorSamples.isEmpty && !anySws.isEmpty {
+                        anchorSamples = anySws
+                        methodLabel = "RMSSD · WHOOP (Sueño profundo)"
                     }
                     if anchorSamples.isEmpty {
                         let span = sl.endDate.timeIntervalSince(sl.startDate)
@@ -1209,10 +1278,10 @@ public final class HealthKitReader: ObservableObject {
                 } else {
                     // Fallback strictly to real SDNN in Deep Sleep -> Asleep only if Watch didn't store heartbeat series
                     let allSdnn = (await querySdnn(from: winStart, to: winEnd))
-                        .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) }
+                        .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) && !isDuringBedMindfulness($0.date) }
                     if !allSdnn.isEmpty {
                         sleepChartSamples = allSdnn
-                        let deepSdnn = allSdnn.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 150) }
+                        let deepSdnn = allSdnn.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 90) }
                         anchorSamples = deepSdnn.isEmpty ? allSdnn : deepSdnn
                         methodLabel = deepSdnn.isEmpty ? "SDNN · WHOOP (Sueño)" : "SDNN · WHOOP (Sueño profundo)"
                     }
@@ -1246,7 +1315,7 @@ public final class HealthKitReader: ObservableObject {
                     let winStart = sl.startDate.addingTimeInterval(-120)
                     let winEnd = sl.endDate.addingTimeInterval(120)
                     let rmssdSleep = (await extractHeartbeatSeriesRmssd(from: winStart, to: winEnd))
-                        .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) }
+                        .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) && !isDuringBedMindfulness($0.date) }
                     sleepChartSamples = rmssdSleep.isEmpty ? morningMindfulHrv : rmssdSleep
                 } else {
                     sleepChartSamples = morningMindfulHrv
@@ -1257,14 +1326,14 @@ public final class HealthKitReader: ObservableObject {
                 let winStart = sl.startDate.addingTimeInterval(-120)
                 let winEnd = sl.endDate.addingTimeInterval(120)
                 let rmssdSleep = (await extractHeartbeatSeriesRmssd(from: winStart, to: winEnd))
-                    .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) }
+                    .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) && !isDuringBedMindfulness($0.date) }
                 if !rmssdSleep.isEmpty {
                     sleepChartSamples = rmssdSleep
                     anchorSamples = rmssdSleep
                     methodLabel = "RMSSD · Bevel (Todo el sueño)"
                 } else {
                     let sdnnSleep = (await querySdnn(from: winStart, to: winEnd))
-                        .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) }
+                        .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) && !isDuringBedMindfulness($0.date) }
                     if !sdnnSleep.isEmpty {
                         sleepChartSamples = sdnnSleep
                         anchorSamples = sdnnSleep
@@ -1273,6 +1342,7 @@ public final class HealthKitReader: ObservableObject {
                 }
             }
             if anchorSamples.isEmpty {
+                // Nocturnal-only fallback (22:00–11:00); strictly NEVER pollute resting nocturnal HRV baseline with daytime readings!
                 let dayStart = cal.startOfDay(for: targetDay)
                 let noctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart
                 let noctEnd = cal.date(byAdding: .hour, value: 11, to: dayStart) ?? dayStart
@@ -1287,16 +1357,6 @@ public final class HealthKitReader: ObservableObject {
                         anchorSamples = noctSdnn
                         sleepChartSamples = noctSdnn
                         methodLabel = "SDNN · Bevel (Nocturna)"
-                    } else {
-                        let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart)!
-                        let dayRmssd = await extractHeartbeatSeriesRmssd(from: dayStart, to: dayEnd)
-                        if !dayRmssd.isEmpty {
-                            anchorSamples = dayRmssd
-                            methodLabel = "RMSSD · Bevel (Día)"
-                        } else {
-                            anchorSamples = await querySdnn(from: dayStart, to: dayEnd)
-                            methodLabel = "SDNN · Bevel (Día)"
-                        }
                     }
                 }
             }
@@ -1309,15 +1369,19 @@ public final class HealthKitReader: ObservableObject {
         let vals = anchorSamples.map(\.value).sorted()
         let median = vals.count % 2 == 0 ? (vals[vals.count / 2 - 1] + vals[vals.count / 2]) / 2.0 : vals[vals.count / 2]
         let aggregated: Double = {
+            if let overrideMs = weightedOverrideMs {
+                return overrideMs
+            }
             if selectedMethod == .appleHealth {
                 return vals.reduce(0, +) / Double(vals.count)
             }
             return aggregateCleanedHrv(vals)
         }()
-        let conf: DataConfidence = sleepChartSamples.count >= 3 ? .high : (!sleepChartSamples.isEmpty ? .medium : .low)
+        let totalNightSamples = max(sleepChartSamples.count, anchorSamples.count)
+        let conf: DataConfidence = totalNightSamples >= 3 ? .high : (!sleepChartSamples.isEmpty ? .medium : .low)
 
         return (
-            ProcessedNightlyHRV(medianHRV: median, weightedHRV: aggregated, sampleCount: anchorSamples.count, confidence: conf, method: methodLabel),
+            ProcessedNightlyHRV(medianHRV: median, weightedHRV: aggregated, sampleCount: totalNightSamples, confidence: conf, method: methodLabel),
             sleepChartSamples
         )
     }
@@ -1375,35 +1439,36 @@ public final class HealthKitReader: ObservableObject {
             }
         }
 
-        // Method-calibrated RHR: Bevel (ASLEEP mean), WHOOP (Deep Sleep / SWS anchor), Apple Salud (native HK restingHeartRate)
-        let sleepMean: Double = sleepHr.isEmpty ? 0 : (sleepHr.map(\.value).reduce(0, +) / Double(sleepHr.count))
+        // Method-calibrated RHR with micro-arousal outlier stripping:
+        // Bevel (ASLEEP trimmed mean), WHOOP (tight ±30s SWS trimmed mean), Apple Salud (native HK restingHeartRate)
+        let sleepMean: Double = robustTrimmedMeanHr(sleepHr.map(\.value))
         let selectedMethod = hrvCalculationMethod
         let effectiveRhr: Double = {
             switch selectedMethod {
             case .bevel:
-                // Bevel RHR = sleeping average heart rate strictly during ASLEEP stages (excludes InBed & Awake!)
+                // Bevel RHR = robust sleeping average heart rate strictly during ASLEEP stages (excludes InBed, Awake & spikes!)
                 return sleepHr.count >= 3 ? sleepMean : (appleRhr > 0 ? appleRhr : sleepMean)
             case .whoop:
-                // WHOOP RHR = HR anchored on last Deep Sleep (SWS) -> all Deep Sleep -> lowest 30% sleeping HR -> sleepMean -> appleRhr
+                // WHOOP RHR = HR strictly inside last Deep Sleep (SWS, ±30s tolerance) -> all Deep Sleep -> lowest 30% sleeping HR
                 if let sl = sleepSession, !sleepHr.isEmpty {
                     if let lastDeep = sl.lastDeepSleepInterval {
                         let lastDeepHr = sleepHr.filter {
-                            $0.date >= lastDeep.0.addingTimeInterval(-120) && $0.date <= lastDeep.1.addingTimeInterval(120)
+                            $0.date >= lastDeep.0.addingTimeInterval(-30) && $0.date <= lastDeep.1.addingTimeInterval(30)
                         }
                         if lastDeepHr.count >= 2 {
-                            return lastDeepHr.map(\.value).reduce(0, +) / Double(lastDeepHr.count)
+                            return robustTrimmedMeanHr(lastDeepHr.map(\.value))
                         }
                     }
                     if !sl.deepIntervals.isEmpty {
-                        let allDeepHr = sleepHr.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 120) }
+                        let allDeepHr = sleepHr.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 30) }
                         if allDeepHr.count >= 2 {
-                            return allDeepHr.map(\.value).reduce(0, +) / Double(allDeepHr.count)
+                            return robustTrimmedMeanHr(allDeepHr.map(\.value))
                         }
                     }
                     if sleepHr.count >= 4 {
                         let sortedHr = sleepHr.map(\.value).sorted()
                         let k = max(2, Int((Double(sortedHr.count) * 0.30).rounded()))
-                        let lowSlice = sortedHr.prefix(k)
+                        let lowSlice = Array(sortedHr.prefix(k))
                         return lowSlice.reduce(0, +) / Double(lowSlice.count)
                     }
                 }

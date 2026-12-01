@@ -1648,4 +1648,108 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         let postWk = energyWithoutNap.first(where: { $0.minuteOfDay == 660 })?.value ?? 0.0
         XCTAssertLessThan(postWk, preWk - 4.0)
     }
+
+    // MARK: - 16. Precision Audit Regression Tests (Zero Calorie Double-Count, Awake Stress, Robust Temp, Causal Naps & WHOOP Display)
+
+    func testPrecisionAuditZeroDoubleCountAwakeStressRobustTempAndDebtDecay() {
+        let prof = UserPhysiologyProfile(ageYears: 28, sex: .male, weightKg: 74, heightCm: 178)
+
+        // 1. Zero double-counting of workout calories in computeBevelStrain
+        let ride = EffortEventItem(
+            id: "ride_900", title: "Bici al aire libre", timeRange: "08:00 - 09:30",
+            durationMin: 90, avgHrBpm: 152, strainScore: 0.0, strainPct: 0,
+            categoryLabel: "Ciclismo", kcal: 900
+        )
+        let strainNoKcal = WhoopPhysiologyEngine.computeBevelStrain(
+            profile: prof, rhrBpm: 55.0, hrZoneMinutes: [0, 0, 0, 0, 0], workouts: [ride], activeKcal: nil
+        )!
+        let strainExactWorkoutKcal = WhoopPhysiologyEngine.computeBevelStrain(
+            profile: prof, rhrBpm: 55.0, hrZoneMinutes: [0, 0, 0, 0, 0], workouts: [ride], activeKcal: 900.0
+        )!
+        let strainWithPassiveExtra = WhoopPhysiologyEngine.computeBevelStrain(
+            profile: prof, rhrBpm: 55.0, hrZoneMinutes: [0, 0, 0, 0, 0], workouts: [ride], activeKcal: 1400.0
+        )!
+        XCTAssertEqual(strainExactWorkoutKcal.strainPct, strainNoKcal.strainPct)
+        XCTAssertGreaterThan(strainWithPassiveExtra.strainPct, strainExactWorkoutKcal.strainPct)
+
+        // 2. Awake-only daily stress score ignores 8 hours of low sleeping stress
+        let dayStart: Int64 = 1_764_547_200
+        let sleepS: Int64 = dayStart
+        let sleepE: Int64 = dayStart + 28_800 // 00:00..08:00
+        var pts: [TimedBiometricPoint] = []
+        for i in 0..<8 {
+            let ep: Int64 = dayStart + Int64(i) * 3600
+            pts.append(TimedBiometricPoint(minuteOfDay: i * 60, value: 8.0, epochSec: ep))
+        }
+        for i in 9..<13 {
+            let ep: Int64 = dayStart + Int64(i) * 3600
+            pts.append(TimedBiometricPoint(minuteOfDay: i * 60, value: 60.0, epochSec: ep))
+        }
+        let awakeMean = WhoopPhysiologyEngine.computeAwakeDailyStressScore(
+            stressSamples5m: pts, sleepStartEpoch: sleepS, sleepEndEpoch: sleepE
+        )
+        XCTAssertEqual(awakeMean, 60)
+
+        // 3. Robust 30-day wrist temperature median resists 3-night fever contamination
+        var temps: [Double] = Array(repeating: 36.4, count: 27)
+        temps.append(contentsOf: [38.6, 38.9, 38.7])
+        let medTemp = WhoopPhysiologyEngine.robustMedian(temps) ?? 0.0
+        XCTAssertEqual(medTemp, 36.4, accuracy: 0.01)
+
+        // 4. Sleep debt decays naturally across unrecorded watch-off days
+        let decayed2d = WhoopPhysiologyEngine.decaySleepDebtAcrossUnrecordedDays(previousDebtMinutes: 120.0, missedDays: 2)
+        XCTAssertLessThan(decayed2d, 70.0)
+        XCTAssertGreaterThan(decayed2d, 55.0)
+    }
+
+    @MainActor
+    func testPrecisionAuditCausalNapsAndWhoopVisualDisplayParity() {
+        let tmpUrl = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_precision_audit_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmpUrl) }
+
+        let store = ImprovingStore(persistenceURL: tmpUrl)
+        store.hasImportedOrPairedRealData = true
+        store.hrvCalculationMethod = .whoop
+
+        let todayIso = store.isoFormatter.string(from: Date())
+        let yesterdayDate = Calendar.current.date(byAdding: .day, value: -1, to: Date())!
+        let yesterdayIso = store.isoFormatter.string(from: yesterdayDate)
+
+        store.realHistory[yesterdayIso] = RealBiometricDaySummary(
+            dateIso: yesterdayIso, restingHrBpm: 54.0, hrvMs: 70.0,
+            hrvMethodLabel: "RMSSD · WHOOP (SWS ponderado)",
+            asleepMinutes: 450, inBedMinutes: 480, deepMinutes: 85, remMinutes: 100, coreMinutes: 265,
+            strain21: 14.0, strainPct: 68
+        )
+        store.realHistory[todayIso] = RealBiometricDaySummary(
+            dateIso: todayIso, restingHrBpm: 55.0, hrvMs: 68.0,
+            hrvMethodLabel: "RMSSD · WHOOP (SWS ponderado)",
+            asleepMinutes: 360, inBedMinutes: 390, deepMinutes: 65, remMinutes: 80, coreMinutes: 215,
+            strain21: 12.4, strainPct: 58
+        )
+        store.recomputeMetricsForCurrentProfile()
+        let perfBefore = store.realHistory[todayIso]?.sleepPerformancePct ?? 0
+        let debtBefore = store.realHistory[todayIso]?.sleepDebtMinutes ?? 0
+
+        // Logging an afternoon nap TODAY must NOT retroactively inflate LAST night's Sleep Performance,
+        // while still paying down sleep debt going into TONIGHT!
+        store.logNap(minutes: 90, for: todayIso)
+        store.recomputeMetricsForCurrentProfile()
+        let perfAfter = store.realHistory[todayIso]?.sleepPerformancePct ?? 0
+        let debtAfter = store.realHistory[todayIso]?.sleepDebtMinutes ?? 0
+        XCTAssertEqual(perfAfter, perfBefore)
+        XCTAssertLessThan(debtAfter, debtBefore)
+
+        // WHOOP visual display helpers: 0–21 Strain, Sleep Performance %, and 0–3 Stress
+        XCTAssertTrue(store.isWhoopMode)
+        XCTAssertFalse(store.displayEffortCenterText.contains("%"))
+        XCTAssertEqual(store.displaySleepPercent, perfAfter)
+
+        // Switching to Bevel restores % Strain and Bevel Sleep Score
+        store.hrvCalculationMethod = .bevel
+        XCTAssertFalse(store.isWhoopMode)
+        XCTAssertTrue(store.displayEffortCenterText.contains("%"))
+        XCTAssertEqual(store.displaySleepPercent, store.sleepPercent)
+    }
 }

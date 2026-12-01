@@ -902,7 +902,11 @@ enum AppleHealthExportImporter {
                 // Day had no readings -> break chain only if > 1 day gap later
             }
 
-            let stressScore: Int? = stress5m.isEmpty ? nil : Int((stress5m.map(\.value).reduce(0, +) / Double(stress5m.count)).rounded())
+            let stressScore: Int? = WhoopPhysiologyEngine.computeAwakeDailyStressScore(
+                stressSamples5m: stress5m,
+                sleepStartEpoch: sleepSession?.startEpochSec,
+                sleepEndEpoch: sleepSession?.endEpochSec
+            )
             let energyPct: Int? = energy5m.last.map { Int($0.value.rounded()) }
 
             totalWorkouts += enrichedWorkouts.count
