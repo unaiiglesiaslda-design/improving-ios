@@ -2808,5 +2808,171 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertTrue(bridge.handleInboundEvent(cancelEv, into: store))
         XCTAssertNil(store.notificationSettings.bedtimeLightsOutEpochByWakeDate[wakeIso])
     }
+
+    @MainActor
+    func testPhase3ObservedMaxHrSetBySetMuscularLoadAndJournalWelchDetrend() throws {
+        // 1. Observed FCmax auto-calibration rejects isolated optical spikes and learns verified peaks
+        let prof = UserPhysiologyProfile(ageYears: 30, sex: .male, weightKg: 75, heightCm: 178) // Tanaka = 187 bpm
+        var glitchSamples: [TimedBiometricPoint] = []
+        for i in 0..<12 {
+            let bpm: Double = (i == 5) ? 218.0 : 152.0
+            glitchSamples.append(TimedBiometricPoint(minuteOfDay: 600 + i, value: bpm, epochSec: Int64(1_764_547_200 + i * 60)))
+        }
+        let glitchWk = EffortEventItem(
+            id: "g1", title: "Rodaje", timeRange: "10:00 - 10:30",
+            durationMin: 30, avgHrBpm: 152, strainScore: 0, strainPct: 0,
+            categoryLabel: "Cardio", kcal: 300, hrSamples: glitchSamples
+        )
+        let glitchDay = RealBiometricDaySummary(dateIso: "2026-11-10", workouts: [glitchWk])
+        XCTAssertEqual(WhoopPhysiologyEngine.computeObservedPeakHrBpm(history: [glitchDay], profile: prof), 0)
+
+        var raceSamples1: [TimedBiometricPoint] = []
+        var raceSamples2: [TimedBiometricPoint] = []
+        for i in 0..<12 {
+            let b1: Double = (i >= 4) ? 198.0 : 172.0
+            let b2: Double = (i >= 4) ? 196.0 : 170.0
+            raceSamples1.append(TimedBiometricPoint(minuteOfDay: 600 + i, value: b1, epochSec: Int64(1_764_547_200 + i * 60)))
+            raceSamples2.append(TimedBiometricPoint(minuteOfDay: 600 + i, value: b2, epochSec: Int64(1_764_633_600 + i * 60)))
+        }
+        let raceWk1 = EffortEventItem(id: "r1", title: "Series 5K", timeRange: "10:00 - 10:30", durationMin: 30, avgHrBpm: 185, strainScore: 0, strainPct: 0, categoryLabel: "Cardio", kcal: 420, hrSamples: raceSamples1)
+        let raceWk2 = EffortEventItem(id: "r2", title: "Test 10K", timeRange: "10:00 - 10:40", durationMin: 40, avgHrBpm: 183, strainScore: 0, strainPct: 0, categoryLabel: "Cardio", kcal: 540, hrSamples: raceSamples2)
+        let raceDays = [
+            RealBiometricDaySummary(dateIso: "2026-11-11", workouts: [raceWk1]),
+            RealBiometricDaySummary(dateIso: "2026-11-18", workouts: [raceWk2])
+        ]
+        let observedPeak = WhoopPhysiologyEngine.computeObservedPeakHrBpm(history: raceDays, profile: prof)
+        XCTAssertGreaterThanOrEqual(observedPeak, 196)
+        XCTAssertEqual(WhoopPhysiologyEngine.computeMaxHeartRate(profile: prof, observedPeakBpm: observedPeak), observedPeak)
+
+        // 2. Set-by-set muscular load weights heavy %1RM sets & drop sets higher than equal-tonnage light sets!
+        let heavySets: [WorkoutExerciseSetEntry] = [
+            WorkoutExerciseSetEntry(weightKg: 100.0, reps: 6, setKind: .effective),
+            WorkoutExerciseSetEntry(weightKg: 100.0, reps: 6, setKind: .effective),
+            WorkoutExerciseSetEntry(weightKg: 100.0, reps: 6, setKind: .effective)
+        ]
+        let lightSets: [WorkoutExerciseSetEntry] = [
+            WorkoutExerciseSetEntry(weightKg: 50.0, reps: 12, setKind: .effective),
+            WorkoutExerciseSetEntry(weightKg: 50.0, reps: 12, setKind: .effective),
+            WorkoutExerciseSetEntry(weightKg: 50.0, reps: 12, setKind: .effective)
+        ]
+        let dropSets: [WorkoutExerciseSetEntry] = [
+            WorkoutExerciseSetEntry(weightKg: 100.0, reps: 6, setKind: .effective),
+            WorkoutExerciseSetEntry(weightKg: 100.0, reps: 6, setKind: .effective),
+            WorkoutExerciseSetEntry(weightKg: 100.0, reps: 6, setKind: .dropSet)
+        ]
+        let squatMuscles = [MuscleShareEntry(muscle: .cuadriceps, sharePct: 60, isPrimary: true), MuscleShareEntry(muscle: .gluteos, sharePct: 40, isPrimary: true)]
+        let heavyWk = EffortEventItem(id: "sh", title: "Fuerza", timeRange: "18:00 - 19:00", durationMin: 60, avgHrBpm: 118, strainScore: 0, strainPct: 0, categoryLabel: "Fuerza", kcal: 300, rpe: 8, loggedExercises: [WorkoutExerciseEntry(name: "Sentadilla", sets: heavySets, muscleBreakdown: squatMuscles)])
+        let lightWk = EffortEventItem(id: "sl", title: "Fuerza", timeRange: "18:00 - 19:00", durationMin: 60, avgHrBpm: 118, strainScore: 0, strainPct: 0, categoryLabel: "Fuerza", kcal: 300, rpe: 8, loggedExercises: [WorkoutExerciseEntry(name: "Sentadilla", sets: lightSets, muscleBreakdown: squatMuscles)])
+        let dropWk = EffortEventItem(id: "sd", title: "Fuerza", timeRange: "18:00 - 19:00", durationMin: 60, avgHrBpm: 118, strainScore: 0, strainPct: 0, categoryLabel: "Fuerza", kcal: 300, rpe: 8, loggedExercises: [WorkoutExerciseEntry(name: "Sentadilla", sets: dropSets, muscleBreakdown: squatMuscles)])
+        let hist1RM: [String: Double] = ["sentadilla": 120.0]
+
+        let heavyLoad = WhoopPhysiologyEngine.computeBiomechanicalMuscularLoad(for: heavyWk, userWeightKg: 75.0, historicalBest1RMByExercise: hist1RM)
+        let lightLoad = WhoopPhysiologyEngine.computeBiomechanicalMuscularLoad(for: lightWk, userWeightKg: 75.0, historicalBest1RMByExercise: hist1RM)
+        let dropLoad = WhoopPhysiologyEngine.computeBiomechanicalMuscularLoad(for: dropWk, userWeightKg: 75.0, historicalBest1RMByExercise: hist1RM)
+        XCTAssertGreaterThan(heavyLoad, lightLoad * 1.10)
+        XCTAssertGreaterThan(dropLoad, heavyLoad)
+
+        // 3. Exact Student-t p-value & Welch's t-test on Diario rolling-baseline deviations
+        XCTAssertEqual(WhoopPhysiologyEngine.studentTTwoTailedPValue(absT: 2.086, df: 20.0), 0.05, accuracy: 0.002)
+        XCTAssertEqual(WhoopPhysiologyEngine.studentTTwoTailedPValue(absT: 0.0, df: 20.0), 1.0, accuracy: 0.001)
+
+        let sigRes = try XCTUnwrap(WhoopPhysiologyEngine.computeWelchTTest(
+            yesValues: [11.0, 9.0, 12.0, 10.0, 13.0, 8.0, 11.0, 10.0],
+            noValues: [-9.0, -11.0, -8.0, -10.0, -12.0, -7.0, -9.0, -10.0]
+        ))
+        XCTAssertTrue(sigRes.isSignificant95)
+        XCTAssertLessThan(sigRes.pValue, 0.01)
+
+        let noiseRes = try XCTUnwrap(WhoopPhysiologyEngine.computeWelchTTest(
+            yesValues: [4.0, -3.0, 5.0, -4.0, 2.0, -1.0],
+            noValues: [3.0, -2.0, 4.0, -5.0, 1.0, 0.0]
+        ))
+        XCTAssertFalse(noiseRes.isSignificant95)
+        XCTAssertGreaterThan(noiseRes.pValue, 0.40)
+
+        // End-to-end Diario rolling-baseline detrending removes pure seasonal step drift!
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_journal_welch_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+        store.hasImportedOrPairedRealData = true
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        for back in (0..<42).reversed() {
+            let d = cal.date(byAdding: .day, value: -back, to: today)!
+            let iso = store.isoFormatter.string(from: d)
+            // Seasonal step: first 21 days recovery=55 (magnesium=no), last 21 days recovery=80 (magnesium=yes)
+            let isSecondHalf = back < 21
+            store.realHistory[iso] = RealBiometricDaySummary(
+                dateIso: iso,
+                asleepMinutes: 450,
+                sleepPct: 84,
+                recoveryPct: isSecondHalf ? 80 : 55
+            )
+            store.journalCheckinsByDate[iso] = [
+                "magnesium": isSecondHalf ? .yes : .no,
+                "creatine": (back % 2 == 0) ? .yes : .no
+            ]
+        }
+        // Give creatine a genuine alternating +14/-14 next-day causal boost on top of the flat baseline
+        for back in (0..<41).reversed() {
+            let dPrev = cal.date(byAdding: .day, value: -(back + 1), to: today)!
+            let isoPrev = store.isoFormatter.string(from: dPrev)
+            let dCur = cal.date(byAdding: .day, value: -back, to: today)!
+            let isoCur = store.isoFormatter.string(from: dCur)
+            let tookCreatine = store.journalCheckinsByDate[isoPrev]?["creatine"] == .yes
+            if var day = store.realHistory[isoCur] {
+                day.recoveryPct = min(max((day.recoveryPct ?? 65) + (tookCreatine ? 10 : -10), 10), 99)
+                store.realHistory[isoCur] = day
+            }
+        }
+        store.dataRevision += 1
+        let impacts = store.computeJournalImpacts(for: .recovery, windowDays: 60)
+        let creatineImpact = try XCTUnwrap(impacts.first(where: { $0.id == "creatine" }))
+        let magImpact = try XCTUnwrap(impacts.first(where: { $0.id == "magnesium" }))
+        XCTAssertTrue(creatineImpact.isStatisticallySignificant)
+        XCTAssertGreaterThan(creatineImpact.impactPct, 14)
+        // Detrended seasonal step for magnesium is drastically smaller than naive +25 raw difference!
+        XCTAssertLessThan(magImpact.impactPct, 12)
+    }
+
+    func testPhase4PhenoAgeBloodworkRecencyDecayAndHealthKitBasalTdee() throws {
+        // 1. PhenoAge Tier 1 (HbA1c / PCR) carries higher clinical aging weight than Tier 3 (Vitamina D)
+        let highHba1c = LabBiomarkerItem(id: "l1", name: "HbA1c", value: 6.4, unit: "%", refMin: 4.0, refMax: 5.6, optimalMin: 4.5, optimalMax: 5.2, status: .high, category: "Metabolismo")
+        let lowVitD = LabBiomarkerItem(id: "l2", name: "Vitamina D", value: 18.0, unit: "ng/mL", refMin: 30.0, refMax: 100.0, optimalMin: 45.0, optimalMax: 70.0, status: .low, category: "Vitaminas")
+        let tier1Fresh = WhoopPhysiologyEngine.computeBloodLabsAgeImpact(biomarkers: [highHba1c], reportAgeDays: 30)
+        let tier3Fresh = WhoopPhysiologyEngine.computeBloodLabsAgeImpact(biomarkers: [lowVitD], reportAgeDays: 30)
+        XCTAssertGreaterThan(tier1Fresh.totalDelta, tier3Fresh.totalDelta)
+
+        // Lab recency decay attenuates a stale 2-year-old panel cleanly vs a fresh 30-day panel
+        let tier1Stale = WhoopPhysiologyEngine.computeBloodLabsAgeImpact(biomarkers: [highHba1c], reportAgeDays: 730)
+        XCTAssertLessThan(tier1Stale.totalDelta, tier1Fresh.totalDelta * 0.65)
+        XCTAssertGreaterThan(tier1Stale.totalDelta, 0.0)
+
+        // 2. HealthKit basalKcal + activeKcal calibrated TDEE adapts to real metabolism and ignores watch-off partial days
+        let prof = UserPhysiologyProfile(ageYears: 26, sex: .male, weightKg: 74, heightCm: 178)
+        let fallbackMet = WhoopPhysiologyEngine.computeCalibratedMaintenanceKcal(profile: prof, recentHistory: [])
+        XCTAssertFalse(fallbackMet.usedRealBasal)
+
+        var athleteDays: [RealBiometricDaySummary] = []
+        for i in 1...7 {
+            var d = RealBiometricDaySummary(dateIso: String(format: "2026-11-%02d", i), activeKcal: 980)
+            d.basalKcal = 1980
+            athleteDays.append(d)
+        }
+        // Inject 2 partial watch-off days (basalKcal = 390) — MUST be ignored by physiological clamp!
+        var partial1 = RealBiometricDaySummary(dateIso: "2026-11-08", activeKcal: 90)
+        partial1.basalKcal = 390
+        var partial2 = RealBiometricDaySummary(dateIso: "2026-11-09", activeKcal: 80)
+        partial2.basalKcal = 410
+        athleteDays.append(contentsOf: [partial1, partial2])
+
+        let calibrated = WhoopPhysiologyEngine.computeCalibratedMaintenanceKcal(profile: prof, recentHistory: athleteDays)
+        XCTAssertTrue(calibrated.usedRealBasal)
+        XCTAssertGreaterThan(calibrated.bmrKcal, fallbackMet.bmrKcal + 120)
+        XCTAssertGreaterThan(calibrated.maintenanceKcal, fallbackMet.maintenanceKcal + 350)
+    }
     #endif
 }

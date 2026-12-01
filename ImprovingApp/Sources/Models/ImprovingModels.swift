@@ -928,6 +928,9 @@ struct JournalHabitImpactItem: Identifiable, Equatable {
     let isAutomatic: Bool
     var unitSuffix: String = "%"
     var higherIsBetter: Bool = true
+    var pValue: Double? = nil
+    var isStatisticallySignificant: Bool = false
+    var statisticalBadge: String? = nil
 
     var daysRemainingFor30d: Int {
         max(30 - max(loggedDaysCount, daysSpanCount), 0)

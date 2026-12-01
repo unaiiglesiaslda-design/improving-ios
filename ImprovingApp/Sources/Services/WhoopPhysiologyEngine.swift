@@ -120,6 +120,53 @@ enum WhoopPhysiologyEngine {
         return min(max(max(tanaka, observedPeakBpm), 125), 225)
     }
 
+    /// Auto-calibrates true physiological `FCmáx` from the last 90 days of real workouts (HR samples + peaks),
+    /// rejecting single-sample optical PPG spikes by taking the 2nd-highest beat per session and requiring either
+    /// >= 2 independent workout peaks or >= 6 sustained high-intensity samples within 4 bpm of peak.
+    /// Returns 0 when no verified sustained peak exceeds the Tanaka baseline.
+    static func computeObservedPeakHrBpm(
+        history: [RealBiometricDaySummary],
+        profile: UserPhysiologyProfile
+    ) -> Int {
+        let age = profile.effectiveAgeYears
+        let tanaka = Int((208.0 - 0.7 * age).rounded())
+        let ceiling = min(tanaka + 22, 222)
+        let candidateFloor = max(tanaka - 4, 130)
+
+        var sessionPeaks: [Int] = []
+        var sustainedMultiBeatPeak = 0
+
+        for day in history {
+            for wk in day.workouts {
+                if let samples = wk.hrSamples, samples.count >= 6 {
+                    let valid = samples
+                        .map { Int($0.value.rounded()) }
+                        .filter { $0 >= candidateFloor && $0 <= ceiling }
+                        .sorted(by: >)
+                    guard valid.count >= 2 else { continue }
+                    // 2nd highest beat rejects isolated 1-sample PPG optical jump
+                    let robustPeak = valid[1]
+                    sessionPeaks.append(robustPeak)
+                    // Sustained confirmation: >= 6 samples within 4 bpm of robustPeak in one intense session
+                    let sustainedCount = valid.filter { $0 >= robustPeak - 4 }.count
+                    if sustainedCount >= 6 {
+                        sustainedMultiBeatPeak = max(sustainedMultiBeatPeak, robustPeak)
+                    }
+                } else if wk.avgHrBpm >= candidateFloor && wk.avgHrBpm <= ceiling && wk.durationMin >= 12 {
+                    sessionPeaks.append(wk.avgHrBpm)
+                }
+            }
+        }
+
+        let sortedPeaks = sessionPeaks.sorted(by: >)
+        // Prefer 2nd-highest independent session peak when >= 2 intense sessions exist, or sustained single-session peak
+        let verifiedPeak: Int = {
+            let twoSessionPeak = sortedPeaks.count >= 2 ? sortedPeaks[1] : 0
+            return max(twoSessionPeak, sustainedMultiBeatPeak)
+        }()
+        return verifiedPeak > tanaka ? min(verifiedPeak, ceiling) : 0
+    }
+
     /// Mifflin-St Jeor Resting Metabolic Rate (modern clinical standard, superior accuracy over 1919 Harris-Benedict).
     static func computeBmrKcalPerDay(profile: UserPhysiologyProfile) -> Int {
         let w = min(max(profile.weightKg, 32.0), 220.0)
@@ -133,6 +180,62 @@ enum WhoopPhysiologyEngine {
         case .nonBinary: bmr = base - 78.0
         }
         return max(Int(bmr.rounded()), 1000)
+    }
+
+    /// Calibrated daily BMR & TDEE blending real HealthKit `basalKcal` + trailing `activeKcal` median
+    /// with Mifflin-St Jeor safety bounds (rejects incomplete watch-off days so calorie goals never crash!).
+    static func computeCalibratedMaintenanceKcal(
+        profile: UserPhysiologyProfile,
+        recentHistory: [RealBiometricDaySummary]
+    ) -> (bmrKcal: Int, maintenanceKcal: Int, usedRealBasal: Bool) {
+        let mifflinBmr = Double(computeBmrKcalPerDay(profile: profile))
+        let norms = computePersonalizedNorms(profile: profile)
+        let fallbackMaint = norms.maintenanceCaloriesKcal
+
+        // Filter strictly complete HealthKit basal energy days within physiological [0.78..1.28] x Mifflin-St Jeor
+        let loBasal = mifflinBmr * 0.78
+        let hiBasal = mifflinBmr * 1.28
+        let validBasals: [Double] = recentHistory.compactMap { day in
+            guard let b = day.basalKcal else { return nil }
+            let bd = Double(b)
+            return (loBasal...hiBasal).contains(bd) ? bd : nil
+        }
+
+        let calibratedBmr: Double
+        let usedRealBasal: Bool
+        if validBasals.count >= 3, let medBasal = robustMedian(validBasals) {
+            // Smooth trust blend: 50% at 3 days -> 85% at 7+ days
+            let maturity = min(max(Double(validBasals.count - 3) / 4.0, 0.0), 1.0)
+            let wReal = 0.50 + 0.35 * maturity
+            calibratedBmr = mifflinBmr * (1.0 - wReal) + medBasal * wReal
+            usedRealBasal = true
+        } else {
+            calibratedBmr = mifflinBmr
+            usedRealBasal = false
+        }
+
+        // Trailing active energy median from completed days (100...3200 kcal)
+        let validActives: [Double] = recentHistory.compactMap { day in
+            guard let a = day.activeKcal else { return nil }
+            let ad = Double(a)
+            return (100.0...3200.0).contains(ad) ? ad : nil
+        }
+
+        let maintenance: Int
+        if validActives.count >= 3, let medActive = robustMedian(validActives) {
+            let maturity = min(max(Double(validActives.count - 3) / 4.0, 0.0), 1.0)
+            let wAct = 0.45 + 0.40 * maturity
+            let theoreticalActive = max(Double(fallbackMaint) - mifflinBmr, 250.0)
+            let blendedActive = theoreticalActive * (1.0 - wAct) + medActive * wAct
+            maintenance = min(max(Int((calibratedBmr + blendedActive).rounded()), 1300), 4800)
+        } else if usedRealBasal {
+            let ratio = Double(fallbackMaint) / max(mifflinBmr, 1000.0)
+            maintenance = min(max(Int((calibratedBmr * ratio).rounded()), 1300), 4800)
+        } else {
+            maintenance = fallbackMaint
+        }
+
+        return (Int(calibratedBmr.rounded()), maintenance, usedRealBasal)
     }
 
     // Unified rolling baseline priors across AppleHealthExportImporter, HealthKitReader & ImprovingStore
@@ -150,6 +253,122 @@ enum WhoopPhysiologyEngine {
         return valid.count % 2 == 1
             ? valid[valid.count / 2]
             : (valid[valid.count / 2 - 1] + valid[valid.count / 2]) / 2.0
+    }
+
+    // MARK: - Welch's Two-Sample t-Test for Diario Habit Causal Significance (Detrended Rolling Baseline Deviations)
+
+    struct JournalWelchResult: Equatable, Sendable {
+        let meanDifference: Double
+        let tStatistic: Double
+        let degreesOfFreedom: Double
+        let pValue: Double
+        let cohensD: Double
+        let isSignificant95: Bool
+        let confidenceBadge: String
+    }
+
+    /// Evaluates unequal-variance Welch's two-sample t-test with exact Student-t p-value (incomplete beta continued fraction)
+    /// and Cohen's d effect size so Diario habit impacts separate true physiological signals from random day-to-day noise!
+    static func computeWelchTTest(yesValues: [Double], noValues: [Double]) -> JournalWelchResult? {
+        let n1 = yesValues.count
+        let n2 = noValues.count
+        guard n1 >= 2, n2 >= 2 else { return nil }
+
+        let m1 = yesValues.reduce(0.0, +) / Double(n1)
+        let m2 = noValues.reduce(0.0, +) / Double(n2)
+        let diff = m1 - m2
+
+        let v1Raw = yesValues.reduce(0.0) { $0 + ($1 - m1) * ($1 - m1) } / Double(n1 - 1)
+        let v2Raw = noValues.reduce(0.0) { $0 + ($1 - m2) * ($1 - m2) } / Double(n2 - 1)
+        // Small floor variance prevents degenerate division by zero on constant synthetic arrays
+        let v1 = max(v1Raw, 0.25)
+        let v2 = max(v2Raw, 0.25)
+
+        let se1 = v1 / Double(n1)
+        let se2 = v2 / Double(n2)
+        let seSum = se1 + se2
+        let tStat = diff / sqrt(seSum)
+
+        // Welch-Satterthwaite degrees of freedom
+        let dfNum = seSum * seSum
+        let dfDen = (se1 * se1) / Double(n1 - 1) + (se2 * se2) / Double(n2 - 1)
+        let df = max(dfNum / max(dfDen, 1e-12), 1.0)
+
+        let pVal = studentTTwoTailedPValue(absT: abs(tStat), df: df)
+        let pooledSd = sqrt((v1 + v2) / 2.0)
+        let dVal = diff / max(pooledSd, 0.5)
+        let sig95 = pVal < 0.05 && n1 >= 5 && n2 >= 5
+
+        let badge: String
+        if sig95 {
+            badge = pVal < 0.01 ? "Muy fiable (p < 0,01)" : "Significativo (p < 0,05)"
+        } else if pVal < 0.15 && n1 >= 4 && n2 >= 4 {
+            badge = "Tendencia (p ≈ \(String(format: "%.2f", locale: Locale(identifier: "es_ES"), pVal)))"
+        } else {
+            badge = "Ruido estadístico"
+        }
+
+        return JournalWelchResult(
+            meanDifference: diff,
+            tStatistic: tStat,
+            degreesOfFreedom: df,
+            pValue: pVal,
+            cohensD: dVal,
+            isSignificant95: sig95,
+            confidenceBadge: badge
+        )
+    }
+
+    static func studentTTwoTailedPValue(absT: Double, df: Double) -> Double {
+        guard absT.isFinite, df.isFinite, df > 0 else { return 1.0 }
+        if absT <= 1e-9 { return 1.0 }
+        let x = df / (df + absT * absT)
+        return min(max(regularizedIncompleteBeta(x: x, a: df / 2.0, b: 0.5), 0.0), 1.0)
+    }
+
+    private static func regularizedIncompleteBeta(x: Double, a: Double, b: Double) -> Double {
+        if x <= 0.0 { return 0.0 }
+        if x >= 1.0 { return 1.0 }
+        let bt = exp(lgamma(a + b) - lgamma(a) - lgamma(b) + a * log(x) + b * log(1.0 - x))
+        if x < (a + 1.0) / (a + b + 2.0) {
+            return bt * betaContinuedFraction(x: x, a: a, b: b) / a
+        } else {
+            return 1.0 - bt * betaContinuedFraction(x: 1.0 - x, a: b, b: a) / b
+        }
+    }
+
+    private static func betaContinuedFraction(x: Double, a: Double, b: Double) -> Double {
+        let eps = 3.0e-9
+        let fpMin = 1.0e-30
+        let qab = a + b
+        let qap = a + 1.0
+        let qam = a - 1.0
+        var c = 1.0
+        var d = 1.0 - qab * x / qap
+        if abs(d) < fpMin { d = fpMin }
+        d = 1.0 / d
+        var h = d
+        for m in 1...120 {
+            let dm = Double(m)
+            let m2 = 2.0 * dm
+            var aa = dm * (b - dm) * x / ((qam + m2) * (a + m2))
+            d = 1.0 + aa * d
+            if abs(d) < fpMin { d = fpMin }
+            c = 1.0 + aa / c
+            if abs(c) < fpMin { c = fpMin }
+            d = 1.0 / d
+            h *= d * c
+            aa = -(a + dm) * (qab + dm) * x / ((a + m2) * (qap + m2))
+            d = 1.0 + aa * d
+            if abs(d) < fpMin { d = fpMin }
+            c = 1.0 + aa / c
+            if abs(c) < fpMin { c = fpMin }
+            d = 1.0 / d
+            let del = d * c
+            h *= del
+            if abs(del - 1.0) < eps { break }
+        }
+        return h
     }
 
     /// Decays carried sleep debt cleanly across unrecorded/watch-off days so debt never freezes across multi-day gaps.
@@ -468,12 +687,24 @@ enum WhoopPhysiologyEngine {
         )
     }
 
-    /// Evaluates clinical blood test biomarkers (PhenoAge / cardiometabolic longevity weighting)
-    /// into individual and aggregate biological-age adjustments (negative = younger, positive = older).
+    /// Evaluates clinical blood test biomarkers using 3-tier Levine PhenoAge / cardiometabolic longevity weighting
+    /// + report recency decay (`reportAgeDays`) into individual and aggregate biological-age adjustments.
     static func computeBloodLabsAgeImpact(
-        biomarkers: [LabBiomarkerItem]
+        biomarkers: [LabBiomarkerItem],
+        reportAgeDays: Int? = nil
     ) -> (totalDelta: Double, impacts: [LabBiomarkerAgeImpact]) {
         guard !biomarkers.isEmpty else { return (0.0, []) }
+
+        // Smooth lab freshness decay: 100% weight <= 180d, decays to 72% at 365d and 45% floor at 730d+
+        let freshnessMultiplier: Double = {
+            guard let days = reportAgeDays, days > 180 else { return 1.0 }
+            if days <= 365 {
+                let frac = Double(days - 180) / 185.0
+                return 1.0 - 0.28 * frac
+            }
+            let extra = min(Double(days - 365) / 365.0, 1.0)
+            return max(0.72 - 0.27 * extra, 0.45)
+        }()
 
         var rawEntries: [(item: LabBiomarkerItem, rawDelta: Double)] = []
         rawEntries.reserveCapacity(biomarkers.count)
@@ -491,7 +722,7 @@ enum WhoopPhysiologyEngine {
             let cat = item.category
                 .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
 
-            // 1. Clinical longevity weighting (word-boundary safe so "alt" never matches "alto", "got" never matches "gota", "ade" never matches "adenosina")
+            // 1. 3-tier PhenoAge clinical longevity weighting (word-boundary safe so "alt" != "alto", "got" != "gota")
             let isHdl = hasToken(key, "hdl")
             let isVitD = key.contains("vitamina d") || key.contains("25-oh") || key.contains("vitamin d")
             let isStrictlyLowerProtective = hasToken(key, "pcr") || hasToken(key, "crp") ||
@@ -503,12 +734,22 @@ enum WhoopPhysiologyEngine {
                 hasToken(key, "ggt") || hasToken(key, "alt") || hasToken(key, "gpt") ||
                 hasToken(key, "ast") || hasToken(key, "got")
 
-            let isHighImpact = isLowerIsBetter || isHdl || key.contains("glucosa") || key.contains("glucose") ||
-                key.contains("colesterol") || key.contains("albumina") || key.contains("creatinina") ||
-                hasToken(key, "egfr") || key.contains("filtrado") || hasToken(key, "rdw") || hasToken(key, "ade") ||
-                hasToken(key, "vcm") || key.contains("leucocit") || key.contains("linfocit") ||
-                key.contains("fosfatasa alcalina") || cat.contains("metabol") || cat.contains("lipid") || cat.contains("inflam")
+            // Tier 1: Core Levine PhenoAge mortality markers + ApoB / HbA1c / hs-CRP / Glucose / Albumin / Renal / RDW
+            let isPhenoAgeCore = hasToken(key, "pcr") || hasToken(key, "crp") ||
+                key.contains("hba1c") || key.contains("glicosilada") ||
+                key.contains("apob") || key.contains("lp(a)") ||
+                key.contains("glucosa") || key.contains("glucose") ||
+                key.contains("albumina") || key.contains("creatinina") ||
+                hasToken(key, "egfr") || key.contains("filtrado") ||
+                hasToken(key, "rdw") || hasToken(key, "ade") || hasToken(key, "vcm") ||
+                key.contains("leucocit") || key.contains("linfocit") ||
+                key.contains("fosfatasa alcalina")
 
+            // Tier 2: Cardio-metabolic & hepatic markers
+            let isCardioMetabolic = isLowerIsBetter || isHdl || key.contains("colesterol") ||
+                cat.contains("metabol") || cat.contains("lipid") || cat.contains("inflam")
+
+            // Tier 3: Micronutrients, endocrine & general hematology
             let isModerateImpact = isVitD || key.contains("ferritin") || key.contains("b12") ||
                 key.contains("folic") || key.contains("folato") || key.contains("hierro") ||
                 key.contains("magnesio") || key.contains("zinc") || key.contains("omega") ||
@@ -517,7 +758,8 @@ enum WhoopPhysiologyEngine {
                 key.contains("hemoglobina") || key.contains("hematocrito") || key.contains("plaquet") ||
                 cat.contains("hormon") || cat.contains("vitamin") || cat.contains("hematol")
 
-            let weight: Double = isHighImpact ? 1.0 : (isModerateImpact ? 0.70 : 0.45)
+            let tierWeight: Double = isPhenoAgeCore ? 1.28 : (isCardioMetabolic ? 0.95 : (isModerateImpact ? 0.62 : 0.38))
+            let weight: Double = tierWeight * freshnessMultiplier
 
             // Severity multiplier (1.0 .. 1.75) when outside laboratory reference bounds
             func outOfRangeSeverity(isHigh: Bool) -> Double {
@@ -628,7 +870,8 @@ enum WhoopPhysiologyEngine {
         weeklyZone1To3Min: Int? = nil,
         weeklyZone4To5Min: Int? = nil,
         weeklyStrengthMin: Int? = nil,
-        hrvMethod: HRVCalculationMethod = .bevel
+        hrvMethod: HRVCalculationMethod = .bevel,
+        labReportAgeDays: Int? = nil
     ) -> BiologicalAgeEvaluation {
         let norms = computePersonalizedNorms(profile: profile)
         let chrono = profile.effectiveAgeYears
@@ -727,7 +970,7 @@ enum WhoopPhysiologyEngine {
             }
         }
 
-        let labsEval = computeBloodLabsAgeImpact(biomarkers: labBiomarkers)
+        let labsEval = computeBloodLabsAgeImpact(biomarkers: labBiomarkers, reportAgeDays: labReportAgeDays)
         let bloodLabsDelta = labsEval.totalDelta
 
         let rSleep = AppleHealthExportImporter.round1(sleepDelta)
@@ -1413,7 +1656,9 @@ enum WhoopPhysiologyEngine {
         return 1.0
     }
 
-    /// Computes mechanical + neuromuscular strength load normalized to user body weight, RPE, and biomechanical movement cost.
+    /// Computes set-by-set mechanical + neuromuscular strength load normalized to user body weight,
+    /// per-set relative intensity (% of personal/session Epley 1RM), set kind (drop sets / supersets),
+    /// accumulated intra-exercise fatigue, RPE, and biomechanical movement cost.
     static func computeBiomechanicalMuscularLoad(
         for workout: EffortEventItem,
         userWeightKg: Double,
@@ -1426,23 +1671,60 @@ enum WhoopPhysiologyEngine {
         if let exercises = workout.loggedExercises, !exercises.isEmpty {
             var totalMech = 0.0
             for ex in exercises {
-                let rawMech = ex.mechanicalLoadScore(userWeightKg: bw)
-                guard rawMech > 0 else { continue }
+                let workingSets = ex.sets.filter { $0.completed && $0.setKind != .warmup }
+                guard !workingSets.isEmpty else { continue }
                 let bioMult = biomechanicalMultiplier(for: ex)
-                // Optional relative intensity scaling against personal historical 1RM when available
                 let key = ex.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                var relIntensityMult = 1.0
-                if let hist1RM = historicalBest1RMByExercise[key], hist1RM > 0, ex.trackingMode == .reps {
-                    let topE1RM = ex.sets.filter { $0.completed && $0.setKind != .warmup }.map { s -> Double in
-                        let r = max(s.reps ?? 0, 1)
-                        return s.weightKg * (1.0 + Double(r) / 30.0)
-                    }.max() ?? 0
-                    if topE1RM > 0 {
-                        relIntensityMult = min(max(0.75 + 0.45 * (topE1RM / hist1RM), 0.78), 1.35)
+                let hist1RM = historicalBest1RMByExercise[key]
+
+                // Compute session peak Epley e1RM to anchor per-set relative intensity when no historical 1RM exists
+                let sessionTopE1RM: Double = workingSets.map { s -> Double in
+                    let effLoad = s.weightKg > 0 ? s.weightKg : (bw * 0.55)
+                    let r = Double(max(s.reps ?? 1, 1))
+                    return effLoad * (1.0 + min(r, 20.0) / 30.0)
+                }.max() ?? (bw * 0.70)
+                let reference1RM = max(hist1RM ?? sessionTopE1RM, bw * 0.55)
+
+                var exMech = 0.0
+                for (setIdx, s) in workingSets.enumerated() {
+                    let effLoad = s.weightKg > 0 ? s.weightKg : (bw * 0.55)
+                    let baseSetWork: Double
+                    let intensityMult: Double
+
+                    if ex.trackingMode == .time {
+                        let sec = Double(max(s.durationSeconds ?? 0, 0))
+                        let equivReps = max(sec / 4.0, 1.0)
+                        baseSetWork = equivReps * (0.45 + effLoad / bw)
+                        intensityMult = min(max(0.85 + 0.25 * (effLoad / bw), 0.85), 1.25)
+                    } else {
+                        let reps = Double(max(s.reps ?? 0, 0))
+                        guard reps > 0 else { continue }
+                        baseSetWork = reps * (0.45 + effLoad / bw)
+                        // Set-by-set relative intensity (%1RM): heavy working sets (>= 75% 1RM) drive far greater
+                        // neuromuscular recruitment than light high-rep junk volume (< 55% 1RM)!
+                        let pct1RM = min(max(effLoad / reference1RM, 0.30), 1.08)
+                        let relCurve = 0.62 + 0.76 * pow(pct1RM, 1.35) // 45%->0.88, 70%->1.09, 85%->1.23, 95%->1.33
+                        intensityMult = min(max(relCurve, 0.72), 1.38)
                     }
+
+                    // Set-kind metabolic/neuromuscular multiplier (drop sets & supersets raise density/fatigue)
+                    let kindMult: Double = {
+                        switch s.setKind {
+                        case .dropSet: return 1.18
+                        case .superset: return 1.08
+                        case .effective: return 1.00
+                        case .warmup: return 0.0
+                        }
+                    }()
+
+                    // Progressive intra-exercise fatigue on sets 4+ (+4% per set, capped at +16%)
+                    let fatigueMult = 1.0 + min(Double(max(setIdx - 2, 0)) * 0.04, 0.16)
+                    exMech += baseSetWork * intensityMult * kindMult * fatigueMult
                 }
+
+                guard exMech > 0 else { continue }
                 // Calibrate mechanical work units into Banister-compatible Strain load units
-                totalMech += (rawMech * 0.26) * bioMult * relIntensityMult
+                totalMech += (exMech * 0.26) * bioMult
             }
             if totalMech > 0 {
                 return min(totalMech * rpeMult, 165.0)
@@ -1550,7 +1832,8 @@ enum WhoopPhysiologyEngine {
         hrZoneMinutes: [Int],
         workouts: [EffortEventItem],
         activeKcal: Double?,
-        historicalBest1RMByExercise: [String: Double] = [:]
+        historicalBest1RMByExercise: [String: Double] = [:],
+        observedPeakHrBpm: Int = 0
     ) -> (strain21: Double, strainPct: Int)? {
         let hasZones = hrZoneMinutes.reduce(0, +) > 0
         let hasWorkouts = !workouts.isEmpty
@@ -1558,7 +1841,7 @@ enum WhoopPhysiologyEngine {
         guard hasZones || hasWorkouts || kcal >= 25 else { return nil }
 
         let b = profile.sex.banisterB
-        let maxHr = Double(computeMaxHeartRate(profile: profile))
+        let maxHr = Double(computeMaxHeartRate(profile: profile, observedPeakBpm: observedPeakHrBpm))
         let bmr = Double(computeBmrKcalPerDay(profile: profile))
 
         // 1. HR-zone Banister TRIMP (exact Z1..Z5 intensity weights, adjusted for age cardiovascular load)

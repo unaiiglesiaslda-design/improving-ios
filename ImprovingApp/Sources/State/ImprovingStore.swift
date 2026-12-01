@@ -753,7 +753,7 @@ final class ImprovingStore: ObservableObject {
             kcal: estKcal,
             avgHrBpm: 0,
             rhrBpm: restingHrBpm > 30 ? restingHrBpm : 55.0,
-            maxHrBpm: Double(WhoopPhysiologyEngine.computeMaxHeartRate(profile: userProfile)),
+            maxHrBpm: Double(observedMaxHeartRateBpm),
             banisterB: userProfile.sex.banisterB,
             totalSets: totalSets,
             totalVolumeKg: totalVol,
@@ -1006,14 +1006,28 @@ final class ImprovingStore: ObservableObject {
         }
     }
 
+    var calibratedMetabolicSnapshot: (bmrKcal: Int, maintenanceKcal: Int, usedRealBasal: Bool) {
+        let todayIso = isoFormatter.string(from: Date())
+        let completedRecent14 = activeHistory.keys
+            .filter { $0 < todayIso }
+            .sorted()
+            .suffix(14)
+            .compactMap { activeHistory[$0] }
+        return WhoopPhysiologyEngine.computeCalibratedMaintenanceKcal(
+            profile: userProfile,
+            recentHistory: completedRecent14
+        )
+    }
+
     var effectiveNutritionGoals: (kcal: Int, fatG: Int, carbsG: Int, proteinG: Int) {
-        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile)
+        let met = calibratedMetabolicSnapshot
         let w = latestBodyWeightKg ?? userProfile.weightKg
         let dyn = dynamicStrainNutritionSnapshot
         let applyDyn = dyn.isEnabled && !hasCustomNutritionGoalOverrides
-        let modeKcal = max(Int((Double(norms.maintenanceCaloriesKcal) * globalGoalMode.kcalMultiplier).rounded()) + (applyDyn ? dyn.kcalDelta : 0), 1200)
+        let baseMaint = Double(met.maintenanceKcal)
+        let modeKcal = max(Int((baseMaint * globalGoalMode.kcalMultiplier).rounded()) + (applyDyn ? dyn.kcalDelta : 0), 1200)
         let modeProt = max(Int((w * globalGoalMode.proteinGramsPerKg).rounded()) + (applyDyn ? dyn.proteinDeltaG : 0), 60)
-        let modeFat = max(Int((Double(norms.maintenanceCaloriesKcal) * globalGoalMode.kcalMultiplier * 0.27 / 9.0).rounded()), 45)
+        let modeFat = max(Int((baseMaint * globalGoalMode.kcalMultiplier * 0.27 / 9.0).rounded()), 45)
         let modeCarbs = max((modeKcal - modeProt * 4 - modeFat * 9) / 4, 70)
         return (
             kcal: customNutritionGoals.caloriesKcal ?? modeKcal,
@@ -1189,17 +1203,25 @@ final class ImprovingStore: ObservableObject {
     }
 
     func burnedCalories(for dateIso: String) -> Int {
-        let bmr = WhoopPhysiologyEngine.computeBmrKcalPerDay(profile: userProfile)
+        let bmr = calibratedMetabolicSnapshot.bmrKcal
         let todayIso = isoFormatter.string(from: Date())
         let effectiveBmr: Int = {
-            if let basal = activeHistory[dateIso]?.basalKcal, basal > 100 {
-                return basal
-            }
             if dateIso == todayIso {
                 let comps = Calendar.current.dateComponents([.hour, .minute], from: Date())
                 let elapsedMin = Double((comps.hour ?? 12) * 60 + (comps.minute ?? 0))
                 let frac = min(max(elapsedMin / 1440.0, 0.08), 1.0)
-                return Int((Double(bmr) * frac).rounded())
+                let expectedSoFar = Int((Double(bmr) * frac).rounded())
+                if let basal = activeHistory[dateIso]?.basalKcal, basal > 100 {
+                    // Protect against delayed HealthKit basal writes while honoring true Apple Watch basal readings
+                    return max(basal, Int((Double(expectedSoFar) * 0.85).rounded()))
+                }
+                return expectedSoFar
+            }
+            // Completed past day: guard against watch-off partial basal readings (< 70% of calibrated BMR)
+            if let basal = activeHistory[dateIso]?.basalKcal,
+               Double(basal) >= Double(bmr) * 0.70,
+               Double(basal) <= Double(bmr) * 1.45 {
+                return basal
             }
             return bmr
         }()

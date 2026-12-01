@@ -164,6 +164,12 @@ extension ImprovingStore {
         let hasZoneData = (zoneProg.weeklyZone1To3Minutes + zoneProg.weeklyZone4To5Minutes) > 0
         let hasStrengthData = zoneProg.weeklyStrengthMinutes > 0
         let bioHrvMethod = inferDominantBioAgeHrvMethod(in: recent30.compactMap(\.summary))
+        let latestLabAgeDays: Int? = {
+            guard let latestIso = labReports.sorted(by: { $0.dateIso > $1.dateIso }).first?.dateIso,
+                  let reportDate = AppFormatters.parseIsoDay(latestIso) else { return nil }
+            let days = Calendar.current.dateComponents([.day], from: reportDate, to: Date()).day ?? 0
+            return max(days, 0)
+        }()
         let eval = WhoopPhysiologyEngine.computeBiologicalAge(
             profile: userProfile,
             meanRhr: meanRhr,
@@ -178,7 +184,8 @@ extension ImprovingStore {
             weeklyZone1To3Min: hasZoneData ? zoneProg.weeklyZone1To3Minutes : nil,
             weeklyZone4To5Min: hasZoneData ? zoneProg.weeklyZone4To5Minutes : nil,
             weeklyStrengthMin: hasStrengthData ? zoneProg.weeklyStrengthMinutes : nil,
-            hrvMethod: bioHrvMethod
+            hrvMethod: bioHrvMethod,
+            labReportAgeDays: latestLabAgeDays
         )
         let res = (eval, hasData, meanRhr, meanHrv, meanSleep, meanSteps, vo2Val)
         cachedBioAge = res
@@ -586,7 +593,7 @@ extension ImprovingStore {
             )
         }
 
-        let maxHr = WhoopPhysiologyEngine.computeMaxHeartRate(profile: userProfile)
+        let maxHr = observedMaxHeartRateBpm
         let rhrZones = targetDay?.restingHrBpm ?? WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile).restingHrExpected
 
         return ImprovingWatchSnapshot(

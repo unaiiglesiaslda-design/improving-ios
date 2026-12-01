@@ -585,11 +585,18 @@ extension ImprovingStore {
 
     // MARK: - HealthKit & WHOOP Live Connectors (Full 60-Day Pipeline, Configurable HRV & Workout Telemetry)
 
+    /// Auto-calibrated personal Max HR combining Tanaka age norm with verified 90-day observed workout peaks.
+    var observedMaxHeartRateBpm: Int {
+        let recent90 = Array(activeHistory.keys.sorted().suffix(90)).compactMap { activeHistory[$0] }
+        let peak = WhoopPhysiologyEngine.computeObservedPeakHrBpm(history: recent90, profile: userProfile)
+        return WhoopPhysiologyEngine.computeMaxHeartRate(profile: userProfile, observedPeakBpm: peak)
+    }
+
     func syncHealthKitConfiguration() {
         #if os(iOS)
         HealthKitReader.shared.configuredAgeYears = Int(userProfile.effectiveAgeYears.rounded())
         HealthKitReader.shared.configuredRestingHrBpm = restingHrBpm > 30 ? restingHrBpm : 55.0
-        HealthKitReader.shared.configuredMaxHrOverride = WhoopPhysiologyEngine.computeMaxHeartRate(profile: userProfile)
+        HealthKitReader.shared.configuredMaxHrOverride = observedMaxHeartRateBpm
         HealthKitReader.shared.hrvCalculationMethod = hrvCalculationMethod
         HealthKitReader.shared.useMindfulMorningHrv = useMindfulMorningHrv
         #endif
@@ -815,8 +822,15 @@ extension ImprovingStore {
         guard !snapshots.isEmpty else { return }
         let sorted = snapshots.sorted { $0.day < $1.day }
         let cal = Calendar.current
-        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile)
-        let maxHr = Double(WhoopPhysiologyEngine.computeMaxHeartRate(profile: userProfile))
+        let observedPeak = WhoopPhysiologyEngine.computeObservedPeakHrBpm(
+            history: Array(realHistory.values),
+            profile: userProfile
+        )
+        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(
+            profile: userProfile,
+            observedPeakHrBpm: observedPeak
+        )
+        let maxHr = Double(norms.maxHrBpm)
         let popLnHrv = log(max(norms.hrvExpectedMs, 15.0))
         let popRhr = norms.restingHrExpected
         let popResp = (norms.respLowRpm + norms.respHighRpm) / 2.0
@@ -1420,7 +1434,8 @@ extension ImprovingStore {
                 hrZoneMinutes: d.hrZoneMinutes,
                 workouts: d.workouts,
                 activeKcal: d.activeKcal.map { Double($0) },
-                historicalBest1RMByExercise: histBest1RM
+                historicalBest1RMByExercise: histBest1RM,
+                observedPeakHrBpm: observedPeak
             ) {
                 d.strain21 = strainPair.strain21
                 d.strainPct = strainPair.strainPct

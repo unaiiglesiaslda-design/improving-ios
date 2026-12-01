@@ -1089,9 +1089,9 @@ struct JournalInsightsScreen: View {
                             .font(ImprovingFont.cardTitle(14.5))
                             .foregroundColor(BevelColors.textPrimary)
                             .lineLimit(1)
-                        Text("✓ \(item.yesCount) días · ✕ \(item.noCount) días · \(isHighReliability ? "Alta confianza (D → D+1)" : "Preliminar")")
+                        Text("✓ \(item.yesCount) días · ✕ \(item.noCount) días · \(item.statisticalBadge ?? (isHighReliability ? "Alta confianza (D → D+1)" : "Preliminar"))")
                             .font(ImprovingFont.caption(11))
-                            .foregroundColor(BevelColors.textMuted)
+                            .foregroundColor(item.isStatisticallySignificant ? BevelColors.greenPrimary : BevelColors.textMuted)
                     }
                     Spacer()
                     Text(signText)

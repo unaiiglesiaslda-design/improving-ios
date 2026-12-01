@@ -184,10 +184,58 @@ extension ImprovingStore {
             }
         }
 
+        // Precompute outcome value per calendar index so each day can be detrended against its own trailing 14-day
+        // personal baseline (eliminates seasonal drift / vacation / training-block confounding in Diario correlations!)
+        var outcomesByIdx: [Double?] = Array(repeating: nil, count: windowIsos.count)
+        for idx in 0..<windowIsos.count {
+            let iso = windowIsos[idx]
+            switch target {
+            case .recovery:
+                if idx + 1 < windowIsos.count, let v = validRecoveryPct(for: activeHistory[windowIsos[idx + 1]]) {
+                    outcomesByIdx[idx] = Double(v)
+                }
+            case .sleep:
+                if idx + 1 < windowIsos.count, let v = validSleepPct(for: activeHistory[windowIsos[idx + 1]]) {
+                    outcomesByIdx[idx] = Double(v)
+                }
+            case .hrv:
+                if idx + 1 < windowIsos.count, let nextDay = activeHistory[windowIsos[idx + 1]], let v = nextDay.hrvMs, v > 2 {
+                    outcomesByIdx[idx] = v
+                }
+            case .stress:
+                let nextStress = (idx + 1 < windowIsos.count) ? activeHistory[windowIsos[idx + 1]]?.stressScore : nil
+                if let v = activeHistory[iso]?.stressScore ?? nextStress {
+                    outcomesByIdx[idx] = Double(v)
+                }
+            }
+        }
+
+        // Compute rolling 14-day baseline-centered deviation for each index once >= 7 trailing outcomes exist
+        var detrendedByIdx: [Double?] = Array(repeating: nil, count: windowIsos.count)
+        var detrendedCount = 0
+        for idx in 0..<windowIsos.count {
+            guard let cur = outcomesByIdx[idx] else { continue }
+            let startIdx = max(0, idx - 14)
+            var trail: [Double] = []
+            if startIdx < idx {
+                for j in startIdx..<idx {
+                    if let v = outcomesByIdx[j] { trail.append(v) }
+                }
+            }
+            if trail.count >= 7 {
+                let baseMean = trail.reduce(0.0, +) / Double(trail.count)
+                detrendedByIdx[idx] = cur - baseMean
+                detrendedCount += 1
+            }
+        }
+        let useRollingDetrend = detrendedCount >= 14
+
         var items: [JournalHabitImpactItem] = []
         for entry in allCatalogAndCustomEntries {
             var yesVals: [Double] = []
             var noVals: [Double] = []
+            var yesDevs: [Double] = []
+            var noDevs: [Double] = []
             var firstLoggedIso: String? = nil
             var totalExplicitDays = 0
 
@@ -205,28 +253,15 @@ extension ImprovingStore {
                 if firstLoggedIso == nil { firstLoggedIso = iso }
                 totalExplicitDays += 1
 
-                // WHOOP causal Next-Day Lag (D -> D+1) for Recovery, Sleep & HRV; same-day or D+1 for Stress
-                let outcomeOpt: Double? = {
-                    switch target {
-                    case .recovery:
-                        guard idx + 1 < windowIsos.count, let v = validRecoveryPct(for: activeHistory[windowIsos[idx + 1]]) else { return nil }
-                        return Double(v)
-                    case .sleep:
-                        guard idx + 1 < windowIsos.count, let v = validSleepPct(for: activeHistory[windowIsos[idx + 1]]) else { return nil }
-                        return Double(v)
-                    case .hrv:
-                        guard idx + 1 < windowIsos.count, let nextDay = activeHistory[windowIsos[idx + 1]], let v = nextDay.hrvMs, v > 2 else { return nil }
-                        return v
-                    case .stress:
-                        let nextStress = (idx + 1 < windowIsos.count) ? activeHistory[windowIsos[idx + 1]]?.stressScore : nil
-                        guard let v = activeHistory[iso]?.stressScore ?? nextStress else { return nil }
-                        return Double(v)
-                    }
-                }()
-                guard let outcome = outcomeOpt else { continue }
+                guard let outcome = outcomesByIdx[idx] else { continue }
 
-                if state == .yes { yesVals.append(outcome) }
-                else if state == .no { noVals.append(outcome) }
+                if state == .yes {
+                    yesVals.append(outcome)
+                    if let dev = detrendedByIdx[idx] { yesDevs.append(dev) }
+                } else if state == .no {
+                    noVals.append(outcome)
+                    if let dev = detrendedByIdx[idx] { noDevs.append(dev) }
+                }
             }
 
             let spanDays: Int = {
@@ -239,18 +274,31 @@ extension ImprovingStore {
             let nCount = noVals.count
             let reachedThreshold = hasUserFilledForm && (spanDays >= Self.diarioRequiredTrackingDays || totalExplicitDays >= Self.diarioRequiredTrackingDays)
 
+            // Prefer rolling-baseline deviations when both groups have >= 4 detrended observations (removes seasonal trend bias!)
+            let activeYes = (useRollingDetrend && yesDevs.count >= 4 && noDevs.count >= 4) ? yesDevs : yesVals
+            let activeNo = (useRollingDetrend && yesDevs.count >= 4 && noDevs.count >= 4) ? noDevs : noVals
+            let welch = WhoopPhysiologyEngine.computeWelchTTest(yesValues: activeYes, noValues: activeNo)
+
             let tier: JournalReliabilityTier
             let impact: Int
+            var pVal: Double? = nil
+            var sig95 = false
+            var statBadge: String? = nil
             if reachedThreshold && yCount >= 5 && nCount >= 5 {
                 tier = .high
-                let meanY = yesVals.reduce(0, +) / Double(yCount)
-                let meanN = noVals.reduce(0, +) / Double(nCount)
-                impact = Int((meanY - meanN).rounded())
+                let diffVal = welch?.meanDifference
+                    ?? ((activeYes.reduce(0, +) / Double(activeYes.count)) - (activeNo.reduce(0, +) / Double(activeNo.count)))
+                impact = Int(diffVal.rounded())
+                pVal = welch?.pValue
+                sig95 = welch?.isSignificant95 ?? false
+                statBadge = welch?.confidenceBadge
             } else if reachedThreshold && yCount >= 1 && nCount >= 1 {
                 tier = .low
-                let meanY = yesVals.reduce(0, +) / Double(yCount)
-                let meanN = noVals.reduce(0, +) / Double(nCount)
-                impact = Int((meanY - meanN).rounded())
+                let diffVal = welch?.meanDifference
+                    ?? ((activeYes.reduce(0, +) / Double(activeYes.count)) - (activeNo.reduce(0, +) / Double(activeNo.count)))
+                impact = Int(diffVal.rounded())
+                pVal = welch?.pValue
+                statBadge = "Preliminar"
             } else {
                 tier = .locked
                 impact = 0
@@ -268,7 +316,10 @@ extension ImprovingStore {
                 reliability: tier,
                 isAutomatic: entry.isAuto,
                 unitSuffix: target.unitSuffix,
-                higherIsBetter: target.higherIsBetter
+                higherIsBetter: target.higherIsBetter,
+                pValue: pVal,
+                isStatisticallySignificant: sig95,
+                statisticalBadge: statBadge
             ))
         }
 
