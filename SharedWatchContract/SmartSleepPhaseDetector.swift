@@ -163,6 +163,86 @@ enum SmartWakeEngine {
             return (2, 1.0)
         }
     }
+
+    // MARK: - Exact Lights-Out & Sleep Latency Engine (Bevel-Grade Time to Fall Asleep)
+
+    /// Maps any "Lights Out / Going to Sleep" timestamp to the ISO date of the morning the user wakes up:
+    /// - >= 17:00 (e.g. 23:15 on Dec 1) -> tomorrow (`2026-12-02`)
+    /// - < 12:00 (e.g. 01:40 AM on Dec 2) -> today (`2026-12-02`)
+    static func wakeDateIso(forLightsOut date: Date, calendar: Calendar = .current) -> String {
+        let hour = calendar.component(.hour, from: date)
+        let baseDay = calendar.startOfDay(for: date)
+        let wakeDay: Date
+        if hour >= 17 {
+            wakeDay = calendar.date(byAdding: .day, value: 1, to: baseDay) ?? baseDay
+        } else {
+            wakeDay = baseDay
+        }
+        let c = calendar.dateComponents([.year, .month, .day], from: wakeDay)
+        return String(format: "%04d-%02d-%02d", c.year ?? 2026, c.month ?? 1, c.day ?? 1)
+    }
+
+    /// Resolved sleep latency combining explicit "Lights Out" timestamp (Watch / iPhone / Sleep Focus shortcut)
+    /// against Apple Watch's first real asleep epoch, with physiological sanity guards (0...150 min) and
+    /// fallback to HealthKit `inBed` when no explicit lights-out was tapped.
+    struct ResolvedSleepLatency: Equatable, Sendable {
+        let lightsOutDate: Date
+        let asleepStartDate: Date
+        let latencyMinutes: Int
+        let isExplicitLightsOut: Bool
+        let sourceLabel: String
+    }
+
+    static func resolveSleepLatency(
+        explicitLightsOutDate: Date?,
+        asleepStartDate: Date,
+        healthKitInBedStartDate: Date? = nil,
+        healthKitFallbackLatencyMinutes: Int? = nil
+    ) -> ResolvedSleepLatency? {
+        // 1. Prefer explicit "Lights Out / Bedtime" marker when physiologically coherent (0...150 min before asleepStart)
+        if let lo = explicitLightsOutDate {
+            let deltaSec = asleepStartDate.timeIntervalSince(lo)
+            // Allow up to 2 min clock/stage quantization tolerance when user falls asleep almost instantaneously
+            if deltaSec >= -120.0 && deltaSec <= 150.0 * 60.0 {
+                let latMin = min(max(Int((max(deltaSec, 0.0) / 60.0).rounded()), 0), 150)
+                let effectiveLo = min(lo, asleepStartDate)
+                return ResolvedSleepLatency(
+                    lightsOutDate: effectiveLo,
+                    asleepStartDate: asleepStartDate,
+                    latencyMinutes: latMin,
+                    isExplicitLightsOut: true,
+                    sourceLabel: "Luces apagadas"
+                )
+            }
+        }
+
+        // 2. Fallback to Apple Health native `inBed` start if available and coherent
+        if let ib = healthKitInBedStartDate {
+            let deltaSec = asleepStartDate.timeIntervalSince(ib)
+            if deltaSec >= 0.0 && deltaSec <= 120.0 * 60.0 {
+                let latMin = min(max(Int((deltaSec / 60.0).rounded()), 0), 120)
+                return ResolvedSleepLatency(
+                    lightsOutDate: ib,
+                    asleepStartDate: asleepStartDate,
+                    latencyMinutes: latMin,
+                    isExplicitLightsOut: false,
+                    sourceLabel: "Apple Salud"
+                )
+            }
+        }
+
+        if let hkLat = healthKitFallbackLatencyMinutes, (0...120).contains(hkLat) {
+            return ResolvedSleepLatency(
+                lightsOutDate: asleepStartDate.addingTimeInterval(-Double(hkLat * 60)),
+                asleepStartDate: asleepStartDate,
+                latencyMinutes: hkLat,
+                isExplicitLightsOut: false,
+                sourceLabel: "Apple Salud"
+            )
+        }
+
+        return nil
+    }
 }
 
 /// Stateful light-sleep detector executed inside `WatchSmartAlarmManager` every 15 seconds during the wake window.

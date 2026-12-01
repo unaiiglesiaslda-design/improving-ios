@@ -856,6 +856,10 @@ struct SleepSessionDetail: Codable, Equatable {
     var coreSeconds: Int? = nil
     var deepSeconds: Int? = nil
     var latencyMinutes: Int? = nil
+    var lightsOutEpochSec: Int64? = nil
+    var lightsOutTimeLabel: String? = nil
+    var asleepStartTimeLabel: String? = nil
+    var latencySourceLabel: String? = nil
     var efficiencyPct: Int? = nil
     var hrDipPct: Double? = nil
     var continuityPct: Int? = nil
@@ -1388,6 +1392,9 @@ struct SmartNotificationSettings: Codable, Equatable {
     var smartAlarmWatchArmedWindowStartEpoch: Double? = nil
     var smartAlarmWatchArmedConfigSignature: String? = nil
     var smartAlarmWakeHistory: [WatchSmartAlarmWakeRecord] = []
+    /// Explicit "Lights Out / Getting into bed" timestamps keyed by wake-up date (`yyyy-MM-dd`)
+    /// so we calculate exact Time to Fall Asleep (`asleepStart - lightsOut`) even when iOS 18 omits `inBed`!
+    var bedtimeLightsOutEpochByWakeDate: [String: Double] = [:]
 
     enum CodingKeys: String, CodingKey {
         case journalReminderEnabled, journalReminderHour, journalReminderMinute
@@ -1397,6 +1404,7 @@ struct SmartNotificationSettings: Codable, Equatable {
         case smartAlarmSnoozeMinutes, smartAlarmBackupSoundEnabled
         case smartAlarmWatchArmedTargetEpoch, smartAlarmWatchArmedWindowStartEpoch
         case smartAlarmWatchArmedConfigSignature, smartAlarmWakeHistory
+        case bedtimeLightsOutEpochByWakeDate
     }
 
     init(
@@ -1416,7 +1424,8 @@ struct SmartNotificationSettings: Codable, Equatable {
         smartAlarmWatchArmedTargetEpoch: Double? = nil,
         smartAlarmWatchArmedWindowStartEpoch: Double? = nil,
         smartAlarmWatchArmedConfigSignature: String? = nil,
-        smartAlarmWakeHistory: [WatchSmartAlarmWakeRecord] = []
+        smartAlarmWakeHistory: [WatchSmartAlarmWakeRecord] = [],
+        bedtimeLightsOutEpochByWakeDate: [String: Double] = [:]
     ) {
         self.journalReminderEnabled = journalReminderEnabled
         self.journalReminderHour = journalReminderHour
@@ -1435,6 +1444,7 @@ struct SmartNotificationSettings: Codable, Equatable {
         self.smartAlarmWatchArmedWindowStartEpoch = smartAlarmWatchArmedWindowStartEpoch
         self.smartAlarmWatchArmedConfigSignature = smartAlarmWatchArmedConfigSignature
         self.smartAlarmWakeHistory = smartAlarmWakeHistory
+        self.bedtimeLightsOutEpochByWakeDate = bedtimeLightsOutEpochByWakeDate
     }
 
     init(from decoder: Decoder) throws {
@@ -1456,6 +1466,7 @@ struct SmartNotificationSettings: Codable, Equatable {
         smartAlarmWatchArmedWindowStartEpoch = try c.decodeIfPresent(Double.self, forKey: .smartAlarmWatchArmedWindowStartEpoch)
         smartAlarmWatchArmedConfigSignature = try c.decodeIfPresent(String.self, forKey: .smartAlarmWatchArmedConfigSignature)
         smartAlarmWakeHistory = try c.decodeIfPresent([WatchSmartAlarmWakeRecord].self, forKey: .smartAlarmWakeHistory) ?? []
+        bedtimeLightsOutEpochByWakeDate = try c.decodeIfPresent([String: Double].self, forKey: .bedtimeLightsOutEpochByWakeDate) ?? [:]
     }
 
     func toWatchConfig(enabled: Bool, sleepNeedMinutes: Int) -> WatchSmartAlarmConfig {

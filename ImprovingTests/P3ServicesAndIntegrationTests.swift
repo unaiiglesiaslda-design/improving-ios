@@ -2683,5 +2683,130 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(store.notificationSettings.smartAlarmWakeHistory.first?.minutesBeforeDeadline, 12)
         XCTAssertFalse(store.isSmartAlarmArmedOnWatch())
     }
+
+    @MainActor
+    func testLightsOutBedtimeExactSleepLatencyWatchSyncAndSanityGuard() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+
+        // 1. Night-ownership mapping: both 23:20 and 01:35 AM map to the same morning wakeDateIso!
+        let beforeMidnight = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 23, minute: 20)))
+        let afterMidnight = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 2, hour: 1, minute: 35)))
+        XCTAssertEqual(SmartWakeEngine.wakeDateIso(forLightsOut: beforeMidnight, calendar: cal), "2026-12-02")
+        XCTAssertEqual(SmartWakeEngine.wakeDateIso(forLightsOut: afterMidnight, calendar: cal), "2026-12-02")
+
+        // 2. Exact latency calculation when Apple Health omits `inBed`
+        let lightsOut = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 23, minute: 24)))
+        let asleepStart = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 23, minute: 38)))
+        let resolved = try XCTUnwrap(SmartWakeEngine.resolveSleepLatency(
+            explicitLightsOutDate: lightsOut,
+            asleepStartDate: asleepStart,
+            healthKitInBedStartDate: nil,
+            healthKitFallbackLatencyMinutes: nil
+        ))
+        XCTAssertEqual(resolved.latencyMinutes, 14)
+        XCTAssertTrue(resolved.isExplicitLightsOut)
+        XCTAssertEqual(resolved.sourceLabel, "Luces apagadas")
+
+        // 3. Anti-false-positive sanity guard (> 150 min early couch tap rejected cleanly, falls back to HealthKit inBed!)
+        let wayTooEarly = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 19, minute: 30)))
+        let hkInBed = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 23, minute: 26)))
+        let fallbackResolved = try XCTUnwrap(SmartWakeEngine.resolveSleepLatency(
+            explicitLightsOutDate: wayTooEarly,
+            asleepStartDate: asleepStart,
+            healthKitInBedStartDate: hkInBed,
+            healthKitFallbackLatencyMinutes: nil
+        ))
+        XCTAssertEqual(fallbackResolved.latencyMinutes, 12)
+        XCTAssertFalse(fallbackResolved.isExplicitLightsOut)
+        XCTAssertEqual(fallbackResolved.sourceLabel, "Apple Salud")
+
+        // 4. End-to-end Watch `.lightsOutStarted` -> HealthKit sleep ingestion computes exact latency & refines inBedMinutes!
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_lights_out_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+        let bridge = WatchConnectivityBridge.shared
+        bridge.resetForTests()
+
+        let localCal = Calendar.current
+        let todayStart = localCal.startOfDay(for: Date())
+        let wakeDay = localCal.date(byAdding: .day, value: -1, to: todayStart)!
+        let wakeIso = store.isoFormatter.string(from: wakeDay)
+        let sleepStart = wakeDay.addingTimeInterval(0.5 * 3600) // 00:30 local
+        let sleepEnd = wakeDay.addingTimeInterval(7.5 * 3600)   // 07:30 local
+        let tappedLightsOut = sleepStart.addingTimeInterval(-16 * 60) // 00:14 local -> 16 min latency
+
+        let loEv = WatchInboundEvent(
+            eventId: "lo_ev_1",
+            kind: .lightsOutStarted,
+            dateIso: wakeIso,
+            lightsOutDate: tappedLightsOut
+        )
+        XCTAssertTrue(bridge.handleInboundEvent(loEv, into: store))
+        XCTAssertNotNil(store.notificationSettings.bedtimeLightsOutEpochByWakeDate[wakeIso])
+
+        let nightSession = NightlySleepSession(
+            startDate: sleepStart,
+            endDate: sleepEnd,
+            inBedMinutes: 420,
+            totalAsleepMinutes: 420,
+            deepMinutes: 85,
+            remMinutes: 100,
+            coreMinutes: 235,
+            awakeMinutes: 0,
+            latencyMinutes: nil, // Apple Health iOS 18 omitted `inBed`!
+            efficiencyPct: 100.0,
+            restorativePct: 44.0,
+            isPrimary: true,
+            sourceName: "Apple Watch",
+            stages: [],
+            asleepIntervals: [(sleepStart, sleepEnd)],
+            awakeIntervals: [],
+            deepIntervals: []
+        )
+        let snap = DailyHealthSnapshot(
+            day: wakeDay,
+            sleep: nightSession,
+            hrv: ProcessedNightlyHRV(medianHRV: 68, weightedHRV: 68, sampleCount: 12, confidence: .high),
+            heartRate: ProcessedNightlyHeartRate(restingHR: 52, sleepingMeanHR: 54, sleepingMinHR: 48),
+            vitals: ProcessedNocturnalVitals(),
+            steps: 5000,
+            activeCalories: 350,
+            basalCalories: nil,
+            workouts: [],
+            liveHeartRate: nil,
+            intradayHrSamples: [],
+            sleepHrSamples: [],
+            sleepHrvSamples: [],
+            sleepRespSamples: [],
+            sleepSpo2Samples: [],
+            vo2Max: nil,
+            hrRecoveryBpm: nil,
+            bodyWeightKg: nil,
+            bodyFatPct: nil,
+            leanMassKg: nil,
+            systolicBp: nil,
+            diastolicBp: nil,
+            daylightMinutes: nil,
+            sleepNoiseOver50Db: nil
+        )
+        store.ingestHealthKitSnapshots([snap])
+
+        let ingested = try XCTUnwrap(store.realHistory[wakeIso])
+        XCTAssertEqual(ingested.sleepSession?.latencyMinutes, 16)
+        XCTAssertEqual(ingested.sleepSession?.latencySourceLabel, "Luces apagadas")
+        XCTAssertNotNil(ingested.sleepSession?.lightsOutTimeLabel)
+        XCTAssertNotNil(ingested.sleepSession?.asleepStartTimeLabel)
+        XCTAssertEqual(ingested.inBedMinutes, 436) // 420 asleep + 16 latency!
+        XCTAssertLessThan(ingested.sleepSession?.efficiencyPct ?? 100, 100)
+
+        // Cancel lights-out removes the bedtime entry cleanly
+        let cancelEv = WatchInboundEvent(eventId: "lo_cancel_1", kind: .lightsOutCancelled, dateIso: wakeIso)
+        XCTAssertTrue(bridge.handleInboundEvent(cancelEv, into: store))
+        XCTAssertNil(store.notificationSettings.bedtimeLightsOutEpochByWakeDate[wakeIso])
+    }
     #endif
 }

@@ -1,9 +1,11 @@
 import SwiftUI
 import WatchKit
 
-/// Apple Watch Smart Alarm hub:
-/// - Displays live armed / monitoring / ringing / post-wake states clearly on OLED.
-/// - Lets user arm `WKExtendedRuntimeSession` with 1 tap before sleep, or adjust hour/window/mode right on the wrist.
+/// Apple Watch Sleep & Smart Alarm hub:
+/// - Dedicated 1-tap "Apagar luces y dormir" button that stamps exact bedtime (`lightsOutDate`) for
+///   tomorrow's Time to Fall Asleep calculation AND arms the Smart Alarm `WKExtendedRuntimeSession` if enabled.
+/// - Direct full alarm configuration right on the wrist (Digital Crown hour/minute wheel, window, mode, haptics, snooze),
+///   synced instantaneously back to iPhone.
 struct WatchSmartAlarmView: View {
     @EnvironmentObject var store: WatchStore
     @EnvironmentObject var alarmManager: WatchSmartAlarmManager
@@ -17,12 +19,24 @@ struct WatchSmartAlarmView: View {
         alarmManager.armedState.isCurrentlyValid(for: activeConfig)
     }
 
+    private var activeLightsOutDate: Date? {
+        if alarmManager.armedState.hasActiveLightsOut(), let d = alarmManager.armedState.lightsOutDate {
+            return d
+        }
+        if let ep = store.snapshot?.activeLightsOutEpoch {
+            let d = Date(timeIntervalSince1970: ep)
+            let age = Date().timeIntervalSince(d)
+            if age >= -60 && age <= 14 * 3600 { return d }
+        }
+        return nil
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 8) {
                 HStack {
-                    Label("ALARMA", systemImage: "alarm.waves.left.and.right")
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                    Label("DORMIR Y ALARMA", systemImage: "moon.zzz.fill")
+                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
                         .foregroundColor(WatchPalette.sleepIndigo)
                     Spacer()
                     Button {
@@ -44,12 +58,13 @@ struct WatchSmartAlarmView: View {
                     monitoringCard(target: target)
 
                 default:
+                    lightsOutCard
                     mainAlarmCard
                 }
 
                 if let msg = alarmManager.statusMessage {
                     Text(msg)
-                        .font(.system(size: 10, design: .rounded))
+                        .font(.system(size: 9.5, design: .rounded))
                         .foregroundColor(WatchPalette.textSecondary)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 4)
@@ -76,54 +91,131 @@ struct WatchSmartAlarmView: View {
         }
     }
 
+    // MARK: - 1. Dedicated "Apagar luces y dormir" Bedtime / Sleep Latency Card
+
+    private var lightsOutCard: some View {
+        VStack(spacing: 6) {
+            if let loDate = activeLightsOutDate {
+                VStack(spacing: 5) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "moon.stars.fill")
+                            .foregroundColor(WatchPalette.sleepIndigo)
+                        Text("Luces apagadas · \(Self.hhmm(loDate))")
+                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(.white)
+                    }
+                    Text("Midiendo cuánto tardas en dormirte")
+                        .font(.system(size: 9.5, design: .rounded))
+                        .foregroundColor(WatchPalette.textSecondary)
+                        .multilineTextAlignment(.center)
+
+                    HStack(spacing: 6) {
+                        Button("Ahora") {
+                            _ = alarmManager.beginLightsOutSleep(armAlarmIfEnabled: true)
+                        }
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .buttonStyle(.bordered)
+                        .tint(WatchPalette.sleepIndigo)
+
+                        Button("Quitar") {
+                            alarmManager.cancelLightsOut()
+                        }
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .buttonStyle(.bordered)
+                        .tint(WatchPalette.recoveryRed)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 12).fill(WatchPalette.sleepIndigo.opacity(0.18)))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(WatchPalette.sleepIndigo.opacity(0.45), lineWidth: 1))
+            } else {
+                Button {
+                    _ = alarmManager.beginLightsOutSleep(armAlarmIfEnabled: true)
+                } label: {
+                    VStack(spacing: 2) {
+                        Label("Apagar luces y dormir", systemImage: "moon.zzz.fill")
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                        Text(activeConfig.enabled
+                             ? "Mide latencia + arma \(activeConfig.windowRangeText)"
+                             : "Marca hora exacta al acostarte")
+                            .font(.system(size: 9, design: .rounded))
+                            .foregroundColor(.white.opacity(0.82))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 3)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(WatchPalette.sleepIndigo)
+            }
+        }
+    }
+
+    // MARK: - 2. Tappable Alarm Hero + Arm/Disarm + Direct Watch Configuration
+
     private var mainAlarmCard: some View {
         let cfg = activeConfig
         let armed = isArmedForCurrentConfig
-        return VStack(spacing: 8) {
-            // Hero time + window badge
-            VStack(spacing: 3) {
-                Text(cfg.targetTimeText)
-                    .font(.system(size: 36, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundColor(.white)
+        return VStack(spacing: 7) {
+            // Tapping the alarm card directly opens the full Digital Crown editor on Watch!
+            Button {
+                showQuickEditor = true
+            } label: {
+                VStack(spacing: 3) {
+                    HStack(spacing: 4) {
+                        Text(cfg.enabled ? cfg.targetTimeText : "Off")
+                            .font(.system(size: 32, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(cfg.enabled ? .white : WatchPalette.textMuted)
+                        Image(systemName: "pencil.circle.fill")
+                            .font(.system(size: 14))
+                            .foregroundColor(WatchPalette.sleepIndigo.opacity(0.9))
+                    }
 
-                HStack(spacing: 4) {
-                    Image(systemName: cfg.mode.sfSymbol)
-                        .font(.system(size: 10))
-                    Text(cfg.effectiveWindowMinutes > 0 ? "Ventana \(cfg.windowRangeText)" : "Hora exacta")
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
+                    HStack(spacing: 4) {
+                        Image(systemName: cfg.mode.sfSymbol)
+                            .font(.system(size: 9.5))
+                        Text(cfg.enabled
+                             ? (cfg.effectiveWindowMinutes > 0 ? "Ventana \(cfg.windowRangeText)" : "Hora exacta")
+                             : "Toca para configurar alarma")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                    }
+                    .foregroundColor(cfg.enabled ? WatchPalette.energyTeal : WatchPalette.textSecondary)
+
+                    if cfg.enabled {
+                        Text("\(cfg.mode.title) · \(cfg.hapticProfile.shortTitle)")
+                            .font(.system(size: 9.5, design: .rounded))
+                            .foregroundColor(WatchPalette.textMuted)
+                    }
                 }
-                .foregroundColor(WatchPalette.sleepIndigo)
-
-                Text("\(cfg.mode.title) · \(cfg.hapticProfile.shortTitle)")
-                    .font(.system(size: 10, design: .rounded))
-                    .foregroundColor(WatchPalette.textMuted)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: 14).fill(WatchPalette.cardSurface))
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 14).fill(WatchPalette.cardSurface))
+            .buttonStyle(.plain)
 
-            // Primary Arm / Disarm control
+            // Armed Status / Arm Only / Configure buttons
             if armed, let target = alarmManager.armedState.targetWakeDate {
-                VStack(spacing: 6) {
+                VStack(spacing: 5) {
                     HStack(spacing: 5) {
                         Image(systemName: "checkmark.shield.fill")
                             .foregroundColor(WatchPalette.recoveryGreen)
-                        Text("Armada en Watch")
-                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                        Text("Alarma armada")
+                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
                             .foregroundColor(WatchPalette.recoveryGreen)
                     }
                     Text(countdownText(to: alarmManager.armedState.windowStartDate ?? target))
-                        .font(.system(size: 10, design: .rounded))
+                        .font(.system(size: 9.5, design: .rounded))
                         .foregroundColor(WatchPalette.textSecondary)
                         .monospacedDigit()
 
                     Button(role: .destructive) {
                         alarmManager.disarm()
                     } label: {
-                        Text("Desarmar")
-                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        Text("Desarmar alarma")
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
@@ -131,29 +223,28 @@ struct WatchSmartAlarmView: View {
                 }
                 .padding(8)
                 .background(RoundedRectangle(cornerRadius: 12).fill(WatchPalette.recoveryGreen.opacity(0.12)))
-            } else {
+            } else if cfg.enabled {
                 Button {
-                    var toArm = cfg
-                    toArm.enabled = true
-                    if !cfg.enabled {
-                        store.updateSmartAlarmConfig(toArm)
-                    }
                     let rhr = store.snapshot?.restingHrForZones ?? store.snapshot?.restingHrBpm ?? 55.0
-                    _ = alarmManager.arm(config: toArm, baselineRhr: rhr)
+                    _ = alarmManager.arm(config: cfg, baselineRhr: rhr)
                 } label: {
-                    Label(cfg.enabled ? "Armar para dormir" : "Activar y armar", systemImage: "moon.zzz.fill")
-                        .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                    Label("Solo armar alarma", systemImage: "alarm.waves.left.and.right")
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(WatchPalette.sleepIndigo)
-
-                Text("1 toque antes de dormir o automatízalo con Atajos → Descanso.")
-                    .font(.system(size: 9.5, design: .rounded))
-                    .foregroundColor(WatchPalette.textMuted)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 4)
+                .buttonStyle(.bordered)
+                .tint(WatchPalette.energyTeal)
             }
+
+            Button {
+                showQuickEditor = true
+            } label: {
+                Label("Configurar hora y ventana", systemImage: "slider.horizontal.3")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .tint(WatchPalette.textSecondary)
         }
     }
 
@@ -328,7 +419,8 @@ struct WatchSmartAlarmRingingView: View {
     }
 }
 
-/// Compact watchOS quick editor for wake time, light-sleep window, and mode (syncs straight back to iPhone).
+/// Full native watchOS alarm configurator with Digital Crown Hour/Minute wheel pickers,
+/// light-sleep window, mode, vibration profile, and snooze — synced instantaneously back to iPhone!
 private struct WatchSmartAlarmEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var hour: Int
@@ -336,6 +428,7 @@ private struct WatchSmartAlarmEditorSheet: View {
     @State private var windowMinutes: Int
     @State private var mode: WatchSmartAlarmMode
     @State private var hapticProfile: WatchSmartAlarmHapticProfile
+    @State private var snoozeMinutes: Int
     @State private var enabled: Bool
     private let baseConfig: WatchSmartAlarmConfig
     let onSave: (WatchSmartAlarmConfig) -> Void
@@ -344,10 +437,11 @@ private struct WatchSmartAlarmEditorSheet: View {
         self.baseConfig = initialConfig
         self._hour = State(initialValue: initialConfig.targetHour)
         self._minute = State(initialValue: initialConfig.targetMinute)
-        self._windowMinutes = State(initialValue: initialConfig.windowMinutes)
+        self._windowMinutes = State(initialValue: max(initialConfig.windowMinutes, initialConfig.mode == .exactTime ? 0 : 10))
         self._mode = State(initialValue: initialConfig.mode)
         self._hapticProfile = State(initialValue: initialConfig.hapticProfile)
-        self._enabled = State(initialValue: initialConfig.enabled)
+        self._snoozeMinutes = State(initialValue: initialConfig.snoozeMinutes)
+        self._enabled = State(initialValue: true)
         self.onSave = onSave
     }
 
@@ -357,33 +451,44 @@ private struct WatchSmartAlarmEditorSheet: View {
                 Toggle("Alarma activa", isOn: $enabled)
                     .font(.system(size: 12, weight: .semibold, design: .rounded))
 
-                // Hour & 5-minute quick steppers
-                VStack(spacing: 4) {
-                    Text(String(format: "%02d:%02d", hour, minute))
-                        .font(.system(size: 28, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-
-                    HStack(spacing: 6) {
-                        Button("-15m") { shiftMinutes(-15) }
-                        Button("-5m") { shiftMinutes(-5) }
-                        Button("+5m") { shiftMinutes(5) }
-                        Button("+15m") { shiftMinutes(15) }
+                // Digital Crown Hour & Minute Wheel Pickers
+                HStack(spacing: 4) {
+                    Picker("Hora", selection: $hour) {
+                        ForEach(0..<24, id: \.self) { h in
+                            Text(String(format: "%02d", h))
+                                .font(.system(size: 20, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .tag(h)
+                        }
                     }
-                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                    .buttonStyle(.bordered)
+                    .pickerStyle(.wheel)
+                    .frame(height: 68)
+
+                    Text(":")
+                        .font(.system(size: 20, weight: .bold, design: .rounded))
+                        .foregroundColor(WatchPalette.textSecondary)
+
+                    Picker("Min", selection: $minute) {
+                        ForEach(0..<60, id: \.self) { m in
+                            Text(String(format: "%02d", m))
+                                .font(.system(size: 20, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .tag(m)
+                        }
+                    }
+                    .pickerStyle(.wheel)
+                    .frame(height: 68)
                 }
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
                 .background(RoundedRectangle(cornerRadius: 12).fill(WatchPalette.cardSurface))
 
-                // Mode picker
                 Picker("Modo", selection: $mode) {
                     ForEach(WatchSmartAlarmMode.allCases, id: \.self) { m in
                         Text(m.title).tag(m)
                     }
                 }
 
-                // Window picker (watchOS <= 30 min)
                 if mode != .exactTime {
                     Picker("Ventana", selection: $windowMinutes) {
                         Text("10 min").tag(10)
@@ -399,14 +504,21 @@ private struct WatchSmartAlarmEditorSheet: View {
                     }
                 }
 
-                Button("Guardar y armar") {
+                Picker("Posponer", selection: $snoozeMinutes) {
+                    Text("No").tag(0)
+                    Text("5 min").tag(5)
+                    Text("9 min").tag(9)
+                }
+
+                Button(enabled ? "Guardar y armar" : "Guardar desactivada") {
                     var updated = baseConfig
                     updated.enabled = enabled
                     updated.targetHour = hour
                     updated.targetMinute = minute
-                    updated.windowMinutes = mode == .exactTime ? 0 : windowMinutes
+                    updated.windowMinutes = mode == .exactTime ? 0 : (windowMinutes == 0 ? 20 : windowMinutes)
                     updated.mode = mode
                     updated.hapticProfile = hapticProfile
+                    updated.snoozeMinutes = snoozeMinutes
                     onSave(updated)
                     dismiss()
                 }
@@ -415,13 +527,5 @@ private struct WatchSmartAlarmEditorSheet: View {
             }
             .padding(.horizontal, 4)
         }
-    }
-
-    private func shiftMinutes(_ delta: Int) {
-        let cur = hour * 60 + minute
-        let next = (((cur + delta) % 1440) + 1440) % 1440
-        hour = next / 60
-        minute = next % 60
-        WKInterfaceDevice.current().play(.click)
     }
 }

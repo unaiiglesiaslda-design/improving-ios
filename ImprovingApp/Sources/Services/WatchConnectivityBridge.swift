@@ -39,10 +39,14 @@ final class WatchConnectivityBridge: NSObject {
             return
         }
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        let payload: [String: Any] = [WatchSnapshotStore.contextPayloadKey: data]
         do {
-            try session.updateApplicationContext([WatchSnapshotStore.contextPayloadKey: data])
+            try session.updateApplicationContext(payload)
         } catch {
             // Silent retry on next state change; never interrupt foreground UX
+        }
+        if force && session.isReachable {
+            session.sendMessage(payload, replyHandler: nil, errorHandler: nil)
         }
     }
 
@@ -119,7 +123,8 @@ final class WatchConnectivityBridge: NSObject {
                 activeStore.recordWatchSmartAlarmArmed(
                     config: cfg,
                     windowStart: event.alarmWindowStartDate ?? target,
-                    target: target
+                    target: target,
+                    lightsOutDate: event.lightsOutDate
                 )
             }
             return true
@@ -135,6 +140,14 @@ final class WatchConnectivityBridge: NSObject {
             if let cfg = event.alarmConfig {
                 activeStore.applyWatchSmartAlarmConfigUpdate(cfg)
             }
+            return true
+
+        case .lightsOutStarted:
+            activeStore.beginLightsOutSleep(at: event.lightsOutDate ?? event.createdAt)
+            return true
+
+        case .lightsOutCancelled:
+            activeStore.cancelLightsOutSleep(forWakeDateIso: event.dateIso.isEmpty ? nil : event.dateIso)
             return true
         }
     }

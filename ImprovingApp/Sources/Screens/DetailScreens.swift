@@ -1091,18 +1091,50 @@ struct SleepSessionDetailScreen: View {
                         }
                     }
 
-                    // 6. Tiempo que tardaste en dormirte (ONLY if latencyMinutes != nil!)
+                    // 6. Tiempo que tardaste en dormirte (exact Lights-Out or HealthKit InBed latency!)
                     if let lat = sess?.latencyMinutes {
                         let clampedFrac = min(max(Double(lat) / 45.0, 0.04), 0.96)
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("Tiempo que tardaste en dormirte")
-                                .font(ImprovingFont.sectionTitle(17.5))
-                                .foregroundColor(.white)
+                            HStack {
+                                Text("Tiempo que tardaste en dormirte")
+                                    .font(ImprovingFont.sectionTitle(17.5))
+                                    .foregroundColor(.white)
+                                Spacer()
+                                if let src = sess?.latencySourceLabel {
+                                    Text(src)
+                                        .font(ImprovingFont.microLabel(10))
+                                        .foregroundColor(BevelColors.periwinkleStart)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(Capsule().fill(BevelColors.periwinkleStart.opacity(0.16)))
+                                }
+                            }
 
                             VStack(spacing: 12) {
                                 Text("\(lat) minutos")
                                     .font(ImprovingFont.metricTile(19))
                                     .foregroundColor(.white)
+
+                                if let loLbl = sess?.lightsOutTimeLabel, let asLbl = sess?.asleepStartTimeLabel {
+                                    HStack(spacing: 10) {
+                                        Label("En cama \(loLbl)", systemImage: "bed.double.fill")
+                                            .font(ImprovingFont.caption(11.5))
+                                            .fontWeight(.semibold)
+                                            .foregroundColor(BevelColors.periwinkleStart)
+                                            .monospacedDigit()
+                                        Image(systemName: "arrow.right")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundColor(BevelColors.textMuted)
+                                        Label("Dormido \(asLbl)", systemImage: "moon.zzz.fill")
+                                            .font(ImprovingFont.caption(11.5))
+                                            .fontWeight(.semibold)
+                                            .foregroundColor(BevelColors.greenPrimary)
+                                            .monospacedDigit()
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(Color.white.opacity(0.06)))
+                                }
 
                                 GeometryReader { geo in
                                     ZStack(alignment: .leading) {
@@ -1150,6 +1182,9 @@ struct SleepSessionDetailScreen: View {
                         }
                         .padding(.top, 4)
                     }
+
+                    // 6b. Quick "Apagar luces y dormir" bedtime latency tracker card
+                    lightsOutQuickCard(cardNavy: cardNavy)
 
                     // 7. Overnight Vitals Section (FC / VFC / FR / SpO₂ — ONLY if at least one sensor has real overnight samples!)
                     if hasAnyOvernightVital {
@@ -1251,6 +1286,67 @@ struct SleepSessionDetailScreen: View {
         }
     }
 
+    private func lightsOutQuickCard(cardNavy: Color) -> some View {
+        let activeLo = store.activeLightsOutDate()
+        return VStack(alignment: .leading, spacing: 10) {
+            if let lo = activeLo {
+                HStack(spacing: 12) {
+                    Image(systemName: "moon.stars.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(BevelColors.periwinkleStart)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Luces apagadas · \(AppFormatters.hhmm.string(from: lo))")
+                            .font(ImprovingFont.cardTitle(14))
+                            .foregroundColor(.white)
+                            .monospacedDigit()
+                        Text("Mañana calcularemos exactamente cuánto tardaste en dormirte.")
+                            .font(ImprovingFont.caption(11.5))
+                            .foregroundColor(BevelColors.textSecondary)
+                    }
+                    Spacer(minLength: 4)
+                    Button("Quitar") {
+                        AppHaptics.selection()
+                        store.cancelLightsOutSleep()
+                    }
+                    .font(ImprovingFont.caption(11.5))
+                    .fontWeight(.bold)
+                    .foregroundColor(BevelColors.coralHigh)
+                }
+            } else {
+                HStack(spacing: 12) {
+                    Image(systemName: "moon.zzz.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(BevelColors.periwinkleStart)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("¿Te metes a dormir ahora?")
+                            .font(ImprovingFont.cardTitle(14))
+                            .foregroundColor(.white)
+                        Text("Marca el momento exacto para medir tu tiempo en dormirte.")
+                            .font(ImprovingFont.caption(11.5))
+                            .foregroundColor(BevelColors.textSecondary)
+                    }
+                    Spacer(minLength: 4)
+                    Button {
+                        AppHaptics.success()
+                        store.beginLightsOutSleep()
+                    } label: {
+                        Text("Apagar luces")
+                            .font(ImprovingFont.caption(12))
+                            .fontWeight(.bold)
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(BevelColors.indigoEnd))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 16).fill(cardNavy))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(BevelColors.periwinkleStart.opacity(activeLo != nil ? 0.45 : 0.18), lineWidth: 1))
+    }
+
     private func vitalTabCard(_ tab: OvernightVitalTab, icon: String, color: Color, hasData: Bool) -> some View {
         let active = selectedVital == tab
         return Button {
@@ -1309,6 +1405,7 @@ struct SleepNeedDetailScreen: View {
                 DetailSheetHeader(title: "Planificador de Sueño y Alarma", onBack: onBack)
 
                 sleepCoachSummaryCard(need: need, plan: plan, activeMode: activeMode, consistencyOpt: consistencyOpt)
+                lightsOutBedtimeActionCard()
                 napCreditSelectorCard(todayIso: todayIso, currentNapMin: currentNapMin, napCreditMin: need.napCreditMin)
 
                 // Smart Wake Alarm Studio Card (Bevel Light-Sleep + WHOOP Sleep Goal + Apple Watch WKExtendedRuntimeSession)
@@ -1461,6 +1558,91 @@ struct SleepNeedDetailScreen: View {
                 planRow("Hora recomendada de dormir", plan.bedtimeLabel, BevelColors.skyBlue)
             }
             .padding(18)
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private func lightsOutBedtimeActionCard() -> some View {
+        let activeLo = store.activeLightsOutDate()
+        return BevelCard {
+            VStack(alignment: .leading, spacing: 11) {
+                HStack {
+                    Image(systemName: activeLo != nil ? "moon.stars.fill" : "moon.zzz.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(BevelColors.periwinkleStart)
+                    Text("APAGAR LUCES Y COMENZAR A DORMIR")
+                        .font(ImprovingFont.microLabel(10.5))
+                        .foregroundColor(BevelColors.periwinkleStart)
+                    Spacer()
+                    if let lo = activeLo {
+                        Text(AppFormatters.hhmm.string(from: lo))
+                            .font(ImprovingFont.caption(12))
+                            .fontWeight(.bold)
+                            .monospacedDigit()
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(BevelColors.indigoEnd))
+                    }
+                }
+
+                if let lo = activeLo {
+                    Text("Hora exacta registrada (\(AppFormatters.hhmm.string(from: lo))). Mañana cruzaremos este instante con el inicio real de sueño de tu Apple Watch para calcular exactamente cuánto tardaste en dormirte.")
+                        .font(ImprovingFont.caption(12))
+                        .foregroundColor(BevelColors.textSecondary)
+
+                    HStack(spacing: 8) {
+                        Button {
+                            AppHaptics.success()
+                            store.beginLightsOutSleep()
+                        } label: {
+                            Label("Marcar ahora", systemImage: "clock.arrow.circlepath")
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.bold)
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.indigoEnd))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            AppHaptics.selection()
+                            store.cancelLightsOutSleep()
+                        } label: {
+                            Text("Cancelar")
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.bold)
+                                .foregroundColor(BevelColors.coralHigh)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.coralHigh.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } else {
+                    Text("Pulsa al meterte en la cama (aquí o en tu Apple Watch) para registrar tu hora exacta de acostarte y medir tu latencia real de sueño.")
+                        .font(ImprovingFont.caption(12))
+                        .foregroundColor(BevelColors.textSecondary)
+
+                    Button {
+                        AppHaptics.success()
+                        store.beginLightsOutSleep()
+                    } label: {
+                        Label("Apagar luces y comenzar a dormir", systemImage: "moon.zzz.fill")
+                            .font(ImprovingFont.cardTitle(14))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(LinearGradient(colors: [BevelColors.periwinkleStart, BevelColors.indigoEnd], startPoint: .leading, endPoint: .trailing))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(16)
         }
         .padding(.horizontal, 16)
     }
@@ -1675,11 +1857,22 @@ struct SleepNeedDetailScreen: View {
                     .foregroundColor(tint)
                 Text(armedOnWatch
                      ? "Sesión de fase ligera lista (\(watchCfg.windowRangeText)). Respaldo iPhone activo a las \(watchCfg.targetTimeText)."
-                     : "Respaldo iPhone programado a las \(watchCfg.targetTimeText). Toca «Armar» en el Watch antes de dormir.")
+                     : "Configuración enviada al Watch (\(watchCfg.windowRangeText)). Pulsa «Apagar luces y dormir» en el reloj al acostarte.")
                     .font(ImprovingFont.caption(11))
                     .foregroundColor(BevelColors.textSecondary)
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
+            Button {
+                AppHaptics.selection()
+                store.pushWatchSnapshotNow(force: true)
+            } label: {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(tint)
+                    .padding(7)
+                    .background(Circle().fill(tint.opacity(0.15)))
+            }
+            .buttonStyle(.plain)
         }
         .padding(11)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(tint.opacity(0.11)))

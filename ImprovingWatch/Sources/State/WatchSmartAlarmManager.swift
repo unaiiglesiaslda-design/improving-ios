@@ -141,7 +141,7 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
     // MARK: - Arming / Disarming (Must be invoked while Watch app is foreground `.active`)
 
     @discardableResult
-    func arm(config: WatchSmartAlarmConfig, baselineRhr: Double) -> String {
+    func arm(config: WatchSmartAlarmConfig, baselineRhr: Double, lightsOutOverride: Date? = nil) -> String {
         let effectiveConfig = WatchSmartAlarmConfig(
             enabled: true,
             targetHour: config.targetHour,
@@ -168,6 +168,7 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
             return msg
         }
 
+        let preservedLightsOut = lightsOutOverride ?? (armedState.hasActiveLightsOut() ? armedState.lightsOutDate : nil)
         teardownRuntimeSessionAndSensors(invalidateSession: true)
         triggerFlag.reset()
         snoozeCount = 0
@@ -194,6 +195,7 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
             targetWakeDate: schedule.targetWakeDate,
             configSignature: effectiveConfig.configSignature,
             lastWakeRecord: armedState.lastWakeRecord,
+            lightsOutDate: preservedLightsOut,
             updatedAt: Date()
         )
         persistArmedState(newState)
@@ -205,21 +207,67 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
         watchStore?.reportSmartAlarmArmed(
             config: effectiveConfig,
             windowStart: schedule.windowStartDate,
-            target: schedule.targetWakeDate
+            target: schedule.targetWakeDate,
+            lightsOutDate: preservedLightsOut
         )
         return "Alarma armada para \(effectiveConfig.windowRangeText)"
     }
 
     @discardableResult
-    func armFromSavedConfig() -> String {
+    func armFromSavedConfig(markLightsOut: Bool = true) -> String {
         let snap = watchStore?.snapshot ?? WatchSnapshotStore.load()
         var cfg = snap?.smartAlarm ?? WatchSmartAlarmConfig(enabled: true)
         cfg.enabled = true
         let rhr = snap?.restingHrForZones ?? snap?.restingHrBpm ?? 55.0
-        return arm(config: cfg, baselineRhr: rhr)
+        let lo: Date? = markLightsOut ? Date() : nil
+        if let lo {
+            watchStore?.reportLightsOutStarted(at: lo)
+        }
+        return arm(config: cfg, baselineRhr: rhr, lightsOutOverride: lo)
+    }
+
+    /// Dedicated "Apagar luces y dormir" action on Apple Watch:
+    /// - Stamps the exact bedtime (`lightsOutDate`) for tomorrow's true Sleep Latency calculation.
+    /// - Automatically arms the Smart Alarm `WKExtendedRuntimeSession` if enabled.
+    /// - Works even without an alarm (e.g. weekends) to measure exact Time to Fall Asleep!
+    @discardableResult
+    func beginLightsOutSleep(armAlarmIfEnabled: Bool = true) -> String {
+        let now = Date()
+        let snap = watchStore?.snapshot ?? WatchSnapshotStore.load()
+        let cfg = snap?.smartAlarm
+        let rhr = snap?.restingHrForZones ?? snap?.restingHrBpm ?? 55.0
+
+        watchStore?.reportLightsOutStarted(at: now)
+
+        if armAlarmIfEnabled, let activeCfg = cfg, activeCfg.enabled {
+            let res = arm(config: activeCfg, baselineRhr: rhr, lightsOutOverride: now)
+            statusMessage = "Luces apagadas \(Self.hhmmString(now)) · \(res)"
+            return statusMessage ?? res
+        }
+
+        var updated = armedState
+        updated.lightsOutDate = now
+        updated.updatedAt = now
+        persistArmedState(updated)
+        WKInterfaceDevice.current().play(.success)
+        let msg = "Buenas noches · Luces apagadas \(Self.hhmmString(now))"
+        statusMessage = msg
+        return msg
+    }
+
+    func cancelLightsOut() {
+        let wakeIso = SmartWakeEngine.wakeDateIso(forLightsOut: armedState.lightsOutDate ?? Date())
+        var updated = armedState
+        updated.lightsOutDate = nil
+        updated.updatedAt = Date()
+        persistArmedState(updated)
+        watchStore?.reportLightsOutCancelled(wakeDateIso: wakeIso)
+        statusMessage = "Hora de acostarte cancelada"
+        WKInterfaceDevice.current().play(.click)
     }
 
     func disarm() {
+        let preservedLightsOut = armedState.hasActiveLightsOut() ? armedState.lightsOutDate : nil
         teardownRuntimeSessionAndSensors(invalidateSession: true)
         triggerFlag.reset()
         snoozeCount = 0
@@ -232,6 +280,7 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
             targetWakeDate: nil,
             configSignature: "",
             lastWakeRecord: armedState.lastWakeRecord,
+            lightsOutDate: preservedLightsOut,
             updatedAt: Date()
         )
         persistArmedState(cleared)
@@ -636,6 +685,11 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
     private static func isoDayString(_ date: Date) -> String {
         let c = Calendar.current.dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", c.year ?? 2026, c.month ?? 1, c.day ?? 1)
+    }
+
+    private static func hhmmString(_ date: Date) -> String {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
     }
 }
 

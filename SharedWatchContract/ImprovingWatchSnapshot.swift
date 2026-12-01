@@ -200,7 +200,8 @@ struct WatchSmartAlarmWakeRecord: Codable, Equatable, Hashable, Identifiable, Se
 }
 
 /// Watch-local App Group state tracking whether `WKExtendedRuntimeSession` is actively armed/monitoring,
-/// read directly by both `ImprovingWatch` and `ImprovingWatchWidgets` complications!
+/// plus the user's latest "Lights Out / Bedtime" timestamp for exact sleep latency calculation.
+/// Read directly by both `ImprovingWatch` and `ImprovingWatchWidgets` complications!
 struct WatchSmartAlarmArmedState: Codable, Equatable, Sendable {
     var isArmed: Bool
     var isMonitoring: Bool
@@ -209,10 +210,51 @@ struct WatchSmartAlarmArmedState: Codable, Equatable, Sendable {
     var targetWakeDate: Date?
     var configSignature: String
     var lastWakeRecord: WatchSmartAlarmWakeRecord?
+    var lightsOutDate: Date?
     var updatedAt: Date
 
     static let storageKey = "improving.watch.smart_alarm_armed.v1"
     static let fileName = "improving_watch_smart_alarm_armed_v1.json"
+
+    init(
+        isArmed: Bool,
+        isMonitoring: Bool,
+        isRinging: Bool,
+        windowStartDate: Date?,
+        targetWakeDate: Date?,
+        configSignature: String,
+        lastWakeRecord: WatchSmartAlarmWakeRecord?,
+        lightsOutDate: Date? = nil,
+        updatedAt: Date
+    ) {
+        self.isArmed = isArmed
+        self.isMonitoring = isMonitoring
+        self.isRinging = isRinging
+        self.windowStartDate = windowStartDate
+        self.targetWakeDate = targetWakeDate
+        self.configSignature = configSignature
+        self.lastWakeRecord = lastWakeRecord
+        self.lightsOutDate = lightsOutDate
+        self.updatedAt = updatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case isArmed, isMonitoring, isRinging, windowStartDate, targetWakeDate
+        case configSignature, lastWakeRecord, lightsOutDate, updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        isArmed = try c.decodeIfPresent(Bool.self, forKey: .isArmed) ?? false
+        isMonitoring = try c.decodeIfPresent(Bool.self, forKey: .isMonitoring) ?? false
+        isRinging = try c.decodeIfPresent(Bool.self, forKey: .isRinging) ?? false
+        windowStartDate = try c.decodeIfPresent(Date.self, forKey: .windowStartDate)
+        targetWakeDate = try c.decodeIfPresent(Date.self, forKey: .targetWakeDate)
+        configSignature = try c.decodeIfPresent(String.self, forKey: .configSignature) ?? ""
+        lastWakeRecord = try c.decodeIfPresent(WatchSmartAlarmWakeRecord.self, forKey: .lastWakeRecord)
+        lightsOutDate = try c.decodeIfPresent(Date.self, forKey: .lightsOutDate)
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
 
     static func empty() -> WatchSmartAlarmArmedState {
         WatchSmartAlarmArmedState(
@@ -223,8 +265,15 @@ struct WatchSmartAlarmArmedState: Codable, Equatable, Sendable {
             targetWakeDate: nil,
             configSignature: "",
             lastWakeRecord: nil,
+            lightsOutDate: nil,
             updatedAt: Date()
         )
+    }
+
+    func hasActiveLightsOut(now: Date = Date()) -> Bool {
+        guard let lo = lightsOutDate else { return false }
+        let age = now.timeIntervalSince(lo)
+        return age >= -60 && age <= 14 * 3600
     }
 
     func isCurrentlyValid(for config: WatchSmartAlarmConfig?, now: Date = Date()) -> Bool {
@@ -330,6 +379,7 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
     var maxHrBpm: Int
     var restingHrForZones: Double
     var smartAlarm: WatchSmartAlarmConfig?
+    var activeLightsOutEpoch: Double?
     var updatedAt: Date
 
     init(
@@ -357,6 +407,7 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
         maxHrBpm: Int,
         restingHrForZones: Double,
         smartAlarm: WatchSmartAlarmConfig? = nil,
+        activeLightsOutEpoch: Double? = nil,
         updatedAt: Date
     ) {
         self.dateIso = dateIso
@@ -383,6 +434,7 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
         self.maxHrBpm = maxHrBpm
         self.restingHrForZones = restingHrForZones
         self.smartAlarm = smartAlarm
+        self.activeLightsOutEpoch = activeLightsOutEpoch
         self.updatedAt = updatedAt
     }
 
@@ -392,7 +444,7 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
         case optimalStrainLowPct, optimalStrainHighPct, caffeineCutoffText
         case caloriesToday, caloriesGoal, waterGlassesToday, waterGoalGlasses
         case stepsCount, checkedHabitIds, routines, maxHrBpm, restingHrForZones
-        case smartAlarm, updatedAt
+        case smartAlarm, activeLightsOutEpoch, updatedAt
     }
 
     init(from decoder: Decoder) throws {
@@ -421,6 +473,7 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
         maxHrBpm = try c.decodeIfPresent(Int.self, forKey: .maxHrBpm) ?? 190
         restingHrForZones = try c.decodeIfPresent(Double.self, forKey: .restingHrForZones) ?? 55.0
         smartAlarm = try c.decodeIfPresent(WatchSmartAlarmConfig.self, forKey: .smartAlarm)
+        activeLightsOutEpoch = try c.decodeIfPresent(Double.self, forKey: .activeLightsOutEpoch)
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
 
@@ -458,7 +511,8 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
             routines == other.routines &&
             maxHrBpm == other.maxHrBpm &&
             restingHrForZones == other.restingHrForZones &&
-            smartAlarm == other.smartAlarm
+            smartAlarm == other.smartAlarm &&
+            activeLightsOutEpoch == other.activeLightsOutEpoch
     }
 
     static let placeholder = ImprovingWatchSnapshot(

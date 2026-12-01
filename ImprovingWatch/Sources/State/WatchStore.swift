@@ -149,14 +149,44 @@ final class WatchStore: NSObject, ObservableObject {
         showToast("Alarma \(config.targetTimeText) sincronizada")
     }
 
-    func reportSmartAlarmArmed(config: WatchSmartAlarmConfig, windowStart: Date, target: Date) {
+    func reportSmartAlarmArmed(config: WatchSmartAlarmConfig, windowStart: Date, target: Date, lightsOutDate: Date? = nil) {
         let iso = currentIsoDay()
         let event = WatchInboundEvent(
             kind: .smartAlarmArmed,
             dateIso: iso,
             alarmConfig: config,
             alarmWindowStartDate: windowStart,
-            alarmTargetDate: target
+            alarmTargetDate: target,
+            lightsOutDate: lightsOutDate
+        )
+        sendEventToPhone(event)
+    }
+
+    func reportLightsOutStarted(at date: Date) {
+        let wakeIso = SmartWakeEngine.wakeDateIso(forLightsOut: date)
+        if var snap = snapshot {
+            snap.activeLightsOutEpoch = date.timeIntervalSince1970
+            snap.updatedAt = Date()
+            applySnapshot(snap)
+        }
+        let event = WatchInboundEvent(
+            kind: .lightsOutStarted,
+            dateIso: wakeIso,
+            lightsOutDate: date
+        )
+        sendEventToPhone(event)
+        showToast("Luces apagadas ✓")
+    }
+
+    func reportLightsOutCancelled(wakeDateIso: String) {
+        if var snap = snapshot {
+            snap.activeLightsOutEpoch = nil
+            snap.updatedAt = Date()
+            applySnapshot(snap)
+        }
+        let event = WatchInboundEvent(
+            kind: .lightsOutCancelled,
+            dateIso: wakeDateIso
         )
         sendEventToPhone(event)
     }
@@ -249,6 +279,12 @@ extension WatchStore: WCSessionDelegate {
     nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
         Task { @MainActor in
             self.ingestContextPayload(applicationContext)
+        }
+    }
+
+    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        Task { @MainActor in
+            self.ingestContextPayload(message)
         }
     }
 }

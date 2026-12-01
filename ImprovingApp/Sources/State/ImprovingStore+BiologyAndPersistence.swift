@@ -617,6 +617,7 @@ extension ImprovingStore {
                 enabled: smartAlarmEnabled,
                 sleepNeedMinutes: needMin
             ),
+            activeLightsOutEpoch: activeLightsOutDate()?.timeIntervalSince1970,
             updatedAt: Date()
         )
     }

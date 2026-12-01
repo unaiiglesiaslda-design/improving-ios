@@ -20,6 +20,8 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
         case smartAlarmArmed
         case smartAlarmDismissed
         case updateSmartAlarmConfig
+        case lightsOutStarted
+        case lightsOutCancelled
     }
 
     var eventId: String
@@ -38,6 +40,7 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
     var alarmWindowStartDate: Date?
     var alarmTargetDate: Date?
     var wakeRecord: WatchSmartAlarmWakeRecord?
+    var lightsOutDate: Date?
 
     init(
         eventId: String = UUID().uuidString,
@@ -55,7 +58,8 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
         alarmConfig: WatchSmartAlarmConfig? = nil,
         alarmWindowStartDate: Date? = nil,
         alarmTargetDate: Date? = nil,
-        wakeRecord: WatchSmartAlarmWakeRecord? = nil
+        wakeRecord: WatchSmartAlarmWakeRecord? = nil,
+        lightsOutDate: Date? = nil
     ) {
         self.eventId = eventId
         self.kind = kind
@@ -73,6 +77,7 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
         self.alarmWindowStartDate = alarmWindowStartDate
         self.alarmTargetDate = alarmTargetDate
         self.wakeRecord = wakeRecord
+        self.lightsOutDate = lightsOutDate
     }
 
     func encodedUserInfo() -> [String: Any]? {

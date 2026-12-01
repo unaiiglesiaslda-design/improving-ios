@@ -1065,8 +1065,30 @@ extension ImprovingStore {
                     goalPct: 100
                 )
 
+                let realAsleepStartDate = sl.asleepIntervals.map(\.0).min() ?? sl.startDate
+                let explicitLightsOutDate = notificationSettings.bedtimeLightsOutEpochByWakeDate[iso]
+                    .map { Date(timeIntervalSince1970: $0) }
+                let resolvedLatency = SmartWakeEngine.resolveSleepLatency(
+                    explicitLightsOutDate: explicitLightsOutDate,
+                    asleepStartDate: realAsleepStartDate,
+                    healthKitInBedStartDate: sl.startDate < realAsleepStartDate ? sl.startDate : nil,
+                    healthKitFallbackLatencyMinutes: sl.latencyMinutes
+                )
+                let effectiveInBedMin: Int = {
+                    if let lat = resolvedLatency, lat.isExplicitLightsOut {
+                        return max(inBedMin, asleepMin + (awakeMin ?? 0) + lat.latencyMinutes)
+                    }
+                    return inBedMin
+                }()
+                let effectiveEfficiencyPct: Int = {
+                    if effectiveInBedMin > 0 {
+                        return min(100, max(1, Int((Double(asleepMin) / Double(effectiveInBedMin) * 100.0).rounded())))
+                    }
+                    return Int(sl.efficiencyPct.rounded())
+                }()
+
                 d.asleepMinutes = asleepMin
-                d.inBedMinutes = inBedMin
+                d.inBedMinutes = effectiveInBedMin
                 d.deepMinutes = deepMin
                 d.remMinutes = remMin
                 d.coreMinutes = coreMin
@@ -1093,7 +1115,7 @@ extension ImprovingStore {
                 if let ts = todaySched { priorSleepSchedules.append(ts) }
                 d.sleepPct = WhoopPhysiologyEngine.computeBevelSleepScore(
                     asleepMinutes: asleepMin,
-                    inBedMinutes: inBedMin > 0 ? inBedMin : nil,
+                    inBedMinutes: effectiveInBedMin > 0 ? effectiveInBedMin : nil,
                     deepMinutes: deepMin,
                     remMinutes: remMin,
                     awakeMinutes: awakeMin,
@@ -1115,8 +1137,12 @@ extension ImprovingStore {
                     remSeconds: remMin.map { $0 * 60 },
                     coreSeconds: coreMin.map { $0 * 60 },
                     deepSeconds: deepMin.map { $0 * 60 },
-                    latencyMinutes: sl.latencyMinutes,
-                    efficiencyPct: Int(sl.efficiencyPct.rounded()),
+                    latencyMinutes: resolvedLatency?.latencyMinutes ?? sl.latencyMinutes,
+                    lightsOutEpochSec: resolvedLatency.map { Int64($0.lightsOutDate.timeIntervalSince1970) },
+                    lightsOutTimeLabel: resolvedLatency.map { timeFmt.string(from: $0.lightsOutDate) },
+                    asleepStartTimeLabel: timeFmt.string(from: realAsleepStartDate),
+                    latencySourceLabel: resolvedLatency?.sourceLabel,
+                    efficiencyPct: effectiveEfficiencyPct,
                     hrDipPct: hrDipPct,
                     continuityPct: continuityPct,
                     stages: stageBlocks,

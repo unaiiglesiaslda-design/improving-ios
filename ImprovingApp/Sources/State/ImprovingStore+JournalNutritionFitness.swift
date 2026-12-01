@@ -1134,7 +1134,43 @@ extension ImprovingStore {
         pushWatchSnapshotNow(force: true)
     }
 
-    func recordWatchSmartAlarmArmed(config: WatchSmartAlarmConfig, windowStart: Date, target: Date) {
+    func activeLightsOutDate(now: Date = Date()) -> Date? {
+        let wakeIso = SmartWakeEngine.wakeDateIso(forLightsOut: now)
+        if let ep = notificationSettings.bedtimeLightsOutEpochByWakeDate[wakeIso] {
+            let d = Date(timeIntervalSince1970: ep)
+            let age = now.timeIntervalSince(d)
+            if age >= -60 && age <= 14 * 3600 { return d }
+        }
+        return nil
+    }
+
+    func beginLightsOutSleep(at date: Date = Date()) {
+        let wakeIso = SmartWakeEngine.wakeDateIso(forLightsOut: date)
+        var cfg = notificationSettings
+        cfg.bedtimeLightsOutEpochByWakeDate[wakeIso] = date.timeIntervalSince1970
+        if cfg.bedtimeLightsOutEpochByWakeDate.count > 60 {
+            let sortedKeys = cfg.bedtimeLightsOutEpochByWakeDate.keys.sorted()
+            for oldKey in sortedKeys.prefix(cfg.bedtimeLightsOutEpochByWakeDate.count - 60) {
+                cfg.bedtimeLightsOutEpochByWakeDate.removeValue(forKey: oldKey)
+            }
+        }
+        notificationSettings = cfg
+        dataRevision += 1
+        persistState()
+        pushWatchSnapshotNow(force: true)
+    }
+
+    func cancelLightsOutSleep(forWakeDateIso wakeIso: String? = nil) {
+        let targetIso = wakeIso ?? SmartWakeEngine.wakeDateIso(forLightsOut: Date())
+        var cfg = notificationSettings
+        cfg.bedtimeLightsOutEpochByWakeDate.removeValue(forKey: targetIso)
+        notificationSettings = cfg
+        dataRevision += 1
+        persistState()
+        pushWatchSnapshotNow(force: true)
+    }
+
+    func recordWatchSmartAlarmArmed(config: WatchSmartAlarmConfig, windowStart: Date, target: Date, lightsOutDate: Date? = nil) {
         var cfg = notificationSettings
         cfg.smartAlarmHour = config.targetHour
         cfg.smartAlarmMinute = config.targetMinute
@@ -1146,6 +1182,10 @@ extension ImprovingStore {
         cfg.smartAlarmWatchArmedWindowStartEpoch = windowStart.timeIntervalSince1970
         cfg.smartAlarmWatchArmedTargetEpoch = target.timeIntervalSince1970
         cfg.smartAlarmWatchArmedConfigSignature = config.configSignature
+        if let lo = lightsOutDate {
+            let wakeIso = SmartWakeEngine.wakeDateIso(forLightsOut: lo)
+            cfg.bedtimeLightsOutEpochByWakeDate[wakeIso] = lo.timeIntervalSince1970
+        }
         smartAlarmEnabled = true
         notificationSettings = cfg
         dataRevision += 1
