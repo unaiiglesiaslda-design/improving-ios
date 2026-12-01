@@ -1,5 +1,9 @@
 import XCTest
+import Combine
 import AppleWatchReader
+#if os(iOS)
+import HealthKit
+#endif
 @testable import Improving
 
 /// Deterministic URLProtocol stub for testing GeminiCoachService and OpenFoodFactsService without network I/O.
@@ -1914,4 +1918,300 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertGreaterThan(reloaded.displaySleepPercent, 0)
         XCTAssertGreaterThan(reloaded.recoveryPercent, 0)
     }
+
+    @MainActor
+    func testIsolatedLiveStatesDoNotInvalidateImprovingStore() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_live_iso_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+        var storeChanges: Int = 0
+        var timerChanges: Int = 0
+        var bleChanges: Int = 0
+        var bag: Set<AnyCancellable> = []
+
+        store.objectWillChange.sink { _ in storeChanges += 1 }.store(in: &bag)
+        store.restTimer.objectWillChange.sink { _ in timerChanges += 1 }.store(in: &bag)
+        store.liveBleTelemetry.objectWillChange.sink { _ in bleChanges += 1 }.store(in: &bag)
+
+        store.restTimerRunning = true
+        store.restTimerSeconds = 75
+        store.whoopLiveHrBpm = 128
+        store.whoopPacketsReceived = 42
+
+        XCTAssertEqual(storeChanges, 0)
+        XCTAssertGreaterThanOrEqual(timerChanges, 2)
+        XCTAssertGreaterThanOrEqual(bleChanges, 2)
+        XCTAssertTrue(store.restTimerRunning)
+        XCTAssertEqual(store.restTimerSeconds, 75)
+        XCTAssertEqual(store.whoopLiveHrBpm, 128)
+        XCTAssertEqual(store.whoopPacketsReceived, 42)
+    }
+
+    @MainActor
+    func testPartitionedDirtyPersistenceSkipsCleanBiometricsAndPreservesData() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_dirty_persist_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let storeUrl = tmpDir.appendingPathComponent("store.json")
+        let bioUrl = ImprovingStore.companionURL(for: storeUrl, suffix: "biometrics")
+        let store = ImprovingStore(persistenceURL: storeUrl)
+        let todayIso: String = store.isoFormatter.string(from: Date())
+
+        store.hasImportedOrPairedRealData = true
+        store.realHistory[todayIso] = RealBiometricDaySummary(
+            dateIso: todayIso,
+            stepsCount: 4200,
+            activeKcal: 310
+        )
+        store.flushPersistenceNow()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bioUrl.path))
+
+        // Backdate biometrics file mtime so we can detect if a core-only edit rewrites it
+        let pastDate = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: pastDate], ofItemAtPath: bioUrl.path)
+
+        // Core-only mutation (hydration) MUST NOT rewrite the biometrics partition
+        store.hydrationGlassesByDate[todayIso] = 7
+        store.flushPersistenceNow()
+        let attrsAfterCore = try FileManager.default.attributesOfItem(atPath: bioUrl.path)
+        let mtimeAfterCore = attrsAfterCore[.modificationDate] as? Date
+        XCTAssertEqual(mtimeAfterCore, pastDate)
+
+        // Reloading from disk MUST preserve BOTH core hydration AND untouched biometrics
+        let reloadedCore = ImprovingStore(persistenceURL: storeUrl)
+        XCTAssertEqual(reloadedCore.hydrationGlassesByDate[todayIso], 7)
+        XCTAssertEqual(reloadedCore.realHistory[todayIso]?.stepsCount, 4200)
+
+        // Mutating biometrics MUST rewrite biometrics partition cleanly
+        reloadedCore.realHistory[todayIso]?.stepsCount = 8900
+        reloadedCore.flushPersistenceNow()
+        let attrsAfterBio = try FileManager.default.attributesOfItem(atPath: bioUrl.path)
+        let mtimeAfterBio = try XCTUnwrap(attrsAfterBio[.modificationDate] as? Date)
+        XCTAssertGreaterThan(mtimeAfterBio, pastDate)
+
+        let reloadedBio = ImprovingStore(persistenceURL: storeUrl)
+        XCTAssertEqual(reloadedBio.realHistory[todayIso]?.stepsCount, 8900)
+    }
+
+    func testRollingBedtimeNotificationsAndHealthKitCopy() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+
+        let plan = LocalNotificationManager.computeSleepNotificationPlan(
+            wakeHour: 7,
+            wakeMinute: 0,
+            sleepNeedMinutes: 480,
+            leadMinutes: 30
+        )
+        XCTAssertEqual(plan.notifyLabel, "22:30")
+        XCTAssertEqual(plan.bedtimeLabel, "23:00")
+
+        // 14:00 daytime -> schedules personalized tonight + 7 rolling future nights
+        var daytimeComps = DateComponents()
+        daytimeComps.year = 2026
+        daytimeComps.month = 12
+        daytimeComps.day = 1
+        daytimeComps.hour = 14
+        daytimeComps.minute = 0
+        let daytimeNow = try XCTUnwrap(cal.date(from: daytimeComps))
+
+        let daytimeEntries = LocalNotificationManager.buildRollingBedtimeSchedule(
+            now: daytimeNow,
+            calendar: cal,
+            plan: plan,
+            sleepDebtMinutes: 45,
+            strainPercent: 72,
+            hasStrainData: true,
+            userName: "Aitor",
+            daysAhead: 7
+        )
+        XCTAssertEqual(daytimeEntries.count, 8)
+        XCTAssertEqual(daytimeEntries[0].identifier, "com.improving.notif.sleep.bedtime.today")
+        XCTAssertTrue(daytimeEntries[0].isPersonalizedTonight)
+        XCTAssertTrue(daytimeEntries[0].body.contains("deuda +45 min"))
+        XCTAssertTrue(daytimeEntries[0].body.contains("esfuerzo 72%"))
+        XCTAssertEqual(daytimeEntries[1].identifier, "com.improving.notif.sleep.bedtime.d1")
+        XCTAssertFalse(daytimeEntries[1].isPersonalizedTonight)
+        XCTAssertFalse(daytimeEntries[1].body.contains("deuda +45 min"))
+
+        // 23:15 after tonight's bedtime notify -> skips tonight, schedules d1...d7
+        var lateComps = daytimeComps
+        lateComps.hour = 23
+        lateComps.minute = 15
+        let lateNow = try XCTUnwrap(cal.date(from: lateComps))
+        let lateEntries = LocalNotificationManager.buildRollingBedtimeSchedule(
+            now: lateNow,
+            calendar: cal,
+            plan: plan,
+            sleepDebtMinutes: 45,
+            strainPercent: 72,
+            hasStrainData: true,
+            userName: "Aitor",
+            daysAhead: 7
+        )
+        XCTAssertEqual(lateEntries.count, 7)
+        XCTAssertEqual(lateEntries.first?.identifier, "com.improving.notif.sleep.bedtime.d1")
+        XCTAssertTrue(lateEntries.allSatisfy { $0.fireDate > lateNow })
+
+        let hkCopy = LocalNotificationManager.smartAlarmBody(userName: "Aitor", usesLiveHealthKit: true)
+        XCTAssertTrue(hkCopy.contains("Abre Improving"))
+        XCTAssertFalse(hkCopy.contains("Sync Improving"))
+
+        let shortcutCopy = LocalNotificationManager.smartAlarmBody(userName: "Aitor", usesLiveHealthKit: false)
+        XCTAssertTrue(shortcutCopy.contains("Sync Improving"))
+    }
+
+    #if os(iOS)
+    @MainActor
+    func testHealthKitResyncCleansStaleHrvDeletedWorkoutsAndRestDayStrain() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_hk_clean_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        let day1 = cal.date(byAdding: .day, value: -2, to: today)!
+        let day2 = cal.date(byAdding: .day, value: -1, to: today)!
+        let iso1: String = store.isoFormatter.string(from: day1)
+        let iso2: String = store.isoFormatter.string(from: day2)
+
+        let hkWorkout = EffortEventItem(
+            id: UUID().uuidString,
+            title: "Carrera exterior",
+            timeRange: "08:00 - 08:45",
+            durationMin: 45,
+            avgHrBpm: 156,
+            strainScore: 12.5,
+            strainPct: 60,
+            categoryLabel: "Cardio",
+            kcal: 480,
+            dateIso: iso1,
+            sourceName: "Apple Watch"
+        )
+        let manualWorkout = EffortEventItem(
+            id: UUID().uuidString,
+            title: "Pesas manuales",
+            timeRange: "18:00 - 18:45",
+            durationMin: 45,
+            avgHrBpm: 0,
+            strainScore: 8.0,
+            strainPct: 38,
+            categoryLabel: "Fuerza",
+            kcal: 260,
+            dateIso: iso1,
+            sourceName: nil
+        )
+        let shortcutWorkout = EffortEventItem(
+            id: "sh_wk_1",
+            title: "Bici",
+            timeRange: "10:00 - 10:30",
+            durationMin: 30,
+            avgHrBpm: 135,
+            strainScore: 7.0,
+            strainPct: 33,
+            categoryLabel: "Cardio",
+            kcal: 240,
+            dateIso: iso1,
+            sourceName: "Apple Health"
+        )
+        XCTAssertTrue(ImprovingStore.isHealthKitImportedWorkout(hkWorkout))
+        XCTAssertFalse(ImprovingStore.isHealthKitImportedWorkout(manualWorkout))
+        XCTAssertFalse(ImprovingStore.isHealthKitImportedWorkout(shortcutWorkout))
+
+        // Seed day1 with stale Bevel HRV + HK workout + manual workout, and day2 with stale strain
+        store.realHistory[iso1] = RealBiometricDaySummary(
+            dateIso: iso1,
+            restingHrBpm: 52.0,
+            hrvMs: 71.0,
+            hrvMethodLabel: "RMSSD · Bevel (Todo el sueño)",
+            workouts: [hkWorkout, manualWorkout],
+            hrvSampleCount: 12
+        )
+        store.realHistory[iso2] = RealBiometricDaySummary(
+            dateIso: iso2,
+            strain21: 15.0,
+            strainPct: 71
+        )
+
+        let emptyHrv = ProcessedNightlyHRV(medianHRV: 0, weightedHRV: 0, sampleCount: 0, confidence: .low, method: "RMSSD · WHOOP")
+        let emptyHr = ProcessedNightlyHeartRate(restingHR: 0, sleepingMeanHR: 0, sleepingMinHR: 0)
+        let emptyVitals = ProcessedNocturnalVitals()
+
+        // Re-sync day1 with NO HRV & NO HealthKit workouts, plus day2 as a complete rest day (nil strain)
+        let snap1 = DailyHealthSnapshot(
+            day: day1,
+            sleep: nil,
+            hrv: emptyHrv,
+            heartRate: emptyHr,
+            vitals: emptyVitals,
+            steps: 6000,
+            activeCalories: nil,
+            basalCalories: nil,
+            workouts: [],
+            liveHeartRate: nil,
+            intradayHrSamples: [],
+            sleepHrSamples: [],
+            sleepHrvSamples: [],
+            sleepRespSamples: [],
+            sleepSpo2Samples: [],
+            vo2Max: nil,
+            hrRecoveryBpm: nil,
+            bodyWeightKg: nil,
+            bodyFatPct: nil,
+            leanMassKg: nil,
+            systolicBp: nil,
+            diastolicBp: nil,
+            daylightMinutes: nil,
+            sleepNoiseOver50Db: nil
+        )
+        let snap2 = DailyHealthSnapshot(
+            day: day2,
+            sleep: nil,
+            hrv: emptyHrv,
+            heartRate: emptyHr,
+            vitals: emptyVitals,
+            steps: 1200,
+            activeCalories: nil,
+            basalCalories: nil,
+            workouts: [],
+            liveHeartRate: nil,
+            intradayHrSamples: [],
+            sleepHrSamples: [],
+            sleepHrvSamples: [],
+            sleepRespSamples: [],
+            sleepSpo2Samples: [],
+            vo2Max: nil,
+            hrRecoveryBpm: nil,
+            bodyWeightKg: nil,
+            bodyFatPct: nil,
+            leanMassKg: nil,
+            systolicBp: nil,
+            diastolicBp: nil,
+            daylightMinutes: nil,
+            sleepNoiseOver50Db: nil
+        )
+
+        store.ingestHealthKitSnapshots([snap1, snap2])
+
+        // Day 1: stale HRV & deleted HK workout removed, manual Improving workout preserved!
+        let d1 = try XCTUnwrap(store.realHistory[iso1])
+        XCTAssertNil(d1.hrvMs)
+        XCTAssertNil(d1.hrvMethodLabel)
+        XCTAssertNil(d1.hrvSampleCount)
+        XCTAssertEqual(d1.workouts.count, 1)
+        XCTAssertEqual(d1.workouts.first?.title, "Pesas manuales")
+
+        // Day 2: rest day cleared stale strain cleanly!
+        let d2 = try XCTUnwrap(store.realHistory[iso2])
+        XCTAssertNil(d2.strain21)
+        XCTAssertNil(d2.strainPct)
+    }
+    #endif
 }

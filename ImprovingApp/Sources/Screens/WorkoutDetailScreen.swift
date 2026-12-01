@@ -61,10 +61,7 @@ struct WorkoutDetailScreen: View {
         let iso = w.dateIso ?? store.selectedDateIso
         let datePart: String = {
             guard let dt = AppFormatters.parseIsoDay(iso) else { return iso }
-            let f = DateFormatter()
-            f.locale = Locale(identifier: "es_ES")
-            f.dateFormat = "d MMM yyyy"
-            return f.string(from: dt).replacingOccurrences(of: ".", with: "")
+            return AppFormatters.dMMMyyyy.string(from: dt).replacingOccurrences(of: ".", with: "")
         }()
         let rangeClean = w.timeRange.replacingOccurrences(of: " - ", with: " – ")
         return "\(datePart) · \(rangeClean)"
@@ -74,10 +71,7 @@ struct WorkoutDetailScreen: View {
         let iso = w.dateIso ?? store.selectedDateIso
         let startPart = w.timeRange.components(separatedBy: "-").first?.trimmingCharacters(in: .whitespaces) ?? ""
         guard let dt = AppFormatters.parseIsoDay(iso) else { return "\(iso) \(startPart)" }
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "es_ES")
-        f.dateFormat = "d 'de' MMMM 'de' yyyy"
-        let dStr = f.string(from: dt)
+        let dStr = AppFormatters.dMMMMyyyy.string(from: dt)
         return startPart.isEmpty ? dStr : "\(dStr) a las \(startPart)"
     }
 

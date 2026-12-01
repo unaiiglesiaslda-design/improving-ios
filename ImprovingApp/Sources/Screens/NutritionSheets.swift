@@ -914,8 +914,7 @@ struct MealComposerSheet: View {
     }
 
     private func populateInitialFields() {
-        let nowFmt = DateFormatter()
-        nowFmt.dateFormat = "HH:mm"
+        let nowFmt = AppFormatters.hhmm
         if let m = existingMeal {
             titleDraft = m.title
             emojiDraft = m.emoji ?? GeminiCoachService.inferEmoji(forTitle: m.title)

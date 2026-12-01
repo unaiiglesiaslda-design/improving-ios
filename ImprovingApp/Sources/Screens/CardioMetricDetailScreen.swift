@@ -37,15 +37,9 @@ struct CardioMetricDetailScreen: View {
         let prevEnd = cal.date(byAdding: .day, value: -1, to: start) ?? start
         let prevStart = cal.date(byAdding: .day, value: -(spanDays - 1), to: prevEnd) ?? prevEnd
 
-        let shortFmt = DateFormatter()
-        shortFmt.locale = Locale(identifier: "es_ES")
-        shortFmt.dateFormat = spanDays >= 180 ? "MMM yy" : "d MMM"
-        let headerFmt = DateFormatter()
-        headerFmt.locale = Locale(identifier: "es_ES")
-        headerFmt.dateFormat = "d MMM"
-        let yearFmt = DateFormatter()
-        yearFmt.locale = Locale(identifier: "es_ES")
-        yearFmt.dateFormat = "d MMM yyyy"
+        let shortFmt = spanDays >= 180 ? AppFormatters.shortMonthYYEs : AppFormatters.dMMM
+        let headerFmt = AppFormatters.dMMM
+        let yearFmt = AppFormatters.dMMMyyyy
 
         var isos: [String] = []
         var prevIsos: [String] = []
@@ -79,16 +73,11 @@ struct CardioMetricDetailScreen: View {
 
     private func formatShortDate(_ iso: String) -> String {
         guard let d = store.isoFormatter.date(from: iso) else { return iso }
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "es_ES")
-        f.dateFormat = "d MMM yyyy"
-        return f.string(from: d).replacingOccurrences(of: ".", with: "")
+        return AppFormatters.dMMMyyyy.string(from: d).replacingOccurrences(of: ".", with: "")
     }
 
     private func groupWorkoutsByMonth(_ items: [(iso: String, workout: EffortEventItem)]) -> [(monthTitle: String, items: [EffortEventItem])] {
-        let mFmt = DateFormatter()
-        mFmt.locale = Locale(identifier: "es_ES")
-        mFmt.dateFormat = "MMMM 'de' yyyy"
+        let mFmt = AppFormatters.monthDeYearEs
 
         let ordered = sortNewestFirst
             ? items.sorted { ($0.iso, $0.workout.timeRange) > ($1.iso, $1.workout.timeRange) }
@@ -1491,13 +1480,9 @@ struct CardioMetricDetailScreen: View {
         let snapshots = store.muscleGroupSnapshots(for: targetDate)
 
         let dateBarText: String = {
-            let f = DateFormatter()
-            f.locale = Locale(identifier: "es_ES")
-            if muscleDateOffset == 0 && store.dayOffset == 0 {
-                f.dateFormat = "'Hoy,' d 'de' MMMM"
-            } else {
-                f.dateFormat = "EEE, d 'de' MMMM"
-            }
+            let f = (muscleDateOffset == 0 && store.dayOffset == 0)
+                ? AppFormatters.hoyDayDeMonthEs
+                : AppFormatters.weekdayDayDeMonthEs
             return f.string(from: targetDate).capitalized
         }()
 

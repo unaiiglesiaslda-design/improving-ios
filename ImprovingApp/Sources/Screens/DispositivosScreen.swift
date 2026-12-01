@@ -769,21 +769,8 @@ struct DispositivosScreen: View {
                         }
 
                         if store.whoopConnected {
-                            HStack(spacing: 12) {
-                                if let liveHr = store.whoopLiveHrBpm {
-                                    Text("FC en vivo: \(liveHr) ppm")
-                                        .font(ImprovingFont.caption(11.5))
-                                        .fontWeight(.semibold)
-                                        .foregroundColor(BevelColors.emeraldEnd)
-                                }
-                                Text("Paquetes BLE: \(store.whoopPacketsReceived)")
-                                    .font(ImprovingFont.caption(11))
-                                    .foregroundColor(BevelColors.textMuted)
-                                Spacer()
-                                Button("Desconectar", role: .destructive) {
-                                    store.disconnectWhoop()
-                                }
-                                .font(ImprovingFont.caption(12))
+                            WhoopBleConnectedRowView(telemetry: store.liveBleTelemetry) {
+                                store.disconnectWhoop()
                             }
                         }
 
@@ -1425,6 +1412,30 @@ private struct ShortcutsAutomationGuideSheet: View {
                 }
             }
             .padding(15)
+        }
+    }
+}
+
+private struct WhoopBleConnectedRowView: View {
+    @ObservedObject var telemetry: LiveBleTelemetryState
+    let onDisconnect: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let liveHr = telemetry.liveHrBpm {
+                Text("FC en vivo: \(liveHr) ppm")
+                    .font(ImprovingFont.caption(11.5))
+                    .fontWeight(.semibold)
+                    .monospacedDigit()
+                    .foregroundColor(BevelColors.emeraldEnd)
+            }
+            Text("Paquetes BLE: \(telemetry.packetsReceived)")
+                .font(ImprovingFont.caption(11))
+                .monospacedDigit()
+                .foregroundColor(BevelColors.textMuted)
+            Spacer()
+            Button("Desconectar", role: .destructive, action: onDisconnect)
+                .font(ImprovingFont.caption(12))
         }
     }
 }

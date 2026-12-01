@@ -583,6 +583,11 @@ extension ImprovingStore {
                     day.strainPct = st.strainPct
                     prevDayStrain21 = st.strain21
                     prevDayStrainPct = st.strainPct
+                } else {
+                    day.strain21 = nil
+                    day.strainPct = nil
+                    prevDayStrain21 = 0.0
+                    prevDayStrainPct = 0
                 }
 
                 updated[iso] = day
@@ -1064,6 +1069,7 @@ extension ImprovingStore {
         let cfg = notificationSettings
         let alarmOn = smartAlarmEnabled
         let uName = userProfile.displayFirstName
+        let liveHk = healthKitAuthorized || healthKitPreviouslyAuthorized
 
         Task { @MainActor [weak self] in
             let status = await LocalNotificationManager.shared.syncAllSchedules(
@@ -1075,7 +1081,8 @@ extension ImprovingStore {
                 strainPercent: stPct,
                 hasStrainData: hasSt,
                 userName: uName,
-                promptPermissionIfNeeded: promptPermission
+                promptPermissionIfNeeded: promptPermission,
+                usesLiveHealthKit: liveHk
             )
             self?.notificationStatusText = status
         }

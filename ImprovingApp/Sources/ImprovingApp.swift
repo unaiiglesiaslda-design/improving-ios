@@ -20,17 +20,45 @@ struct ImprovingApp: App {
             Self.scheduleBackgroundRefresh()
             let work = Task {
                 await ShortcutsHealthSyncImporter.processPendingInboxInBackground()
-                let hkAuthorized = await MainActor.run { HealthKitReader.shared.isAuthorized }
-                if hkAuthorized {
-                    _ = await HealthKitReader.shared.syncLatestMetrics()
+                await Self.runBackgroundHealthKitSyncIfAuthorized()
+                if !Task.isCancelled {
+                    refreshTask.setTaskCompleted(success: true)
                 }
-                refreshTask.setTaskCompleted(success: true)
             }
             refreshTask.expirationHandler = {
                 work.cancel()
                 refreshTask.setTaskCompleted(success: false)
             }
         }
+    }
+
+    @MainActor
+    private static func runBackgroundHealthKitSyncIfAuthorized() async {
+        #if os(iOS)
+        let targetStore: ImprovingStore?
+        if let live = ImprovingStore.activeSharedStore {
+            targetStore = live
+        } else {
+            let headless = ImprovingStore(headlessBackground: true)
+            targetStore = headless.healthKitPreviouslyAuthorized ? headless : nil
+        }
+        guard let store = targetStore else { return }
+        let shouldSync = store.healthKitAuthorized || store.healthKitPreviouslyAuthorized || HealthKitReader.shared.isAuthorized
+        guard shouldSync else { return }
+
+        store.syncHealthKitConfiguration()
+        if !HealthKitReader.shared.isAuthorized {
+            await HealthKitReader.shared.restoreBackgroundObserversIfAuthorized()
+        }
+        guard !Task.isCancelled else { return }
+
+        // Sync last 2 days so late-arriving overnight sleep / previous evening workouts are never dropped!
+        let snaps = await HealthKitReader.shared.syncRecentDays(days: 2)
+        guard !Task.isCancelled, !snaps.isEmpty else { return }
+
+        store.ingestHealthKitSnapshots(snaps)
+        store.flushPersistenceNow()
+        #endif
     }
 
     private static func scheduleBackgroundRefresh() {

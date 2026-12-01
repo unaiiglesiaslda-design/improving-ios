@@ -30,12 +30,7 @@ struct FitnessScreen: View {
         let cal = Calendar.current
         let todayStart = cal.startOfDay(for: Date())
         let stripOffsets = [-3, -2, -1, 0, 1, 2, 3]
-        let wdFmt: DateFormatter = {
-            let f = DateFormatter()
-            f.locale = Locale(identifier: "es_ES")
-            f.dateFormat = "EEEEE"
-            return f
-        }()
+        let wdFmt = AppFormatters.weekdaySingleEs
 
         // 1. Real 30-day current & previous period cumulative series (Zero Fabricated Numbers!)
         let last60 = store.trailingCalendarSummaries(days: 62)
@@ -799,17 +794,9 @@ struct FitnessActivityHistoryRow: View {
     private var formattedTimestamp: String {
         if let override = dateLabelOverride { return override }
         let startTime = workout.timeRange.split(separator: "-").first?.trimmingCharacters(in: .whitespaces) ?? workout.timeRange
-        if let iso = workout.dateIso {
-            let inFmt = DateFormatter()
-            inFmt.locale = Locale(identifier: "en_US_POSIX")
-            inFmt.dateFormat = "yyyy-MM-dd"
-            if let dt = inFmt.date(from: iso) {
-                let outFmt = DateFormatter()
-                outFmt.locale = Locale(identifier: "es_ES")
-                outFmt.dateFormat = "d MMM"
-                let dStr = outFmt.string(from: dt).replacingOccurrences(of: ".", with: "")
-                return "\(dStr), \(startTime)"
-            }
+        if let iso = workout.dateIso, let dt = AppFormatters.parseIsoDay(iso) {
+            let dStr = AppFormatters.dMMM.string(from: dt).replacingOccurrences(of: ".", with: "")
+            return "\(dStr), \(startTime)"
         }
         return startTime
     }
@@ -901,21 +888,7 @@ struct StrengthSessionLoggerSheet: View {
                                     .font(ImprovingFont.microLabel(10.5))
                                     .foregroundColor(BevelColors.textMuted)
                                 Spacer()
-                                if let liveHr = store.whoopLiveHrBpm, liveHr > 35 {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "heart.fill")
-                                            .font(.system(size: 10))
-                                            .foregroundColor(BevelColors.coralHigh)
-                                        Text("\(liveHr) ppm BLE en vivo")
-                                            .font(ImprovingFont.caption(11))
-                                            .fontWeight(.bold)
-                                            .monospacedDigit()
-                                            .foregroundColor(BevelColors.coralHigh)
-                                    }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(Capsule().fill(BevelColors.coralHigh.opacity(0.14)))
-                                }
+                                LiveBleHrChipView(telemetry: store.liveBleTelemetry)
                             }
                             TextField("Nombre de la sesión", text: $sessionTitle)
                                 .font(ImprovingFont.cardTitle(15))
@@ -939,30 +912,9 @@ struct StrengthSessionLoggerSheet: View {
                         .padding(14)
                     }
 
-                    // Rest timer card
-                    BevelCard(cornerRadius: 16) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Temporizador de descanso")
-                                    .font(ImprovingFont.cardTitle(14))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                Text(String(format: "%02d:%02d", store.restTimerSeconds / 60, store.restTimerSeconds % 60))
-                                    .font(ImprovingFont.displayLarge(26))
-                                    .monospacedDigit()
-                                    .foregroundColor(store.restTimerRunning ? BevelColors.greenPrimary : BevelColors.textPrimary)
-                            }
-                            Spacer()
-                            Button(store.restTimerRunning ? "Pausar" : "Iniciar 90s") {
-                                store.toggleRestTimer()
-                            }
-                            .font(ImprovingFont.caption(12.5))
-                            .fontWeight(.bold)
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(Capsule().fill(store.restTimerRunning ? BevelColors.coralHigh : BevelColors.floatingDarkButton))
-                        }
-                        .padding(14)
+                    // Rest timer card (observes isolated RestTimerState so 1 Hz ticks never redraw the whole app)
+                    RestTimerCardView(timer: store.restTimer) {
+                        store.toggleRestTimer()
                     }
 
                     // Add exercise set builder with Searchable Catalog, PR/1RM & Progressive Overload
@@ -1317,26 +1269,102 @@ struct StrengthSessionLoggerSheet: View {
     private func rpeLiveStrainSection() -> some View {
         let completedSets = setsDraft.filter(\.completed)
         let liveVol = completedSets.reduce(0.0) { $0 + Double($1.reps) * $1.weightKg }
+        return LiveRpeStrainSection(
+            telemetry: store.liveBleTelemetry,
+            rpeDraft: $rpeDraft,
+            durationMin: durationMin,
+            kcalEstimate: kcalEstimate,
+            completedSetsCount: completedSets.count,
+            completedVolumeKg: liveVol,
+            restingHrBpm: store.restingHrBpm,
+            userProfile: store.userProfile
+        )
+    }
+}
+
+private struct LiveBleHrChipView: View {
+    @ObservedObject var telemetry: LiveBleTelemetryState
+
+    var body: some View {
+        if let liveHr = telemetry.liveHrBpm, liveHr > 35 {
+            HStack(spacing: 4) {
+                Image(systemName: "heart.fill")
+                    .font(.system(size: 10))
+                    .foregroundColor(BevelColors.coralHigh)
+                Text("\(liveHr) ppm BLE en vivo")
+                    .font(ImprovingFont.caption(11))
+                    .fontWeight(.bold)
+                    .monospacedDigit()
+                    .foregroundColor(BevelColors.coralHigh)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(BevelColors.coralHigh.opacity(0.14)))
+        }
+    }
+}
+
+private struct RestTimerCardView: View {
+    @ObservedObject var timer: RestTimerState
+    let onToggle: () -> Void
+
+    var body: some View {
+        BevelCard(cornerRadius: 16) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Temporizador de descanso")
+                        .font(ImprovingFont.cardTitle(14))
+                        .foregroundColor(BevelColors.textPrimary)
+                    Text(String(format: "%02d:%02d", timer.secondsRemaining / 60, timer.secondsRemaining % 60))
+                        .font(ImprovingFont.displayLarge(26))
+                        .monospacedDigit()
+                        .foregroundColor(timer.isRunning ? BevelColors.greenPrimary : BevelColors.textPrimary)
+                }
+                Spacer()
+                Button(timer.isRunning ? "Pausar" : "Iniciar 90s", action: onToggle)
+                    .font(ImprovingFont.caption(12.5))
+                    .fontWeight(.bold)
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Capsule().fill(timer.isRunning ? BevelColors.coralHigh : BevelColors.floatingDarkButton))
+            }
+            .padding(14)
+        }
+    }
+}
+
+private struct LiveRpeStrainSection: View {
+    @ObservedObject var telemetry: LiveBleTelemetryState
+    @Binding var rpeDraft: Int
+    let durationMin: Int
+    let kcalEstimate: Int
+    let completedSetsCount: Int
+    let completedVolumeKg: Double
+    let restingHrBpm: Double
+    let userProfile: UserPhysiologyProfile
+
+    var body: some View {
         let liveEst = WhoopPhysiologyEngine.computeWorkoutStrain(
             durationMin: max(durationMin, 5),
             kcal: kcalEstimate,
-            avgHrBpm: store.whoopLiveHrBpm ?? 0,
-            rhrBpm: store.restingHrBpm > 30 ? store.restingHrBpm : 55.0,
-            maxHrBpm: Double(WhoopPhysiologyEngine.computeMaxHeartRate(profile: store.userProfile)),
-            banisterB: store.userProfile.sex.banisterB,
-            totalSets: completedSets.count,
-            totalVolumeKg: liveVol,
+            avgHrBpm: telemetry.liveHrBpm ?? 0,
+            rhrBpm: restingHrBpm > 30 ? restingHrBpm : 55.0,
+            maxHrBpm: Double(WhoopPhysiologyEngine.computeMaxHeartRate(profile: userProfile)),
+            banisterB: userProfile.sex.banisterB,
+            totalSets: completedSetsCount,
+            totalVolumeKg: completedVolumeKg,
             rpe: rpeDraft
         )
         let rpeBadgeColor: Color = rpeDraft >= 8 ? BevelColors.coralHigh : (rpeDraft >= 5 ? BevelColors.amberStart : BevelColors.emeraldEnd)
-        return VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Esfuerzo percibido (RPE)")
                         .font(ImprovingFont.caption(12))
                         .fontWeight(.semibold)
                         .foregroundColor(BevelColors.textPrimary)
-                    Text("Carga muscular estimada: \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), liveEst.strain21)) / 21 (\(liveEst.strainPct)%)")
+                    Text("Carga muscular estimada: \(liveEst.strainPct)%")
                         .font(ImprovingFont.caption(11))
                         .foregroundColor(BevelColors.amberStart)
                 }

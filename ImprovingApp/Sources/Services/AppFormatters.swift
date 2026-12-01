@@ -116,4 +116,39 @@ enum AppFormatters {
         f.dateFormat = "EEEE, d MMM"
         return f
     }()
+
+    @MainActor static let shortMonthYYEs: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "es_ES")
+        f.dateFormat = "MMM yy"
+        return f
+    }()
+
+    @MainActor static let monthDeYearEs: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "es_ES")
+        f.dateFormat = "MMMM 'de' yyyy"
+        return f
+    }()
+
+    @MainActor static let hoyDayDeMonthEs: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "es_ES")
+        f.dateFormat = "'Hoy,' d 'de' MMMM"
+        return f
+    }()
+
+    @MainActor static let weekdayDayDeMonthEs: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "es_ES")
+        f.dateFormat = "EEE, d 'de' MMMM"
+        return f
+    }()
+
+    @MainActor static let weekdaySingleEs: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "es_ES")
+        f.dateFormat = "EEEEE"
+        return f
+    }()
 }

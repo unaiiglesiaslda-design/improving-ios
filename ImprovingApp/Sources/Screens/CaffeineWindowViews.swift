@@ -925,14 +925,12 @@ struct CaffeineQuickLoggerSheet: View {
                     }
 
                     Button {
-                        let f = DateFormatter()
-                        f.dateFormat = "HH:mm"
                         let clean = selectedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
                         store.logQuickCaffeineDrink(
                             title: clean.isEmpty ? "Café" : clean,
                             mg: selectedMg,
                             emoji: selectedEmoji,
-                            timeLabel: f.string(from: intakeDate)
+                            timeLabel: AppFormatters.hhmm.string(from: intakeDate)
                         )
                         AppHaptics.success()
                         onClose()

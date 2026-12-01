@@ -103,18 +103,8 @@ struct DiarioScreen: View {
         let cal = Calendar.current
         let todayStart = cal.startOfDay(for: Date())
         let stripOffsets = [-5, -4, -3, -2, -1, 0, 1]
-        let wdFmt: DateFormatter = {
-            let f = DateFormatter()
-            f.locale = Locale(identifier: "es_ES")
-            f.dateFormat = "EEE"
-            return f
-        }()
-        let shortDayFmt: DateFormatter = {
-            let f = DateFormatter()
-            f.locale = Locale(identifier: "es_ES")
-            f.dateFormat = "d MMM"
-            return f
-        }()
+        let wdFmt = AppFormatters.weekdayShortEs
+        let shortDayFmt = AppFormatters.dMMM
         let prevNightDate = cal.date(byAdding: .day, value: -1, to: store.selectedDate) ?? store.selectedDate
         let nightRangeLabel = "\(shortDayFmt.string(from: prevNightDate).replacingOccurrences(of: ".", with: "")) - \(shortDayFmt.string(from: store.selectedDate).replacingOccurrences(of: ".", with: ""))"
 
@@ -1474,9 +1464,7 @@ private struct JournalHabitTimePickerSheet: View {
     }
 
     private func formattedHHmm(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"
-        return f.string(from: date)
+        AppFormatters.hhmm.string(from: date)
     }
 
     var body: some View {

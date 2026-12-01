@@ -95,13 +95,8 @@ struct NutritionTrendsDetailScreen: View {
         let end = cal.date(byAdding: .day, value: -(windowPageOffset * spanDays), to: anchor) ?? anchor
         let start = cal.date(byAdding: .day, value: -(spanDays - 1), to: end) ?? end
 
-        let shortFmt = DateFormatter()
-        shortFmt.locale = Locale(identifier: "es_ES")
-        shortFmt.dateFormat = spanDays >= 180 ? "MMM yy" : "d MMM"
-
-        let wdFmt = DateFormatter()
-        wdFmt.locale = Locale(identifier: "es_ES")
-        wdFmt.dateFormat = "EEEEE"
+        let shortFmt = spanDays >= 180 ? AppFormatters.shortMonthYYEs : AppFormatters.dMMM
+        let wdFmt = AppFormatters.weekdaySingleEs
 
         var list: [DayNutritionPoint] = []
         list.reserveCapacity(spanDays)
@@ -127,10 +122,7 @@ struct NutritionTrendsDetailScreen: View {
     }
 
     private var shortSelectedDateLabel: String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "es_ES")
-        f.dateFormat = "d MMM yyyy"
-        return f.string(from: store.selectedDate).replacingOccurrences(of: ".", with: "")
+        AppFormatters.dMMMyyyy.string(from: store.selectedDate).replacingOccurrences(of: ".", with: "")
     }
 
     var body: some View {
@@ -1083,13 +1075,8 @@ struct NutritionTrendsDetailScreen: View {
         cal.firstWeekday = 2 // Monday
         let anchor = cal.startOfDay(for: store.selectedDate)
 
-        let monthFmt = DateFormatter()
-        monthFmt.locale = Locale(identifier: "es_ES")
-        monthFmt.dateFormat = "MMM yyyy"
-
-        let weekFmt = DateFormatter()
-        weekFmt.locale = Locale(identifier: "es_ES")
-        weekFmt.dateFormat = "d MMM"
+        let monthFmt = AppFormatters.shortMonthYearEs
+        let weekFmt = AppFormatters.dMMM
 
         // Collect last 12 Mondays up to current week
         let weekday = cal.component(.weekday, from: anchor)

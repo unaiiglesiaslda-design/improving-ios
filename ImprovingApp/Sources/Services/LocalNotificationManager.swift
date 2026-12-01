@@ -12,6 +12,14 @@ struct ComputedSleepNotificationPlan: Equatable {
     let sleepNeedLabel: String
 }
 
+struct ScheduledBedtimeEntry: Equatable {
+    let identifier: String
+    let fireDate: Date
+    let isPersonalizedTonight: Bool
+    let title: String
+    let body: String
+}
+
 extension Notification.Name {
     static let improvingDeepLinkRequested = Notification.Name("com.improving.deepLinkRequested")
 }
@@ -22,6 +30,7 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
 
     private let bedtimeTodayId = "com.improving.notif.sleep.bedtime.today"
     private let bedtimeId = "com.improving.notif.sleep.bedtime"
+    private let bedtimeDayPrefix = "com.improving.notif.sleep.bedtime.d"
     private let smartAlarmId = "com.improving.notif.sleep.smartalarm"
     private let testId = "com.improving.notif.test"
     private let journalDayPrefix = "com.improving.notif.journal.d"
@@ -32,6 +41,7 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         var ids = [bedtimeTodayId, bedtimeId, smartAlarmId, "com.improving.notif.journal.daily"]
         for i in 0...7 {
             ids.append("\(journalDayPrefix)\(i)")
+            ids.append("\(bedtimeDayPrefix)\(i)")
         }
         return ids
     }
@@ -95,6 +105,72 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         )
     }
 
+    nonisolated static func buildRollingBedtimeSchedule(
+        now: Date,
+        calendar: Calendar = .current,
+        plan: ComputedSleepNotificationPlan,
+        sleepDebtMinutes: Int,
+        strainPercent: Int,
+        hasStrainData: Bool,
+        userName: String,
+        daysAhead: Int = 7
+    ) -> [ScheduledBedtimeEntry] {
+        let cleanName = userName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let leadName = cleanName.isEmpty ? "" : "\(cleanName), "
+
+        var detailPieces: [String] = []
+        if sleepDebtMinutes > 0 {
+            detailPieces.append("deuda +\(sleepDebtMinutes) min")
+        }
+        if hasStrainData && strainPercent > 0 {
+            detailPieces.append("esfuerzo \(strainPercent)%")
+        }
+        let detailClause = detailPieces.isEmpty ? "" : " (\(detailPieces.joined(separator: ", ")))"
+
+        let todayStart = calendar.startOfDay(for: now)
+        let horizon = max(daysAhead, 1)
+        var entries: [ScheduledBedtimeEntry] = []
+        entries.reserveCapacity(horizon + 1)
+
+        for dayOffset in 0...horizon {
+            guard let targetDay = calendar.date(byAdding: .day, value: dayOffset, to: todayStart) else { continue }
+            var comps = calendar.dateComponents([.year, .month, .day], from: targetDay)
+            comps.hour = plan.notifyHour
+            comps.minute = plan.notifyMinute
+            comps.second = 0
+            guard let fireDate = calendar.date(from: comps), fireDate > now else { continue }
+
+            let title = "🌙 Hora recomendada de dormir: \(plan.bedtimeLabel)"
+            if dayOffset == 0 {
+                entries.append(ScheduledBedtimeEntry(
+                    identifier: "com.improving.notif.sleep.bedtime.today",
+                    fireDate: fireDate,
+                    isPersonalizedTonight: true,
+                    title: title,
+                    body: "\(leadName)tu cuerpo necesita \(plan.sleepNeedLabel) esta noche\(detailClause) para despertar recuperado a las \(plan.wakeLabel)."
+                ))
+            } else {
+                entries.append(ScheduledBedtimeEntry(
+                    identifier: "com.improving.notif.sleep.bedtime.d\(dayOffset)",
+                    fireDate: fireDate,
+                    isPersonalizedTonight: false,
+                    title: title,
+                    body: "\(leadName)empieza a bajar estímulos para cumplir tu objetivo de sueño y despertar a las \(plan.wakeLabel)."
+                ))
+            }
+        }
+        return entries
+    }
+
+    nonisolated static func smartAlarmBody(userName: String, usesLiveHealthKit: Bool) -> String {
+        let cleanName = userName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let leadName = cleanName.isEmpty ? "" : "\(cleanName), "
+        if usesLiveHealthKit {
+            return "\(leadName)es tu hora objetivo de despertar. Abre Improving para ver tu Recuperación y análisis de la noche."
+        }
+        return "\(leadName)es tu hora objetivo de despertar. Sincroniza tu noche con «Sync Improving» para ver tu Recuperación."
+    }
+
     func authorizationStatus() async -> UNAuthorizationStatus {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         return settings.authorizationStatus
@@ -124,7 +200,8 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         strainPercent: Int,
         hasStrainData: Bool,
         userName: String,
-        promptPermissionIfNeeded: Bool
+        promptPermissionIfNeeded: Bool,
+        usesLiveHealthKit: Bool = false
     ) async -> String {
         // Serialize overlapping schedule updates so rapid Diario habit taps never cancel each other!
         if isSyncingSchedules {
@@ -139,7 +216,8 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
                     strainPercent: strainPercent,
                     hasStrainData: hasStrainData,
                     userName: userName,
-                    promptPermissionIfNeeded: false
+                    promptPermissionIfNeeded: false,
+                    usesLiveHealthKit: usesLiveHealthKit
                 )
             }
             return "Actualizando avisos…"
@@ -216,9 +294,9 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
             activeParts.append(todayJournalAlreadyLogged ? "Diario \(hhmm) (hoy ✓)" : "Diario \(hhmm)")
         }
 
-        // 2. Smart Bedtime Notification:
-        //    - One-shot for TONIGHT with exact real Sleep Debt + today's Strain
-        //    - Clean generic repeating fallback for future nights so stale debt numbers NEVER repeat days later!
+        // 2. Smart Bedtime Notifications:
+        //    - Personalized one-shot for TONIGHT with exact real Sleep Debt + today's Strain
+        //    - PLUS rolling 7-day generic future-night reminders so bedtime alerts NEVER stop firing after tonight!
         let plan = Self.computeSleepNotificationPlan(
             wakeHour: settings.smartAlarmHour,
             wakeMinute: settings.smartAlarmMinute,
@@ -227,47 +305,29 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         )
 
         if settings.bedtimeReminderEnabled {
-            var detailPieces: [String] = []
-            if sleepDebtMinutes > 0 {
-                detailPieces.append("deuda +\(sleepDebtMinutes) min")
-            }
-            if hasStrainData && strainPercent > 0 {
-                detailPieces.append("esfuerzo \(strainPercent)%")
-            }
-            let detailClause = detailPieces.isEmpty ? "" : " (\(detailPieces.joined(separator: ", ")))"
-
-            var tonightComps = cal.dateComponents([.year, .month, .day], from: now)
-            tonightComps.hour = plan.notifyHour
-            tonightComps.minute = plan.notifyMinute
-            tonightComps.second = 0
-            if let tonightDate = cal.date(from: tonightComps), tonightDate > now {
-                let tonightContent = UNMutableNotificationContent()
-                tonightContent.title = "🌙 Hora recomendada de dormir: \(plan.bedtimeLabel)"
-                tonightContent.body = "\(leadName)tu cuerpo necesita \(plan.sleepNeedLabel) esta noche\(detailClause) para despertar recuperado a las \(plan.wakeLabel)."
-                tonightContent.sound = .default
-                tonightContent.userInfo = ["route": "sleep"]
-                let reqTonight = UNNotificationRequest(
-                    identifier: bedtimeTodayId,
-                    content: tonightContent,
-                    trigger: UNCalendarNotificationTrigger(dateMatching: tonightComps, repeats: false)
+            let entries = Self.buildRollingBedtimeSchedule(
+                now: now,
+                calendar: cal,
+                plan: plan,
+                sleepDebtMinutes: sleepDebtMinutes,
+                strainPercent: strainPercent,
+                hasStrainData: hasStrainData,
+                userName: userName,
+                daysAhead: 7
+            )
+            for entry in entries {
+                let content = UNMutableNotificationContent()
+                content.title = entry.title
+                content.body = entry.body
+                content.sound = .default
+                content.userInfo = ["route": "sleep"]
+                let comps = cal.dateComponents([.year, .month, .day, .hour, .minute, .second], from: entry.fireDate)
+                let req = UNNotificationRequest(
+                    identifier: entry.identifier,
+                    content: content,
+                    trigger: UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
                 )
-                do { try await center.add(reqTonight) } catch { scheduleErrors += 1 }
-            } else {
-                // Schedule clean generic repeating reminder for subsequent nights
-                let genericContent = UNMutableNotificationContent()
-                genericContent.title = "🌙 Hora recomendada de dormir: \(plan.bedtimeLabel)"
-                genericContent.body = "\(leadName)empieza a bajar estímulos para cumplir tu objetivo de sueño y despertar a las \(plan.wakeLabel)."
-                genericContent.sound = .default
-                genericContent.userInfo = ["route": "sleep"]
-                var repComps = DateComponents()
-                repComps.hour = plan.notifyHour
-                repComps.minute = plan.notifyMinute
-                let reqRep = UNNotificationRequest(
-                    identifier: bedtimeId,
-                    content: genericContent,
-                    trigger: UNCalendarNotificationTrigger(dateMatching: repComps, repeats: true)
-                )
-                do { try await center.add(reqRep) } catch { scheduleErrors += 1 }
+                do { try await center.add(req) } catch { scheduleErrors += 1 }
             }
             activeParts.append("Dormir \(plan.notifyLabel) → \(plan.bedtimeLabel)")
         }
@@ -281,7 +341,7 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
             let content = UNMutableNotificationContent()
             content.title = "⏰ Buenos días · Despertar Improving (\(plan.wakeLabel))"
             content.subtitle = winMin > 0 ? "Ventana óptima \(winStartLabel)–\(plan.wakeLabel)" : "Objetivo de sueño \(plan.sleepNeedLabel)"
-            content.body = "\(leadName)es tu hora objetivo de despertar. Sincroniza tu noche con «Sync Improving» para ver tu Recuperación."
+            content.body = Self.smartAlarmBody(userName: userName, usesLiveHealthKit: usesLiveHealthKit)
             content.sound = .default
             content.interruptionLevel = .timeSensitive
             content.userInfo = ["route": "sleep"]

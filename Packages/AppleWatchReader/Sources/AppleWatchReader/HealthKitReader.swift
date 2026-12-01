@@ -374,6 +374,20 @@ public struct ProcessedNightlyHeartRate: Sendable {
     public let sleepingMinHR: Double
     public let sleepingMinHRTimestamp: Date?
     public let nadirElapsedFraction: Double
+
+    public init(
+        restingHR: Double,
+        sleepingMeanHR: Double,
+        sleepingMinHR: Double,
+        sleepingMinHRTimestamp: Date? = nil,
+        nadirElapsedFraction: Double = 0.5
+    ) {
+        self.restingHR = restingHR
+        self.sleepingMeanHR = sleepingMeanHR
+        self.sleepingMinHR = sleepingMinHR
+        self.sleepingMinHRTimestamp = sleepingMinHRTimestamp
+        self.nadirElapsedFraction = nadirElapsedFraction
+    }
 }
 
 public struct ProcessedNocturnalVitals: Sendable {
@@ -382,6 +396,20 @@ public struct ProcessedNocturnalVitals: Sendable {
     public let meanRespiratoryRate: Double?
     public let meanSpO2: Double?
     public let minSpO2: Double?
+
+    public init(
+        tempAbsoluteCelsius: Double? = nil,
+        tempDeltaCelsius: Double? = nil,
+        meanRespiratoryRate: Double? = nil,
+        meanSpO2: Double? = nil,
+        minSpO2: Double? = nil
+    ) {
+        self.tempAbsoluteCelsius = tempAbsoluteCelsius
+        self.tempDeltaCelsius = tempDeltaCelsius
+        self.meanRespiratoryRate = meanRespiratoryRate
+        self.meanSpO2 = meanSpO2
+        self.minSpO2 = minSpO2
+    }
 }
 
 public struct WorkoutZoneDistribution: Sendable {
@@ -587,44 +615,113 @@ public final class HealthKitReader: ObservableObject {
 
         let cal = Calendar.current
         let todayStart = cal.startOfDay(for: Date())
-        var results: [DailyHealthSnapshot] = []
-        results.reserveCapacity(days)
+        var targets: [(index: Int, date: Date, includeRoutes: Bool)] = []
+        targets.reserveCapacity(days)
 
-        for back in (0..<days).reversed() {
-            guard let targetDay = cal.date(byAdding: .day, value: -back, to: todayStart) else { continue }
-            let snap = await fetchDailySnapshot(for: targetDay)
-            results.append(snap)
+        for (idx, back) in (0..<days).reversed().enumerated() {
+            if let targetDay = cal.date(byAdding: .day, value: -back, to: todayStart) {
+                // Only eager-load heavy GPS workout routes for the last 3 days; older workouts hydrate lazily on open!
+                targets.append((idx, targetDay, back < 3))
+            }
         }
+        guard !targets.isEmpty else { return [] }
+
+        // Bounded concurrency (4 days in flight) cuts 60-day sync time dramatically without overwhelming healthd
+        let maxConcurrent = 4
+        var collected: [(Int, DailyHealthSnapshot)] = []
+        collected.reserveCapacity(targets.count)
+
+        await withTaskGroup(of: (Int, DailyHealthSnapshot).self) { group in
+            var nextIdx = 0
+            let initialCount = min(maxConcurrent, targets.count)
+            while nextIdx < initialCount {
+                let item = targets[nextIdx]
+                nextIdx += 1
+                group.addTask {
+                    let snap = await self.fetchDailySnapshot(for: item.date, includeWorkoutRoutes: item.includeRoutes)
+                    return (item.index, snap)
+                }
+            }
+            while let finished = await group.next() {
+                collected.append(finished)
+                if nextIdx < targets.count {
+                    let item = targets[nextIdx]
+                    nextIdx += 1
+                    group.addTask {
+                        let snap = await self.fetchDailySnapshot(for: item.date, includeWorkoutRoutes: item.includeRoutes)
+                        return (item.index, snap)
+                    }
+                }
+            }
+        }
+
         self.lastSyncTimestamp = Date()
-        return results
+        return collected.sorted { $0.0 < $1.0 }.map(\.1)
     }
 
-    public func fetchDailySnapshot(for targetDay: Date) async -> DailyHealthSnapshot {
+    private struct DailyScalarMetrics: Sendable {
+        let basalCals: Double?
+        let vo2: Double?
+        let hrr: Double?
+        let weight: Double?
+        let fat: Double?
+        let lean: Double?
+        let sysBp: Int?
+        let diaBp: Int?
+        let daylight: Int?
+    }
+
+    private func extractDailyScalarMetrics(dayStart: Date, dayEnd: Date) async -> DailyScalarMetrics {
+        async let basalTask = querySumQuantity(.basalEnergyBurned, unit: .kilocalorie(), start: dayStart, end: dayEnd)
+        async let vo2Task = queryMeanQuantity(.vo2Max, unit: HKUnit(from: "mL/kg*min"), start: dayStart, end: dayEnd)
+        async let hrrTask = queryMeanQuantity(.heartRateRecoveryOneMinute, unit: HKUnit.count().unitDivided(by: .minute()), start: dayStart, end: dayEnd)
+        async let weightTask = queryMeanQuantity(.bodyMass, unit: .gramUnit(with: .kilo), start: dayStart, end: dayEnd)
+        async let fatTask = queryMeanQuantity(.bodyFatPercentage, unit: .percent(), start: dayStart, end: dayEnd)
+        async let leanTask = queryMeanQuantity(.leanBodyMass, unit: .gramUnit(with: .kilo), start: dayStart, end: dayEnd)
+        async let sysTask = queryMeanQuantity(.bloodPressureSystolic, unit: .millimeterOfMercury(), start: dayStart, end: dayEnd)
+        async let diaTask = queryMeanQuantity(.bloodPressureDiastolic, unit: .millimeterOfMercury(), start: dayStart, end: dayEnd)
+        async let daylightTask = querySumQuantity(.timeInDaylight, unit: .minute(), start: dayStart, end: dayEnd)
+
+        let (basalCals, vo2, hrr, weight, rawFat, lean, rawSys, rawDia, rawDaylight) = await (
+            basalTask, vo2Task, hrrTask, weightTask, fatTask, leanTask, sysTask, diaTask, daylightTask
+        )
+        return DailyScalarMetrics(
+            basalCals: basalCals,
+            vo2: vo2,
+            hrr: hrr,
+            weight: weight,
+            fat: rawFat.map { $0 <= 1.0 ? $0 * 100.0 : $0 },
+            lean: lean,
+            sysBp: rawSys.map { Int($0.rounded()) },
+            diaBp: rawDia.map { Int($0.rounded()) },
+            daylight: rawDaylight.map { Int($0.rounded()) }
+        )
+    }
+
+    public func fetchDailySnapshot(for targetDay: Date, includeWorkoutRoutes: Bool = true) async -> DailyHealthSnapshot {
         let cal = Calendar.current
         let dayStart = cal.startOfDay(for: targetDay)
         let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart)!
 
+        // 1. Primary sleep session + automatic naps (needed to scope nocturnal HRV, HR & vitals accurately)
         let (sleepSession, naps) = await extractSleepAndNaps(around: dayStart)
-        let (daytimeHrvSamples, morningMindfulHrv) = await extractIntradayDaytimeHRV(sleepSession: sleepSession, targetDay: dayStart)
-        let (hrvData, sleepHrvSamples) = await extractNocturnalHRV(
-            sleepSession: sleepSession,
-            targetDay: dayStart,
-            morningMindfulHrv: morningMindfulHrv
-        )
-        let (hrData, sleepHrSamples, intradayHrSamples, daytimeMeanHr) = await extractHeartRates(sleepSession: sleepSession, targetDay: dayStart)
-        let (vitalsData, sleepRespSamples, sleepSpo2Samples, sleepNoiseOver50) = await extractNocturnalVitals(sleepSession: sleepSession, targetDay: dayStart)
-        let (steps, cals, workouts) = await extractDailyActivity(targetDay: dayStart)
-        let stepBuckets5m = await extractFiveMinuteStepBuckets(for: dayStart)
-        let basalCals = await querySumQuantity(.basalEnergyBurned, unit: .kilocalorie(), start: dayStart, end: dayEnd)
 
-        let vo2 = await queryMeanQuantity(.vo2Max, unit: HKUnit(from: "mL/kg*min"), start: dayStart, end: dayEnd)
-        let hrr = await queryMeanQuantity(.heartRateRecoveryOneMinute, unit: HKUnit.count().unitDivided(by: .minute()), start: dayStart, end: dayEnd)
-        let weight = await queryMeanQuantity(.bodyMass, unit: .gramUnit(with: .kilo), start: dayStart, end: dayEnd)
-        let fat = await queryMeanQuantity(.bodyFatPercentage, unit: .percent(), start: dayStart, end: dayEnd).map { $0 <= 1.0 ? $0 * 100.0 : $0 }
-        let lean = await queryMeanQuantity(.leanBodyMass, unit: .gramUnit(with: .kilo), start: dayStart, end: dayEnd)
-        let sysBp = await queryMeanQuantity(.bloodPressureSystolic, unit: .millimeterOfMercury(), start: dayStart, end: dayEnd).map { Int($0.rounded()) }
-        let diaBp = await queryMeanQuantity(.bloodPressureDiastolic, unit: .millimeterOfMercury(), start: dayStart, end: dayEnd).map { Int($0.rounded()) }
-        let daylight = await querySumQuantity(.timeInDaylight, unit: .minute(), start: dayStart, end: dayEnd).map { Int($0.rounded()) }
+        // 2. Run all 6 independent physiological domain queries concurrently in parallel!
+        async let hrvBundleTask = extractCombinedDayAndNightHRV(sleepSession: sleepSession, targetDay: dayStart)
+        async let hrBundleTask = extractHeartRates(sleepSession: sleepSession, targetDay: dayStart)
+        async let vitalsBundleTask = extractNocturnalVitals(sleepSession: sleepSession, targetDay: dayStart)
+        async let activityBundleTask = extractDailyActivity(targetDay: dayStart, includeRoute: includeWorkoutRoutes)
+        async let stepBucketsTask = extractFiveMinuteStepBuckets(for: dayStart)
+        async let scalarsTask = extractDailyScalarMetrics(dayStart: dayStart, dayEnd: dayEnd)
+
+        let (hrvBundle, hrBundle, vitalsBundle, activityBundle, stepBuckets5m, scalars) = await (
+            hrvBundleTask, hrBundleTask, vitalsBundleTask, activityBundleTask, stepBucketsTask, scalarsTask
+        )
+
+        let (hrvData, sleepHrvSamples, daytimeHrvSamples, morningMindfulHrv) = hrvBundle
+        let (hrData, sleepHrSamples, intradayHrSamples, daytimeMeanHr) = hrBundle
+        let (vitalsData, sleepRespSamples, sleepSpo2Samples, sleepNoiseOver50) = vitalsBundle
+        let (steps, cals, workouts) = activityBundle
 
         return DailyHealthSnapshot(
             day: dayStart,
@@ -635,7 +732,7 @@ public final class HealthKitReader: ObservableObject {
             vitals: vitalsData,
             steps: steps,
             activeCalories: cals,
-            basalCalories: basalCals,
+            basalCalories: scalars.basalCals,
             workouts: workouts,
             liveHeartRate: daytimeMeanHr,
             intradayHrSamples: intradayHrSamples,
@@ -646,14 +743,14 @@ public final class HealthKitReader: ObservableObject {
             sleepHrvSamples: sleepHrvSamples,
             sleepRespSamples: sleepRespSamples,
             sleepSpo2Samples: sleepSpo2Samples,
-            vo2Max: vo2,
-            hrRecoveryBpm: hrr,
-            bodyWeightKg: weight,
-            bodyFatPct: fat,
-            leanMassKg: lean,
-            systolicBp: sysBp,
-            diastolicBp: diaBp,
-            daylightMinutes: daylight,
+            vo2Max: scalars.vo2,
+            hrRecoveryBpm: scalars.hrr,
+            bodyWeightKg: scalars.weight,
+            bodyFatPct: scalars.fat,
+            leanMassKg: scalars.lean,
+            systolicBp: scalars.sysBp,
+            diastolicBp: scalars.diaBp,
+            daylightMinutes: scalars.daylight,
             sleepNoiseOver50Db: sleepNoiseOver50
         )
     }
@@ -1042,78 +1139,101 @@ public final class HealthKitReader: ObservableObject {
         return samples.map { ($0.startDate.addingTimeInterval(-60), $0.endDate.addingTimeInterval(120)) }
     }
 
-    /// Extracts daytime HRV readings (strictly outside sleep) for real-time Stress Monitor coupling,
-    /// plus optional post-wake Mindfulness ("Respirar") beat-to-beat RMSSD sessions (Bevel Wake-up HRV option).
-    private func extractIntradayDaytimeHRV(
+    private func querySdnnSamples(from s: Date, to e: Date) async -> [TimedHealthSample] {
+        guard let hrvType = HKQuantityType.quantityType(forIdentifier: .heartRateVariabilitySDNN) else { return [] }
+        let msUnit = HKUnit.secondUnit(with: .milli)
+        let sortAsc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
+        let pred = HKQuery.predicateForSamples(withStart: s, end: e, options: [])
+        let samples: [HKQuantitySample] = await withCheckedContinuation { continuation in
+            let q = HKSampleQuery(sampleType: hrvType, predicate: pred, limit: HKObjectQueryNoLimit, sortDescriptors: [sortAsc]) { _, res, _ in
+                continuation.resume(returning: (res as? [HKQuantitySample]) ?? [])
+            }
+            healthStore.execute(q)
+        }
+        return samples.compactMap { s in
+            let v = s.quantity.doubleValue(for: msUnit)
+            return (3.0...350.0).contains(v) ? TimedHealthSample(date: s.startDate, value: v) : nil
+        }
+    }
+
+    /// Single-pass combined daytime + nocturnal HRV & Mindfulness extractor:
+    /// Queries `HKHeartbeatSeriesQuery` and `mindfulSession` ONCE per day across the unified night+day span
+    /// instead of repeating overlapping beat-by-beat queries in separate daytime & nocturnal passes!
+    private func extractCombinedDayAndNightHRV(
         sleepSession: NightlySleepSession?,
         targetDay: Date
-    ) async -> (daytime: [TimedHealthSample], mindfulMorning: [TimedHealthSample]) {
+    ) async -> (ProcessedNightlyHRV, [TimedHealthSample], [TimedHealthSample], [TimedHealthSample]) {
         let cal = Calendar.current
         let dayStart = cal.startOfDay(for: targetDay)
         let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart)!
-        let msUnit = HKUnit.secondUnit(with: .milli)
-        let sortAsc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
+        let nowDate = Date()
+        let isTodayPreSleepMadrugada = sleepSession == nil
+            && cal.isDate(targetDay, inSameDayAs: nowDate)
+            && cal.component(.hour, from: nowDate) < 6
+        let fallbackNoctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart
+        let combinedStart: Date = {
+            if let sl = sleepSession {
+                return min(dayStart, sl.startDate.addingTimeInterval(-120))
+            }
+            return isTodayPreSleepMadrugada ? dayStart : min(dayStart, fallbackNoctStart)
+        }()
+
         let selectedMethod = hrvCalculationMethod
 
-        func queryDaySdnn(from s: Date, to e: Date) async -> [TimedHealthSample] {
-            guard let hrvType = HKQuantityType.quantityType(forIdentifier: .heartRateVariabilitySDNN) else { return [] }
-            let pred = HKQuery.predicateForSamples(withStart: s, end: e, options: [])
-            let samples: [HKQuantitySample] = await withCheckedContinuation { continuation in
-                let q = HKSampleQuery(sampleType: hrvType, predicate: pred, limit: HKObjectQueryNoLimit, sortDescriptors: [sortAsc]) { _, res, _ in
-                    continuation.resume(returning: (res as? [HKQuantitySample]) ?? [])
-                }
-                healthStore.execute(q)
-            }
-            return samples.compactMap { s in
-                let v = s.quantity.doubleValue(for: msUnit)
-                return (3.0...350.0).contains(v) ? TimedHealthSample(date: s.startDate, value: v) : nil
-            }
-        }
-
-        // 1. Daytime HRV samples strictly outside sleep
-        let rawDayHrv: [TimedHealthSample]
+        // Fetch mindful spans and primary HRV stream ONCE concurrently!
+        async let mindfulAllTask = queryMindfulIntervals(from: combinedStart.addingTimeInterval(-300), to: dayEnd)
+        let unifiedRmssd: [TimedHealthSample]?
+        let unifiedSdnn: [TimedHealthSample]?
         if selectedMethod == .appleHealth {
-            rawDayHrv = await queryDaySdnn(from: dayStart, to: dayEnd)
+            unifiedRmssd = nil
+            unifiedSdnn = await querySdnnSamples(from: combinedStart, to: dayEnd)
         } else {
-            let rmssd = await extractHeartbeatSeriesRmssd(from: dayStart, to: dayEnd)
-            rawDayHrv = rmssd.isEmpty ? await queryDaySdnn(from: dayStart, to: dayEnd) : rmssd
+            let rmssd = await extractHeartbeatSeriesRmssd(from: combinedStart, to: dayEnd)
+            unifiedRmssd = rmssd
+            // Only eager-fetch SDNN fallback when beat-to-beat RMSSD is completely empty; otherwise keep nil so nocturnal fallback can query lazily if needed
+            unifiedSdnn = rmssd.isEmpty ? await querySdnnSamples(from: combinedStart, to: dayEnd) : nil
         }
+        let allMindfulSpans = await mindfulAllTask
+
+        // 1. Daytime HRV (strictly inside [dayStart, dayEnd) and outside sleep)
+        let rmssdList = unifiedRmssd ?? []
+        let sdnnList = unifiedSdnn ?? []
+        let primaryDayPool = (!rmssdList.isEmpty ? rmssdList : sdnnList).filter { $0.date >= dayStart && $0.date < dayEnd }
         let daytimeOnly: [TimedHealthSample]
         if let sl = sleepSession {
-            daytimeOnly = rawDayHrv.filter { !sl.isDuringAsleep($0.date, toleranceSec: 90) }
+            daytimeOnly = primaryDayPool.filter { !sl.isDuringAsleep($0.date, toleranceSec: 90) }
         } else {
-            daytimeOnly = rawDayHrv
+            daytimeOnly = primaryDayPool
         }
 
-        // 2. Post-wake Mindfulness ("Atención Plena / Respirar") sessions for optional Bevel Wake-up HRV anchor
-        var mindfulMorning: [TimedHealthSample] = []
-        if let mindfulType = HKCategoryType.categoryType(forIdentifier: .mindfulSession) {
-            let mStart: Date
-            let mEnd: Date
-            if let sl = sleepSession {
-                mStart = sl.endDate.addingTimeInterval(-300)
-                mEnd = sl.endDate.addingTimeInterval(75 * 60)
-            } else {
-                mStart = cal.date(byAdding: .hour, value: 5, to: dayStart) ?? dayStart
-                mEnd = cal.date(byAdding: .hour, value: 11, to: dayStart) ?? dayStart
-            }
-            let pred = HKQuery.predicateForSamples(withStart: mStart, end: mEnd, options: [])
-            let mSessions: [HKCategorySample] = await withCheckedContinuation { continuation in
-                let q = HKSampleQuery(sampleType: mindfulType, predicate: pred, limit: 10, sortDescriptors: [sortAsc]) { _, res, _ in
-                    continuation.resume(returning: (res as? [HKCategorySample]) ?? [])
-                }
-                healthStore.execute(q)
-            }
-            if !mSessions.isEmpty {
-                for ms in mSessions {
-                    let sWin = ms.startDate.addingTimeInterval(-60)
-                    let eWin = ms.endDate.addingTimeInterval(120)
-                    let matched = rawDayHrv.filter { $0.date >= sWin && $0.date <= eWin }
-                    mindfulMorning.append(contentsOf: matched)
-                }
+        // 2. Post-wake Mindfulness ("Respirar") samples sliced from single mindful query
+        let mWinStart: Date
+        let mWinEnd: Date
+        if let sl = sleepSession {
+            mWinStart = sl.endDate.addingTimeInterval(-300)
+            mWinEnd = sl.endDate.addingTimeInterval(75 * 60)
+        } else {
+            mWinStart = cal.date(byAdding: .hour, value: 5, to: dayStart) ?? dayStart
+            mWinEnd = cal.date(byAdding: .hour, value: 11, to: dayStart) ?? dayStart
+        }
+        let morningSpans = allMindfulSpans.filter { $0.1 >= mWinStart && $0.0 <= mWinEnd }
+        var morningMindfulHrv: [TimedHealthSample] = []
+        if !morningSpans.isEmpty {
+            morningMindfulHrv = primaryDayPool.filter { sample in
+                morningSpans.contains { sample.date >= $0.0 && sample.date <= $0.1 }
             }
         }
-        return (daytimeOnly, mindfulMorning)
+
+        // 3. Nocturnal HRV using the already-fetched RMSSD/SDNN & mindful spans (zero duplicate queries!)
+        let (hrvData, sleepHrvSamples) = await extractNocturnalHRV(
+            sleepSession: sleepSession,
+            targetDay: dayStart,
+            morningMindfulHrv: morningMindfulHrv,
+            prefetchedRmssd: unifiedRmssd,
+            prefetchedSdnn: unifiedSdnn,
+            prefetchedMindfulSpans: allMindfulSpans
+        )
+        return (hrvData, sleepHrvSamples, daytimeOnly, morningMindfulHrv)
     }
 
     /// Aggregates 5-minute step buckets via a single fast `HKStatisticsCollectionQuery` for Stress motion filtering!
@@ -1156,14 +1276,27 @@ public final class HealthKitReader: ObservableObject {
     private func extractNocturnalHRV(
         sleepSession: NightlySleepSession?,
         targetDay: Date,
-        morningMindfulHrv: [TimedHealthSample] = []
+        morningMindfulHrv: [TimedHealthSample] = [],
+        prefetchedRmssd: [TimedHealthSample]? = nil,
+        prefetchedSdnn: [TimedHealthSample]? = nil,
+        prefetchedMindfulSpans: [(Date, Date)]? = nil
     ) async -> (ProcessedNightlyHRV, [TimedHealthSample]) {
         let cal = Calendar.current
         let msUnit = HKUnit.secondUnit(with: .milli)
         let sortDescriptor = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
         let selectedMethod = hrvCalculationMethod
 
+        func getRmssd(from s: Date, to e: Date) async -> [TimedHealthSample] {
+            if let pre = prefetchedRmssd {
+                return pre.filter { $0.date >= s && $0.date <= e }
+            }
+            return await extractHeartbeatSeriesRmssd(from: s, to: e)
+        }
+
         func querySdnn(from s: Date, to e: Date) async -> [TimedHealthSample] {
+            if let pre = prefetchedSdnn {
+                return pre.filter { $0.date >= s && $0.date <= e }
+            }
             guard let hrvType = HKQuantityType.quantityType(forIdentifier: .heartRateVariabilitySDNN) else { return [] }
             let pred = HKQuery.predicateForSamples(withStart: s, end: e, options: [])
             let samples: [HKQuantitySample] = await withCheckedContinuation { continuation in
@@ -1187,7 +1320,13 @@ public final class HealthKitReader: ObservableObject {
         // Exclude guided-breathing Mindfulness sessions during bed/night from spontaneous sleeping HRV
         let nocturnalMindfulSpans: [(Date, Date)]
         if let sl = sleepSession {
-            nocturnalMindfulSpans = await queryMindfulIntervals(from: sl.startDate.addingTimeInterval(-300), to: sl.endDate.addingTimeInterval(180))
+            let mS = sl.startDate.addingTimeInterval(-300)
+            let mE = sl.endDate.addingTimeInterval(180)
+            if let preM = prefetchedMindfulSpans {
+                nocturnalMindfulSpans = preM.filter { $0.1 >= mS && $0.0 <= mE }
+            } else {
+                nocturnalMindfulSpans = await queryMindfulIntervals(from: mS, to: mE)
+            }
         } else {
             nocturnalMindfulSpans = []
         }
@@ -1233,7 +1372,7 @@ public final class HealthKitReader: ObservableObject {
             if let sl = sleepSession {
                 let winStart = sl.startDate.addingTimeInterval(-120)
                 let winEnd = sl.endDate.addingTimeInterval(120)
-                let allRmssd = (await extractHeartbeatSeriesRmssd(from: winStart, to: winEnd))
+                let allRmssd = (await getRmssd(from: winStart, to: winEnd))
                     .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) && !isDuringBedMindfulness($0.date) }
                 if !allRmssd.isEmpty {
                     sleepChartSamples = allRmssd
@@ -1295,7 +1434,7 @@ public final class HealthKitReader: ObservableObject {
                 let dayStart = cal.startOfDay(for: targetDay)
                 let noctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart
                 let noctEnd = cal.date(byAdding: .hour, value: 11, to: dayStart) ?? dayStart
-                let noctRmssd = await extractHeartbeatSeriesRmssd(from: noctStart, to: noctEnd)
+                let noctRmssd = await getRmssd(from: noctStart, to: noctEnd)
                 if !noctRmssd.isEmpty {
                     anchorSamples = Array(noctRmssd.suffix(max(1, noctRmssd.count / 2)))
                     sleepChartSamples = noctRmssd
@@ -1318,7 +1457,7 @@ public final class HealthKitReader: ObservableObject {
                 if let sl = sleepSession {
                     let winStart = sl.startDate.addingTimeInterval(-120)
                     let winEnd = sl.endDate.addingTimeInterval(120)
-                    let rmssdSleep = (await extractHeartbeatSeriesRmssd(from: winStart, to: winEnd))
+                    let rmssdSleep = (await getRmssd(from: winStart, to: winEnd))
                         .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) && !isDuringBedMindfulness($0.date) }
                     sleepChartSamples = rmssdSleep.isEmpty ? morningMindfulHrv : rmssdSleep
                 } else {
@@ -1329,7 +1468,7 @@ public final class HealthKitReader: ObservableObject {
             if anchorSamples.isEmpty, let sl = sleepSession {
                 let winStart = sl.startDate.addingTimeInterval(-120)
                 let winEnd = sl.endDate.addingTimeInterval(120)
-                let rmssdSleep = (await extractHeartbeatSeriesRmssd(from: winStart, to: winEnd))
+                let rmssdSleep = (await getRmssd(from: winStart, to: winEnd))
                     .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) && !isDuringBedMindfulness($0.date) }
                 if !rmssdSleep.isEmpty {
                     sleepChartSamples = rmssdSleep
@@ -1350,7 +1489,7 @@ public final class HealthKitReader: ObservableObject {
                 let dayStart = cal.startOfDay(for: targetDay)
                 let noctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart
                 let noctEnd = cal.date(byAdding: .hour, value: 11, to: dayStart) ?? dayStart
-                let noctRmssd = await extractHeartbeatSeriesRmssd(from: noctStart, to: noctEnd)
+                let noctRmssd = await getRmssd(from: noctStart, to: noctEnd)
                 if !noctRmssd.isEmpty {
                     anchorSamples = noctRmssd
                     sleepChartSamples = noctRmssd
@@ -1508,6 +1647,37 @@ public final class HealthKitReader: ObservableObject {
 
     // MARK: - 7. Nocturnal Vitals (STRICT ZERO FAKE DEFAULTS: nil if not measured!)
 
+    private func queryTimedSamples(
+        _ id: HKQuantityTypeIdentifier,
+        unit: HKUnit,
+        from s: Date,
+        to e: Date,
+        scale: Double = 1.0
+    ) async -> [TimedHealthSample] {
+        guard let t = HKQuantityType.quantityType(forIdentifier: id) else { return [] }
+        let sortAsc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
+        let pred = HKQuery.predicateForSamples(withStart: s, end: e, options: [])
+        let raw: [HKQuantitySample] = await withCheckedContinuation { continuation in
+            let q = HKSampleQuery(sampleType: t, predicate: pred, limit: HKObjectQueryNoLimit, sortDescriptors: [sortAsc]) { _, res, _ in
+                continuation.resume(returning: (res as? [HKQuantitySample]) ?? [])
+            }
+            healthStore.execute(q)
+        }
+        return raw.map { TimedHealthSample(date: $0.startDate, value: $0.quantity.doubleValue(for: unit) * scale) }
+    }
+
+    private func queryTimedSamplesIf(
+        _ condition: Bool,
+        _ id: HKQuantityTypeIdentifier,
+        unit: HKUnit,
+        from s: Date,
+        to e: Date,
+        scale: Double = 1.0
+    ) async -> [TimedHealthSample] {
+        guard condition else { return [] }
+        return await queryTimedSamples(id, unit: unit, from: s, to: e, scale: scale)
+    }
+
     private func extractNocturnalVitals(
         sleepSession: NightlySleepSession?,
         targetDay: Date
@@ -1517,44 +1687,39 @@ public final class HealthKitReader: ObservableObject {
         let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart)!
         let winStart = sleepSession?.startDate.addingTimeInterval(-300) ?? dayStart
         let winEnd = sleepSession?.endDate.addingTimeInterval(300) ?? dayEnd
-        let sortAsc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
-
-        func queryTimed(_ id: HKQuantityTypeIdentifier, unit: HKUnit, from s: Date, to e: Date, scale: Double = 1.0) async -> [TimedHealthSample] {
-            guard let t = HKQuantityType.quantityType(forIdentifier: id) else { return [] }
-            let pred = HKQuery.predicateForSamples(withStart: s, end: e, options: [])
-            let raw: [HKQuantitySample] = await withCheckedContinuation { continuation in
-                let q = HKSampleQuery(sampleType: t, predicate: pred, limit: HKObjectQueryNoLimit, sortDescriptors: [sortAsc]) { _, res, _ in
-                    continuation.resume(returning: (res as? [HKQuantitySample]) ?? [])
-                }
-                healthStore.execute(q)
-            }
-            return raw.map { TimedHealthSample(date: $0.startDate, value: $0.quantity.doubleValue(for: unit) * scale) }
-        }
 
         // Sleeping wrist temperature often starts before midnight at bedtime and ends on wake-up morning
         let tempWinStart = min(dayStart, sleepSession?.startDate.addingTimeInterval(-3600) ?? dayStart)
-        let tempSamples = await queryTimed(.appleSleepingWristTemperature, unit: .degreeCelsius(), from: tempWinStart, to: dayEnd)
-            .filter { (28.0...42.0).contains($0.value) }
+        let respUnit = HKUnit.count().unitDivided(by: .minute())
+        let dbUnit = HKUnit.decibelAWeightedSoundPressureLevel()
+
+        async let tempTask = queryTimedSamples(.appleSleepingWristTemperature, unit: .degreeCelsius(), from: tempWinStart, to: dayEnd)
+        async let respSleepTask = queryTimedSamples(.respiratoryRate, unit: respUnit, from: winStart, to: winEnd)
+        async let spo2SleepTask = queryTimedSamples(.oxygenSaturation, unit: .percent(), from: winStart, to: winEnd, scale: 100.0)
+        async let audioTask = queryTimedSamplesIf(sleepSession != nil, .environmentalAudioExposure, unit: dbUnit, from: winStart, to: winEnd)
+
+        let (rawTemp, rawRespSleep, rawSpo2Sleep, audio) = await (tempTask, respSleepTask, spo2SleepTask, audioTask)
+
+        let tempSamples = rawTemp.filter { (28.0...42.0).contains($0.value) }
         let tempAbs: Double? = tempSamples.isEmpty ? nil : (tempSamples.map(\.value).reduce(0, +) / Double(tempSamples.count))
 
-        let respUnit = HKUnit.count().unitDivided(by: .minute())
-        let respSleep = await queryTimed(.respiratoryRate, unit: respUnit, from: winStart, to: winEnd).filter { (5.0...45.0).contains($0.value) }
-        let respAll = respSleep.isEmpty ? await queryTimed(.respiratoryRate, unit: respUnit, from: dayStart, to: dayEnd).filter { (5.0...45.0).contains($0.value) } : respSleep
+        let respSleep = rawRespSleep.filter { (5.0...45.0).contains($0.value) }
+        let spo2Sleep = rawSpo2Sleep.filter { (60.0...100.0).contains($0.value) }
+
+        async let respFallbackTask = queryTimedSamplesIf(respSleep.isEmpty, .respiratoryRate, unit: respUnit, from: dayStart, to: dayEnd)
+        async let spo2FallbackTask = queryTimedSamplesIf(spo2Sleep.isEmpty, .oxygenSaturation, unit: .percent(), from: dayStart, to: dayEnd, scale: 100.0)
+        let (rawRespDay, rawSpo2Day) = await (respFallbackTask, spo2FallbackTask)
+
+        let respAll = respSleep.isEmpty ? rawRespDay.filter { (5.0...45.0).contains($0.value) } : respSleep
         let meanResp: Double? = respAll.isEmpty ? nil : (respAll.map(\.value).reduce(0, +) / Double(respAll.count))
 
-        let spo2Sleep = await queryTimed(.oxygenSaturation, unit: .percent(), from: winStart, to: winEnd, scale: 100.0).filter { (60.0...100.0).contains($0.value) }
-        let spo2All = spo2Sleep.isEmpty ? await queryTimed(.oxygenSaturation, unit: .percent(), from: dayStart, to: dayEnd, scale: 100.0).filter { (60.0...100.0).contains($0.value) } : spo2Sleep
+        let spo2All = spo2Sleep.isEmpty ? rawSpo2Day.filter { (60.0...100.0).contains($0.value) } : spo2Sleep
         let meanSpo2: Double? = spo2All.isEmpty ? nil : (spo2All.map(\.value).reduce(0, +) / Double(spo2All.count))
         let minSpo2: Double? = spo2All.map(\.value).min()
 
-        var sleepNoiseOver50: Bool? = nil
-        if sleepSession != nil {
-            let dbUnit = HKUnit.decibelAWeightedSoundPressureLevel()
-            let audio = await queryTimed(.environmentalAudioExposure, unit: dbUnit, from: winStart, to: winEnd)
-            if !audio.isEmpty {
-                sleepNoiseOver50 = audio.contains { $0.value >= 50.0 }
-            }
-        }
+        let sleepNoiseOver50: Bool? = (sleepSession != nil && !audio.isEmpty)
+            ? audio.contains { $0.value >= 50.0 }
+            : nil
 
         let vitals = ProcessedNocturnalVitals(
             tempAbsoluteCelsius: tempAbs,
@@ -1568,26 +1733,33 @@ public final class HealthKitReader: ObservableObject {
 
     // MARK: - 8. Daily Activity & Full Rich Workouts (Routes, Splits, HR Curves, Elevation, Basal Energy, HRR)
 
-    public func extractDailyActivity(targetDay: Date) async -> (steps: Int?, cals: Double?, workouts: [WorkoutSummary]) {
-        let cal = Calendar.current
-        let start = cal.startOfDay(for: targetDay)
-        let end = cal.date(byAdding: .day, value: 1, to: start)!
-
-        let steps = await querySumQuantity(.stepCount, unit: .count(), start: start, end: end).map { Int($0.rounded()) }
-        let activeCals = await querySumQuantity(.activeEnergyBurned, unit: .kilocalorie(), start: start, end: end)
-
+    private func queryWorkouts(start: Date, end: Date) async -> [HKWorkout] {
         let pred = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
         let sortDesc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)
-        let rawWorkouts: [HKWorkout] = await withCheckedContinuation { continuation in
+        return await withCheckedContinuation { continuation in
             let q = HKSampleQuery(sampleType: HKObjectType.workoutType(), predicate: pred, limit: 25, sortDescriptors: [sortDesc]) { _, res, _ in
                 continuation.resume(returning: (res as? [HKWorkout]) ?? [])
             }
             healthStore.execute(q)
         }
+    }
+
+    public func extractDailyActivity(targetDay: Date, includeRoute: Bool = true) async -> (steps: Int?, cals: Double?, workouts: [WorkoutSummary]) {
+        let cal = Calendar.current
+        let start = cal.startOfDay(for: targetDay)
+        let end = cal.date(byAdding: .day, value: 1, to: start)!
+
+        async let stepsTask = querySumQuantity(.stepCount, unit: .count(), start: start, end: end)
+        async let calsTask = querySumQuantity(.activeEnergyBurned, unit: .kilocalorie(), start: start, end: end)
+        async let workoutsTask: [HKWorkout] = queryWorkouts(start: start, end: end)
+
+        let (rawSteps, activeCals, rawWorkouts) = await (stepsTask, calsTask, workoutsTask)
+        let steps = rawSteps.map { Int($0.rounded()) }
 
         var items: [WorkoutSummary] = []
+        items.reserveCapacity(rawWorkouts.count)
         for w in rawWorkouts {
-            let telemetry = await buildDetailedTelemetry(for: w, includeRoute: true)
+            let telemetry = await buildDetailedTelemetry(for: w, includeRoute: includeRoute)
             let isIndoor = (w.metadata?[HKMetadataKeyIndoorWorkout] as? Bool) ?? false
             let (icon, name, category, isStrength) = workoutMetadata(for: w.workoutActivityType, isIndoor: isIndoor)
             let durMin = max(Int((Double(telemetry.activeDurationSeconds) / 60.0).rounded()), 1)

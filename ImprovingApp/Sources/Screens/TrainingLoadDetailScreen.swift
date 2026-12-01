@@ -81,10 +81,7 @@ struct TrainingLoadDetailScreen: View {
         let activeOptHigh = scrubbedPoint.map { Int($0.optHigh.rounded()) } ?? analysis.optimalHigh
         let dateSubtitle: String = {
             if let sp = scrubbedPoint { return sp.shortDateLabel }
-            let f = DateFormatter()
-            f.locale = Locale(identifier: "es_ES")
-            f.dateFormat = "d MMM yyyy"
-            return f.string(from: store.selectedDate).replacingOccurrences(of: ".", with: "")
+            return AppFormatters.dMMMyyyy.string(from: store.selectedDate).replacingOccurrences(of: ".", with: "")
         }()
 
         let aiInsight: MetricFloatingAiInsight = {

@@ -22,6 +22,20 @@ enum SyncBannerState: Equatable {
     case notice(String)
 }
 
+/// High-frequency (1 Hz) rest timer observable isolated from `ImprovingStore` so ticks never redraw the whole app.
+@MainActor
+final class RestTimerState: ObservableObject {
+    @Published var isRunning: Bool = false
+    @Published var secondsRemaining: Int = 90
+}
+
+/// High-frequency (1 Hz) live BLE heart-rate & packet counter isolated from `ImprovingStore`.
+@MainActor
+final class LiveBleTelemetryState: ObservableObject {
+    @Published var liveHrBpm: Int? = nil
+    @Published var packetsReceived: Int = 0
+}
+
 @MainActor
 final class ImprovingStore: ObservableObject {
 
@@ -89,7 +103,27 @@ final class ImprovingStore: ObservableObject {
 
     static weak var activeSharedStore: ImprovingStore?
     @Published var pendingDeepLinkRoute: DeepLinkRequest? = nil
-    @Published var whoopLiveHrBpm: Int? = nil
+
+    // Isolated high-frequency observables (1 Hz timer / BLE stream) — non-@Published forwarding properties avoid whole-app SwiftUI redraw storms!
+    let restTimer = RestTimerState()
+    let liveBleTelemetry = LiveBleTelemetryState()
+
+    var whoopLiveHrBpm: Int? {
+        get { liveBleTelemetry.liveHrBpm }
+        set { liveBleTelemetry.liveHrBpm = newValue }
+    }
+    var whoopPacketsReceived: Int {
+        get { liveBleTelemetry.packetsReceived }
+        set { liveBleTelemetry.packetsReceived = newValue }
+    }
+    var restTimerRunning: Bool {
+        get { restTimer.isRunning }
+        set { restTimer.isRunning = newValue }
+    }
+    var restTimerSeconds: Int {
+        get { restTimer.secondsRemaining }
+        set { restTimer.secondsRemaining = newValue }
+    }
 
     @Published var userProfile: UserPhysiologyProfile = {
         var p = UserPhysiologyProfile()
@@ -98,7 +132,13 @@ final class ImprovingStore: ObservableObject {
     }()
     @Published var dayOffset: Int = 0
     @Published var hasImportedOrPairedRealData: Bool = false
-    @Published var realHistory: [String: RealBiometricDaySummary] = [:]
+    @Published var realHistory: [String: RealBiometricDaySummary] = [:] {
+        didSet {
+            if !isRestoringPersistedState {
+                biometricsRevision &+= 1
+            }
+        }
+    }
     @Published var simulatedHistory: [String: RealBiometricDaySummary] = [:]
     @Published var journalCheckinsByDate: [String: [String: JournalCheckState]] = [:]
     @Published var journalMoodByDate: [String: Int] = [:]
@@ -155,7 +195,6 @@ final class ImprovingStore: ObservableObject {
     @Published var bleLogs: [String] = [
         "Conecta WHOOP BLE, Apple Health en vivo o importa exportar.zip para ver tus datos reales"
     ]
-    @Published var whoopPacketsReceived: Int = 0
 
     @Published var healthKitAuthorized: Bool = false
     @Published var healthKitSyncing: Bool = false
@@ -236,7 +275,13 @@ final class ImprovingStore: ObservableObject {
     @Published var redactPIIFromAI: Bool = false
     @Published var persistenceRecoveryNotice: String? = nil
     @Published var coachMessages: [CoachChatMessage] = []
-    @Published var coachThreads: [CoachChatThread] = []
+    @Published var coachThreads: [CoachChatThread] = [] {
+        didSet {
+            if !isRestoringPersistedState {
+                coachRevision &+= 1
+            }
+        }
+    }
     @Published var activeCoachThreadId: String? = nil
     @Published var isCoachThinking: Bool = false
     @Published var lastCoachErrorMessage: String? = nil
@@ -244,9 +289,14 @@ final class ImprovingStore: ObservableObject {
     var coachReplyTask: Task<Void, Never>? = nil
     var sectionCoachingTimestamps: [String: TimeInterval] = [:]
 
-    // Background debounced persistence queue (zero main-thread JSON serialization jank!)
+    // Background debounced persistence queue + monotonic dirty-domain revisions (zero main-thread serialization jank!)
     let persistenceQueue = DispatchQueue(label: "com.improving.persist.queue", qos: .utility)
     var pendingPersistWorkItem: DispatchWorkItem? = nil
+    var isRestoringPersistedState: Bool = false
+    var biometricsRevision: UInt64 = 0
+    var persistedBiometricsRevision: UInt64 = 0
+    var coachRevision: UInt64 = 0
+    var persistedCoachRevision: UInt64 = 0
 
     // 4-Hour Time-Aware Section Coaching Cache
     @Published var sectionCoachingCache: [String: SectionCoachingCard] = [:]
@@ -258,8 +308,6 @@ final class ImprovingStore: ObservableObject {
     @Published var strengthSets: [(id: String, exercise: String, reps: Int, weightKg: Double, completed: Bool)] = []
     @Published var workoutRoutines: [WorkoutRoutineTemplate] = []
     @Published var strengthLogs: [StrengthLoggedSet] = []
-    @Published var restTimerRunning: Bool = false
-    @Published var restTimerSeconds: Int = 90
     var restTimerEndDate: Date? = nil
 
     let whoopBleReader = WhoopBLEReader()
@@ -708,8 +756,7 @@ final class ImprovingStore: ObservableObject {
             totalVolumeKg: totalVol,
             rpe: clampedRpe
         )
-        let nowFmt = DateFormatter()
-        nowFmt.dateFormat = "HH:mm"
+        let nowFmt = AppFormatters.hhmm
         let cal = Calendar.current
         let now = Date()
         let timeComp = cal.dateComponents([.hour, .minute], from: now)

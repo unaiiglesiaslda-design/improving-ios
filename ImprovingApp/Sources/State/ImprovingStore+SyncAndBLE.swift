@@ -889,12 +889,24 @@ extension ImprovingStore {
             let iso = isoFormatter.string(from: snap.day)
             var d = realHistory[iso] ?? RealBiometricDaySummary(dateIso: iso)
             var hasReal = false
+            let isHealthKitOwnedDay = (d.hrvMethodLabel != nil)
+                || (d.sleepSession?.sourceName != nil)
+                || (snap.sleep != nil)
+                || !snap.intradayHrSamples.isEmpty
+                || !snap.workouts.isEmpty
+                || d.workouts.contains(where: { Self.isHealthKitImportedWorkout($0) })
 
             // 1. Sleeping HRV (Bevel All-Sleep/Mindfulness RMSSD / WHOOP SWS RMSSD / Apple Salud SDNN)
+            // Clear stale HealthKit HRV if a fresh re-sync (e.g. after switching Bevel -> WHOOP) yields no valid samples!
             if snap.hrv.sampleCount > 0 && snap.hrv.weightedHRV > 2.0 {
                 d.hrvMs = AppleHealthExportImporter.round1(snap.hrv.weightedHRV)
                 d.hrvMethodLabel = snap.hrv.method
                 d.hrvSampleCount = snap.hrv.sampleCount
+                hasReal = true
+            } else if isHealthKitOwnedDay && (d.hrvMs != nil || d.hrvMethodLabel != nil || d.hrvSampleCount != nil) {
+                d.hrvMs = nil
+                d.hrvMethodLabel = nil
+                d.hrvSampleCount = nil
                 hasReal = true
             }
 
@@ -905,6 +917,9 @@ extension ImprovingStore {
             } else if snap.heartRate.sleepingMeanHR > 25.0 {
                 d.restingHrBpm = AppleHealthExportImporter.round1(snap.heartRate.sleepingMeanHR)
                 hasReal = true
+            } else if isHealthKitOwnedDay && d.restingHrBpm != nil {
+                d.restingHrBpm = nil
+                hasReal = true
             }
 
             // 3. Daytime HR (strictly outside sleep window)
@@ -913,13 +928,19 @@ extension ImprovingStore {
                 hasReal = true
             }
 
-            // 4. Vitals (strictly optional — zero fake 14.5 / 98.0 defaults!)
+            // 4. Vitals (strictly optional — zero fake 14.5 / 98.0 defaults; clear stale HK values on re-sync!)
             if let resp = snap.vitals.meanRespiratoryRate, resp > 5.0 {
                 d.respRateRpm = AppleHealthExportImporter.round1(resp)
+                hasReal = true
+            } else if isHealthKitOwnedDay && d.respRateRpm != nil {
+                d.respRateRpm = nil
                 hasReal = true
             }
             if let spo2 = snap.vitals.meanSpO2, spo2 >= 60.0 {
                 d.spo2Percent = AppleHealthExportImporter.round1(spo2)
+                hasReal = true
+            } else if isHealthKitOwnedDay && d.spo2Percent != nil {
+                d.spo2Percent = nil
                 hasReal = true
             }
             if let tAbs = snap.vitals.tempAbsoluteCelsius {
@@ -929,6 +950,10 @@ extension ImprovingStore {
                 hasReal = true
             } else if let tDelta = snap.vitals.tempDeltaCelsius {
                 d.wristTempDeltaC = AppleHealthExportImporter.round1(tDelta)
+                hasReal = true
+            } else if isHealthKitOwnedDay && (d.wristTempAbsoluteC != nil || d.wristTempDeltaC != nil) {
+                d.wristTempAbsoluteC = nil
+                d.wristTempDeltaC = nil
                 hasReal = true
             }
 
@@ -1214,14 +1239,15 @@ extension ImprovingStore {
                         totalKcal: w.totalCalories,
                         minHrBpm: w.minHeartRate,
                         maxHrBpm: w.maxHeartRate > 0 ? w.maxHeartRate : nil,
-                        sourceName: w.sourceName,
+                        sourceName: (w.sourceName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? w.sourceName : "Apple Salud",
                         hrZoneSeconds6: zSec6,
                         hrSamples: hrPts,
                         routePoints: rPts,
                         splits: splitItems
                     )
                 }
-                // Merge HealthKit workouts while ALWAYS preserving user reflections, RPE & AI-logged exercises!
+                // Merge HealthKit workouts: preserve user annotations (RPE/exercises/notes) + manual/CSV workouts,
+                // while reconciling (removing) HealthKit workouts that were deleted in Apple Health!
                 var mergedWorkouts = importedWorkouts
                 for existingW in d.workouts {
                     if let dupIdx = mergedWorkouts.firstIndex(where: { $0.id == existingW.id || WhoopExportImporter.workoutsOverlapOrMatch($0, existingW) }) {
@@ -1250,7 +1276,8 @@ extension ImprovingStore {
                             combined.strainPct = updatedWs.strainPct
                         }
                         mergedWorkouts[dupIdx] = combined
-                    } else {
+                    } else if !Self.isHealthKitImportedWorkout(existingW) {
+                        // Keep manual Improving sessions (sourceName == nil) and Shortcuts/WHOOP/XML imports
                         mergedWorkouts.append(existingW)
                         if let sEp = existingW.startEpochSec {
                             workoutSpans.append(sEp...(sEp + Int64(max(existingW.durationMin, 1) * 60)))
@@ -1261,10 +1288,23 @@ extension ImprovingStore {
                 d.strengthMinutes = mergedWorkouts.filter { $0.categoryLabel == "Fuerza" }.reduce(0) { $0 + $1.durationMin }
                 // Sum real Z0 minutes from workouts if present
                 let wkZ0Sec = mergedWorkouts.compactMap { $0.hrZoneSeconds6?.first }.reduce(0, +)
-                if wkZ0Sec > 0 {
-                    d.hrZone0Minutes = Int((Double(wkZ0Sec) / 60.0).rounded())
-                }
+                d.hrZone0Minutes = wkZ0Sec > 0 ? Int((Double(wkZ0Sec) / 60.0).rounded()) : nil
                 hasReal = true
+            } else {
+                // Reconcile when all HealthKit workouts for this day were deleted in Apple Health (preserve manual/CSV!)
+                if d.workouts.contains(where: { Self.isHealthKitImportedWorkout($0) }) {
+                    let preserved = d.workouts.filter { !Self.isHealthKitImportedWorkout($0) }
+                    d.workouts = preserved
+                    d.strengthMinutes = preserved.filter { $0.categoryLabel == "Fuerza" }.reduce(0) { $0 + $1.durationMin }
+                    let wkZ0Sec = preserved.compactMap { $0.hrZoneSeconds6?.first }.reduce(0, +)
+                    d.hrZone0Minutes = wkZ0Sec > 0 ? Int((Double(wkZ0Sec) / 60.0).rounded()) : nil
+                    hasReal = true
+                }
+                for existingW in d.workouts {
+                    if let sEp = existingW.startEpochSec {
+                        workoutSpans.append(sEp...(sEp + Int64(max(existingW.durationMin, 1) * 60)))
+                    }
+                }
             }
 
             if !snap.intradayHrSamples.isEmpty {
@@ -1319,6 +1359,15 @@ extension ImprovingStore {
                 prevDayStrain21 = strainPair.strain21
                 prevDayStrainPct = strainPair.strainPct
                 hasReal = true
+            } else {
+                if d.strain21 != nil || d.strainPct != nil {
+                    d.strain21 = nil
+                    d.strainPct = nil
+                    hasReal = true
+                }
+                // Explicitly reset rest-day carryover so 2-day-old strain never inflates tomorrow's Sleep Need!
+                prevDayStrain21 = 0.0
+                prevDayStrainPct = 0
             }
 
             // 9. Motion-Filtered 5-Minute Stress (Steps + Workout Exclusion + Daytime HRV 14d Baseline at 0.72x awake prior) + Exponential Energy Bank!
@@ -1441,7 +1490,18 @@ extension ImprovingStore {
             healthKitAuthorized = true
             dataRevision += 1
             persistState()
+            refreshSmartNotificationSchedules(promptPermission: false)
         }
+    }
+
+    /// Identifies workouts originating from live Apple HealthKit (UUID identifier + non-empty HealthKit source name),
+    /// distinguishing them cleanly from manual Improving sessions (`sourceName == nil`) and Shortcuts/WHOOP/XML imports (`sh_wk_`/`wh_wk_`/`ah_wk_`).
+    static func isHealthKitImportedWorkout(_ workout: EffortEventItem) -> Bool {
+        guard UUID(uuidString: workout.id) != nil else { return false }
+        guard let src = workout.sourceName?.trimmingCharacters(in: .whitespacesAndNewlines), !src.isEmpty else {
+            return false
+        }
+        return true
     }
     #endif
 

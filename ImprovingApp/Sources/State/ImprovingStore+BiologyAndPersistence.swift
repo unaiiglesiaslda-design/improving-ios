@@ -564,9 +564,9 @@ extension ImprovingStore {
         }
     }
 
-    // MARK: - Async Debounced Background Persistence (Schema-Versioned + .bak Anti-Corruption + File Protection!)
+    // MARK: - Async Debounced Background Persistence (Schema-Versioned + Partitioned Dirty-Domain Writes + .bak + File Protection!)
 
-    func buildPersistedSnapshot() -> PersistedSnapshot {
+    func buildPersistedSnapshot(includeBiometrics: Bool = true, includeCoach: Bool = true) -> PersistedSnapshot {
         let orderedSigs = processedAutoSyncSignaturesOrder.isEmpty
             ? Array(processedAutoSyncSignatures.prefix(80))
             : Array(processedAutoSyncSignaturesOrder.suffix(80))
@@ -575,7 +575,7 @@ extension ImprovingStore {
             userProfile: userProfile,
             isDarkMode: BevelColors.isDarkMode,
             hasImportedOrPairedRealData: hasImportedOrPairedRealData,
-            realHistory: realHistory,
+            realHistory: includeBiometrics ? realHistory : [:],
             journalCheckins: journalCheckinsByDate,
             journalMoodByDate: journalMoodByDate,
             // Never write API key to plaintext JSON when Keychain is active (isolated custom URL tests keep round-trip intact)
@@ -603,7 +603,7 @@ extension ImprovingStore {
             savedFoodsLibrary: savedFoodsLibrary,
             customNutritionGoals: customNutritionGoals,
             homeLayout: homeLayout,
-            coachThreads: Array(coachThreads.prefix(30)),
+            coachThreads: includeCoach ? Array(coachThreads.prefix(30)) : nil,
             activeCoachThreadId: activeCoachThreadId,
             labReports: labReports,
             weeklyAiInsightsCache: weeklyAiInsightsCache,
@@ -641,12 +641,15 @@ extension ImprovingStore {
     static func writeAtomicProtected(_ data: Data, to url: URL) {
         let fm = FileManager.default
         let bakURL = url.appendingPathExtension("bak")
+        // Use `.completeFileProtectionUntilFirstUserAuthentication` so background HealthKit,
+        // BGAppRefreshTask, and Shortcuts AppIntents can read/write encrypted data while the screen is locked!
+        let writeOpts: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
         if fm.fileExists(atPath: url.path),
            let existing = try? Data(contentsOf: url),
            existing.count > 2 {
-            try? existing.write(to: bakURL, options: [.atomic, .completeFileProtection])
+            try? existing.write(to: bakURL, options: writeOpts)
         }
-        try? data.write(to: url, options: [.atomic, .completeFileProtection])
+        try? data.write(to: url, options: writeOpts)
     }
 
     static func loadProtectedOrBackup<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
@@ -660,40 +663,75 @@ extension ImprovingStore {
         return nil
     }
 
-    static func writeProtectedSnapshot(_ snap: PersistedSnapshot, to targetURL: URL) {
+    static func writeProtectedSnapshot(
+        _ snap: PersistedSnapshot,
+        to targetURL: URL,
+        writeBiometrics: Bool = true,
+        writeCoach: Bool = true
+    ) {
         let enc = JSONEncoder()
-        // Partition heavy high-churn domains into dedicated sibling files while keeping core JSON small & fast!
+        // Partition heavy high-churn domains into dedicated sibling files and ONLY encode/write dirty partitions!
         let bioURL = companionURL(for: targetURL, suffix: "biometrics")
         let coachURL = companionURL(for: targetURL, suffix: "coach")
         var coreSnap = snap
-        if let bioData = try? enc.encode(snap.realHistory) {
-            writeAtomicProtected(bioData, to: bioURL)
-            coreSnap.realHistory = [:] // Stored in dedicated partitioned biometrics file
+        if writeBiometrics {
+            if let bioData = try? enc.encode(snap.realHistory) {
+                writeAtomicProtected(bioData, to: bioURL)
+                coreSnap.realHistory = [:] // Stored in dedicated partitioned biometrics file
+            }
+        } else {
+            coreSnap.realHistory = [:]
         }
-        if let threads = snap.coachThreads, let coachData = try? enc.encode(threads) {
-            writeAtomicProtected(coachData, to: coachURL)
-            coreSnap.coachThreads = nil // Stored in dedicated partitioned coach file
+        if writeCoach {
+            if let threads = snap.coachThreads, let coachData = try? enc.encode(threads) {
+                writeAtomicProtected(coachData, to: coachURL)
+                coreSnap.coachThreads = nil // Stored in dedicated partitioned coach file
+            }
+        } else {
+            coreSnap.coachThreads = nil
         }
         guard let coreData = try? enc.encode(coreSnap) else { return }
         writeAtomicProtected(coreData, to: targetURL)
     }
 
     func persistState(immediate: Bool = false) {
-        let snap = buildPersistedSnapshot()
         let targetURL = persistenceURL
+        let fm = FileManager.default
+        let bioURL = Self.companionURL(for: targetURL, suffix: "biometrics")
+        let coachURL = Self.companionURL(for: targetURL, suffix: "coach")
+
+        let bioRev = biometricsRevision
+        let coachRev = coachRevision
+        let includeBio = (bioRev != persistedBiometricsRevision)
+            || (!realHistory.isEmpty && !fm.fileExists(atPath: bioURL.path))
+        let includeCoach = (coachRev != persistedCoachRevision)
+            || (!coachThreads.isEmpty && !fm.fileExists(atPath: coachURL.path))
+
+        let snap = buildPersistedSnapshot(includeBiometrics: includeBio, includeCoach: includeCoach)
         publishWidgetSnapshot(triggerReload: true)
 
         pendingPersistWorkItem?.cancel()
         if immediate {
             pendingPersistWorkItem = nil
             persistenceQueue.sync {
-                Self.writeProtectedSnapshot(snap, to: targetURL)
+                Self.writeProtectedSnapshot(snap, to: targetURL, writeBiometrics: includeBio, writeCoach: includeCoach)
             }
+            if includeBio { persistedBiometricsRevision = bioRev }
+            if includeCoach { persistedCoachRevision = coachRev }
             return
         }
 
-        let work = DispatchWorkItem {
-            Self.writeProtectedSnapshot(snap, to: targetURL)
+        let work = DispatchWorkItem { [weak self] in
+            Self.writeProtectedSnapshot(snap, to: targetURL, writeBiometrics: includeBio, writeCoach: includeCoach)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if includeBio && self.persistedBiometricsRevision < bioRev {
+                    self.persistedBiometricsRevision = bioRev
+                }
+                if includeCoach && self.persistedCoachRevision < coachRev {
+                    self.persistedCoachRevision = coachRev
+                }
+            }
         }
         pendingPersistWorkItem = work
         persistenceQueue.asyncAfter(deadline: .now() + 0.28, execute: work)
@@ -714,21 +752,31 @@ extension ImprovingStore {
         }
 
         if fm.fileExists(atPath: primaryURL.path) {
-            if let data = try? Data(contentsOf: primaryURL),
-               var snap = try? JSONDecoder().decode(PersistedSnapshot.self, from: data) {
-                hydratePartitionedDomains(into: &snap, primaryURL: primaryURL)
-                applyPersistedSnapshot(snap)
+            do {
+                let data = try Data(contentsOf: primaryURL)
+                if var snap = try? JSONDecoder().decode(PersistedSnapshot.self, from: data) {
+                    hydratePartitionedDomains(into: &snap, primaryURL: primaryURL)
+                    applyPersistedSnapshot(snap, fromDisk: true)
+                    return
+                }
+                // Primary JSON was readable on disk but failed decoding -> truly corrupted! Quarantine cleanly.
+                let corruptURL = primaryURL.deletingLastPathComponent()
+                    .appendingPathComponent("improving_store_corrupt_\(Int(Date().timeIntervalSince1970)).json")
+                try? fm.copyItem(at: primaryURL, to: corruptURL)
+            } catch {
+                // File exists but is temporarily unreadable (e.g. device locked before first unlock) — NEVER quarantine as corrupt!
+                if let bakData = try? Data(contentsOf: bakURL),
+                   var bakSnap = try? JSONDecoder().decode(PersistedSnapshot.self, from: bakData) {
+                    hydratePartitionedDomains(into: &bakSnap, primaryURL: primaryURL)
+                    applyPersistedSnapshot(bakSnap, fromDisk: true)
+                }
                 return
             }
-            // Primary JSON is corrupted! Quarantine it instead of silently overwriting with empty state!
-            let corruptURL = primaryURL.deletingLastPathComponent()
-                .appendingPathComponent("improving_store_corrupt_\(Int(Date().timeIntervalSince1970)).json")
-            try? fm.copyItem(at: primaryURL, to: corruptURL)
 
             if let bakData = try? Data(contentsOf: bakURL),
                var bakSnap = try? JSONDecoder().decode(PersistedSnapshot.self, from: bakData) {
                 hydratePartitionedDomains(into: &bakSnap, primaryURL: primaryURL)
-                applyPersistedSnapshot(bakSnap)
+                applyPersistedSnapshot(bakSnap, fromDisk: true)
                 persistenceRecoveryNotice = "Se detectó un archivo dañado y se restauró automáticamente tu última copia de seguridad local (.bak)."
                 return
             }
@@ -736,7 +784,7 @@ extension ImprovingStore {
         } else if let bakData = try? Data(contentsOf: bakURL),
                   var bakSnap = try? JSONDecoder().decode(PersistedSnapshot.self, from: bakData) {
             hydratePartitionedDomains(into: &bakSnap, primaryURL: primaryURL)
-            applyPersistedSnapshot(bakSnap)
+            applyPersistedSnapshot(bakSnap, fromDisk: true)
             persistenceRecoveryNotice = "Se restauró tu historial desde la copia de seguridad local (.bak)."
         }
     }
@@ -753,7 +801,10 @@ extension ImprovingStore {
         }
     }
 
-    func applyPersistedSnapshot(_ snap: PersistedSnapshot) {
+    func applyPersistedSnapshot(_ snap: PersistedSnapshot, fromDisk: Bool = false) {
+        if fromDisk {
+            isRestoringPersistedState = true
+        }
         userProfile = snap.userProfile
         // One-time migration: older builds bypassed onboarding (`profileSetupVersion == 0`), so present the
         // high-craft motion graphics onboarding & profile setup once while preserving 100% of stored realHistory!
@@ -765,6 +816,7 @@ extension ImprovingStore {
         // Sanitize persisted history on launch: purge any stale or sub-primary (< 120 min) Sleep / Recovery scores
         // that may have been cached by earlier builds or pre-sleep madrugada syncs!
         var cleanedHistory = snap.realHistory
+        var didSanitizeSleepGate = false
         for (iso, rawDay) in cleanedHistory where !rawDay.hasRecordedSleep {
             var day = rawDay
             if day.asleepMinutes != nil || day.sleepPct != nil || day.sleepPerformancePct != nil || day.recoveryPct != nil || day.sleepSession != nil {
@@ -780,9 +832,13 @@ extension ImprovingStore {
                 day.sleepSession = nil
                 day.recoveryPct = nil
                 cleanedHistory[iso] = day
+                didSanitizeSleepGate = true
             }
         }
         realHistory = cleanedHistory
+        if fromDisk && didSanitizeSleepGate {
+            biometricsRevision &+= 1
+        }
         journalCheckinsByDate = snap.journalCheckins
         journalMoodByDate = snap.journalMoodByDate
 
@@ -869,6 +925,9 @@ extension ImprovingStore {
         }
         if let labs = snap.labReports { labReports = labs }
         if let wkCache = snap.weeklyAiInsightsCache { weeklyAiInsightsCache = wkCache }
+        if fromDisk {
+            isRestoringPersistedState = false
+        }
 
         // One-time self-healing migration for days corrupted by the v1 3-decimal kcal multiplier (>6,000 kcal -> 100% strain)
         var sanitizedCorruptStrain = false
