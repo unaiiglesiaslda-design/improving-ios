@@ -519,6 +519,109 @@ extension ImprovingStore {
             updatedAt: Date()
         )
         WidgetSnapshotStore.save(snap, triggerReload: triggerReload, forceReload: forceReload)
+        #if os(iOS)
+        if customPersistenceURL == nil {
+            pushWatchSnapshotNow(force: forceReload)
+        }
+        #endif
+    }
+
+    func buildWatchSnapshot() -> ImprovingWatchSnapshot {
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: Date())
+        let todayIso = isoFormatter.string(from: todayStart)
+        let goals = effectiveNutritionGoals
+
+        let hasReal = hasImportedOrPairedRealData || !realHistory.isEmpty
+        let targetDay: RealBiometricDaySummary? = hasReal ? realHistory[todayIso] : nil
+        let dateLbl = hasReal ? "Hoy" : "Sin sincronizar"
+
+        let nutTotals = hasReal ? nutritionDayTotals(for: todayIso) : (kcal: 0, fatG: 0.0, carbsG: 0.0, proteinG: 0.0, score: nil as Int?, mealCount: 0)
+        let sleepDur: String = {
+            if let d = targetDay, d.hasRecordedSleep, let m = d.asleepMinutes, m > 0 {
+                return "\(m / 60)h \(String(format: "%02d", m % 60))m"
+            }
+            return "--"
+        }()
+
+        let needMin = tonightSleepNeedBreakdown.totalMin
+        let needText = "\(needMin / 60)h \(String(format: "%02d", needMin % 60))m"
+
+        let optRange = personalizedEffortTarget(for: todayIso).range
+        let optLo = Int((optRange.lowerBound * 100.0).rounded())
+        let optHi = Int((optRange.upperBound * 100.0).rounded())
+
+        let plan = computedSleepPlan
+        let bedMin = plan.bedtimeHour * 60 + plan.bedtimeMinute
+        let cutoffMin = (((bedMin - 510) % 1440) + 1440) % 1440
+        let cutoffText = String(format: "%02d:%02d", cutoffMin / 60, cutoffMin % 60)
+
+        let waterGoal = max(Int((effectiveHydrationGoalMl / 250.0).rounded()), 6)
+        let waterToday = hydrationGlassesByDate[todayIso] ?? 0
+        let checkedToday: [String] = (journalCheckinsByDate[todayIso] ?? [:])
+            .filter { $0.value == .yes }
+            .map(\.key)
+            .sorted()
+
+        let sortedRoutines = workoutRoutines.sorted { a, b in
+            if a.isPinned != b.isPinned { return a.isPinned }
+            return a.name < b.name
+        }
+        let watchRoutines: [WatchRoutineSummary] = sortedRoutines.prefix(6).map { rt in
+            WatchRoutineSummary(
+                id: rt.id,
+                name: rt.name,
+                category: rt.category,
+                iconName: rt.iconName,
+                exercises: rt.exercises.prefix(12).map { ex in
+                    WatchRoutineExerciseSummary(
+                        id: ex.id,
+                        name: ex.name,
+                        targetSets: max(ex.targetSets, 1),
+                        targetReps: max(ex.targetReps, 1),
+                        defaultWeightKg: max(ex.defaultWeightKg, 0.0),
+                        primaryMuscleRawValues: ex.primaryMuscles.map(\.rawValue)
+                    )
+                }
+            )
+        }
+
+        let maxHr = WhoopPhysiologyEngine.computeMaxHeartRate(profile: userProfile)
+        let rhrZones = targetDay?.restingHrBpm ?? WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile).restingHrExpected
+
+        return ImprovingWatchSnapshot(
+            dateIso: todayIso,
+            dateLabel: dateLbl,
+            strainPct: targetDay?.strainPct,
+            recoveryPct: validRecoveryPct(for: targetDay),
+            sleepPct: validSleepPct(for: targetDay),
+            energyPct: targetDay?.energyBankPercent,
+            stressScore: targetDay?.stressSamples5m.last.map { Int($0.value.rounded()) } ?? targetDay?.stressScore,
+            hrvMs: targetDay?.hrvMs,
+            restingHrBpm: targetDay?.restingHrBpm,
+            sleepDurationText: sleepDur,
+            sleepNeedText: needText,
+            optimalStrainLowPct: optLo,
+            optimalStrainHighPct: optHi,
+            caffeineCutoffText: cutoffText,
+            caloriesToday: nutTotals.kcal,
+            caloriesGoal: goals.kcal,
+            waterGlassesToday: waterToday,
+            waterGoalGlasses: waterGoal,
+            stepsCount: targetDay?.stepsCount,
+            checkedHabitIds: checkedToday,
+            routines: watchRoutines,
+            maxHrBpm: maxHr,
+            restingHrForZones: rhrZones,
+            updatedAt: Date()
+        )
+    }
+
+    func pushWatchSnapshotNow(force: Bool = false) {
+        #if os(iOS)
+        let snap = buildWatchSnapshot()
+        WatchConnectivityBridge.shared.pushSnapshot(snap, force: force)
+        #endif
     }
 
     func updateGeminiConfig(apiKey: String, model: String) {

@@ -338,6 +338,9 @@ final class ImprovingStore: ObservableObject {
         }
         if persistenceURL == nil {
             Self.activeSharedStore = self
+            #if os(iOS)
+            WatchConnectivityBridge.shared.activate(store: self)
+            #endif
         }
         // Strict zero-fabrication policy: NEVER generate fake simulatedHistory or fake meals/strength sets!
         lastActiveCalendarDayIso = isoFormatter.string(from: Date())

@@ -147,6 +147,8 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           MAIN_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}
           WIDGETS_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}.widgets
+          WATCH_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}.watchkitapp
+          WATCH_WIDGETS_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}.watchkitapp.widgets
           APP_GROUP_ID: ${{ inputs.app_group_id || 'group.com.improving.health.ios' }}
         run: |
           ruby scripts/ci_fetch_profiles.rb
@@ -156,10 +158,12 @@ jobs:
           TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           MAIN_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}
           WIDGETS_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}.widgets
+          WATCH_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}.watchkitapp
+          WATCH_WIDGETS_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}.watchkitapp.widgets
           APP_GROUP_ID: ${{ inputs.app_group_id || 'group.com.improving.health.ios' }}
         run: |
           python3 - <<'PY'
-          import os, re
+          import os, re, sys
 
           with open("project.yml", "r", encoding="utf-8") as f:
               text = f.read()
@@ -167,18 +171,28 @@ jobs:
           team_id = os.environ["TEAM_ID"].strip()
           main_bid = os.environ["MAIN_BUNDLE_ID"].strip()
           widgets_bid = os.environ["WIDGETS_BUNDLE_ID"].strip()
+          watch_bid = os.environ["WATCH_BUNDLE_ID"].strip()
+          watch_widgets_bid = os.environ["WATCH_WIDGETS_BUNDLE_ID"].strip()
           app_group = os.environ["APP_GROUP_ID"].strip()
           main_prof = os.environ["MAIN_PROFILE_UUID"].strip()
           widgets_prof = os.environ["WIDGETS_PROFILE_UUID"].strip()
+          watch_prof = os.environ["WATCH_PROFILE_UUID"].strip()
+          watch_widgets_prof = os.environ["WATCH_WIDGETS_PROFILE_UUID"].strip()
 
           text = re.sub(r'APP_GROUP_ID:\s*.*', f'APP_GROUP_ID: {app_group}', text)
-          text = re.sub(r'PRODUCT_BUNDLE_IDENTIFIER:\s*com\.improving\.health\.ios\.widgets', f'PRODUCT_BUNDLE_IDENTIFIER: {widgets_bid}', text)
+          text = re.sub(r'COMPANION_BUNDLE_IDENTIFIER:\s*.*', f'COMPANION_BUNDLE_IDENTIFIER: {main_bid}', text)
+          # Replace longest suffixes first so prefixes never collide
+          text = re.sub(r'PRODUCT_BUNDLE_IDENTIFIER:\s*com\.improving\.health\.ios\.watchkitapp\.widgets(?=\s*$)', f'PRODUCT_BUNDLE_IDENTIFIER: {watch_widgets_bid}', text, flags=re.M)
+          text = re.sub(r'PRODUCT_BUNDLE_IDENTIFIER:\s*com\.improving\.health\.ios\.watchkitapp(?=\s*$)', f'PRODUCT_BUNDLE_IDENTIFIER: {watch_bid}', text, flags=re.M)
+          text = re.sub(r'PRODUCT_BUNDLE_IDENTIFIER:\s*com\.improving\.health\.ios\.widgets(?=\s*$)', f'PRODUCT_BUNDLE_IDENTIFIER: {widgets_bid}', text, flags=re.M)
           text = re.sub(r'PRODUCT_BUNDLE_IDENTIFIER:\s*com\.improving\.health\.ios(?=\s*$)', f'PRODUCT_BUNDLE_IDENTIFIER: {main_bid}', text, flags=re.M)
 
-          # Replace CODE_SIGN_STYLE: Automatic per target (1st = Improving, 2nd = ImprovingWidgets)
+          # Replace CODE_SIGN_STYLE: Automatic per target (1=Improving, 2=ImprovingWidgets, 3=ImprovingWatch, 4=ImprovingWatchWidgets)
           replacements = [
               f'DEVELOPMENT_TEAM: "{team_id}"\n        CODE_SIGN_STYLE: Manual\n        CODE_SIGN_IDENTITY: "Apple Distribution"\n        PROVISIONING_PROFILE_SPECIFIER: "{main_prof}"',
               f'DEVELOPMENT_TEAM: "{team_id}"\n        CODE_SIGN_STYLE: Manual\n        CODE_SIGN_IDENTITY: "Apple Distribution"\n        PROVISIONING_PROFILE_SPECIFIER: "{widgets_prof}"',
+              f'DEVELOPMENT_TEAM: "{team_id}"\n        CODE_SIGN_STYLE: Manual\n        CODE_SIGN_IDENTITY: "Apple Distribution"\n        PROVISIONING_PROFILE_SPECIFIER: "{watch_prof}"',
+              f'DEVELOPMENT_TEAM: "{team_id}"\n        CODE_SIGN_STYLE: Manual\n        CODE_SIGN_IDENTITY: "Apple Distribution"\n        PROVISIONING_PROFILE_SPECIFIER: "{watch_widgets_prof}"',
           ]
           idx = 0
           def repl(_m):
@@ -187,6 +201,9 @@ jobs:
               idx += 1
               return out
           text = re.sub(r'CODE_SIGN_STYLE:\s*Automatic', repl, text)
+          if idx != 4:
+              print(f"ERROR: Expected 4 signing targets in project.yml, patched {idx}", file=sys.stderr)
+              sys.exit(1)
 
           with open("project.yml", "w", encoding="utf-8") as f:
               f.write(text)
@@ -199,17 +216,20 @@ jobs:
           TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           MAIN_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}
           WIDGETS_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}.widgets
+          WATCH_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}.watchkitapp
+          WATCH_WIDGETS_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}.watchkitapp.widgets
           CUSTOM_BUILD_NUM: ${{ inputs.build_number }}
         run: |
           set -euo pipefail
           BUILD_NUM="${CUSTOM_BUILD_NUM:-$((100 + GITHUB_RUN_NUMBER))}"
-          echo "Archiving Improving build #$BUILD_NUM..."
+          echo "Archiving Improving (iOS + Widgets + Watch + WatchWidgets) build #$BUILD_NUM..."
 
+          # Use generic/platform=iOS (NOT -sdk iphoneos!) so Xcode compiles iOS targets with iphoneos AND embedded watchOS targets with watchos!
           xcodebuild archive \
             -project Improving.xcodeproj \
             -scheme Improving \
             -configuration Release \
-            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
             -archivePath build/Improving.xcarchive \
             CURRENT_PROJECT_VERSION="$BUILD_NUM"
 
@@ -234,6 +254,10 @@ jobs:
               <string>${MAIN_PROFILE_NAME}</string>
               <key>${WIDGETS_BUNDLE_ID}</key>
               <string>${WIDGETS_PROFILE_NAME}</string>
+              <key>${WATCH_BUNDLE_ID}</key>
+              <string>${WATCH_PROFILE_NAME}</string>
+              <key>${WATCH_WIDGETS_BUNDLE_ID}</key>
+              <string>${WATCH_WIDGETS_PROFILE_NAME}</string>
             </dict>
           </dict>
           </plist>

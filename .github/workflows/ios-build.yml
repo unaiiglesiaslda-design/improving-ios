@@ -74,13 +74,13 @@ jobs:
             -project Improving.xcodeproj \
             -scheme Improving \
             -configuration Release \
-            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
             -derivedDataPath build/DerivedData \
             CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
-          APP_PATH=$(find build/DerivedData -name "Improving.app" -type d | head -n 1)
+          APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name "Improving.app" -type d | head -n 1)
           mkdir -p build/Payload
           cp -R "$APP_PATH" build/Payload/Improving.app
           cd build && zip -r Improving-ios-unsigned.ipa Payload

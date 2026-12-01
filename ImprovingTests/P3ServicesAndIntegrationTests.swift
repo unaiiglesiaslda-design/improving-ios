@@ -2411,5 +2411,86 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertLessThan(endHard, endLight - 4.0)
         XCTAssertLessThan(endHeat, endHard - 1.5)
     }
+
+    @MainActor
+    func testWatchContractSnapshotMadrugadaHonestyAndInboundEventDedup() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_watch_bridge_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+        store.hasImportedOrPairedRealData = true
+        let todayIso: String = store.isoFormatter.string(from: Date())
+
+        // 1. Madrugada before primary sleep (>= 120 min): Watch snapshot MUST report nil Recovery & Sleep
+        store.realHistory[todayIso] = RealBiometricDaySummary(
+            dateIso: todayIso,
+            restingHrBpm: 51.0,
+            hrvMs: 74.0,
+            strainPct: 12,
+            energyBankPercent: 62
+        )
+        let preSleepSnap = store.buildWatchSnapshot()
+        XCTAssertNil(preSleepSnap.recoveryPct)
+        XCTAssertNil(preSleepSnap.sleepPct)
+        XCTAssertEqual(preSleepSnap.sleepDurationText, "--")
+        XCTAssertEqual(preSleepSnap.strainPct, 12)
+        XCTAssertFalse(preSleepSnap.isStale(now: preSleepSnap.updatedAt.addingTimeInterval(3600)))
+        XCTAssertTrue(preSleepSnap.isStale(now: preSleepSnap.updatedAt.addingTimeInterval(37 * 3600)))
+
+        // visibleStateEquals ignores updatedAt timestamp while detecting visible metric changes
+        var sameVisible = preSleepSnap
+        sameVisible.updatedAt = preSleepSnap.updatedAt.addingTimeInterval(600)
+        XCTAssertTrue(preSleepSnap.visibleStateEquals(sameVisible))
+        sameVisible.waterGlassesToday += 1
+        XCTAssertFalse(preSleepSnap.visibleStateEquals(sameVisible))
+
+        // 2. Once real primary sleep exists, Watch snapshot unlocks Sleep % & Recovery %
+        store.realHistory[todayIso]?.asleepMinutes = 450
+        store.realHistory[todayIso]?.sleepPct = 88
+        store.realHistory[todayIso]?.recoveryPct = 81
+        let awakeSnap = store.buildWatchSnapshot()
+        XCTAssertEqual(awakeSnap.recoveryPct, 81)
+        XCTAssertEqual(awakeSnap.sleepPct, 88)
+        XCTAssertEqual(awakeSnap.sleepDurationText, "7h 30m")
+
+        // 3. Inbound Watch events (water, habit, strength workout) apply cleanly & deduplicate by eventId!
+        let bridge = WatchConnectivityBridge.shared
+        bridge.resetForTests()
+
+        let waterEv = WatchInboundEvent(eventId: "w_ev_1", kind: .addWaterGlass, dateIso: todayIso, waterDelta: 1)
+        let encodedWater = try XCTUnwrap(waterEv.encodedUserInfo())
+        let decodedWater = try XCTUnwrap(WatchInboundEvent.decode(from: encodedWater))
+        XCTAssertEqual(decodedWater.eventId, "w_ev_1")
+        XCTAssertTrue(bridge.handleInboundEvent(decodedWater, into: store))
+        XCTAssertFalse(bridge.handleInboundEvent(decodedWater, into: store)) // Duplicate ignored!
+        XCTAssertEqual(store.hydrationGlassesByDate[todayIso], 1)
+
+        let habitEv = WatchInboundEvent(eventId: "w_ev_2", kind: .toggleHabit, dateIso: todayIso, habitId: "creatine", habitEnabled: true)
+        XCTAssertTrue(bridge.handleInboundEvent(habitEv, into: store))
+        XCTAssertEqual(store.journalCheckinsByDate[todayIso]?["creatine"], .yes)
+
+        let setPayload = WatchCompletedSetPayload(
+            exercise: "Press banca",
+            reps: 8,
+            weightKg: 75.0,
+            primaryMuscleRawValues: ["Pectorales"]
+        )
+        let wkEv = WatchInboundEvent(
+            eventId: "w_ev_3",
+            kind: .completeStrengthSession,
+            dateIso: todayIso,
+            workoutTitle: "Empuje Watch",
+            durationMin: 40,
+            kcal: 280,
+            rpe: 8,
+            completedSets: [setPayload, setPayload]
+        )
+        XCTAssertTrue(bridge.handleInboundEvent(wkEv, into: store))
+        XCTAssertFalse(bridge.handleInboundEvent(wkEv, into: store)) // Duplicate ignored!
+        XCTAssertTrue(store.realHistory[todayIso]?.workouts.contains(where: { $0.title == "Empuje Watch" }) == true)
+        XCTAssertEqual(store.strengthLogs.count, 2)
+    }
     #endif
 }

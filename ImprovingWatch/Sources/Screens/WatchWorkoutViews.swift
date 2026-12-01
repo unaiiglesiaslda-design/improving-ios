@@ -1,0 +1,400 @@
+import SwiftUI
+
+struct WatchWorkoutLauncherView: View {
+    @EnvironmentObject var store: WatchStore
+    @EnvironmentObject var workoutManager: WatchWorkoutManager
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 7) {
+                Text("ENTRENAR")
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .tracking(1.0)
+                    .foregroundColor(WatchPalette.textSecondary)
+                    .padding(.horizontal, 4)
+
+                if let err = workoutManager.errorText {
+                    Text(err)
+                        .font(.system(size: 10.5, design: .rounded))
+                        .foregroundColor(WatchPalette.recoveryRed)
+                        .padding(.horizontal, 4)
+                }
+
+                // Synced Strength Routines from iPhone
+                let routines = store.snapshot?.routines ?? []
+                if !routines.isEmpty {
+                    Text("Tus rutinas")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundColor(WatchPalette.strainAmber)
+                        .padding(.horizontal, 4)
+
+                    ForEach(routines) { routine in
+                        Button {
+                            workoutManager.startStrengthRoutine(routine, snapshot: store.snapshot)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: routine.iconName)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(WatchPalette.strainAmber)
+                                    .frame(width: 22)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(routine.name)
+                                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                        .lineLimit(1)
+                                    Text("\(routine.exercises.count) ejercicios · Fuerza")
+                                        .font(.system(size: 10, design: .rounded))
+                                        .foregroundColor(WatchPalette.textSecondary)
+                                }
+                                Spacer()
+                            }
+                            .padding(.vertical, 7)
+                            .padding(.horizontal, 9)
+                            .background(RoundedRectangle(cornerRadius: 12).fill(WatchPalette.cardSurface))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                Text("Inicio rápido")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundColor(WatchPalette.textSecondary)
+                    .padding(.horizontal, 4)
+                    .padding(.top, 2)
+
+                ForEach(WatchWorkoutPreset.allCases) { preset in
+                    Button {
+                        workoutManager.startPreset(preset, snapshot: store.snapshot)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: preset.iconName)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(preset.isStrength ? WatchPalette.strainAmber : WatchPalette.recoveryGreen)
+                                .frame(width: 22)
+                            Text(preset.rawValue)
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                            Spacer()
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 9))
+                                .foregroundColor(WatchPalette.textMuted)
+                        }
+                        .padding(.vertical, 7)
+                        .padding(.horizontal, 9)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(WatchPalette.cardSurface))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 4)
+        }
+        .containerBackground(WatchPalette.strainAmber.opacity(0.12).gradient, for: .tabView)
+    }
+}
+
+struct WatchActiveWorkoutView: View {
+    @EnvironmentObject var store: WatchStore
+    @EnvironmentObject var wm: WatchWorkoutManager
+    @State private var selectedPage: Int = 0
+    @State private var crownField: CrownEditField = .weight
+    @State private var selectedRpe: Int = 7
+
+    enum CrownEditField {
+        case weight
+        case reps
+    }
+
+    var body: some View {
+        TabView(selection: $selectedPage) {
+            // Page 0: Controls (Pause / Finish / Discard)
+            controlsPage.tag(0)
+
+            // Page 1: Live Telemetry (+ Strength Set Logger when in Strength Mode)
+            metricsPage.tag(1)
+        }
+        .tabViewStyle(.page)
+        .onAppear { selectedPage = 1 }
+        .sheet(isPresented: $wm.showRpeSheet) {
+            rpeFinishSheet
+        }
+    }
+
+    private var metricsPage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 7) {
+                // Header: Elapsed Time + HR Zone Pill
+                TimelineView(.periodic(from: .now, by: 1.0)) { _ in
+                    let secs = Int(wm.elapsedSeconds)
+                    HStack {
+                        Text(formatHMS(secs))
+                            .font(.system(size: 18, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(wm.isPaused ? WatchPalette.recoveryAmber : .white)
+                        Spacer()
+                        Text("Z\(wm.liveZoneIndex)")
+                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(WatchPalette.hrZoneColor(wm.liveZoneIndex)))
+                    }
+                }
+
+                // Live HR + Kcal (+ Distance for outdoor cardio)
+                HStack(spacing: 8) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "heart.fill")
+                            .font(.system(size: 11))
+                            .foregroundColor(WatchPalette.recoveryRed)
+                        Text(wm.liveHrBpm > 0 ? "\(wm.liveHrBpm)" : "--")
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                    }
+                    Spacer()
+                    Text("\(wm.activeKcal) kcal")
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(WatchPalette.strainAmber)
+                    if !wm.isStrengthMode && wm.distanceKm > 0.01 {
+                        Text(String(format: "%.2f km", wm.distanceKm))
+                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(WatchPalette.hydrationBlue)
+                    }
+                }
+
+                // Active Haptic Rest Timer Banner
+                if wm.restRunning {
+                    HStack {
+                        Label(
+                            String(format: "%02d:%02d", wm.restSecondsRemaining / 60, wm.restSecondsRemaining % 60),
+                            systemImage: "timer"
+                        )
+                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(WatchPalette.recoveryGreen)
+                        Spacer()
+                        Button("+15s") { wm.adjustRestTimer(deltaSeconds: 15) }
+                            .font(.system(size: 10, weight: .bold))
+                            .buttonStyle(.bordered)
+                        Button {
+                            wm.stopRestTimer()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(7)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(WatchPalette.recoveryGreen.opacity(0.16)))
+                }
+
+                // Strength Trainer Set Builder (Digital Crown adjustable!)
+                if wm.isStrengthMode {
+                    strengthBuilderCard
+                } else {
+                    Text(wm.workoutTitle)
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .foregroundColor(WatchPalette.textSecondary)
+                        .padding(.top, 4)
+                }
+            }
+            .padding(.horizontal, 4)
+        }
+    }
+
+    private var strengthBuilderCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let ex = wm.currentExercise {
+                HStack {
+                    Text(ex.name)
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .lineLimit(1)
+                    Spacer()
+                    Text("\(wm.setsDoneForCurrentExercise())/\(ex.targetSets)")
+                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(WatchPalette.strainAmber)
+                }
+            }
+
+            HStack(spacing: 6) {
+                Button {
+                    crownField = .weight
+                } label: {
+                    VStack(spacing: 1) {
+                        Text("KG")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundColor(crownField == .weight ? WatchPalette.strainAmber : WatchPalette.textMuted)
+                        Text(String(format: "%.1f", wm.draftWeightKg))
+                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 9).fill(WatchPalette.cardSurface))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9)
+                            .stroke(crownField == .weight ? WatchPalette.strainAmber : Color.clear, lineWidth: 1.2)
+                    )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    crownField = .reps
+                } label: {
+                    VStack(spacing: 1) {
+                        Text("REPS")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundColor(crownField == .reps ? WatchPalette.recoveryGreen : WatchPalette.textMuted)
+                        Text("\(Int(wm.draftReps.rounded()))")
+                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 9).fill(WatchPalette.cardSurface))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9)
+                            .stroke(crownField == .reps ? WatchPalette.recoveryGreen : Color.clear, lineWidth: 1.2)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+            .focusable(true)
+            .digitalCrownRotation(
+                Binding<Double>(
+                    get: { crownField == .weight ? wm.draftWeightKg : wm.draftReps },
+                    set: { val in
+                        if crownField == .weight {
+                            wm.draftWeightKg = val
+                        } else {
+                            wm.draftReps = val
+                        }
+                    }
+                ),
+                from: crownField == .weight ? 0.0 : 1.0,
+                through: crownField == .weight ? 350.0 : 60.0,
+                by: crownField == .weight ? 2.5 : 1.0,
+                sensitivity: .medium,
+                isContinuous: false,
+                isHapticFeedbackEnabled: true
+            )
+
+            Button {
+                wm.logCurrentStrengthSet()
+            } label: {
+                Label("Serie hecha ✓", systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .frame(maxWidth: .infinity)
+            }
+            .tint(WatchPalette.recoveryGreen)
+            .buttonStyle(.borderedProminent)
+
+            if wm.routineExercises.count > 1 {
+                HStack {
+                    Button {
+                        wm.selectExercise(at: max(0, wm.currentExerciseIndex - 1))
+                    } label: {
+                        Image(systemName: "chevron.left")
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(wm.currentExerciseIndex == 0)
+                    Spacer()
+                    Text("\(wm.currentExerciseIndex + 1)/\(wm.routineExercises.count)")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(WatchPalette.textSecondary)
+                    Spacer()
+                    Button {
+                        wm.selectExercise(at: min(wm.routineExercises.count - 1, wm.currentExerciseIndex + 1))
+                    } label: {
+                        Image(systemName: "chevron.right")
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(wm.currentExerciseIndex + 1 >= wm.routineExercises.count)
+                }
+            }
+        }
+        .padding(7)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.06)))
+    }
+
+    private var controlsPage: some View {
+        VStack(spacing: 10) {
+            Text(wm.workoutTitle)
+                .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                .lineLimit(1)
+
+            HStack(spacing: 10) {
+                Button {
+                    wm.togglePause()
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: wm.isPaused ? "play.fill" : "pause.fill")
+                            .font(.system(size: 18))
+                        Text(wm.isPaused ? "Seguir" : "Pausar")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                }
+                .tint(WatchPalette.recoveryAmber)
+                .buttonStyle(.borderedProminent)
+
+                Button {
+                    wm.requestFinish()
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 18, weight: .bold))
+                        Text("Guardar")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                }
+                .tint(WatchPalette.recoveryGreen)
+                .buttonStyle(.borderedProminent)
+            }
+
+            Button("Descartar", role: .destructive) {
+                wm.discardWorkout()
+            }
+            .font(.system(size: 11, weight: .semibold))
+        }
+        .padding(.horizontal, 6)
+    }
+
+    private var rpeFinishSheet: some View {
+        VStack(spacing: 8) {
+            Text("Esfuerzo (RPE)")
+                .font(.system(size: 13, weight: .bold, design: .rounded))
+            Text("\(selectedRpe) / 10")
+                .font(.system(size: 24, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundColor(selectedRpe >= 8 ? WatchPalette.recoveryRed : WatchPalette.strainAmber)
+
+            HStack(spacing: 12) {
+                Button("-") { selectedRpe = max(1, selectedRpe - 1) }
+                    .buttonStyle(.bordered)
+                Button("+") { selectedRpe = min(10, selectedRpe + 1) }
+                    .buttonStyle(.bordered)
+            }
+
+            Button("Guardar entreno") {
+                wm.finishWorkout(rpe: selectedRpe, store: store)
+            }
+            .tint(WatchPalette.recoveryGreen)
+            .buttonStyle(.borderedProminent)
+        }
+        .padding()
+    }
+
+    private func formatHMS(_ totalSec: Int) -> String {
+        let h = totalSec / 3600
+        let m = (totalSec % 3600) / 60
+        let s = totalSec % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%02d:%02d", m, s)
+    }
+}

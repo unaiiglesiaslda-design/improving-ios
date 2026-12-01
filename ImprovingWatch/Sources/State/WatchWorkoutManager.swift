@@ -1,0 +1,470 @@
+import Foundation
+import HealthKit
+import WatchKit
+
+enum WatchWorkoutPreset: String, CaseIterable, Identifiable {
+    case strengthFree = "Fuerza libre"
+    case running = "Carrera"
+    case cycling = "Ciclismo"
+    case hiit = "HIIT"
+    case walking = "Caminata"
+
+    var id: String { rawValue }
+
+    var iconName: String {
+        switch self {
+        case .strengthFree: return "dumbbell.fill"
+        case .running: return "figure.run"
+        case .cycling: return "figure.outdoor.cycle"
+        case .hiit: return "flame.fill"
+        case .walking: return "figure.walk"
+        }
+    }
+
+    var activityType: HKWorkoutActivityType {
+        switch self {
+        case .strengthFree: return .traditionalStrengthTraining
+        case .running: return .running
+        case .cycling: return .cycling
+        case .hiit: return .highIntensityIntervalTraining
+        case .walking: return .walking
+        }
+    }
+
+    var locationType: HKWorkoutSessionLocationType {
+        switch self {
+        case .strengthFree, .hiit: return .indoor
+        case .running, .cycling, .walking: return .outdoor
+        }
+    }
+
+    var isStrength: Bool { self == .strengthFree }
+}
+
+/// Live watchOS workout engine (`HKWorkoutSession` + `HKLiveWorkoutBuilder`):
+/// - Records real continuous HR, HR zones (Z0–Z5), active calories & distance into Apple Health.
+/// - Powers the wrist Strength Trainer (synced iPhone routines, Digital Crown weight/reps editing,
+///   automatic haptic rest countdown timer, and RPE handoff back to iPhone for muscular load).
+@MainActor
+final class WatchWorkoutManager: NSObject, ObservableObject {
+    @Published var isActive: Bool = false
+    @Published var isPaused: Bool = false
+    @Published var isFinishing: Bool = false
+    @Published var showRpeSheet: Bool = false
+    @Published var workoutTitle: String = "Entreno"
+    @Published var isStrengthMode: Bool = false
+    @Published var errorText: String? = nil
+
+    // Live telemetry
+    @Published var liveHrBpm: Int = 0
+    @Published var activeKcal: Int = 0
+    @Published var distanceKm: Double = 0.0
+    @Published var liveZoneIndex: Int = 0 // 0...5
+
+    // Strength session state (Digital Crown editable!)
+    @Published var routineExercises: [WatchRoutineExerciseSummary] = []
+    @Published var currentExerciseIndex: Int = 0
+    @Published var draftWeightKg: Double = 40.0
+    @Published var draftReps: Double = 10.0
+    @Published var completedSets: [WatchCompletedSetPayload] = []
+
+    // Haptic Rest Timer
+    @Published var restRunning: Bool = false
+    @Published var restSecondsRemaining: Int = 90
+    private var restEndDate: Date? = nil
+    private var restTimerTask: Task<Void, Never>? = nil
+
+    // Physiological zone bounds synced from iPhone
+    private var maxHrBpm: Double = 192.0
+    private var restingHrBpm: Double = 52.0
+
+    private let healthStore = HKHealthStore()
+    private var session: HKWorkoutSession? = nil
+    private var builder: HKLiveWorkoutBuilder? = nil
+    private var startedAt: Date? = nil
+
+    var currentExercise: WatchRoutineExerciseSummary? {
+        guard currentExerciseIndex >= 0 && currentExerciseIndex < routineExercises.count else { return nil }
+        return routineExercises[currentExerciseIndex]
+    }
+
+    var elapsedSeconds: TimeInterval {
+        if let b = builder {
+            return b.elapsedTime
+        }
+        if let s = startedAt {
+            return Date().timeIntervalSince(s)
+        }
+        return 0
+    }
+
+    func setsDoneForCurrentExercise() -> Int {
+        guard let ex = currentExercise else { return completedSets.count }
+        return completedSets.filter { $0.exercise == ex.name }.count
+    }
+
+    func startStrengthRoutine(_ routine: WatchRoutineSummary, snapshot: ImprovingWatchSnapshot?) {
+        configurePhysiology(from: snapshot)
+        workoutTitle = routine.name
+        isStrengthMode = true
+        routineExercises = routine.exercises
+        currentExerciseIndex = 0
+        completedSets = []
+        loadDraftForCurrentExercise()
+        launchHealthKitSession(activityType: .traditionalStrengthTraining, locationType: .indoor)
+    }
+
+    func startPreset(_ preset: WatchWorkoutPreset, snapshot: ImprovingWatchSnapshot?) {
+        configurePhysiology(from: snapshot)
+        workoutTitle = preset.rawValue
+        isStrengthMode = preset.isStrength
+        if preset.isStrength {
+            routineExercises = [
+                WatchRoutineExerciseSummary(
+                    id: "free_ex",
+                    name: "Serie libre",
+                    targetSets: 4,
+                    targetReps: 10,
+                    defaultWeightKg: 40.0,
+                    primaryMuscleRawValues: ["Pectorales"]
+                )
+            ]
+            currentExerciseIndex = 0
+            completedSets = []
+            loadDraftForCurrentExercise()
+        } else {
+            routineExercises = []
+            completedSets = []
+        }
+        launchHealthKitSession(activityType: preset.activityType, locationType: preset.locationType)
+    }
+
+    private func configurePhysiology(from snapshot: ImprovingWatchSnapshot?) {
+        if let snap = snapshot {
+            maxHrBpm = Double(max(snap.maxHrBpm, 140))
+            restingHrBpm = max(snap.restingHrForZones, 38.0)
+        }
+    }
+
+    private func loadDraftForCurrentExercise() {
+        if let ex = currentExercise {
+            draftWeightKg = max(ex.defaultWeightKg, 0.0)
+            draftReps = Double(max(ex.targetReps, 1))
+        }
+    }
+
+    private func launchHealthKitSession(activityType: HKWorkoutActivityType, locationType: HKWorkoutSessionLocationType) {
+        guard HKHealthStore.isHealthDataAvailable() else {
+            errorText = "HealthKit no disponible"
+            return
+        }
+        errorText = nil
+
+        let typesToShare: Set<HKSampleType> = [HKObjectType.workoutType()]
+        var typesToRead: Set<HKObjectType> = [HKObjectType.workoutType()]
+        for id in [HKQuantityTypeIdentifier.heartRate, .activeEnergyBurned, .distanceWalkingRunning, .distanceCycling] {
+            if let q = HKQuantityType.quantityType(forIdentifier: id) {
+                typesToRead.insert(q)
+            }
+        }
+
+        healthStore.requestAuthorization(toShare: typesToShare, read: typesToRead) { [weak self] ok, err in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard ok else {
+                    self.errorText = err?.localizedDescription ?? "Permiso de Salud denegado"
+                    return
+                }
+                self.beginWorkoutSession(activityType: activityType, locationType: locationType)
+            }
+        }
+    }
+
+    private func beginWorkoutSession(activityType: HKWorkoutActivityType, locationType: HKWorkoutSessionLocationType) {
+        let config = HKWorkoutConfiguration()
+        config.activityType = activityType
+        config.locationType = locationType
+
+        do {
+            let newSession = try HKWorkoutSession(healthStore: healthStore, configuration: config)
+            let newBuilder = newSession.associatedWorkoutBuilder()
+            newBuilder.dataSource = HKLiveWorkoutDataSource(healthStore: healthStore, workoutConfiguration: config)
+            newSession.delegate = self
+            newBuilder.delegate = self
+
+            self.session = newSession
+            self.builder = newBuilder
+            self.liveHrBpm = 0
+            self.activeKcal = 0
+            self.distanceKm = 0.0
+            self.liveZoneIndex = 0
+            self.isPaused = false
+            self.isFinishing = false
+            self.showRpeSheet = false
+            self.startedAt = Date()
+
+            let startDate = Date()
+            newSession.startActivity(with: startDate)
+            newBuilder.beginCollection(withStart: startDate) { [weak self] _, _ in
+                Task { @MainActor [weak self] in
+                    self?.isActive = true
+                    WKInterfaceDevice.current().play(.start)
+                }
+            }
+        } catch {
+            self.errorText = "No se pudo iniciar la sesión"
+        }
+    }
+
+    func togglePause() {
+        guard let session else { return }
+        if isPaused {
+            session.resume()
+            isPaused = false
+            WKInterfaceDevice.current().play(.start)
+        } else {
+            session.pause()
+            isPaused = true
+            WKInterfaceDevice.current().play(.stop)
+        }
+    }
+
+    func logCurrentStrengthSet() {
+        let exName = currentExercise?.name ?? "Fuerza"
+        let muscles = currentExercise?.primaryMuscleRawValues ?? []
+        let repsInt = max(Int(draftReps.rounded()), 1)
+        let roundedKg = (draftWeightKg * 2.0).rounded() / 2.0
+        completedSets.append(WatchCompletedSetPayload(
+            exercise: exName,
+            reps: repsInt,
+            weightKg: max(roundedKg, 0.0),
+            primaryMuscleRawValues: muscles
+        ))
+        WKInterfaceDevice.current().play(.success)
+
+        // Auto-advance exercise once targetSets are completed (if another exercise remains)
+        if let ex = currentExercise,
+           setsDoneForCurrentExercise() >= ex.targetSets,
+           currentExerciseIndex + 1 < routineExercises.count {
+            currentExerciseIndex += 1
+            loadDraftForCurrentExercise()
+        }
+        startRestTimer(seconds: 90)
+    }
+
+    func selectExercise(at index: Int) {
+        guard index >= 0 && index < routineExercises.count else { return }
+        currentExerciseIndex = index
+        loadDraftForCurrentExercise()
+        WKInterfaceDevice.current().play(.click)
+    }
+
+    func startRestTimer(seconds: Int = 90) {
+        stopRestTimer()
+        let clamped = min(max(seconds, 15), 300)
+        restSecondsRemaining = clamped
+        restEndDate = Date().addingTimeInterval(TimeInterval(clamped))
+        restRunning = true
+        restTimerTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, self.restRunning, let end = self.restEndDate else { break }
+                let rem = max(Int(ceil(end.timeIntervalSinceNow)), 0)
+                self.restSecondsRemaining = rem
+                if rem <= 0 {
+                    self.restRunning = false
+                    self.restEndDate = nil
+                    WKInterfaceDevice.current().play(.notification)
+                    break
+                }
+            }
+        }
+    }
+
+    func adjustRestTimer(deltaSeconds: Int) {
+        guard restRunning, let end = restEndDate else { return }
+        let updated = max(end.timeIntervalSinceNow + TimeInterval(deltaSeconds), 5.0)
+        restEndDate = Date().addingTimeInterval(updated)
+        restSecondsRemaining = Int(ceil(updated))
+        WKInterfaceDevice.current().play(.click)
+    }
+
+    func stopRestTimer() {
+        restTimerTask?.cancel()
+        restTimerTask = nil
+        restRunning = false
+        restEndDate = nil
+    }
+
+    func requestFinish() {
+        stopRestTimer()
+        if isStrengthMode {
+            showRpeSheet = true
+        } else {
+            finishWorkout(rpe: 7, store: nil)
+        }
+    }
+
+    func finishWorkout(rpe: Int, store: WatchStore?) {
+        guard !isFinishing else { return }
+        isFinishing = true
+        stopRestTimer()
+        showRpeSheet = false
+
+        let durationMin = max(Int((elapsedSeconds / 60.0).rounded()), 1)
+        let finalKcal = max(activeKcal, durationMin * 5)
+        let title = workoutTitle
+        let setsCopy = completedSets
+        let sendStrength = isStrengthMode && !setsCopy.isEmpty
+
+        let endDate = Date()
+        session?.end()
+        if let b = builder {
+            b.endCollection(withEnd: endDate) { [weak self] _, _ in
+                b.finishWorkout { _, _ in
+                    Task { @MainActor [weak self] in
+                        self?.teardownSession(
+                            sendStrength: sendStrength,
+                            title: title,
+                            durationMin: durationMin,
+                            kcal: finalKcal,
+                            rpe: rpe,
+                            sets: setsCopy,
+                            store: store
+                        )
+                    }
+                }
+            }
+        } else {
+            teardownSession(
+                sendStrength: sendStrength,
+                title: title,
+                durationMin: durationMin,
+                kcal: finalKcal,
+                rpe: rpe,
+                sets: setsCopy,
+                store: store
+            )
+        }
+    }
+
+    func discardWorkout() {
+        stopRestTimer()
+        showRpeSheet = false
+        session?.end()
+        builder?.discardWorkout()
+        session = nil
+        builder = nil
+        isActive = false
+        isPaused = false
+        isFinishing = false
+        WKInterfaceDevice.current().play(.failure)
+    }
+
+    private func teardownSession(
+        sendStrength: Bool,
+        title: String,
+        durationMin: Int,
+        kcal: Int,
+        rpe: Int,
+        sets: [WatchCompletedSetPayload],
+        store: WatchStore?
+    ) {
+        if sendStrength, let store {
+            store.submitCompletedStrengthSession(
+                title: title,
+                durationMin: durationMin,
+                kcal: kcal,
+                rpe: rpe,
+                sets: sets
+            )
+        } else {
+            WKInterfaceDevice.current().play(.success)
+        }
+        session = nil
+        builder = nil
+        isActive = false
+        isPaused = false
+        isFinishing = false
+    }
+
+    private func computeZoneIndex(bpm: Int) -> Int {
+        guard bpm > 35 else { return 0 }
+        let pct = Double(bpm) / max(maxHrBpm, 140.0)
+        switch pct {
+        case ..<0.50: return 0
+        case 0.50..<0.60: return 1
+        case 0.60..<0.70: return 2
+        case 0.70..<0.80: return 3
+        case 0.80..<0.90: return 4
+        default: return 5
+        }
+    }
+}
+
+extension WatchWorkoutManager: HKWorkoutSessionDelegate {
+    nonisolated func workoutSession(
+        _ workoutSession: HKWorkoutSession,
+        didChangeTo toState: HKWorkoutSessionState,
+        from fromState: HKWorkoutSessionState,
+        date: Date
+    ) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.isPaused = (toState == .paused)
+        }
+    }
+
+    nonisolated func workoutSession(_ workoutSession: HKWorkoutSession, didFailWithError error: Error) {
+        let msg = error.localizedDescription
+        Task { @MainActor [weak self] in
+            self?.errorText = msg
+        }
+    }
+}
+
+extension WatchWorkoutManager: HKLiveWorkoutBuilderDelegate {
+    nonisolated func workoutBuilderDidCollectEvent(_ workoutBuilder: HKLiveWorkoutBuilder) {}
+
+    nonisolated func workoutBuilder(
+        _ workoutBuilder: HKLiveWorkoutBuilder,
+        didCollectDataOf collectedTypes: Set<HKSampleType>
+    ) {
+        let bpmUnit = HKUnit.count().unitDivided(by: .minute())
+        var latestHr: Int? = nil
+        var latestKcal: Int? = nil
+        var latestDistKm: Double? = nil
+
+        for type in collectedTypes {
+            guard let qType = type as? HKQuantityType,
+                  let stats = workoutBuilder.statistics(for: qType) else { continue }
+            switch qType.identifier {
+            case HKQuantityTypeIdentifier.heartRate.rawValue:
+                if let val = stats.mostRecentQuantity()?.doubleValue(for: bpmUnit), val > 30 {
+                    latestHr = Int(val.rounded())
+                }
+            case HKQuantityTypeIdentifier.activeEnergyBurned.rawValue:
+                if let val = stats.sumQuantity()?.doubleValue(for: .kilocalorie()), val >= 0 {
+                    latestKcal = Int(val.rounded())
+                }
+            case HKQuantityTypeIdentifier.distanceWalkingRunning.rawValue,
+                 HKQuantityTypeIdentifier.distanceCycling.rawValue:
+                if let meters = stats.sumQuantity()?.doubleValue(for: .meter()), meters > 0 {
+                    latestDistKm = meters / 1000.0
+                }
+            default:
+                break
+            }
+        }
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let hr = latestHr {
+                self.liveHrBpm = hr
+                self.liveZoneIndex = self.computeZoneIndex(bpm: hr)
+            }
+            if let k = latestKcal { self.activeKcal = k }
+            if let d = latestDistKm { self.distanceKm = d }
+        }
+    }
+}

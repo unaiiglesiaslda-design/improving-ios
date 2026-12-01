@@ -66,6 +66,8 @@ p8_path = ENV["ASC_P8_PATH"] || die("Falta ASC_P8_PATH")
 cert_serial_raw = ENV["DIST_CERT_SERIAL"] || die("Falta DIST_CERT_SERIAL")
 main_bundle_id = ENV["MAIN_BUNDLE_ID"] || "com.improving.health.ios"
 widgets_bundle_id = ENV["WIDGETS_BUNDLE_ID"] || "#{main_bundle_id}.widgets"
+watch_bundle_id = ENV["WATCH_BUNDLE_ID"] || "#{main_bundle_id}.watchkitapp"
+watch_widgets_bundle_id = ENV["WATCH_WIDGETS_BUNDLE_ID"] || "#{main_bundle_id}.watchkitapp.widgets"
 app_group_id = ENV["APP_GROUP_ID"] || "group.com.improving.health.ios"
 github_env = ENV["GITHUB_ENV"]
 
@@ -97,7 +99,9 @@ end
 
 main_bid_id = find_bundle_id(bids, main_bundle_id)
 widgets_bid_id = find_bundle_id(bids, widgets_bundle_id)
-puts ">> Bundle IDs encontrados: main=#{main_bid_id} (#{main_bundle_id}), widgets=#{widgets_bid_id} (#{widgets_bundle_id})"
+watch_bid_id = find_bundle_id(bids, watch_bundle_id)
+watch_widgets_bid_id = find_bundle_id(bids, watch_widgets_bundle_id)
+puts ">> Bundle IDs encontrados: main=#{main_bid_id} (#{main_bundle_id}), widgets=#{widgets_bid_id} (#{widgets_bundle_id}), watch=#{watch_bid_id} (#{watch_bundle_id}), watch_widgets=#{watch_widgets_bid_id} (#{watch_widgets_bundle_id})"
 
 # Fetch ALL App Store profiles (including INVALID ones left behind after editing Bundle ID capabilities)
 profiles_resp = asc_request(
@@ -164,6 +168,8 @@ end
 
 main_profile = ensure_profile(jwt, existing_profiles, main_bid_id, main_bundle_id, cert_id, "Main", app_group_id)
 widgets_profile = ensure_profile(jwt, existing_profiles, widgets_bid_id, widgets_bundle_id, cert_id, "Widgets", app_group_id)
+watch_profile = ensure_profile(jwt, existing_profiles, watch_bid_id, watch_bundle_id, cert_id, "Watch", app_group_id)
+watch_widgets_profile = ensure_profile(jwt, existing_profiles, watch_widgets_bid_id, watch_widgets_bundle_id, cert_id, "WatchWidgets", app_group_id)
 
 profile_dirs = [
   File.expand_path("~/Library/MobileDevice/Provisioning Profiles"),
@@ -184,6 +190,8 @@ end
 
 main_uuid, main_name = install_profile(main_profile, profile_dirs)
 widgets_uuid, widgets_name = install_profile(widgets_profile, profile_dirs)
+watch_uuid, watch_name = install_profile(watch_profile, profile_dirs)
+watch_widgets_uuid, watch_widgets_name = install_profile(watch_widgets_profile, profile_dirs)
 
 if github_env && !github_env.empty?
   File.open(github_env, "a") do |f|
@@ -191,6 +199,10 @@ if github_env && !github_env.empty?
     f.puts "MAIN_PROFILE_NAME=#{main_name}"
     f.puts "WIDGETS_PROFILE_UUID=#{widgets_uuid}"
     f.puts "WIDGETS_PROFILE_NAME=#{widgets_name}"
+    f.puts "WATCH_PROFILE_UUID=#{watch_uuid}"
+    f.puts "WATCH_PROFILE_NAME=#{watch_name}"
+    f.puts "WATCH_WIDGETS_PROFILE_UUID=#{watch_widgets_uuid}"
+    f.puts "WATCH_WIDGETS_PROFILE_NAME=#{watch_widgets_name}"
   end
 end
-puts ">> Provisioning Profiles listos."
+puts ">> Provisioning Profiles listos (4 targets: iOS + Widgets + Watch + WatchWidgets)."
