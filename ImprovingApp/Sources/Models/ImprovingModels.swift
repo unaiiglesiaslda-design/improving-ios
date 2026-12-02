@@ -1943,6 +1943,17 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
     var detectedNapMinutes: Int? = nil
     var detectedNapSpans: [SleepStageBlock]? = nil
     var sleepPerformancePct: Int? = nil
+    /// Dual-sensor fusion provenance (optional, backward-compatible with older persisted snapshots).
+    var dualSensorFusionLabel: String? = nil
+    var sleepSourceLabel: String? = nil
+    var stressSourceLabel: String? = nil
+    var hrvSourceDeviceLabel: String? = nil
+    /// Preserved Apple Watch / HealthKit HRV & RHR snapshot so switching Dual-Sensor Fusion modes
+    /// between `Automática`, `WHOOP`, and `Watch` recomputes instantaneously offline without losing data!
+    var watchBaselineHrvMs: Double? = nil
+    var watchBaselineHrvLabel: String? = nil
+    var watchBaselineHrvSampleCount: Int? = nil
+    var watchBaselineRhrBpm: Double? = nil
 
     /// Minimum real asleep duration (2 hours) required for a session to qualify as a genuine primary sleep
     /// rather than a short couch doze, sensor glitch, or partial early-night fragment at ~01:00 AM.
@@ -1974,6 +1985,8 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         case stressSeries24h, energySeries24h, stressSamples5m, energySamples5m
         case strengthMinutes, workouts
         case hrvSampleCount, detectedNapMinutes, detectedNapSpans, sleepPerformancePct
+        case dualSensorFusionLabel, sleepSourceLabel, stressSourceLabel, hrvSourceDeviceLabel
+        case watchBaselineHrvMs, watchBaselineHrvLabel, watchBaselineHrvSampleCount, watchBaselineRhrBpm
     }
 
     init(
@@ -2028,7 +2041,15 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         hrvSampleCount: Int? = nil,
         detectedNapMinutes: Int? = nil,
         detectedNapSpans: [SleepStageBlock]? = nil,
-        sleepPerformancePct: Int? = nil
+        sleepPerformancePct: Int? = nil,
+        dualSensorFusionLabel: String? = nil,
+        sleepSourceLabel: String? = nil,
+        stressSourceLabel: String? = nil,
+        hrvSourceDeviceLabel: String? = nil,
+        watchBaselineHrvMs: Double? = nil,
+        watchBaselineHrvLabel: String? = nil,
+        watchBaselineHrvSampleCount: Int? = nil,
+        watchBaselineRhrBpm: Double? = nil
     ) {
         self.dateIso = dateIso
         self.liveHrBpm = liveHrBpm
@@ -2082,6 +2103,14 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         self.detectedNapMinutes = detectedNapMinutes
         self.detectedNapSpans = detectedNapSpans
         self.sleepPerformancePct = sleepPerformancePct
+        self.dualSensorFusionLabel = dualSensorFusionLabel
+        self.sleepSourceLabel = sleepSourceLabel
+        self.stressSourceLabel = stressSourceLabel
+        self.hrvSourceDeviceLabel = hrvSourceDeviceLabel
+        self.watchBaselineHrvMs = watchBaselineHrvMs
+        self.watchBaselineHrvLabel = watchBaselineHrvLabel
+        self.watchBaselineHrvSampleCount = watchBaselineHrvSampleCount
+        self.watchBaselineRhrBpm = watchBaselineRhrBpm
     }
 
     init(from decoder: Decoder) throws {
@@ -2139,6 +2168,96 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         detectedNapMinutes = try c.decodeIfPresent(Int.self, forKey: .detectedNapMinutes)
         detectedNapSpans = try c.decodeIfPresent([SleepStageBlock].self, forKey: .detectedNapSpans)
         sleepPerformancePct = try c.decodeIfPresent(Int.self, forKey: .sleepPerformancePct)
+        dualSensorFusionLabel = try c.decodeIfPresent(String.self, forKey: .dualSensorFusionLabel)
+        sleepSourceLabel = try c.decodeIfPresent(String.self, forKey: .sleepSourceLabel)
+        stressSourceLabel = try c.decodeIfPresent(String.self, forKey: .stressSourceLabel)
+        hrvSourceDeviceLabel = try c.decodeIfPresent(String.self, forKey: .hrvSourceDeviceLabel)
+        watchBaselineHrvMs = try c.decodeIfPresent(Double.self, forKey: .watchBaselineHrvMs)
+        watchBaselineHrvLabel = try c.decodeIfPresent(String.self, forKey: .watchBaselineHrvLabel)
+        watchBaselineHrvSampleCount = try c.decodeIfPresent(Int.self, forKey: .watchBaselineHrvSampleCount)
+        watchBaselineRhrBpm = try c.decodeIfPresent(Double.self, forKey: .watchBaselineRhrBpm)
+    }
+}
+
+// MARK: - Dual-Sensor Fusion (WHOOP 4.0 / 5.0 Direct BLE + Apple Watch HealthKit)
+
+enum DualSensorFusionMode: String, Codable, CaseIterable, Identifiable, Hashable {
+    case autoBestOfBoth = "autoBestOfBoth"
+    case whoopPrimary = "whoopPrimary"
+    case appleWatchPrimary = "appleWatchPrimary"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .autoBestOfBoth: return "Automática"
+        case .whoopPrimary: return "WHOOP"
+        case .appleWatchPrimary: return "Watch"
+        }
+    }
+
+    var shortBadge: String {
+        switch self {
+        case .autoBestOfBoth: return "Lo mejor de ambos"
+        case .whoopPrimary: return "Prioridad pulsera"
+        case .appleWatchPrimary: return "Prioridad reloj"
+        }
+    }
+
+    var explanation: String {
+        switch self {
+        case .autoBestOfBoth:
+            return "Entrelaza ambos sensores: Apple Watch aporta fases de sueño, GPS, VO₂ máx., temperatura absoluta, SpO₂ y calorías; WHOOP 4.0 aporta VFC RMSSD continua latido a latido dentro del sueño del reloj, FCR nocturna continua, cobertura 24/7 sin huecos de carga y entrenamientos o noches sin reloj."
+        case .whoopPrimary:
+            return "WHOOP 4.0 lidera VFC, FCR nocturna, estrés y batería 24/7; Apple Watch complementa con fases de sueño detalladas, rutas GPS, VO₂ máx., pasos y rutinas de fuerza."
+        case .appleWatchPrimary:
+            return "Apple Watch lidera todas las métricas principales; WHOOP 4.0 actúa como respaldo automático en noches o entrenos sin reloj y rellena los huecos de FC mientras cargas el Watch."
+        }
+    }
+}
+
+/// Compact 5-minute aggregated WHOOP BLE telemetry bin persisted per day so cross-device fusion with
+/// Apple Watch / HealthKit is completely order-independent and non-destructive across re-syncs.
+struct WhoopBleFiveMinBin: Codable, Equatable, Hashable {
+    var minuteOfDay: Int       // 0, 5, 10, ..., 1435
+    var epochSec: Int64        // Unix timestamp of bin start
+    var avgHrBpm: Double       // Weighted mean HR in this 5-min bin
+    var minHrBpm: Double
+    var maxHrBpm: Double
+    var hrSampleCount: Int
+    var rmssdMs: Double? = nil // Kubios-filtered beat-to-beat RMSSD (ms) from R-R intervals
+    var rrBeatCount: Int = 0
+    var rsaRespRpm: Double? = nil // Beat-to-beat RSA respiratory rate (rpm) when clean nocturnal signal
+    var motionDeltaG: Double? = nil // Mean consecutive 1 Hz gravity L2 delta (g) for wrist stillness
+    var stepDelta: Int? = nil
+    var skinTempRawMedian: Int? = nil // WHOOP 4.0 raw ADC (550...2040) or WHOOP 5 centidegree raw
+}
+
+/// Durable per-day WHOOP BLE sensor cache stored alongside `realHistory` in its own partitioned JSON file.
+struct WhoopBleDailySensorCache: Codable, Equatable {
+    var dateIso: String
+    var deviceFamilyRaw: String // "whoop4" or "whoop5"
+    var binsByMinute: [Int: WhoopBleFiveMinBin]
+    var lastUpdatedEpoch: Int64
+
+    var sortedBins: [WhoopBleFiveMinBin] {
+        binsByMinute.keys.sorted().compactMap { binsByMinute[$0] }
+    }
+
+    var totalHrSamples: Int {
+        binsByMinute.values.reduce(0) { $0 + $1.hrSampleCount }
+    }
+
+    var totalRrBeats: Int {
+        binsByMinute.values.reduce(0) { $0 + $1.rrBeatCount }
+    }
+
+    var hrCoverageMinutes: Int {
+        binsByMinute.count * 5
+    }
+
+    var displayDeviceLabel: String {
+        deviceFamilyRaw == "whoop5" ? "WHOOP 5.0" : "WHOOP 4.0"
     }
 }
 

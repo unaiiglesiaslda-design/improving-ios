@@ -291,7 +291,15 @@ enum WhoopExportImporter {
                     hrvSampleCount: preserveExistingRmssd ? (cur.hrvSampleCount ?? imp.hrvSampleCount) : (imp.hrvSampleCount ?? cur.hrvSampleCount),
                     detectedNapMinutes: imp.detectedNapMinutes ?? cur.detectedNapMinutes,
                     detectedNapSpans: imp.detectedNapSpans ?? cur.detectedNapSpans,
-                    sleepPerformancePct: imp.sleepPerformancePct ?? cur.sleepPerformancePct
+                    sleepPerformancePct: imp.sleepPerformancePct ?? cur.sleepPerformancePct,
+                    dualSensorFusionLabel: imp.dualSensorFusionLabel ?? cur.dualSensorFusionLabel,
+                    sleepSourceLabel: imp.sleepSourceLabel ?? cur.sleepSourceLabel,
+                    stressSourceLabel: imp.stressSourceLabel ?? cur.stressSourceLabel,
+                    hrvSourceDeviceLabel: preserveExistingRmssd ? (cur.hrvSourceDeviceLabel ?? imp.hrvSourceDeviceLabel) : (imp.hrvSourceDeviceLabel ?? cur.hrvSourceDeviceLabel),
+                    watchBaselineHrvMs: imp.watchBaselineHrvMs ?? cur.watchBaselineHrvMs,
+                    watchBaselineHrvLabel: imp.watchBaselineHrvLabel ?? cur.watchBaselineHrvLabel,
+                    watchBaselineHrvSampleCount: imp.watchBaselineHrvSampleCount ?? cur.watchBaselineHrvSampleCount,
+                    watchBaselineRhrBpm: imp.watchBaselineRhrBpm ?? cur.watchBaselineRhrBpm
                 )
                 // Strict real-sleep gating: never let stale or micro-sleep scores survive a merge!
                 if !combined.hasRecordedSleep {

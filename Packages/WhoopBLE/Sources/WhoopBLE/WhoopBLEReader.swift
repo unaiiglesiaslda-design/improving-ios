@@ -62,6 +62,9 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
     @Published public private(set) var latestHeartRate: Int?
     @Published public private(set) var latestBatteryPercent: Int?
     @Published public private(set) var isOffloadingHistory: Bool = false
+    @Published public private(set) var firmwareVersion: String?
+    @Published public private(set) var strapClockDriftSeconds: Int?
+    @Published public private(set) var backlogPagesBehind: Int?
 
     /// Stream of all decoded readings from the strap.
     public let readings: AsyncStream<WhoopReading>
@@ -79,6 +82,10 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
     private var disModel: String?
     private var disSerial: String?
     private var disHardwareRev: String?
+    private var sessionDeviceClockRef: Int?
+    private var sessionWallClockRef: Int?
+    private var sessionOldestUnix: Int?
+    private var sessionNewestUnix: Int?
 
     public override init() {
         var cont: AsyncStream<WhoopReading>.Continuation!
@@ -176,6 +183,83 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         sendCommand(.abortHistoricalTransmits, payload: [0x00])
     }
 
+    /// Trigger a short, reversible haptic vibration test on the connected strap.
+    public func sendHapticTest() {
+        guard let peripheral, let cmdChar = commandCharacteristic else {
+            emit(.log("No se pudo vibrar: WHOOP no conectada"))
+            return
+        }
+        switch activeFamily {
+        case .whoop4:
+            sendCommand(.runHapticsPattern, payload: [0x02, 0x03, 0x00, 0x00, 0x00])
+            emit(.log("Vibración de prueba enviada a WHOOP 4.0"))
+        case .whoop5:
+            let bytes = puffinCommandFrame(
+                cmd: 19,
+                seq: nextSeq(),
+                payload: MaverickHaptics.notificationBuzz(loops: 2)
+            )
+            peripheral.writeValue(Data(bytes), for: cmdChar, type: .withResponse)
+            emit(.log("Vibración de prueba enviada a WHOOP 5.0 / MG"))
+        }
+    }
+
+    /// Enable or disable standard BLE 0x180D Heart Rate broadcast so the WHOOP strap can also stream HR
+    /// to cycling computers, treadmills, or other BLE receivers.
+    public func setBroadcastHR(enabled: Bool) {
+        switch activeFamily {
+        case .whoop4:
+            sendCommand(.toggleGenericHRProfile, payload: [enabled ? 0x01 : 0x00])
+            emit(.log("Emisión FC BLE estándar \(enabled ? "activada" : "desactivada") en WHOOP 4.0"))
+        case .whoop5:
+            let payload: [UInt8] = [0x01] + Whoop5Config.deviceConfigBody(
+                name: "whoop_live_hr_in_adv_ind_pkt",
+                value: enabled ? 0x31 : 0x30
+            )
+            sendCommand(.setDeviceConfig, payload: payload)
+            emit(.log("Emisión FC BLE estándar \(enabled ? "activada" : "desactivada") en WHOOP 5.0 / MG"))
+        }
+    }
+
+    /// Arm the strap's native firmware haptic wake alarm using the hardware-confirmed payload for the active family.
+    /// Returns false if not connected or if the target date is in the past.
+    @discardableResult
+    public func armStrapAlarm(wakeDate: Date) -> Bool {
+        guard connectionState == .ready, commandCharacteristic != nil else { return false }
+        let nowSec = Date().timeIntervalSince1970
+        let targetSec = wakeDate.timeIntervalSince1970
+        guard targetSec > nowSec + 30 else { return false }
+
+        switch activeFamily {
+        case .whoop4:
+            let epochU32 = UInt32(clamping: Int64(targetSec.rounded()))
+            sendCommand(.setAlarmTime, payload: WhoopCommand.setAlarmPayload(epochSec: epochU32))
+            if let drift = strapClockDriftSeconds, abs(drift) > 120 {
+                emit(.log("Alarma WHOOP 4.0 armada (aviso: desfase reloj interno \(drift)s — mantén alarma de respaldo)"))
+            } else {
+                emit(.log("Alarma háptica armada en firmware WHOOP 4.0"))
+            }
+            return true
+        case .whoop5:
+            let wakeMs = Int64((targetSec * 1000.0).rounded())
+            sendCommand(.setAlarmTime, payload: AlarmPayload.setAlarmRev4(wakeEpochMs: wakeMs))
+            emit(.log("Alarma háptica armada en firmware WHOOP 5.0 / MG"))
+            return true
+        }
+    }
+
+    /// Cancel any armed firmware haptic alarm on the connected strap.
+    public func disableStrapAlarm() {
+        guard connectionState == .ready, commandCharacteristic != nil else { return }
+        switch activeFamily {
+        case .whoop4:
+            sendCommand(.disableAlarm, payload: [0x01])
+        case .whoop5:
+            sendCommand(.disableAlarm, payload: AlarmPayload.disableRev2())
+        }
+        emit(.log("Alarma háptica desactivada en WHOOP"))
+    }
+
     // MARK: - Internals
 
     private func nextSeq() -> UInt8 {
@@ -198,6 +282,13 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         disModel = nil
         disSerial = nil
         disHardwareRev = nil
+        firmwareVersion = nil
+        strapClockDriftSeconds = nil
+        backlogPagesBehind = nil
+        sessionDeviceClockRef = nil
+        sessionWallClockRef = nil
+        sessionOldestUnix = nil
+        sessionNewestUnix = nil
     }
 
     private func runPostBondHandshake() {
@@ -207,14 +298,18 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
 
         switch activeFamily {
         case .whoop4:
+            sendCommand(.exitHighFreqSync, payload: [0x00])
             sendCommand(.getHelloHarvard, payload: [0x00])
             sendCommand(.reportVersionInfo, payload: [0x00])
             sendCommand(.getClock, payload: [0x00])
             sendCommand(.sendR10R11Realtime, payload: [0x00]) // stop ~2/s raw flood
+            sendCommand(.toggleRealtimeHR, payload: [0x01])
             sendCommand(.getDataRange, payload: [0x00])
         case .whoop5:
             sendCommand(.getHello, payload: [0x01])
             sendCommand(.getBatteryLevel, payload: [0x00])
+            sendCommand(.getClock, payload: [0x00])
+            sendCommand(.toggleRealtimeHR, payload: [0x01])
             sendCommand(.getDataRange, payload: [0x00])
         }
     }
@@ -224,6 +319,27 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         guard parsed.ok else { return }
 
         let nowUnix = Int(Date().timeIntervalSince1970)
+
+        // Capture strap RTC clock, firmware version, and GET_DATA_RANGE window for accurate historical offload
+        if parsed.typeName == "COMMAND_RESPONSE" {
+            if let strapClock = parsed.parsed["clock"]?.intValue, strapClock > 0 {
+                sessionDeviceClockRef = strapClock
+                sessionWallClockRef = nowUnix
+                strapClockDriftSeconds = nowUnix - strapClock
+            }
+            if let fw = parsed.parsed["fw_harvard"]?.stringValue ?? parsed.parsed["fw_version"]?.stringValue {
+                firmwareVersion = fw
+            }
+            let cmdOff = (activeFamily == .whoop5) ? 10 : 6
+            if DataRange.acceptsReply(raw, cmdOff: cmdOff, opcode: WhoopCommand.getDataRange.rawValue, verdictOK: parsed.ok),
+               !DataRange.isPendingResponse(raw, cmdOff: cmdOff) {
+                sessionOldestUnix = DataRange.oldestUnix(from: raw)
+                sessionNewestUnix = DataRange.newestUnix(from: raw, wallNowUnix: nowUnix, futureSkewSeconds: 86_400)
+                if let behind = DataRange.pagesBehind(from: raw, cmdOff: cmdOff) {
+                    backlogPagesBehind = behind
+                }
+            }
+        }
 
         // Check historical metadata state machine (HISTORY_START / HISTORY_END / HISTORY_COMPLETE)
         if parsed.typeName == "METADATA" {
@@ -237,9 +353,11 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
                 pendingHistoryFrames.removeAll(keepingCapacity: true)
                 let streams = extractHistoricalStreams(
                     chunk,
-                    deviceClockRef: nowUnix,
-                    wallClockRef: nowUnix,
-                    family: activeFamily
+                    deviceClockRef: sessionDeviceClockRef ?? nowUnix,
+                    wallClockRef: sessionWallClockRef ?? nowUnix,
+                    family: activeFamily,
+                    sessionOldestUnix: sessionOldestUnix,
+                    sessionNewestUnix: sessionNewestUnix
                 )
                 // Extract the 8-byte ack block (WHOOP 4: frame[17..<25], WHOOP 5: frame[21..<29])
                 let ackStart = (activeFamily == .whoop5) ? 21 : 17
@@ -249,6 +367,7 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
             case .complete:
                 isOffloadingHistory = false
                 pendingHistoryFrames.removeAll()
+                backlogPagesBehind = 0
                 emit(.historicalComplete)
                 return
             case .other:

@@ -681,7 +681,11 @@ extension ImprovingStore {
 
     // MARK: - Async Debounced Background Persistence (Schema-Versioned + Partitioned Dirty-Domain Writes + .bak + File Protection!)
 
-    func buildPersistedSnapshot(includeBiometrics: Bool = true, includeCoach: Bool = true) -> PersistedSnapshot {
+    func buildPersistedSnapshot(
+        includeBiometrics: Bool = true,
+        includeCoach: Bool = true,
+        includeWhoopCache: Bool = true
+    ) -> PersistedSnapshot {
         let orderedSigs = processedAutoSyncSignaturesOrder.isEmpty
             ? Array(processedAutoSyncSignatures.prefix(80))
             : Array(processedAutoSyncSignaturesOrder.suffix(80))
@@ -742,7 +746,12 @@ extension ImprovingStore {
             activeGoalEventPlan: activeGoalEventPlan,
             voiceReadoutAutoEnabled: voiceReadoutAutoEnabled,
             hrvCalculationMethod: hrvCalculationMethod,
-            useMindfulMorningHrv: useMindfulMorningHrv
+            useMindfulMorningHrv: useMindfulMorningHrv,
+            dualSensorFusionMode: dualSensorFusionMode,
+            preferredWhoopModelRaw: preferredWhoopModel.rawValue,
+            whoopBroadcastHrEnabled: whoopBroadcastHrEnabled,
+            whoopFirmwareAlarmSyncEnabled: whoopFirmwareAlarmSyncEnabled,
+            whoopSensorCacheByDate: includeWhoopCache ? whoopSensorCacheByDate : nil
         )
     }
 
@@ -782,12 +791,14 @@ extension ImprovingStore {
         _ snap: PersistedSnapshot,
         to targetURL: URL,
         writeBiometrics: Bool = true,
-        writeCoach: Bool = true
+        writeCoach: Bool = true,
+        writeWhoopCache: Bool = true
     ) {
         let enc = JSONEncoder()
         // Partition heavy high-churn domains into dedicated sibling files and ONLY encode/write dirty partitions!
         let bioURL = companionURL(for: targetURL, suffix: "biometrics")
         let coachURL = companionURL(for: targetURL, suffix: "coach")
+        let whoopURL = companionURL(for: targetURL, suffix: "whoopcache")
         var coreSnap = snap
         if writeBiometrics {
             if let bioData = try? enc.encode(snap.realHistory) {
@@ -805,6 +816,14 @@ extension ImprovingStore {
         } else {
             coreSnap.coachThreads = nil
         }
+        if writeWhoopCache {
+            if let wc = snap.whoopSensorCacheByDate, let whoopData = try? enc.encode(wc) {
+                writeAtomicProtected(whoopData, to: whoopURL)
+                coreSnap.whoopSensorCacheByDate = nil // Stored in dedicated partitioned WHOOP cache file
+            }
+        } else {
+            coreSnap.whoopSensorCacheByDate = nil
+        }
         guard let coreData = try? enc.encode(coreSnap) else { return }
         writeAtomicProtected(coreData, to: targetURL)
     }
@@ -814,30 +833,51 @@ extension ImprovingStore {
         let fm = FileManager.default
         let bioURL = Self.companionURL(for: targetURL, suffix: "biometrics")
         let coachURL = Self.companionURL(for: targetURL, suffix: "coach")
+        let whoopURL = Self.companionURL(for: targetURL, suffix: "whoopcache")
 
         let bioRev = biometricsRevision
         let coachRev = coachRevision
+        let whoopRev = whoopCacheRevision
         let includeBio = (bioRev != persistedBiometricsRevision)
             || (!realHistory.isEmpty && !fm.fileExists(atPath: bioURL.path))
         let includeCoach = (coachRev != persistedCoachRevision)
             || (!coachThreads.isEmpty && !fm.fileExists(atPath: coachURL.path))
+        let includeWhoop = (whoopRev != persistedWhoopCacheRevision)
+            || (!whoopSensorCacheByDate.isEmpty && !fm.fileExists(atPath: whoopURL.path))
 
-        let snap = buildPersistedSnapshot(includeBiometrics: includeBio, includeCoach: includeCoach)
+        let snap = buildPersistedSnapshot(
+            includeBiometrics: includeBio,
+            includeCoach: includeCoach,
+            includeWhoopCache: includeWhoop
+        )
         publishWidgetSnapshot(triggerReload: true)
 
         pendingPersistWorkItem?.cancel()
         if immediate {
             pendingPersistWorkItem = nil
             persistenceQueue.sync {
-                Self.writeProtectedSnapshot(snap, to: targetURL, writeBiometrics: includeBio, writeCoach: includeCoach)
+                Self.writeProtectedSnapshot(
+                    snap,
+                    to: targetURL,
+                    writeBiometrics: includeBio,
+                    writeCoach: includeCoach,
+                    writeWhoopCache: includeWhoop
+                )
             }
             if includeBio { persistedBiometricsRevision = bioRev }
             if includeCoach { persistedCoachRevision = coachRev }
+            if includeWhoop { persistedWhoopCacheRevision = whoopRev }
             return
         }
 
         let work = DispatchWorkItem { [weak self] in
-            Self.writeProtectedSnapshot(snap, to: targetURL, writeBiometrics: includeBio, writeCoach: includeCoach)
+            Self.writeProtectedSnapshot(
+                snap,
+                to: targetURL,
+                writeBiometrics: includeBio,
+                writeCoach: includeCoach,
+                writeWhoopCache: includeWhoop
+            )
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if includeBio && self.persistedBiometricsRevision < bioRev {
@@ -845,6 +885,9 @@ extension ImprovingStore {
                 }
                 if includeCoach && self.persistedCoachRevision < coachRev {
                     self.persistedCoachRevision = coachRev
+                }
+                if includeWhoop && self.persistedWhoopCacheRevision < whoopRev {
+                    self.persistedWhoopCacheRevision = whoopRev
                 }
             }
         }
@@ -913,6 +956,12 @@ extension ImprovingStore {
         let coachURL = Self.companionURL(for: primaryURL, suffix: "coach")
         if let partCoach = Self.loadProtectedOrBackup([CoachChatThread].self, from: coachURL), !partCoach.isEmpty {
             snap.coachThreads = partCoach
+        }
+        let whoopURL = Self.companionURL(for: primaryURL, suffix: "whoopcache")
+        if let partWhoop = Self.loadProtectedOrBackup([String: WhoopBleDailySensorCache].self, from: whoopURL), !partWhoop.isEmpty {
+            var mergedCache = snap.whoopSensorCacheByDate ?? [:]
+            for (k, v) in partWhoop { mergedCache[k] = v }
+            snap.whoopSensorCacheByDate = mergedCache
         }
     }
 
@@ -988,6 +1037,14 @@ extension ImprovingStore {
         if let vAuto = snap.voiceReadoutAutoEnabled { voiceReadoutAutoEnabled = vAuto }
         if let hrvMethod = snap.hrvCalculationMethod { hrvCalculationMethod = hrvMethod }
         if let mindful = snap.useMindfulMorningHrv { useMindfulMorningHrv = mindful }
+        if let fMode = snap.dualSensorFusionMode { dualSensorFusionMode = fMode }
+        if let wModelRaw = snap.preferredWhoopModelRaw, let wModel = WhoopModel(rawValue: wModelRaw) {
+            preferredWhoopModel = wModel
+            whoopDeviceName = wModel.displayName
+        }
+        if let bHr = snap.whoopBroadcastHrEnabled { whoopBroadcastHrEnabled = bHr }
+        if let wAlarm = snap.whoopFirmwareAlarmSyncEnabled { whoopFirmwareAlarmSyncEnabled = wAlarm }
+        if let wCache = snap.whoopSensorCacheByDate { whoopSensorCacheByDate = wCache }
 
         // Automatically migrate retired Gemini 2.0 / 2.5-flash-lite defaults to live Auto-Discovery ("auto")
         if snap.selectedGeminiModel == "gemini-2.5-flash-lite" || snap.selectedGeminiModel == "gemini-2.0-flash" || snap.selectedGeminiModel.isEmpty {

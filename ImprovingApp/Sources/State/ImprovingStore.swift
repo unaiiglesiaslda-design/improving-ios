@@ -99,6 +99,11 @@ final class ImprovingStore: ObservableObject {
         var voiceReadoutAutoEnabled: Bool?
         var hrvCalculationMethod: HRVCalculationMethod?
         var useMindfulMorningHrv: Bool?
+        var dualSensorFusionMode: DualSensorFusionMode?
+        var preferredWhoopModelRaw: String?
+        var whoopBroadcastHrEnabled: Bool?
+        var whoopFirmwareAlarmSyncEnabled: Bool?
+        var whoopSensorCacheByDate: [String: WhoopBleDailySensorCache]?
     }
 
     static weak var activeSharedStore: ImprovingStore?
@@ -190,10 +195,24 @@ final class ImprovingStore: ObservableObject {
 
     @Published var whoopConnected: Bool = false
     @Published var whoopScanning: Bool = false
-    @Published var whoopDeviceName: String = "WHOOP 5.0"
+    @Published var whoopOffloadingHistory: Bool = false
+    @Published var whoopDeviceName: String = "WHOOP 4.0"
+    @Published var whoopFirmwareVersion: String? = nil
+    @Published var whoopBacklogPagesBehind: Int? = nil
     @Published var whoopBatteryPct: Int? = nil
+    @Published var preferredWhoopModel: WhoopModel = .whoop4
+    @Published var dualSensorFusionMode: DualSensorFusionMode = .autoBestOfBoth
+    @Published var whoopBroadcastHrEnabled: Bool = false
+    @Published var whoopFirmwareAlarmSyncEnabled: Bool = true
+    @Published var whoopSensorCacheByDate: [String: WhoopBleDailySensorCache] = [:] {
+        didSet {
+            if !isRestoringPersistedState {
+                whoopCacheRevision &+= 1
+            }
+        }
+    }
     @Published var bleLogs: [String] = [
-        "Conecta WHOOP BLE, Apple Health en vivo o importa exportar.zip para ver tus datos reales"
+        "Conecta tu WHOOP 4.0 por Bluetooth para fusionarla automáticamente con Apple Watch (sin suscripción)."
     ]
 
     @Published var healthKitAuthorized: Bool = false
@@ -233,7 +252,7 @@ final class ImprovingStore: ObservableObject {
 
     func ensureDerivedCacheFresh() {
         let weatherKey = weatherSnapshot.map { "\($0.strainAdjustmentPct)#\($0.extraHydrationMl)" } ?? "none"
-        let fp = "\(dataRevision)#\(selectedDateIso)#\(hrvCalculationMethod.rawValue)#\(useMindfulMorningHrv)#\(hasImportedOrPairedRealData)#\(realHistory.count)#\(strengthLogs.count)#\(labReports.count)#\(journalCheckinsByDate.count)#\(mealsByDate.count)#\(napMinutesByDate.count)#\(sleepGoalPct)#\(globalGoalMode.rawValue)#\(autoDeloadModeActive)#\(cycleTrackingSettings.isEnabled)#\(dynamicStrainNutritionEnabled)#\(weatherKey)"
+        let fp = "\(dataRevision)#\(selectedDateIso)#\(hrvCalculationMethod.rawValue)#\(useMindfulMorningHrv)#\(dualSensorFusionMode.rawValue)#\(whoopSensorCacheByDate.count)#\(hasImportedOrPairedRealData)#\(realHistory.count)#\(strengthLogs.count)#\(labReports.count)#\(journalCheckinsByDate.count)#\(mealsByDate.count)#\(napMinutesByDate.count)#\(sleepGoalPct)#\(globalGoalMode.rawValue)#\(autoDeloadModeActive)#\(cycleTrackingSettings.isEnabled)#\(dynamicStrainNutritionEnabled)#\(weatherKey)"
         if derivedCacheFingerprint != fp {
             derivedCacheFingerprint = fp
             cachedTrainingLoad.removeAll(keepingCapacity: true)
@@ -297,6 +316,8 @@ final class ImprovingStore: ObservableObject {
     var persistedBiometricsRevision: UInt64 = 0
     var coachRevision: UInt64 = 0
     var persistedCoachRevision: UInt64 = 0
+    var whoopCacheRevision: UInt64 = 0
+    var persistedWhoopCacheRevision: UInt64 = 0
 
     // 4-Hour Time-Aware Section Coaching Cache
     @Published var sectionCoachingCache: [String: SectionCoachingCard] = [:]

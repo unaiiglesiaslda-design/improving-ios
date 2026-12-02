@@ -416,6 +416,7 @@ extension ImprovingStore {
             var priorLnHrvBevelHighDensity: [Double] = []
             var priorLnHrvWhoop: [Double] = []
             var priorLnHrvWhoopHighDensity: [Double] = []
+            var priorLnHrvWhoopBle: [Double] = []
             var priorLnHrvMindful: [Double] = []
             var priorLnHrvSdnn: [Double] = []
             var priorRhr: [Double] = []
@@ -537,12 +538,16 @@ extension ImprovingStore {
                     )
                 }
 
-                // 2. Causal Method-Calibrated Recovery % with 4 separate HRV pools + high-density AFib separation + EWMA + Luteal Calibration
+                // 2. Causal Method-Calibrated Recovery % with 5 separate HRV pools (including dedicated WHOOP 4.0/5.0 BLE pool!) + high-density AFib separation + EWMA + Luteal Calibration
                 let dayIsMindful = (day.hrvMethodLabel?.uppercased().contains("MINDFULNESS") == true)
+                let dayIsWhoopBle = Self.isWhoopBleHrvLabel(day.hrvMethodLabel)
                 let dayIsAfibHighDensity = (day.hrvSampleCount ?? 0) >= 12
                 let poolMethod = HRVCalculationMethod.inferFromLabel(day.hrvMethodLabel, fallback: activeMethod)
                 let activePriorHrv: [Double] = {
                     if dayIsMindful { return priorLnHrvMindful }
+                    if dayIsWhoopBle {
+                        return priorLnHrvWhoopBle.count >= 7 ? priorLnHrvWhoopBle : (!priorLnHrvWhoopBle.isEmpty ? priorLnHrvWhoopBle : priorLnHrvWhoop)
+                    }
                     switch poolMethod {
                     case .appleHealth:
                         return priorLnHrvSdnn
@@ -617,6 +622,8 @@ extension ImprovingStore {
                 if let h = day.hrvMs, h > 2.0 {
                     if dayIsMindful {
                         priorLnHrvMindful.append(log(h))
+                    } else if dayIsWhoopBle {
+                        priorLnHrvWhoopBle.append(log(h))
                     } else {
                         switch poolMethod {
                         case .appleHealth:
@@ -1320,6 +1327,7 @@ extension ImprovingStore {
             )
             self?.notificationStatusText = status
         }
+        syncWhoopFirmwareAlarmIfConnected()
     }
 
     func triggerTestLocalNotification() {
@@ -1328,6 +1336,7 @@ extension ImprovingStore {
             let status = await LocalNotificationManager.shared.sendTestNotification(userName: uName)
             self?.notificationStatusText = status
         }
+        syncWhoopFirmwareAlarmIfConnected()
     }
 
     // MARK: - Individual Workout Selection, Editing & Deletion
