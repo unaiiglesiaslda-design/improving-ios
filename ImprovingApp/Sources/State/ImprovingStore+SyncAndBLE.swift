@@ -585,11 +585,15 @@ extension ImprovingStore {
 
     // MARK: - HealthKit & WHOOP Live Connectors (Full 60-Day Pipeline, Configurable HRV & Workout Telemetry)
 
+    /// Verified 90-day observed workout peak HR (0 when no sustained peak exceeds Tanaka).
+    var observedPeakHrBpm90d: Int {
+        let recent90 = Array(activeHistory.keys.sorted().suffix(90)).compactMap { activeHistory[$0] }
+        return WhoopPhysiologyEngine.computeObservedPeakHrBpm(history: recent90, profile: userProfile)
+    }
+
     /// Auto-calibrated personal Max HR combining Tanaka age norm with verified 90-day observed workout peaks.
     var observedMaxHeartRateBpm: Int {
-        let recent90 = Array(activeHistory.keys.sorted().suffix(90)).compactMap { activeHistory[$0] }
-        let peak = WhoopPhysiologyEngine.computeObservedPeakHrBpm(history: recent90, profile: userProfile)
-        return WhoopPhysiologyEngine.computeMaxHeartRate(profile: userProfile, observedPeakBpm: peak)
+        WhoopPhysiologyEngine.computeMaxHeartRate(profile: userProfile, observedPeakBpm: observedPeakHrBpm90d)
     }
 
     func syncHealthKitConfiguration() {
@@ -1389,18 +1393,44 @@ extension ImprovingStore {
                 }
             }
 
-            if !snap.intradayHrSamples.isEmpty {
-                let hrTuples: [(Int64, Int, Double)] = snap.intradayHrSamples.map { s in
-                    let ep = Int64(s.date.timeIntervalSince1970)
-                    let c = cal.dateComponents([.hour, .minute], from: s.date)
-                    return (ep, (c.hour ?? 0) * 60 + (c.minute ?? 0), s.value)
+            // Unify daily Z0..Z5 from pause-filtered workout hrZoneSeconds6 + strictly non-workout intraday HR samples
+            // so workout tables and daily HR zone totals use the exact same source of truth without double counting!
+            var coveredWorkoutSpans: [ClosedRange<Int64>] = []
+            var exactWorkoutZoneSec6 = [0, 0, 0, 0, 0, 0]
+            for wk in d.workouts {
+                if let z6 = wk.hrZoneSeconds6, z6.count == 6, z6.reduce(0, +) > 0 {
+                    for i in 0..<6 { exactWorkoutZoneSec6[i] += max(z6[i], 0) }
+                    if let sEp = wk.startEpochSec {
+                        let spanSec = Int64(max(wk.totalDurationSec ?? (wk.durationMin * 60), 60))
+                        coveredWorkoutSpans.append(sEp...(sEp + spanSec))
+                    }
                 }
-                d.hrZoneMinutes = AppleHealthExportImporter.computeHrZoneMinutes(
-                    samples: hrTuples.map { ($0.0, $0.2) },
-                    workoutSpans: workoutSpans,
-                    maxHr: maxHr,
-                    rhr: rhrRef
-                )
+            }
+            let hasExactWorkoutZones = exactWorkoutZoneSec6.reduce(0, +) > 0
+
+            if !snap.intradayHrSamples.isEmpty || hasExactWorkoutZones {
+                var dailyZones6 = exactWorkoutZoneSec6.map { Int((Double($0) / 60.0).rounded()) }
+                if !snap.intradayHrSamples.isEmpty {
+                    let residualSamples: [(Int64, Double)] = snap.intradayHrSamples.compactMap { s in
+                        let ep = Int64(s.date.timeIntervalSince1970)
+                        if coveredWorkoutSpans.contains(where: { $0.contains(ep) }) { return nil }
+                        return (ep, s.value)
+                    }
+                    let uncoveredWorkoutSpans = workoutSpans.filter { sp in
+                        !coveredWorkoutSpans.contains(where: { $0.overlaps(sp) })
+                    }
+                    if residualSamples.count >= 2 {
+                        let residualMin6 = AppleHealthExportImporter.computeHrZoneMinutes6(
+                            samples: residualSamples,
+                            workoutSpans: uncoveredWorkoutSpans,
+                            maxHr: maxHr,
+                            rhr: rhrRef
+                        )
+                        for i in 0..<6 { dailyZones6[i] += residualMin6[i] }
+                    }
+                }
+                d.hrZone0Minutes = dailyZones6[0] > 0 ? dailyZones6[0] : nil
+                d.hrZoneMinutes = Array(dailyZones6.dropFirst())
                 hasReal = true
             }
 
@@ -1453,10 +1483,11 @@ extension ImprovingStore {
                 prevDayStrainPct = 0
             }
 
-            // 9. Motion-Filtered 5-Minute Stress (Steps + Active Kcal 5m + Dynamic EPOC Cooldown + ±20m AFib Daytime HRV) + Strain-Scaled Energy Bank!
+            // 9. Continuous 5-Minute Stress (Resting Autonomic + Active Workout Stress + EPOC Recovery + ±20m AFib Daytime HRV) + Strain-Scaled Energy Bank!
+            let dayStartEpToday = Int64(cal.startOfDay(for: snap.day).timeIntervalSince1970)
             let workoutLoadSpans: [(span: ClosedRange<Int64>, strainPct: Int)] = d.workouts.compactMap { w in
-                guard let sEp = w.startEpochSec, w.durationMin > 0 else { return nil }
-                return (sEp...(sEp + Int64(w.durationMin * 60)), max(w.strainPct, 1))
+                guard let sp = Self.workoutSpanEpochs(for: w, dayStartEpoch: dayStartEpToday) else { return nil }
+                return (sp, max(w.strainPct, 1))
             }
             let daytimeHrvTuples: [(Int64, Double)] = snap.intradayHrvSamples.map { (Int64($0.date.timeIntervalSince1970), $0.value) }
             let daytimeHrvPopMean = log(max(norms.hrvExpectedMs * poolMethod.hrvPopulationScale * 0.72, 12.0))
@@ -1470,12 +1501,20 @@ extension ImprovingStore {
                 ewmaHalfLifeDays: 6.0
             )
             var stress5m: [TimedBiometricPoint] = []
-            if !snap.intradayHrSamples.isEmpty {
-                let hrTuples: [(Int64, Int, Double)] = snap.intradayHrSamples.map { s in
-                    let ep = Int64(s.date.timeIntervalSince1970)
-                    let c = cal.dateComponents([.hour, .minute], from: s.date)
-                    return (ep, (c.hour ?? 0) * 60 + (c.minute ?? 0), s.value)
+            var hrTuples: [(Int64, Int, Double)] = snap.intradayHrSamples.map { s in
+                let ep = Int64(s.date.timeIntervalSince1970)
+                let c = cal.dateComponents([.hour, .minute], from: s.date)
+                return (ep, (c.hour ?? 0) * 60 + (c.minute ?? 0), s.value)
+            }
+            // Also include per-workout HR samples so active workout segments always have continuous 5-min stress even if intraday HR skipped them!
+            for wk in d.workouts {
+                guard let wkPts = wk.hrSamples, !wkPts.isEmpty else { continue }
+                for pt in wkPts where (35.0...235.0).contains(pt.value) {
+                    let ep = pt.epochSec ?? (dayStartEpToday + Int64(pt.minuteOfDay * 60))
+                    hrTuples.append((ep, min(max(pt.minuteOfDay, 0), 1439), pt.value))
                 }
+            }
+            if !hrTuples.isEmpty {
                 let hrvFactor = WhoopPhysiologyEngine.computeStressHrvFactor(
                     hrvMs: d.hrvMs,
                     lnHrvBaselineMean: lnHrvBaseline.mean,
@@ -1494,7 +1533,8 @@ extension ImprovingStore {
                     daytimeLnHrvBaselineMean: daytimeLnHrvBaseline.mean,
                     method: activeMethod,
                     workoutLoadSpans: workoutLoadSpans,
-                    activeKcalBuckets5m: snap.intradayActiveKcalBuckets5m
+                    activeKcalBuckets5m: snap.intradayActiveKcalBuckets5m,
+                    includeWorkoutStress: true
                 )
                 if !stress5m.isEmpty {
                     d.stressSamples5m = stress5m

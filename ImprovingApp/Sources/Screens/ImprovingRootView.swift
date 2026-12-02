@@ -403,13 +403,21 @@ struct ImprovingRootView: View {
                 onOpenTrend: { item in
                     store.selectedTrendItem = item
                     push(.trendMetricDetail)
+                },
+                onOpenWorkout: { wk in
+                    store.selectedWorkoutItem = wk
+                    push(.workoutDetail)
                 }
             )
         case .energia:
             EnergiaScreen(
                 store: store,
                 onBack: { pop() },
-                onOpenSleepSession: { push(.sleepSessionDetail) }
+                onOpenSleepSession: { push(.sleepSessionDetail) },
+                onOpenWorkout: { wk in
+                    store.selectedWorkoutItem = wk
+                    push(.workoutDetail)
+                }
             )
         case .nutricion:
             NutricionScreen(

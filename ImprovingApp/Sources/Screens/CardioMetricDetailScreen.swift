@@ -1085,7 +1085,11 @@ struct CardioMetricDetailScreen: View {
         let totalM = minutes6.reduce(0, +)
         let dominantIdx = minutes6.enumerated().max(by: { $0.element < $1.element })?.offset ?? 1
         let activeIdx = (selectedZoneIdx >= 0 && selectedZoneIdx < 6 && minutes6[selectedZoneIdx] > 0) ? selectedZoneIdx : dominantIdx
-        let bpmRanges = WhoopPhysiologyEngine.hrZoneRangesBpm(profile: store.userProfile, restingHrBpm: store.restingHrBpm > 30 ? store.restingHrBpm : nil)
+        let bpmRanges = WhoopPhysiologyEngine.hrZoneRangesBpm(
+            profile: store.userProfile,
+            restingHrBpm: store.restingHrBpm > 30 ? store.restingHrBpm : nil,
+            observedPeakHrBpm: store.observedPeakHrBpm90d
+        )
         let activeRange = bpmRanges[min(activeIdx, bpmRanges.count - 1)]
         let activeMins = minutes6[activeIdx]
         let activeDurText = activeMins >= 60 ? "\(activeMins / 60) h \(activeMins % 60) min" : "\(activeMins) min"

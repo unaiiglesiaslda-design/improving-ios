@@ -1379,7 +1379,9 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
             (t1500, 900, 95.0)
         ]
         let walkBin: Int = 780 / 5
-        let stressNoHrv = AppleHealthExportImporter.buildFiveMinuteStressSamples(
+        // Default `includeWorkoutStress: true` measures physiological stress during workout (`t1010`, tagged `isWorkout == true`)
+        // AND smoothly dampens post-workout EPOC recovery (`t1105`) without leaving dead holes!
+        let stressWithWorkout = AppleHealthExportImporter.buildFiveMinuteStressSamples(
             hrSamples: hrSamples,
             rhrRef: 54.0,
             maxHr: 190.0,
@@ -1389,6 +1391,24 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
             workoutSpans: [wkStart...wkEnd],
             stepBuckets5m: [walkBin: 220],
             method: .bevel
+        )
+        XCTAssertEqual(stressWithWorkout.count, 5)
+        let wkStressPt = try XCTUnwrap(stressWithWorkout.first(where: { $0.minuteOfDay == 610 }))
+        XCTAssertEqual(wkStressPt.isWorkout, true)
+        XCTAssertGreaterThan(wkStressPt.value, 65.0)
+
+        // Legacy opt-out (`includeWorkoutStress: false`) excludes workout + cooldown bins
+        let stressNoHrv = AppleHealthExportImporter.buildFiveMinuteStressSamples(
+            hrSamples: hrSamples,
+            rhrRef: 54.0,
+            maxHr: 190.0,
+            hrvFactor: 1.0,
+            sleepStartEpoch: nil,
+            sleepEndEpoch: nil,
+            workoutSpans: [wkStart...wkEnd],
+            stepBuckets5m: [walkBin: 220],
+            method: .bevel,
+            includeWorkoutStress: false
         )
         XCTAssertEqual(stressNoHrv.count, 3)
         let stationary9 = stressNoHrv.first(where: { $0.minuteOfDay == 540 })?.value ?? 0.0
@@ -2348,20 +2368,34 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
             (t1400, 14 * 60, 112.0)
         ]
 
-        // 25 min after brutal 88% workout -> excluded (inside 45m EPOC cooldown!)
-        let stressHard = AppleHealthExportImporter.buildFiveMinuteStressSamples(
+        // 25 min after brutal 88% workout -> inside 45m EPOC cooldown: excluded when `includeWorkoutStress: false`,
+        // smoothly EPOC-dampened below resting equivalent when `includeWorkoutStress: true`!
+        let stressHardExcluded = AppleHealthExportImporter.buildFiveMinuteStressSamples(
             hrSamples: hrSamples, rhrRef: 54.0, maxHr: 192.0, hrvFactor: 1.0,
             sleepStartEpoch: nil, sleepEndEpoch: nil,
-            workoutLoadSpans: [(span: wkStart...wkEnd, strainPct: 88)]
+            workoutLoadSpans: [(span: wkStart...wkEnd, strainPct: 88)],
+            includeWorkoutStress: false
         )
-        XCTAssertEqual(stressHard.count, 1)
-        XCTAssertEqual(stressHard.first?.minuteOfDay, 14 * 60)
+        XCTAssertEqual(stressHardExcluded.count, 1)
+        XCTAssertEqual(stressHardExcluded.first?.minuteOfDay, 14 * 60)
 
-        // 25 min after light 18% walk -> included (past 15m cooldown!)
+        let stressHardContinuous = AppleHealthExportImporter.buildFiveMinuteStressSamples(
+            hrSamples: hrSamples, rhrRef: 54.0, maxHr: 192.0, hrvFactor: 1.0,
+            sleepStartEpoch: nil, sleepEndEpoch: nil,
+            workoutLoadSpans: [(span: wkStart...wkEnd, strainPct: 88)],
+            includeWorkoutStress: true
+        )
+        XCTAssertEqual(stressHardContinuous.count, 2)
+        let postHardVal = try XCTUnwrap(stressHardContinuous.first(where: { $0.minuteOfDay == 11 * 60 + 25 })?.value)
+        let baseline1400Val = try XCTUnwrap(stressHardContinuous.first(where: { $0.minuteOfDay == 14 * 60 })?.value)
+        XCTAssertLessThan(postHardVal, baseline1400Val - 8.0)
+
+        // 25 min after light 18% walk -> past 15m cooldown (unattenuated!)
         let stressLight = AppleHealthExportImporter.buildFiveMinuteStressSamples(
             hrSamples: hrSamples, rhrRef: 54.0, maxHr: 192.0, hrvFactor: 1.0,
             sleepStartEpoch: nil, sleepEndEpoch: nil,
-            workoutLoadSpans: [(span: wkStart...wkEnd, strainPct: 18)]
+            workoutLoadSpans: [(span: wkStart...wkEnd, strainPct: 18)],
+            includeWorkoutStress: false
         )
         XCTAssertEqual(stressLight.count, 2)
 
@@ -2973,6 +3007,149 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertTrue(calibrated.usedRealBasal)
         XCTAssertGreaterThan(calibrated.bmrKcal, fallbackMet.bmrKcal + 120)
         XCTAssertGreaterThan(calibrated.maintenanceKcal, fallbackMet.maintenanceKcal + 350)
+    }
+
+    @MainActor
+    func testUnifiedKarvonenHrZonesPauseExclusionWorkoutStressAndEnergyOverlays() throws {
+        // 1. Pause exclusion in HealthKitReader Karvonen zone integration:
+        //    A 10-min paused break at 72 bpm must NOT inflate Z0 or drag down active avgHR!
+        let t0 = Date(timeIntervalSince1970: 1_764_580_000)
+        let pauseStart = t0.addingTimeInterval(10 * 60)
+        let pauseEnd = t0.addingTimeInterval(20 * 60)
+        let tEnd = t0.addingTimeInterval(30 * 60)
+        let activeSpans = HealthKitReader.activeWorkoutIntervals(
+            startDate: t0,
+            endDate: tEnd,
+            pauseEvents: [(isPause: true, date: pauseStart), (isPause: false, date: pauseEnd)]
+        )
+        XCTAssertEqual(activeSpans.count, 2)
+
+        var samples: [TimedHealthSample] = []
+        // First 10m active at 158 bpm (~77% HRR for maxHr=190, rhr=50 -> Z3)
+        for m in stride(from: 0, to: 10, by: 1) {
+            samples.append(TimedHealthSample(date: t0.addingTimeInterval(Double(m * 60)), value: 158.0))
+        }
+        // 10m PAUSED at 72 bpm (would be Z0 if pauses weren't excluded!)
+        for m in stride(from: 10, to: 20, by: 1) {
+            samples.append(TimedHealthSample(date: t0.addingTimeInterval(Double(m * 60)), value: 72.0))
+        }
+        // Final 10m active at 162 bpm (~80% HRR -> Z4)
+        for m in stride(from: 20, to: 30, by: 1) {
+            samples.append(TimedHealthSample(date: t0.addingTimeInterval(Double(m * 60)), value: 162.0))
+        }
+
+        let integrated = HealthKitReader.integrateKarvonenZoneSeconds(
+            samples: samples,
+            activeIntervals: activeSpans,
+            maxHr: 190.0,
+            restingHr: 50.0
+        )
+        XCTAssertEqual(integrated.z0, 0)
+        XCTAssertGreaterThan(integrated.z3, 500)
+        XCTAssertGreaterThan(integrated.z4, 500)
+        XCTAssertGreaterThan(integrated.avgHr, 155.0)
+        XCTAssertTrue(integrated.reachedZone4)
+
+        // 2. Observed 90-day FCmax propagates identically into hrZoneRangesBpm & userKarvonenZoneBoundaries
+        let prof = UserPhysiologyProfile(ageYears: 30, sex: .male, weightKg: 75, heightCm: 178) // Tanaka = 187
+        let tanakaZones = WhoopPhysiologyEngine.hrZoneRangesBpm(profile: prof, restingHrBpm: 50.0, observedPeakHrBpm: 0)
+        let calibratedZones = WhoopPhysiologyEngine.hrZoneRangesBpm(profile: prof, restingHrBpm: 50.0, observedPeakHrBpm: 200)
+        XCTAssertGreaterThan(calibratedZones[4].low, tanakaZones[4].low + 8)
+        XCTAssertEqual(calibratedZones[5].high, 200)
+
+        // 3. End-to-end workout stress + Energy Bank workout drain + TimelineWorkoutOverlay visibility
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_wk_energy_stress_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+        store.hasImportedOrPairedRealData = true
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: Date())
+        let todayIso = store.isoFormatter.string(from: todayStart)
+        let dayStartEp = Int64(todayStart.timeIntervalSince1970)
+        let wkStartEp = dayStartEp + 17 * 3600
+        let wkEndEp = dayStartEp + 18 * 3600
+
+        var hrTuples: [(Int64, Int, Double)] = []
+        // Calm morning & afternoon + hard 60-min run 17:00-18:00
+        for minOfDay in stride(from: 8 * 60, through: 20 * 60, by: 10) {
+            let ep = dayStartEp + Int64(minOfDay * 60)
+            let bpm: Double = (minOfDay >= 17 * 60 && minOfDay <= 18 * 60) ? 166.0 : 66.0
+            hrTuples.append((ep, minOfDay, bpm))
+        }
+        let stressPts = AppleHealthExportImporter.buildFiveMinuteStressSamples(
+            hrSamples: hrTuples,
+            rhrRef: 52.0,
+            maxHr: 192.0,
+            hrvFactor: 1.0,
+            sleepStartEpoch: nil,
+            sleepEndEpoch: nil,
+            workoutLoadSpans: [(span: wkStartEp...wkEndEp, strainPct: 78)],
+            includeWorkoutStress: true
+        )
+        let workoutStressPts = stressPts.filter { $0.isWorkout == true }
+        XCTAssertGreaterThanOrEqual(workoutStressPts.count, 5)
+        XCTAssertGreaterThan(workoutStressPts.map(\.value).max() ?? 0, 75.0)
+
+        // Resting awake daily stress excludes active workout peaks so baseline autonomic stress stays calm!
+        let restingAvg = try XCTUnwrap(WhoopPhysiologyEngine.computeAwakeDailyStressScore(
+            stressSamples5m: stressPts,
+            sleepStartEpoch: nil,
+            sleepEndEpoch: nil,
+            includeWorkoutSamples: false
+        ))
+        let allAwakeAvg = try XCTUnwrap(WhoopPhysiologyEngine.computeAwakeDailyStressScore(
+            stressSamples5m: stressPts,
+            sleepStartEpoch: nil,
+            sleepEndEpoch: nil,
+            includeWorkoutSamples: true
+        ))
+        XCTAssertLessThan(restingAvg, allAwakeAvg)
+
+        let energyPts = AppleHealthExportImporter.buildContinuousFiveMinuteEnergySamples(
+            stressSamples: stressPts,
+            startingEnergy: 88.0,
+            recoveryPct: 84,
+            sleepPct: 86,
+            sleepStartEpoch: nil,
+            sleepEndEpoch: nil,
+            dayStartEpoch: dayStartEp,
+            workoutLoadSpans: [(span: wkStartEp...wkEndEp, strainPct: 78)]
+        )
+        let runWorkout = EffortEventItem(
+            id: "wk_run_1",
+            title: "Carrera",
+            timeRange: "17:00 - 18:00",
+            durationMin: 60,
+            avgHrBpm: 166,
+            strainScore: 15.2,
+            strainPct: 78,
+            categoryLabel: "Cardio",
+            kcal: 640,
+            dateIso: todayIso,
+            startEpochSec: wkStartEp
+        )
+        store.realHistory[todayIso] = RealBiometricDaySummary(
+            dateIso: todayIso,
+            restingHrBpm: 52.0,
+            stressScore: restingAvg,
+            energyBankPercent: Int((energyPts.last?.value ?? 50).rounded()),
+            stressSamples5m: stressPts,
+            energySamples5m: energyPts,
+            workouts: [runWorkout]
+        )
+        store.dataRevision += 1
+
+        let overlays = store.workoutTimelineOverlaysToday
+        XCTAssertEqual(overlays.count, 1)
+        let ov = try XCTUnwrap(overlays.first)
+        XCTAssertEqual(ov.title, "Carrera")
+        XCTAssertEqual(ov.sfSymbol, "figure.run")
+        XCTAssertLessThan(ov.energyDeltaPct ?? 0, -10)
+        XCTAssertGreaterThan(ov.avgWorkoutStress ?? 0, 70)
+        XCTAssertGreaterThan(ov.peakWorkoutStress ?? 0, 75)
     }
     #endif
 }

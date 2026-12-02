@@ -835,6 +835,9 @@ enum AppleHealthExportImporter {
                 lnHrvBaselineMean: lnHrvBase.mean,
                 method: dayMethod
             )
+            let xmlWorkoutLoadSpans: [(span: ClosedRange<Int64>, strainPct: Int)] = zip(enrichedWorkouts, effectiveWorkoutSpans).map { (wk, sp) in
+                (span: sp, strainPct: max(wk.strainPct, 1))
+            }
             let stress5m = buildFiveMinuteStressSamples(
                 hrSamples: raw.hrSamples,
                 rhrRef: rhrForZones,
@@ -842,8 +845,10 @@ enum AppleHealthExportImporter {
                 hrvFactor: hrvFactor,
                 sleepStartEpoch: sleepSession?.startEpochSec,
                 sleepEndEpoch: sleepSession?.endEpochSec,
-                workoutSpans: effectiveWorkoutSpans,
-                method: dayMethod
+                workoutSpans: xmlWorkoutLoadSpans.isEmpty ? effectiveWorkoutSpans : [],
+                method: dayMethod,
+                workoutLoadSpans: xmlWorkoutLoadSpans,
+                includeWorkoutStress: true
             )
 
             // Determine whether previous day connects continuously to today (<= 1 calendar day apart)
@@ -893,10 +898,11 @@ enum AppleHealthExportImporter {
                 sleepPct: sleepPct,
                 sleepStartEpoch: sleepSession?.startEpochSec,
                 sleepEndEpoch: sleepSession?.endEpochSec,
-                workoutSpans: effectiveWorkoutSpans,
+                workoutSpans: xmlWorkoutLoadSpans.isEmpty ? effectiveWorkoutSpans : [],
                 asleepMinutes: asleepOrNil,
                 dayStartEpoch: dayStartEp,
-                nextSleepStartEpoch: nextNightStartEpoch
+                nextSleepStartEpoch: nextNightStartEpoch,
+                workoutLoadSpans: xmlWorkoutLoadSpans
             )
 
             if let lastE = energy5m.last {
@@ -1009,7 +1015,8 @@ enum AppleHealthExportImporter {
         daytimeLnHrvBaselineMean: Double? = nil,
         method: HRVCalculationMethod = .bevel,
         workoutLoadSpans: [(span: ClosedRange<Int64>, strainPct: Int)] = [],
-        activeKcalBuckets5m: [Int: Double] = [:]
+        activeKcalBuckets5m: [Int: Double] = [:],
+        includeWorkoutStress: Bool = true
     ) -> [TimedBiometricPoint] {
         guard !hrSamples.isEmpty else { return [] }
         var buckets: [Int: (sumBpm: Double, count: Int, epoch: Int64)] = [:]
@@ -1042,29 +1049,53 @@ enum AppleHealthExportImporter {
                 return false
             }()
 
-            // 1. Dynamic EPOC workout cooldown exclusion (15–45 min scaled by workout Strain): exercise is Strain, NOT autonomic stress!
+            // 1. Classify active workout span vs post-workout EPOC recovery window (15–45 min scaled by workout Strain)
+            var isDuringWorkout = false
+            var epocRecoveryProgress: Double? = nil // 0.0 right at workout end -> 1.0 at end of EPOC window
             if !isSleeping {
-                if !workoutLoadSpans.isEmpty {
-                    let inLoadWorkoutOrCooldown = workoutLoadSpans.contains { entry in
-                        let cd = dynamicPostWorkoutCooldownSeconds(forStrainPct: entry.strainPct)
-                        return item.epoch >= entry.span.lowerBound && item.epoch <= entry.span.upperBound + cd
+                for entry in workoutLoadSpans {
+                    if entry.span.contains(item.epoch) {
+                        isDuringWorkout = true
+                        break
                     }
-                    if inLoadWorkoutOrCooldown {
-                        prevAwakeBin = nil
-                        prevAwakeStress = nil
-                        return nil
-                    }
-                }
-                if !workoutSpans.isEmpty {
-                    let inWorkoutOrCooldown = workoutSpans.contains { span in
-                        item.epoch >= span.lowerBound && item.epoch <= span.upperBound + defaultCooldownSec
-                    }
-                    if inWorkoutOrCooldown {
-                        prevAwakeBin = nil
-                        prevAwakeStress = nil
-                        return nil
+                    let cd = dynamicPostWorkoutCooldownSeconds(forStrainPct: entry.strainPct)
+                    if item.epoch > entry.span.upperBound && item.epoch <= entry.span.upperBound + cd {
+                        let prog = Double(item.epoch - entry.span.upperBound) / Double(max(cd, 60))
+                        epocRecoveryProgress = min(epocRecoveryProgress ?? 1.0, prog)
                     }
                 }
+                if !isDuringWorkout {
+                    for span in workoutSpans {
+                        if span.contains(item.epoch) {
+                            isDuringWorkout = true
+                            break
+                        }
+                        if item.epoch > span.upperBound && item.epoch <= span.upperBound + defaultCooldownSec {
+                            let prog = Double(item.epoch - span.upperBound) / Double(defaultCooldownSec)
+                            epocRecoveryProgress = min(epocRecoveryProgress ?? 1.0, prog)
+                        }
+                    }
+                }
+
+                if !includeWorkoutStress && (isDuringWorkout || epocRecoveryProgress != nil) {
+                    prevAwakeBin = nil
+                    prevAwakeStress = nil
+                    return nil
+                }
+            }
+
+            // 1b. Active workout physiological stress (cardiovascular + autonomic load directly from workout HR!)
+            if !isSleeping && isDuringWorkout {
+                let hrrFrac = min(max((avgBpm - rhrRef) / hrr, 0.0), 1.15)
+                let autonomicGain = 0.85 + 0.15 * min(max(hrvFactor, 0.70), 1.35)
+                var exStress = (14.0 + hrrFrac * 86.0) * autonomicGain
+                if let pb = prevAwakeBin, let ps = prevAwakeStress, (bin - pb) <= 2 {
+                    exStress = 0.78 * exStress + 0.22 * ps
+                }
+                exStress = min(max(exStress, 16.0), 99.0)
+                prevAwakeBin = bin
+                prevAwakeStress = exStress
+                return TimedBiometricPoint(minuteOfDay: bin * 5, value: round1(exStress), epochSec: item.epoch, isWorkout: true)
             }
 
             // 2. Dual Motion/Exertion filtering (5-min steps + 5-min active kcal): catches stairs, carrying weight, chores & unlogged cycling
@@ -1077,6 +1108,12 @@ enum AppleHealthExportImporter {
                 let motionOffset = max(locomotionHrOffset, activeEnergyHrOffset)
                 if motionOffset > 0 {
                     effectiveBpm = max(rhrRef, avgBpm - motionOffset)
+                }
+                // Smooth post-workout EPOC recovery dampening so residual cardiac drift transitions gently without fake mental stress spikes
+                if let epocProg = epocRecoveryProgress {
+                    let residualExcess = max(effectiveBpm - rhrRef, 0.0)
+                    let epocAttenuation = 0.45 * (1.0 - min(max(epocProg, 0.0), 1.0))
+                    effectiveBpm = rhrRef + residualExcess * (1.0 - epocAttenuation)
                 }
             }
 
@@ -1308,7 +1345,7 @@ enum AppleHealthExportImporter {
             }
         }
 
-        // Inject knots for workouts (so Energy Bank drains cleanly even when Stress is paused during exercise!)
+        // Inject 5-minute knots for workouts so Energy Bank visibly slopes downward across the exact workout duration!
         let allWorkoutSpansForKnots: [ClosedRange<Int64>] = workoutLoadSpans.isEmpty
             ? workoutSpans
             : workoutLoadSpans.map(\.span) + workoutSpans
@@ -1330,7 +1367,7 @@ enum AppleHealthExportImporter {
                             isSyntheticSleep: false
                         )
                     }
-                    m += 15
+                    m += 5
                 }
                 if byMinute[eMin] == nil {
                     byMinute[eMin] = EnergyKnot(
@@ -1463,17 +1500,21 @@ enum AppleHealthExportImporter {
                     cur = min(maxSleepCeiling, cur + napGain)
                 }
             } else if isWorkout {
-                // Exponential workout drain scaled by real physiological Strain % (light walk vs brutal HIIT!) + thermal load
+                // Exponential workout drain scaled by real physiological Strain % AND instantaneous 5-min exercise intensity + thermal load
                 let dtMin = min(rawDtMin, 90.0)
                 let steps = dtMin / 5.0
                 let reserveFactor = pow(max(cur / 100.0, 0.08), 0.32)
+                let stressMod: Double = {
+                    guard let ms = ev.measuredStress else { return 1.0 }
+                    return min(max(0.72 + (ms / 100.0) * 0.56, 0.75), 1.28)
+                }()
                 let drainRate: Double
                 if let wkStrain = matchedWorkoutStrainPct, wkStrain > 0 {
-                    let intensityFactor = 0.48 + min(max(Double(wkStrain) / 100.0, 0.10), 1.35) * 1.32
-                    drainRate = 1.15 * intensityFactor
+                    let intensityFactor = 0.50 + min(max(Double(wkStrain) / 100.0, 0.10), 1.35) * 1.35
+                    drainRate = 1.22 * intensityFactor * stressMod
                 } else {
-                    let stressVal = ev.measuredStress ?? 58.0
-                    drainRate = 0.58 + (stressVal / 100.0) * 1.10
+                    let stressVal = ev.measuredStress ?? 62.0
+                    drainRate = 0.65 + (stressVal / 100.0) * 1.25
                 }
                 let drain = drainRate * reserveFactor * heatDrainMult * steps
                 cur = max(5.0, cur - drain)

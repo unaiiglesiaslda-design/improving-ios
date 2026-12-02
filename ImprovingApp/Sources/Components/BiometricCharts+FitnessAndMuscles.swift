@@ -793,12 +793,12 @@ struct HrZonesSixBarChart: View {
     @Binding var selectedZone: Int
 
     static let zoneColors: [Color] = [
-        Color(hex: 0xA9C1F8), // Z0
+        Color(hex: 0x93C5FD), // Z0
         Color(hex: 0x5882FA), // Z1
-        Color(hex: 0x4ED485), // Z2
-        Color(hex: 0xF5A623), // Z3
-        Color(hex: 0xEF4444), // Z4
-        Color(hex: 0xA855F7), // Z5
+        Color(hex: 0x34D399), // Z2
+        Color(hex: 0xF59E0B), // Z3
+        Color(hex: 0xF97316), // Z4
+        Color(hex: 0xEF4444), // Z5
     ]
 
     var body: some View {

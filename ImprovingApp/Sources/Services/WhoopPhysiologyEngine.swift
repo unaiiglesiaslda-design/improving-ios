@@ -405,10 +405,13 @@ enum WhoopPhysiologyEngine {
     }
 
     /// Computes awake-only mean stress score (excluding sleeping hours so 8h of sleep never artificially depresses daytime stress).
+    /// By default excludes active exercise segments (`isWorkout == true`) from the resting daily autonomic baseline
+    /// while falling back to all awake samples if only exercise readings exist.
     static func computeAwakeDailyStressScore(
         stressSamples5m: [TimedBiometricPoint],
         sleepStartEpoch: Int64?,
-        sleepEndEpoch: Int64?
+        sleepEndEpoch: Int64?,
+        includeWorkoutSamples: Bool = false
     ) -> Int? {
         guard !stressSamples5m.isEmpty else { return nil }
         let awake: [TimedBiometricPoint]
@@ -421,7 +424,14 @@ enum WhoopPhysiologyEngine {
         } else {
             awake = stressSamples5m
         }
-        let mean = awake.map(\.value).reduce(0.0, +) / Double(awake.count)
+        let pool: [TimedBiometricPoint]
+        if includeWorkoutSamples {
+            pool = awake
+        } else {
+            let nonWorkout = awake.filter { $0.isWorkout != true }
+            pool = nonWorkout.isEmpty ? awake : nonWorkout
+        }
+        let mean = pool.map(\.value).reduce(0.0, +) / Double(pool.count)
         return min(max(Int(mean.rounded()), 1), 99)
     }
 
@@ -2822,12 +2832,17 @@ enum WhoopPhysiologyEngine {
         }
     }
 
-    // MARK: - 6-Zone Heart Rate Thresholds (Z0..Z5 Karvonen / Tanaka)
+    // MARK: - 6-Zone Heart Rate Thresholds (Z0..Z5 Karvonen / Tanaka + Observed FCmax)
 
-    static func hrZoneRangesBpm(profile: UserPhysiologyProfile, restingHrBpm: Double?) -> [(zone: Int, low: Int, high: Int)] {
-        let maxHr = Double(computeMaxHeartRate(profile: profile))
-        let rhr = restingHrBpm ?? computePersonalizedNorms(profile: profile).restingHrExpected
-        let hrr = max(maxHr - rhr, 45.0)
+    static func hrZoneRangesBpm(
+        profile: UserPhysiologyProfile,
+        restingHrBpm: Double?,
+        observedPeakHrBpm: Int = 0
+    ) -> [(zone: Int, low: Int, high: Int)] {
+        let maxHr = Double(computeMaxHeartRate(profile: profile, observedPeakBpm: observedPeakHrBpm))
+        let rawRhr = restingHrBpm ?? computePersonalizedNorms(profile: profile, observedPeakHrBpm: observedPeakHrBpm).restingHrExpected
+        let rhr = min(max(rawRhr, 38.0), 95.0)
+        let hrr = max(maxHr - rhr, 40.0)
         let z1Low = Int((rhr + hrr * 0.50).rounded())
         let z2Low = Int((rhr + hrr * 0.60).rounded())
         let z3Low = Int((rhr + hrr * 0.70).rounded())

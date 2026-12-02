@@ -390,8 +390,12 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
 
     private func computeZoneIndex(bpm: Int) -> Int {
         guard bpm > 35 else { return 0 }
-        let pct = Double(bpm) / max(maxHrBpm, 140.0)
-        switch pct {
+        // Exact Karvonen %HRR matching HealthKitReader, AppleHealthExportImporter, and iPhone UI
+        let effMax = max(maxHrBpm, 140.0)
+        let effRhr = min(max(restingHrBpm, 38.0), 95.0)
+        let hrr = max(effMax - effRhr, 40.0)
+        let hrrFrac = (Double(bpm) - effRhr) / hrr
+        switch hrrFrac {
         case ..<0.50: return 0
         case 0.50..<0.60: return 1
         case 0.60..<0.70: return 2

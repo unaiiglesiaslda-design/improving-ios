@@ -6,6 +6,7 @@ struct Timeline24hChart: View {
     let samples: [TimedBiometricPoint]
     let isEnergy: Bool
     var sleepWindowMinutes: ClosedRange<Int>? = nil
+    var workoutWindows: [TimelineWorkoutOverlay] = []
     var fillArea: Bool = false
 
     @State private var selectedIdx: Int? = nil
@@ -24,7 +25,7 @@ struct Timeline24hChart: View {
             .frame(height: 156)
             .background(RoundedRectangle(cornerRadius: 16).fill(BevelColors.chartTrackSubtle.opacity(0.45)))
         } else {
-            let showSleepBar = sleepWindowMinutes != nil
+            let showTopBadges = sleepWindowMinutes != nil || !workoutWindows.isEmpty
             VStack(spacing: 4) {
                 HStack(spacing: 6) {
                     GeometryReader { geo in
@@ -59,6 +60,20 @@ struct Timeline24hChart: View {
                                     }
                                 }
 
+                                // Highlight every workout window cleanly in translucent amber-orange (mirrors sleep recharge band!)
+                                for wk in workoutWindows {
+                                    let wx1 = xForMinute(wk.rangeMinutes.lowerBound)
+                                    let wx2 = max(xForMinute(wk.rangeMinutes.upperBound), wx1 + 4)
+                                    ctx.fill(
+                                        Path(CGRect(x: wx1, y: 0, width: wx2 - wx1, height: size.height)),
+                                        with: .color(Color(hex: 0xF97316, alpha: isEnergy ? 0.22 : 0.17))
+                                    )
+                                    var topWkBar = Path()
+                                    topWkBar.move(to: CGPoint(x: wx1, y: 1.5))
+                                    topWkBar.addLine(to: CGPoint(x: wx2, y: 1.5))
+                                    ctx.stroke(topWkBar, with: .color(Color(hex: 0xF97316)), style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
+                                }
+
                                 // Draw contiguous segments broken cleanly if gap > 45 minutes
                                 if fillArea && samples.count >= 2 {
                                     var runStart = 0
@@ -91,16 +106,26 @@ struct Timeline24hChart: View {
                                         // Leave genuine gaps when watch wasn't measuring
                                         if (b.minuteOfDay - a.minuteOfDay) > 45 { continue }
                                         let avg = (a.value + b.value) / 2.0
+                                        let midMin = (a.minuteOfDay + b.minuteOfDay) / 2
+                                        let inWkBand = (a.isWorkout == true || b.isWorkout == true) || workoutWindows.contains(where: { $0.rangeMinutes.contains(midMin) })
                                         let segColor: Color
                                         if isEnergy {
-                                            segColor = avg >= 55 ? BevelColors.greenPrimary : (avg >= 32 ? BevelColors.amberStart : BevelColors.orangeEnd)
+                                            if inWkBand {
+                                                segColor = Color(hex: 0xFB923C)
+                                            } else {
+                                                segColor = avg >= 55 ? BevelColors.greenPrimary : (avg >= 32 ? BevelColors.amberStart : BevelColors.orangeEnd)
+                                            }
                                         } else {
-                                            segColor = avg < 25 ? BevelColors.tealLow : (avg < 45 ? BevelColors.greenPrimary : (avg < 68 ? BevelColors.amberStart : BevelColors.coralHigh))
+                                            if inWkBand {
+                                                segColor = avg >= 70 ? Color(hex: 0xEF4444) : Color(hex: 0xFB923C)
+                                            } else {
+                                                segColor = avg < 25 ? BevelColors.tealLow : (avg < 45 ? BevelColors.greenPrimary : (avg < 68 ? BevelColors.amberStart : BevelColors.coralHigh))
+                                            }
                                         }
                                         var seg = Path()
                                         seg.move(to: CGPoint(x: xForMinute(a.minuteOfDay), y: yFor(a.value)))
                                         seg.addLine(to: CGPoint(x: xForMinute(b.minuteOfDay), y: yFor(b.value)))
-                                        ctx.stroke(seg, with: .color(segColor), style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
+                                        ctx.stroke(seg, with: .color(segColor), style: StrokeStyle(lineWidth: inWkBand ? 2.4 : 2.0, lineCap: .round))
                                     }
                                 } else if let only = samples.first {
                                     let pt = CGPoint(x: xForMinute(only.minuteOfDay), y: yFor(only.value))
@@ -127,20 +152,32 @@ struct Timeline24hChart: View {
                                     .position(x: min(max(midX, 16), w - 16), y: -12)
                             }
 
+                            ForEach(workoutWindows) { wk in
+                                let midX = (xForMinute(wk.rangeMinutes.lowerBound) + xForMinute(wk.rangeMinutes.upperBound)) / 2
+                                Image(systemName: wk.sfSymbol)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundColor(Color(hex: 0xFB923C))
+                                    .position(x: min(max(midX, 16), w - 16), y: -12)
+                            }
+
                             if let sel = selectedIdx, sel < samples.count {
                                 let pt = samples[sel]
                                 let hh = (pt.minuteOfDay / 60) % 24
                                 let mm = pt.minuteOfDay % 60
-                                let px = min(max(xForMinute(pt.minuteOfDay), 52), w - 52)
+                                let activeWk = workoutWindows.first(where: { $0.rangeMinutes.contains(pt.minuteOfDay) })
+                                let baseLabel = String(format: "%02d:%02d · %d%@", hh, mm, Int(pt.value.rounded()), isEnergy ? "%" : "")
+                                let pillLabel = activeWk != nil ? "\(baseLabel) · \(activeWk!.title)" : baseLabel
+                                let px = min(max(xForMinute(pt.minuteOfDay), 74), w - 74)
                                 let py = max(yFor(pt.value) - 22, 16)
-                                Text(String(format: "%02d:%02d · %d%@", hh, mm, Int(pt.value.rounded()), isEnergy ? "%" : ""))
-                                    .font(ImprovingFont.caption(11.5))
+                                Text(pillLabel)
+                                    .font(ImprovingFont.caption(11))
                                     .fontWeight(.bold)
                                     .monospacedDigit()
+                                    .lineLimit(1)
                                     .foregroundColor(.white)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 4.5)
-                                    .background(Capsule().fill(BevelColors.floatingDarkButton))
+                                    .background(Capsule().fill(activeWk != nil ? Color(hex: 0xC2410C) : BevelColors.floatingDarkButton))
                                     .position(x: px, y: py)
                             }
                         }
@@ -171,7 +208,7 @@ struct Timeline24hChart: View {
                     .foregroundColor(BevelColors.textMuted)
                     .frame(height: 148)
                 }
-                .padding(.top, showSleepBar ? 18 : 2)
+                .padding(.top, showTopBadges ? 18 : 2)
 
                 HStack {
                     Text("0:00"); Spacer(); Text("6:00"); Spacer(); Text("12:00"); Spacer(); Text("18:00"); Spacer(); Text("24:00")

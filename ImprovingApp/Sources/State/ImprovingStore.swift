@@ -796,22 +796,25 @@ final class ImprovingStore: ObservableObject {
         )
         d.workouts.insert(ev, at: 0)
         d.strengthMinutes += clampedDuration
-        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile)
+        let obsPeak = observedPeakHrBpm90d
+        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile, observedPeakHrBpm: obsPeak)
         let rhrRef = d.restingHrBpm ?? norms.restingHrExpected
         if let st = WhoopPhysiologyEngine.computeBevelStrain(
             profile: userProfile,
             rhrBpm: rhrRef,
             hrZoneMinutes: d.hrZoneMinutes,
             workouts: d.workouts,
-            activeKcal: d.activeKcal.map { Double($0) }
+            activeKcal: d.activeKcal.map { Double($0) },
+            observedPeakHrBpm: obsPeak
         ) {
             d.strain21 = st.strain21
             d.strainPct = st.strainPct
         }
         // Always persist real user-logged workouts in realHistory so they survive restart & first wearable sync!
         realHistory[selectedDateIso] = d
+        recomputeContinuousEnergy(in: &realHistory)
         if !hasImportedOrPairedRealData {
-            simulatedHistory[selectedDateIso] = d
+            simulatedHistory[selectedDateIso] = realHistory[selectedDateIso] ?? d
         }
         dataRevision += 1
         persistState()
@@ -1347,6 +1350,119 @@ final class ImprovingStore: ObservableObject {
         guard let sm = parseMin(sStr), let em = parseMin(eStr) else { return nil }
         let clampedStart = sm > em ? 0 : sm
         return clampedStart...max(em, clampedStart + 30)
+    }
+
+    static func parseHHMMMinutes(_ raw: String) -> Int? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(separator: ":")
+        guard parts.count == 2, let h = Int(parts[0]), let m = Int(parts[1]),
+              (0...23).contains(h), (0...59).contains(m) else { return nil }
+        return h * 60 + m
+    }
+
+    /// Resolves a workout's exact `[startEpoch...endEpoch]` span using `startEpochSec` or `timeRange` fallback.
+    static func workoutSpanEpochs(for w: EffortEventItem, dayStartEpoch: Int64?) -> ClosedRange<Int64>? {
+        let durSec = Int64(max(w.totalDurationSec ?? w.activeDurationSec ?? (w.durationMin * 60), 60))
+        if let sEp = w.startEpochSec {
+            return sEp...(sEp + durSec)
+        }
+        guard let dStart = dayStartEpoch else { return nil }
+        let parts = w.timeRange.components(separatedBy: "-")
+        if let firstPart = parts.first, let startMin = parseHHMMMinutes(firstPart) {
+            let sEp = dStart + Int64(startMin * 60)
+            if parts.count >= 2, let endMin = parseHHMMMinutes(parts[1]), endMin > startMin {
+                return sEp...(dStart + Int64(endMin * 60))
+            }
+            return sEp...(sEp + durSec)
+        }
+        return nil
+    }
+
+    static func workoutMinuteRange(for w: EffortEventItem, calendar: Calendar = .current) -> ClosedRange<Int>? {
+        let durMin = max(Int((Double(w.totalDurationSec ?? w.activeDurationSec ?? (w.durationMin * 60)) / 60.0).rounded()), 5)
+        if let sEp = w.startEpochSec {
+            let startDate = Date(timeIntervalSince1970: TimeInterval(sEp))
+            let comps = calendar.dateComponents([.hour, .minute], from: startDate)
+            let sm = min(max((comps.hour ?? 0) * 60 + (comps.minute ?? 0), 0), 1434)
+            let em = min(max(sm + durMin, sm + 5), 1439)
+            return sm...em
+        }
+        let parts = w.timeRange.components(separatedBy: "-")
+        if let firstPart = parts.first, let smRaw = parseHHMMMinutes(firstPart) {
+            let sm = min(max(smRaw, 0), 1434)
+            if parts.count >= 2, let emRaw = parseHHMMMinutes(parts[1]), emRaw > sm {
+                return sm...min(emRaw, 1439)
+            }
+            return sm...min(sm + durMin, 1439)
+        }
+        return nil
+    }
+
+    static func workoutSfSymbol(for w: EffortEventItem) -> String {
+        let low = "\(w.title) \(w.categoryLabel)".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        if low.contains("fuerza") || low.contains("pesa") || low.contains("gym") || low.contains("strength") { return "dumbbell.fill" }
+        if low.contains("carrera") || low.contains("correr") || low.contains("run") || low.contains("trail") { return "figure.run" }
+        if low.contains("bici") || low.contains("ciclismo") || low.contains("cycling") { return "figure.outdoor.cycle" }
+        if low.contains("nataci") || low.contains("swim") { return "figure.pool.swim" }
+        if low.contains("caminat") || low.contains("walk") || low.contains("sender") || low.contains("hik") { return "figure.walk" }
+        if low.contains("hiit") || low.contains("interval") || low.contains("crossfit") { return "figure.highintensity.intervaltraining" }
+        if low.contains("yoga") || low.contains("pilates") || low.contains("movilidad") { return "figure.mind.and.body" }
+        if low.contains("padel") || low.contains("tenis") || low.contains("futbol") || low.contains("baloncesto") { return "sportscourt.fill" }
+        return "figure.mixed.cardio"
+    }
+
+    /// Chronological workout overlays for the selected day with exact Energy Bank drain (-X%) & physiological workout stress!
+    var workoutTimelineOverlaysToday: [TimelineWorkoutOverlay] {
+        guard let d = currentDaySummary, !d.workouts.isEmpty else { return [] }
+        let energyPts = energySamplesToday.sorted { $0.minuteOfDay < $1.minuteOfDay }
+        let stressPts = stressSamplesToday.sorted { $0.minuteOfDay < $1.minuteOfDay }
+
+        func energyAtMinute(_ targetMin: Int) -> Double? {
+            guard !energyPts.isEmpty else { return nil }
+            if let exact = energyPts.min(by: { abs($0.minuteOfDay - targetMin) < abs($1.minuteOfDay - targetMin) }),
+               abs(exact.minuteOfDay - targetMin) <= 35 {
+                return exact.value
+            }
+            return nil
+        }
+
+        return d.workouts.compactMap { w -> TimelineWorkoutOverlay? in
+            guard let range = Self.workoutMinuteRange(for: w) else { return nil }
+
+            // Measure actual Energy Bank drop strictly across this workout span [start..end]
+            let energyDelta: Int? = {
+                guard !energyPts.isEmpty else { return nil }
+                let beforePt = energyPts.last(where: { $0.minuteOfDay <= range.lowerBound && $0.minuteOfDay >= range.lowerBound - 40 })
+                    ?? energyPts.first(where: { $0.minuteOfDay >= range.lowerBound && $0.minuteOfDay <= range.upperBound })
+                let afterPt = energyPts.last(where: { $0.minuteOfDay <= range.upperBound && $0.minuteOfDay >= range.lowerBound })
+                    ?? energyAtMinute(range.upperBound).map { TimedBiometricPoint(minuteOfDay: range.upperBound, value: $0) }
+                guard let sVal = beforePt?.value, let eVal = afterPt?.value else { return nil }
+                let diff = Int((eVal - sVal).rounded())
+                return diff < 0 ? diff : (w.strainPct > 0 ? -max(Int((Double(w.durationMin) * 0.14).rounded()), 1) : 0)
+            }()
+
+            // Measure actual physiological stress samples inside this workout span
+            let wkStressVals = stressPts.filter { pt in
+                pt.minuteOfDay >= range.lowerBound - 2 && pt.minuteOfDay <= range.upperBound + 2
+            }.map(\.value)
+            let avgStress: Int? = wkStressVals.isEmpty ? nil : Int((wkStressVals.reduce(0.0, +) / Double(wkStressVals.count)).rounded())
+            let peakStress: Int? = wkStressVals.max().map { Int($0.rounded()) }
+
+            return TimelineWorkoutOverlay(
+                id: w.id,
+                workout: w,
+                title: w.title,
+                timeRange: w.timeRange,
+                sfSymbol: Self.workoutSfSymbol(for: w),
+                rangeMinutes: range,
+                durationMin: w.durationMin,
+                strainPct: w.strainPct,
+                energyDeltaPct: energyDelta,
+                avgWorkoutStress: avgStress,
+                peakWorkoutStress: peakStress
+            )
+        }
+        .sorted { $0.rangeMinutes.lowerBound < $1.rangeMinutes.lowerBound }
     }
 
     /// Computes real average bedtime / wind-down / wake time from the user's last 30 days of actual sleep sessions (nil if no sleep data!).

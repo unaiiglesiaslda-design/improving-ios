@@ -711,21 +711,28 @@ public final class HealthKitReader: ObservableObject {
         // 1. Primary sleep session + automatic naps (needed to scope nocturnal HRV, HR & vitals accurately)
         let (sleepSession, naps) = await extractSleepAndNaps(around: dayStart)
 
-        // 2. Run all 7 independent physiological domain queries concurrently in parallel!
+        // 2. Fetch HR first so every historical workout uses THAT SPECIFIC DAY's resting HR for Karvonen zones!
+        let hrBundle = await extractHeartRates(sleepSession: sleepSession, targetDay: dayStart)
+        let (hrData, sleepHrSamples, intradayHrSamples, daytimeMeanHr) = hrBundle
+        let dayRestingHr: Double = {
+            if hrData.restingHR > 25.0 { return hrData.restingHR }
+            if hrData.sleepingMeanHR > 25.0 { return hrData.sleepingMeanHR }
+            return configuredRestingHrBpm
+        }()
+
+        // 3. Run remaining 6 independent physiological domain queries concurrently in parallel!
         async let hrvBundleTask = extractCombinedDayAndNightHRV(sleepSession: sleepSession, targetDay: dayStart)
-        async let hrBundleTask = extractHeartRates(sleepSession: sleepSession, targetDay: dayStart)
         async let vitalsBundleTask = extractNocturnalVitals(sleepSession: sleepSession, targetDay: dayStart)
-        async let activityBundleTask = extractDailyActivity(targetDay: dayStart, includeRoute: includeWorkoutRoutes)
+        async let activityBundleTask = extractDailyActivity(targetDay: dayStart, includeRoute: includeWorkoutRoutes, dayRestingHr: dayRestingHr)
         async let stepBucketsTask = extractFiveMinuteStepBuckets(for: dayStart)
         async let activeKcalBucketsTask = extractFiveMinuteActiveKcalBuckets(for: dayStart)
         async let scalarsTask = extractDailyScalarMetrics(dayStart: dayStart, dayEnd: dayEnd)
 
-        let (hrvBundle, hrBundle, vitalsBundle, activityBundle, stepBuckets5m, activeKcalBuckets5m, scalars) = await (
-            hrvBundleTask, hrBundleTask, vitalsBundleTask, activityBundleTask, stepBucketsTask, activeKcalBucketsTask, scalarsTask
+        let (hrvBundle, vitalsBundle, activityBundle, stepBuckets5m, activeKcalBuckets5m, scalars) = await (
+            hrvBundleTask, vitalsBundleTask, activityBundleTask, stepBucketsTask, activeKcalBucketsTask, scalarsTask
         )
 
         let (hrvData, sleepHrvSamples, daytimeHrvSamples, morningMindfulHrv) = hrvBundle
-        let (hrData, sleepHrSamples, intradayHrSamples, daytimeMeanHr) = hrBundle
         let (vitalsData, sleepRespSamples, sleepSpo2Samples, sleepNoiseOver50) = vitalsBundle
         let (steps, cals, workouts) = activityBundle
 
@@ -1847,7 +1854,7 @@ public final class HealthKitReader: ObservableObject {
         }
     }
 
-    public func extractDailyActivity(targetDay: Date, includeRoute: Bool = true) async -> (steps: Int?, cals: Double?, workouts: [WorkoutSummary]) {
+    public func extractDailyActivity(targetDay: Date, includeRoute: Bool = true, dayRestingHr: Double? = nil) async -> (steps: Int?, cals: Double?, workouts: [WorkoutSummary]) {
         let cal = Calendar.current
         let start = cal.startOfDay(for: targetDay)
         let end = cal.date(byAdding: .day, value: 1, to: start)!
@@ -1862,7 +1869,7 @@ public final class HealthKitReader: ObservableObject {
         var items: [WorkoutSummary] = []
         items.reserveCapacity(rawWorkouts.count)
         for w in rawWorkouts {
-            let telemetry = await buildDetailedTelemetry(for: w, includeRoute: includeRoute)
+            let telemetry = await buildDetailedTelemetry(for: w, includeRoute: includeRoute, dayRestingHr: dayRestingHr)
             let isIndoor = (w.metadata?[HKMetadataKeyIndoorWorkout] as? Bool) ?? false
             let (icon, name, category, isStrength) = workoutMetadata(for: w.workoutActivityType, isIndoor: isIndoor)
             let durMin = max(Int((Double(telemetry.activeDurationSeconds) / 60.0).rounded()), 1)
@@ -1923,7 +1930,7 @@ public final class HealthKitReader: ObservableObject {
         return await buildDetailedTelemetry(for: target, includeRoute: true)
     }
 
-    private func buildDetailedTelemetry(for w: HKWorkout, includeRoute: Bool) async -> DetailedWorkoutTelemetry {
+    private func buildDetailedTelemetry(for w: HKWorkout, includeRoute: Bool, dayRestingHr: Double? = nil) async -> DetailedWorkoutTelemetry {
         let activeSec = max(Int(w.duration.rounded()), 1)
         let totalSec = max(Int(w.endDate.timeIntervalSince(w.startDate).rounded()), activeSec)
 
@@ -1967,8 +1974,8 @@ public final class HealthKitReader: ObservableObject {
             distMeters = legacyDist
         }
 
-        // Heart Rate samples, zones (Z0..Z5 in exact seconds), min/avg/max
-        let hrDist = await computeWorkoutHRZones(workout: w, age: configuredAgeYears, restingHr: configuredRestingHrBpm)
+        // Heart Rate samples, zones (Z0..Z5 in exact seconds, excluding workout pauses & using THAT day's RHR), min/avg/max
+        let hrDist = await computeWorkoutHRZones(workout: w, age: configuredAgeYears, restingHr: dayRestingHr ?? configuredRestingHrBpm)
 
         // Real 1-min Heart Rate Recovery (strictly real: Apple Watch HRR sample OR real 1-min drop ONLY when Zone 4 reached)
         let hrr1Min = await extractWorkoutHeartRateRecovery(workout: w, reachedZone4: hrDist.reachedZone4, peakHr: hrDist.maxHeartRate)
@@ -2246,6 +2253,112 @@ public final class HealthKitReader: ObservableObject {
         }
     }
 
+    /// Resolves contiguous active (non-paused) intervals inside a workout from `.pause`/`.resume` events.
+    public static func activeWorkoutIntervals(
+        startDate: Date,
+        endDate: Date,
+        pauseEvents: [(isPause: Bool, date: Date)]
+    ) -> [(Date, Date)] {
+        guard endDate > startDate else { return [] }
+        let relevant = pauseEvents
+            .filter { $0.date > startDate && $0.date < endDate }
+            .sorted { $0.date < $1.date }
+        guard !relevant.isEmpty else { return [(startDate, endDate)] }
+
+        var intervals: [(Date, Date)] = []
+        var activeStart: Date? = startDate
+        for ev in relevant {
+            if ev.isPause {
+                if let s = activeStart, ev.date > s {
+                    intervals.append((s, ev.date))
+                }
+                activeStart = nil
+            } else {
+                if activeStart == nil {
+                    activeStart = ev.date
+                }
+            }
+        }
+        if let s = activeStart, endDate > s {
+            intervals.append((s, endDate))
+        }
+        return intervals.isEmpty ? [(startDate, endDate)] : intervals
+    }
+
+    /// Integrates dt-weighted Karvonen (%HRR) zone seconds (Z0..Z5) strictly over active (non-paused) intervals.
+    public static func integrateKarvonenZoneSeconds(
+        samples: [TimedHealthSample],
+        activeIntervals: [(Date, Date)],
+        maxHr: Double,
+        restingHr: Double
+    ) -> (
+        z0: Int, z1: Int, z2: Int, z3: Int, z4: Int, z5: Int,
+        avgHr: Double, minHr: Double, maxHr: Double, reachedZone4: Bool
+    ) {
+        guard !samples.isEmpty, !activeIntervals.isEmpty else {
+            return (0, 0, 0, 0, 0, 0, 0, 0, 0, false)
+        }
+        let sorted = samples.sorted { $0.date < $1.date }
+        let rhr = min(max(restingHr, 38.0), 95.0)
+        let hrr = max(maxHr - rhr, 40.0)
+
+        var z0Sec = 0.0, z1Sec = 0.0, z2Sec = 0.0, z3Sec = 0.0, z4Sec = 0.0, z5Sec = 0.0
+        var weightedBpmSum = 0.0, totalDtSec = 0.0
+        var peakBpm = 0.0, minBpm = 999.0
+        var hitZone4 = false
+
+        for idx in 0..<sorted.count {
+            let s = sorted[idx]
+            guard let activeSpan = activeIntervals.first(where: { s.date >= $0.0 && s.date < $0.1 }) else {
+                continue
+            }
+            let bpm = s.value
+            if bpm > peakBpm { peakBpm = bpm }
+            if bpm < minBpm { minBpm = bpm }
+
+            let nextSampleDate = (idx + 1 < sorted.count) ? sorted[idx + 1].date : activeSpan.1
+            // Clip strictly at pause/end boundary so the last sample before a pause never bleeds into paused time!
+            let clippedEnd = min(nextSampleDate, activeSpan.1)
+            let dtSec = min(max(clippedEnd.timeIntervalSince(s.date), 1.0), 150.0)
+            weightedBpmSum += bpm * dtSec
+            totalDtSec += dtSec
+
+            let hrrFrac = (bpm - rhr) / hrr
+            if hrrFrac >= 0.90 {
+                z5Sec += dtSec
+                hitZone4 = true
+            } else if hrrFrac >= 0.80 {
+                z4Sec += dtSec
+                hitZone4 = true
+            } else if hrrFrac >= 0.70 {
+                z3Sec += dtSec
+            } else if hrrFrac >= 0.60 {
+                z2Sec += dtSec
+            } else if hrrFrac >= 0.50 {
+                z1Sec += dtSec
+            } else {
+                z0Sec += dtSec
+            }
+        }
+
+        let avgBpm = totalDtSec > 0
+            ? (weightedBpmSum / totalDtSec)
+            : (sorted.map(\.value).reduce(0, +) / Double(sorted.count))
+
+        return (
+            Int(z0Sec.rounded()),
+            Int(z1Sec.rounded()),
+            Int(z2Sec.rounded()),
+            Int(z3Sec.rounded()),
+            Int(z4Sec.rounded()),
+            Int(z5Sec.rounded()),
+            avgBpm,
+            minBpm < 900 ? minBpm : 0,
+            peakBpm,
+            hitZone4
+        )
+    }
+
     public func computeWorkoutHRZones(workout: HKWorkout, age: Int? = nil, restingHr: Double? = nil) async -> WorkoutZoneDistribution {
         guard let hrType = HKQuantityType.quantityType(forIdentifier: .heartRate) else {
             return WorkoutZoneDistribution(
@@ -2289,45 +2402,27 @@ public final class HealthKitReader: ObservableObject {
             return max(125.0, 208.0 - 0.7 * effAge)
         }()
         let rhr = min(max(restingHr ?? configuredRestingHrBpm, 38.0), 95.0)
-        let hrr = max(maxHR - rhr, 40.0)
 
-        // True dt-weighted Karvonen HRR zone integration in EXACT SECONDS (Z0..Z5)
-        var z0Sec = 0.0, z1Sec = 0.0, z2Sec = 0.0, z3Sec = 0.0, z4Sec = 0.0, z5Sec = 0.0
-        var weightedBpmSum = 0.0, totalDtSec = 0.0
-        var peakBpm = 0.0, minBpm = 999.0
-        var hitZone4 = false
-
-        for idx in 0..<timedSamples.count {
-            let s = timedSamples[idx]
-            let bpm = s.value
-            if bpm > peakBpm { peakBpm = bpm }
-            if bpm < minBpm { minBpm = bpm }
-            let nextTime: Date = (idx + 1 < timedSamples.count) ? timedSamples[idx + 1].date : workout.endDate
-            let dtSec = min(max(nextTime.timeIntervalSince(s.date), 1.0), 150.0)
-            weightedBpmSum += bpm * dtSec
-            totalDtSec += dtSec
-
-            let hrrFrac = (bpm - rhr) / hrr
-            if hrrFrac >= 0.90 {
-                z5Sec += dtSec
-                hitZone4 = true
-            } else if hrrFrac >= 0.80 {
-                z4Sec += dtSec
-                hitZone4 = true
-            } else if hrrFrac >= 0.70 {
-                z3Sec += dtSec
-            } else if hrrFrac >= 0.60 {
-                z2Sec += dtSec
-            } else if hrrFrac >= 0.50 {
-                z1Sec += dtSec
-            } else {
-                z0Sec += dtSec
-            }
+        let pauseEvents: [(isPause: Bool, date: Date)] = (workout.workoutEvents ?? []).compactMap { ev in
+            if ev.type == .pause { return (true, ev.dateInterval.start) }
+            if ev.type == .resume { return (false, ev.dateInterval.start) }
+            return nil
         }
+        let activeSpans = Self.activeWorkoutIntervals(
+            startDate: workout.startDate,
+            endDate: workout.endDate,
+            pauseEvents: pauseEvents
+        )
+        let activeSamples = timedSamples.filter { s in
+            activeSpans.contains { s.date >= $0.0 && s.date < $0.1 }
+        }
+        let integrated = Self.integrateKarvonenZoneSeconds(
+            samples: timedSamples,
+            activeIntervals: activeSpans,
+            maxHr: maxHR,
+            restingHr: rhr
+        )
         let durMin = workout.duration / 60.0
-        let avgBpm = totalDtSec > 0
-            ? (weightedBpmSum / totalDtSec)
-            : (timedSamples.map(\.value).reduce(0, +) / Double(timedSamples.count))
 
         let workoutActKcal: Double = {
             if let actType = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned),
@@ -2342,17 +2437,17 @@ public final class HealthKitReader: ObservableObject {
             activityType: workout.workoutActivityType,
             durationMinutes: durMin,
             activeCalories: workoutActKcal,
-            z0Seconds: Int(z0Sec.rounded()),
-            z1Seconds: Int(z1Sec.rounded()),
-            z2Seconds: Int(z2Sec.rounded()),
-            z3Seconds: Int(z3Sec.rounded()),
-            z4Seconds: Int(z4Sec.rounded()),
-            z5Seconds: Int(z5Sec.rounded()),
-            avgHeartRate: avgBpm,
-            minHeartRate: minBpm < 900 ? minBpm : 0,
-            maxHeartRate: peakBpm,
-            samples: timedSamples,
-            reachedZone4: hitZone4
+            z0Seconds: integrated.z0,
+            z1Seconds: integrated.z1,
+            z2Seconds: integrated.z2,
+            z3Seconds: integrated.z3,
+            z4Seconds: integrated.z4,
+            z5Seconds: integrated.z5,
+            avgHeartRate: integrated.avgHr,
+            minHeartRate: integrated.minHr,
+            maxHeartRate: integrated.maxHr,
+            samples: activeSamples.isEmpty ? timedSamples : activeSamples,
+            reachedZone4: integrated.reachedZone4
         )
     }
 

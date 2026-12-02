@@ -1187,7 +1187,7 @@ struct WorkoutZoneColoredHRChart: View {
         if bpm >= Double(zoneBounds.z4Low) { return Color(hex: 0xF97316) }
         if bpm >= Double(zoneBounds.z3Low) { return Color(hex: 0xF59E0B) }
         if bpm >= Double(zoneBounds.z2Low) { return Color(hex: 0x34D399) }
-        if bpm >= Double(zoneBounds.z1Low) { return Color(hex: 0x60A5FA) }
+        if bpm >= Double(zoneBounds.z1Low) { return Color(hex: 0x5882FA) }
         return Color(hex: 0x93C5FD)
     }
 

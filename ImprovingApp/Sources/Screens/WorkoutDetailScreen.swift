@@ -1314,12 +1314,12 @@ struct WorkoutDetailScreen: View {
                     if let z6 = zoneSeconds6 {
                         let totalSec = max(z6.reduce(0, +), 1)
                         let specs: [(idx: Int, label: String, color: Color, rangeText: String)] = [
-                            (5, "5", Color(hex: 0xEF4444), ">\(zoneBounds.z5Low)"),
-                            (4, "4", Color(hex: 0xF97316), "\(zoneBounds.z4Low)–\(zoneBounds.z5Low)"),
-                            (3, "3", Color(hex: 0xF59E0B), "\(zoneBounds.z3Low)–\(zoneBounds.z4Low)"),
-                            (2, "2", Color(hex: 0x34D399), "\(zoneBounds.z2Low)–\(zoneBounds.z3Low)"),
-                            (1, "1", Color(hex: 0x60A5FA), "\(zoneBounds.z1Low)–\(zoneBounds.z2Low)"),
-                            (0, "0", Color(hex: 0xBAE6FD), "<\(zoneBounds.z1Low)")
+                            (5, "5", Color(hex: 0xEF4444), "≥ \(zoneBounds.z5Low)"),
+                            (4, "4", Color(hex: 0xF97316), "\(zoneBounds.z4Low)–\(max(zoneBounds.z5Low - 1, zoneBounds.z4Low))"),
+                            (3, "3", Color(hex: 0xF59E0B), "\(zoneBounds.z3Low)–\(max(zoneBounds.z4Low - 1, zoneBounds.z3Low))"),
+                            (2, "2", Color(hex: 0x34D399), "\(zoneBounds.z2Low)–\(max(zoneBounds.z3Low - 1, zoneBounds.z2Low))"),
+                            (1, "1", Color(hex: 0x5882FA), "\(zoneBounds.z1Low)–\(max(zoneBounds.z2Low - 1, zoneBounds.z1Low))"),
+                            (0, "0", Color(hex: 0x93C5FD), "< \(zoneBounds.z1Low)")
                         ]
 
                         HStack {

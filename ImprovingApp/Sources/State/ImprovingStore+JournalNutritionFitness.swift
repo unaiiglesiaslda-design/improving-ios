@@ -393,7 +393,14 @@ extension ImprovingStore {
     /// and Energy Bank across stored days immediately whenever age/birthDate, sex, height, or weight changes!
     func recomputeMetricsForCurrentProfile() {
         let profile = userProfile
-        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: profile)
+        let observedPeak = WhoopPhysiologyEngine.computeObservedPeakHrBpm(
+            history: Array(realHistory.values),
+            profile: profile
+        )
+        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(
+            profile: profile,
+            observedPeakHrBpm: observedPeak
+        )
         let targetSleepMin = norms.sleepTargetHours * 60.0
         let maxHr = Double(norms.maxHrBpm)
         let respCenter = (norms.respLowRpm + norms.respHighRpm) / 2.0
@@ -662,7 +669,8 @@ extension ImprovingStore {
                     hrZoneMinutes: day.hrZoneMinutes,
                     workouts: day.workouts,
                     activeKcal: day.activeKcal.map { Double($0) },
-                    historicalBest1RMByExercise: histBest1RM
+                    historicalBest1RMByExercise: histBest1RM,
+                    observedPeakHrBpm: observedPeak
                 ) {
                     day.strain21 = st.strain21
                     day.strainPct = st.strainPct
@@ -734,8 +742,8 @@ extension ImprovingStore {
             }()
 
             let workoutLoadSpans: [(span: ClosedRange<Int64>, strainPct: Int)] = day.workouts.compactMap { w in
-                guard let s = w.startEpochSec, w.durationMin > 0 else { return nil }
-                return (s...(s + Int64(w.durationMin * 60)), max(w.strainPct, 1))
+                guard let sp = Self.workoutSpanEpochs(for: w, dayStartEpoch: dayStartEp) else { return nil }
+                return (sp, max(w.strainPct, 1))
             }
             let heatLevelToday = (curDate.map { cal.isDateInToday($0) } == true) ? (weatherSnapshot?.heatStressLevel ?? 0) : 0
 
@@ -1491,9 +1499,10 @@ extension ImprovingStore {
         persistState()
     }
 
-    /// Computes strictly zero-fabrication HR zone thresholds (Karvonen HRR) for this user profile.
+    /// Computes strictly zero-fabrication HR zone thresholds (Karvonen HRR + observed 90-day FCmax) for this user profile.
     func userKarvonenZoneBoundaries(for dateIso: String? = nil) -> (rhr: Int, maxHr: Int, z1Low: Int, z2Low: Int, z3Low: Int, z4Low: Int, z5Low: Int) {
-        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile)
+        let obsPeak = observedPeakHrBpm90d
+        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile, observedPeakHrBpm: obsPeak)
         let iso = dateIso ?? selectedDateIso
         let rhrVal = activeHistory[iso]?.restingHrBpm ?? (restingHrBpm > 30 ? restingHrBpm : norms.restingHrExpected)
         let rhr = Int(min(max(rhrVal, 38.0), 95.0).rounded())

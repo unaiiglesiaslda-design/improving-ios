@@ -829,6 +829,22 @@ struct TimedBiometricPoint: Codable, Equatable, Hashable {
     let minuteOfDay: Int // 0...1439
     let value: Double
     var epochSec: Int64? = nil
+    var isWorkout: Bool? = nil
+}
+
+/// Visual & physiological summary of a single workout session overlaid onto 24h Stress & Energy Bank timelines.
+struct TimelineWorkoutOverlay: Identifiable, Equatable {
+    let id: String
+    let workout: EffortEventItem
+    let title: String
+    let timeRange: String
+    let sfSymbol: String
+    let rangeMinutes: ClosedRange<Int> // 0...1439
+    let durationMin: Int
+    let strainPct: Int
+    let energyDeltaPct: Int?     // negative e.g. -16 when energy dropped during the workout
+    let avgWorkoutStress: Int?   // 1...99 mean physiological stress during workout
+    let peakWorkoutStress: Int?  // 1...99 peak physiological stress during workout
 }
 
 enum SleepStageKind: String, Codable, Hashable {
