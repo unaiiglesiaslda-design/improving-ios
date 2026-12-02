@@ -54,9 +54,6 @@ private struct ResolvedWidgetMacros {
     var proteinProgress: Double { Double(proteinG) / Double(max(proteinGoalG, 1)) }
 
     var kcalPct: Int { min(max(Int((kcalProgress * 100.0).rounded()), 0), 999) }
-    var fatPct: Int { min(max(Int((fatProgress * 100.0).rounded()), 0), 999) }
-    var carbsPct: Int { min(max(Int((carbsProgress * 100.0).rounded()), 0), 999) }
-    var proteinPct: Int { min(max(Int((proteinProgress * 100.0).rounded()), 0), 999) }
 }
 
 // MARK: - 9. Calorías Circular (Photo 4 top)
@@ -77,6 +74,7 @@ struct ImprovingCaloriesWidgetView: View {
                     .font(.system(size: 15, weight: .bold, design: .rounded))
                     .foregroundColor(WatchWidgetPalette.caloriesPurple)
                     .monospacedDigit()
+                    .widgetAccentable()
                     .widgetLabel {
                         Gauge(value: min(max(m.kcalProgress, 0), 1), in: 0...1) {
                             Text("kcal")
@@ -91,14 +89,12 @@ struct ImprovingCaloriesWidgetView: View {
                     progress: m.kcalProgress,
                     strokeColor: WatchWidgetPalette.caloriesPurple
                 ) {
-                    Image(systemName: "apple.logo")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundColor(WatchWidgetPalette.caloriesPurple)
+                    MacroAppleIcon(color: WatchWidgetPalette.caloriesPurple, size: 11)
                 }
             }
         }
         .widgetURL(URL(string: "improvingwatch://nutrition"))
-        .containerBackground(.black, for: .widget)
+        .watchComplicationBackground(rectangular: false)
     }
 }
 
@@ -112,6 +108,7 @@ struct ImprovingCaloriesWidget: Widget {
         .configurationDisplayName("Calorías")
         .description("Progreso diario de calorías consumidas.")
         .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryInline])
+        .contentMarginsDisabled()
     }
 }
 
@@ -133,6 +130,7 @@ struct ImprovingFatWidgetView: View {
                     .font(.system(size: 15, weight: .bold, design: .rounded))
                     .foregroundColor(WatchWidgetPalette.fatBlue)
                     .monospacedDigit()
+                    .widgetAccentable()
                     .widgetLabel {
                         Gauge(value: min(max(m.fatProgress, 0), 1), in: 0...1) {
                             Text("Grasas")
@@ -152,7 +150,7 @@ struct ImprovingFatWidgetView: View {
             }
         }
         .widgetURL(URL(string: "improvingwatch://nutrition"))
-        .containerBackground(.black, for: .widget)
+        .watchComplicationBackground(rectangular: false)
     }
 }
 
@@ -166,6 +164,7 @@ struct ImprovingFatWidget: Widget {
         .configurationDisplayName("Grasas")
         .description("Progreso diario de grasas en gramos.")
         .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryInline])
+        .contentMarginsDisabled()
     }
 }
 
@@ -187,6 +186,7 @@ struct ImprovingCarbsWidgetView: View {
                     .font(.system(size: 15, weight: .bold, design: .rounded))
                     .foregroundColor(WatchWidgetPalette.carbsOrange)
                     .monospacedDigit()
+                    .widgetAccentable()
                     .widgetLabel {
                         Gauge(value: min(max(m.carbsProgress, 0), 1), in: 0...1) {
                             Text("Carbos")
@@ -206,7 +206,7 @@ struct ImprovingCarbsWidgetView: View {
             }
         }
         .widgetURL(URL(string: "improvingwatch://nutrition"))
-        .containerBackground(.black, for: .widget)
+        .watchComplicationBackground(rectangular: false)
     }
 }
 
@@ -220,6 +220,7 @@ struct ImprovingCarbsWidget: Widget {
         .configurationDisplayName("Carbohidratos")
         .description("Progreso diario de carbohidratos en gramos.")
         .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryInline])
+        .contentMarginsDisabled()
     }
 }
 
@@ -241,6 +242,7 @@ struct ImprovingProteinWidgetView: View {
                     .font(.system(size: 15, weight: .bold, design: .rounded))
                     .foregroundColor(WatchWidgetPalette.proteinPink)
                     .monospacedDigit()
+                    .widgetAccentable()
                     .widgetLabel {
                         Gauge(value: min(max(m.proteinProgress, 0), 1), in: 0...1) {
                             Text("Prot")
@@ -260,7 +262,7 @@ struct ImprovingProteinWidgetView: View {
             }
         }
         .widgetURL(URL(string: "improvingwatch://nutrition"))
-        .containerBackground(.black, for: .widget)
+        .watchComplicationBackground(rectangular: false)
     }
 }
 
@@ -274,6 +276,7 @@ struct ImprovingProteinWidget: Widget {
         .configurationDisplayName("Proteínas")
         .description("Progreso diario de proteínas en gramos.")
         .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryInline])
+        .contentMarginsDisabled()
     }
 }
 
@@ -295,6 +298,7 @@ struct ImprovingNutritionScoreWidgetView: View {
                     .font(.system(size: 16, weight: .bold, design: .rounded))
                     .foregroundColor(WatchWidgetPalette.nutritionPeriwinkle)
                     .monospacedDigit()
+                    .widgetAccentable()
                     .widgetLabel {
                         Gauge(value: Double(min(max(m.score ?? 0, 0), 100)), in: 0...100) {
                             Text("Nutr")
@@ -312,7 +316,7 @@ struct ImprovingNutritionScoreWidgetView: View {
             }
         }
         .widgetURL(URL(string: "improvingwatch://nutrition"))
-        .containerBackground(.black, for: .widget)
+        .watchComplicationBackground(rectangular: false)
     }
 }
 
@@ -326,6 +330,7 @@ struct ImprovingNutritionScoreWidget: Widget {
         .configurationDisplayName("Nutrición")
         .description("Puntuación diaria de calidad nutricional (0–100).")
         .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryInline])
+        .contentMarginsDisabled()
     }
 }
 
@@ -345,11 +350,12 @@ struct ImprovingStress6hWidget: Widget {
                 referenceDate: entry.date
             )
             .widgetURL(URL(string: "improvingwatch://stress"))
-            .containerBackground(WatchWidgetPalette.cardDark, for: .widget)
+            .watchComplicationBackground(rectangular: true)
         }
         .configurationDisplayName("Estrés / 6 horas")
         .description("Curva continua de estrés de las últimas 6 horas.")
         .supportedFamilies([.accessoryRectangular])
+        .contentMarginsDisabled()
     }
 }
 
@@ -369,11 +375,12 @@ struct ImprovingStressAllDayWidget: Widget {
                 referenceDate: entry.date
             )
             .widgetURL(URL(string: "improvingwatch://stress"))
-            .containerBackground(WatchWidgetPalette.cardDark, for: .widget)
+            .watchComplicationBackground(rectangular: true)
         }
         .configurationDisplayName("Estrés / todo el día")
         .description("Curva fisiológica de estrés de todo el día.")
         .supportedFamilies([.accessoryRectangular])
+        .contentMarginsDisabled()
     }
 }
 
@@ -396,11 +403,12 @@ struct ImprovingEnergyAllDayWidget: Widget {
                 referenceDate: entry.date
             )
             .widgetURL(URL(string: "improvingwatch://energy"))
-            .containerBackground(WatchWidgetPalette.cardDark, for: .widget)
+            .watchComplicationBackground(rectangular: true)
         }
         .configurationDisplayName("Reservas de energía / todo el día")
         .description("Evolución de tu batería corporal durante todo el día.")
         .supportedFamilies([.accessoryRectangular])
+        .contentMarginsDisabled()
     }
 }
 
@@ -421,11 +429,12 @@ struct ImprovingEnergy6hWidget: Widget {
                 referenceDate: entry.date
             )
             .widgetURL(URL(string: "improvingwatch://energy"))
-            .containerBackground(WatchWidgetPalette.cardDark, for: .widget)
+            .watchComplicationBackground(rectangular: true)
         }
         .configurationDisplayName("Reservas de energía / 6 horas")
         .description("Evolución de energía en las últimas 6 horas.")
         .supportedFamilies([.accessoryRectangular])
+        .contentMarginsDisabled()
     }
 }
 
@@ -443,11 +452,12 @@ struct ImprovingCaloriesSummaryWidget: Widget {
                 goalKcal: m.goalKcal
             )
             .widgetURL(URL(string: "improvingwatch://nutrition"))
-            .containerBackground(WatchWidgetPalette.cardDark, for: .widget)
+            .watchComplicationBackground(rectangular: true)
         }
         .configurationDisplayName("Resumen de calorías")
         .description("Ingesta semanal de calorías frente a tu objetivo diario.")
         .supportedFamilies([.accessoryRectangular])
+        .contentMarginsDisabled()
     }
 }
 
@@ -479,14 +489,16 @@ struct ImprovingMacrosListWidget: Widget {
                     rightText: m.hasData ? WatchWidgetPalette.macroDeltaText(consumed: m.proteinG, goal: m.proteinGoalG) : "—"
                 )
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .widgetURL(URL(string: "improvingwatch://nutrition"))
-            .containerBackground(WatchWidgetPalette.cardDark, for: .widget)
+            .watchComplicationBackground(rectangular: true)
         }
         .configurationDisplayName("Resumen de Macronutrientes")
         .description("Grasas, carbohidratos y proteínas restantes del día.")
         .supportedFamilies([.accessoryRectangular])
+        .contentMarginsDisabled()
     }
 
     private func macroListRow(progress: Double, color: Color, title: String, rightText: String) -> some View {
@@ -494,7 +506,7 @@ struct ImprovingMacrosListWidget: Widget {
             MiniMacroRing(progress: progress, color: color)
             Text(title)
                 .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                .foregroundColor(.white.opacity(0.66))
+                .foregroundColor(.white.opacity(0.68))
                 .lineLimit(1)
             Spacer(minLength: 2)
             Text(rightText)
@@ -522,7 +534,8 @@ struct ImprovingNutritionMacrosWidget: Widget {
                     isLocked: locked,
                     bottomStatusLabel: locked ? nil : WatchWidgetPalette.nutritionQualityWord(for: m.score),
                     tickCount: 24,
-                    fontSize: 15
+                    fontSize: 15,
+                    useSystemPlateWhenAccented: false
                 )
                 .frame(width: 52, height: 52)
 
@@ -554,14 +567,16 @@ struct ImprovingNutritionMacrosWidget: Widget {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .widgetURL(URL(string: "improvingwatch://nutrition"))
-            .containerBackground(WatchWidgetPalette.cardDark, for: .widget)
+            .watchComplicationBackground(rectangular: true)
         }
         .configurationDisplayName("Resumen de Nutrición & Macronutrientes")
         .description("Puntuación nutricional junto a tus macronutrientes diarios.")
         .supportedFamilies([.accessoryRectangular])
+        .contentMarginsDisabled()
     }
 }
 
@@ -579,7 +594,8 @@ struct ImprovingMacrosRingsWidget: Widget {
                     progress: m.fatProgress,
                     strokeColor: WatchWidgetPalette.fatBlue,
                     lineWidth: 4.3,
-                    fontSize: 13.5
+                    fontSize: 13.5,
+                    useSystemPlateWhenAccented: false
                 ) {
                     MacroOilBottleIcon(color: WatchWidgetPalette.fatBlue, size: 10.5)
                 }
@@ -589,7 +605,8 @@ struct ImprovingMacrosRingsWidget: Widget {
                     progress: m.carbsProgress,
                     strokeColor: WatchWidgetPalette.carbsOrange,
                     lineWidth: 4.3,
-                    fontSize: 13.5
+                    fontSize: 13.5,
+                    useSystemPlateWhenAccented: false
                 ) {
                     MacroWheatIcon(color: WatchWidgetPalette.carbsOrange, size: 10.5)
                 }
@@ -599,20 +616,22 @@ struct ImprovingMacrosRingsWidget: Widget {
                     progress: m.proteinProgress,
                     strokeColor: WatchWidgetPalette.proteinPink,
                     lineWidth: 4.3,
-                    fontSize: 13.5
+                    fontSize: 13.5,
+                    useSystemPlateWhenAccented: false
                 ) {
                     MacroDrumstickIcon(color: WatchWidgetPalette.proteinPink, size: 10.5)
                 }
             }
-            .padding(.horizontal, 3)
-            .padding(.vertical, 3)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 5)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .widgetURL(URL(string: "improvingwatch://nutrition"))
-            .containerBackground(WatchWidgetPalette.cardDark, for: .widget)
+            .watchComplicationBackground(rectangular: true)
         }
         .configurationDisplayName("Anillos de Macronutrientes")
         .description("Grasas, carbohidratos y proteínas en tres anillos.")
         .supportedFamilies([.accessoryRectangular])
+        .contentMarginsDisabled()
     }
 }
 

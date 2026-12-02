@@ -59,7 +59,7 @@ struct ImprovingOpenAppWidgetView: View {
             }
         }
         .widgetURL(URL(string: "improvingwatch://home"))
-        .containerBackground(.black, for: .widget)
+        .watchComplicationBackground(rectangular: false)
     }
 }
 
@@ -73,6 +73,7 @@ struct ImprovingOpenAppWidget: Widget {
         .configurationDisplayName("Abrir Improving")
         .description("Acceso instantáneo a Improving en tu Apple Watch.")
         .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryInline])
+        .contentMarginsDisabled()
     }
 }
 
@@ -93,6 +94,7 @@ struct ImprovingSleepWidgetView: View {
                     .font(.system(size: 16, weight: .bold, design: .rounded))
                     .foregroundColor(WatchWidgetPalette.sleepStart)
                     .monospacedDigit()
+                    .widgetAccentable()
                     .widgetLabel {
                         Gauge(value: Double(min(max(sleep ?? 0, 0), 100)), in: 0...100) {
                             Text("Sueño")
@@ -105,13 +107,13 @@ struct ImprovingSleepWidgetView: View {
             default:
                 LuminousRingGauge(
                     value: sleep,
-                    colors: [WatchWidgetPalette.sleepStart, WatchWidgetPalette.sleepEnd, WatchWidgetPalette.sleepStart],
+                    colors: [WatchWidgetPalette.sleepStart, WatchWidgetPalette.sleepMid, WatchWidgetPalette.sleepEnd],
                     trackColor: WatchWidgetPalette.sleepEnd
                 )
             }
         }
         .widgetURL(URL(string: "improvingwatch://sleep"))
-        .containerBackground(.black, for: .widget)
+        .watchComplicationBackground(rectangular: false)
     }
 }
 
@@ -125,6 +127,7 @@ struct ImprovingSleepWidget: Widget {
         .configurationDisplayName("Sueño")
         .description("Puntuación de sueño sobre 100.")
         .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryInline])
+        .contentMarginsDisabled()
     }
 }
 
@@ -146,6 +149,7 @@ struct ImprovingWatchStrainWidgetView: View {
                     .font(.system(size: 16, weight: .bold, design: .rounded))
                     .foregroundColor(WatchWidgetPalette.effortMid)
                     .monospacedDigit()
+                    .widgetAccentable()
                     .widgetLabel {
                         Gauge(value: Double(min(max(strain ?? 0, 0), 100)), in: 0...100) {
                             Text("Esf")
@@ -170,7 +174,7 @@ struct ImprovingWatchStrainWidgetView: View {
             }
         }
         .widgetURL(URL(string: "improvingwatch://effort"))
-        .containerBackground(.black, for: .widget)
+        .watchComplicationBackground(rectangular: false)
     }
 }
 
@@ -184,6 +188,7 @@ struct ImprovingWatchStrainWidget: Widget {
         .configurationDisplayName("Esfuerzo")
         .description("Esfuerzo diario con marcas de rango óptimo.")
         .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryInline])
+        .contentMarginsDisabled()
     }
 }
 
@@ -205,6 +210,7 @@ struct ImprovingRecoveryWidgetView: View {
                     .font(.system(size: 16, weight: .bold, design: .rounded))
                     .foregroundColor(tint)
                     .monospacedDigit()
+                    .widgetAccentable()
                     .widgetLabel {
                         Gauge(value: Double(min(max(rec ?? 0, 0), 100)), in: 0...100) {
                             Text("Rec")
@@ -222,7 +228,7 @@ struct ImprovingRecoveryWidgetView: View {
             }
         }
         .widgetURL(URL(string: "improvingwatch://recovery"))
-        .containerBackground(.black, for: .widget)
+        .watchComplicationBackground(rectangular: false)
     }
 }
 
@@ -236,6 +242,7 @@ struct ImprovingRecoveryWidget: Widget {
         .configurationDisplayName("Recuperación")
         .description("Nivel diario de recuperación fisiológica.")
         .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryInline])
+        .contentMarginsDisabled()
     }
 }
 
@@ -257,6 +264,7 @@ struct ImprovingStressWidgetView: View {
                     .font(.system(size: 16, weight: .bold, design: .rounded))
                     .foregroundColor(tint)
                     .monospacedDigit()
+                    .widgetAccentable()
                     .widgetLabel {
                         Gauge(value: Double(min(max(stress ?? 0, 0), 100)), in: 0...100) {
                             Text("Estrés")
@@ -273,7 +281,7 @@ struct ImprovingStressWidgetView: View {
             }
         }
         .widgetURL(URL(string: "improvingwatch://stress"))
-        .containerBackground(.black, for: .widget)
+        .watchComplicationBackground(rectangular: false)
     }
 }
 
@@ -287,6 +295,7 @@ struct ImprovingStressWidget: Widget {
         .configurationDisplayName("Estrés")
         .description("Medidor segmentado de estrés fisiológico (0–100).")
         .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryInline])
+        .contentMarginsDisabled()
     }
 }
 
@@ -310,6 +319,7 @@ struct ImprovingWatchEnergyWidgetView: View {
                     .font(.system(size: 16, weight: .bold, design: .rounded))
                     .foregroundColor(tint)
                     .monospacedDigit()
+                    .widgetAccentable()
                     .widgetLabel {
                         Gauge(value: Double(min(max(energy ?? 0, 0), 100)), in: 0...100) {
                             Text("Energía")
@@ -332,7 +342,7 @@ struct ImprovingWatchEnergyWidgetView: View {
             }
         }
         .widgetURL(URL(string: "improvingwatch://energy"))
-        .containerBackground(.black, for: .widget)
+        .watchComplicationBackground(rectangular: false)
     }
 }
 
@@ -346,6 +356,7 @@ struct ImprovingWatchEnergyWidget: Widget {
         .configurationDisplayName("Reservas de energía")
         .description("Batería corporal 0–100% con indicador de carga.")
         .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryInline])
+        .contentMarginsDisabled()
     }
 }
 
@@ -376,7 +387,7 @@ struct ImprovingWatchRingsWidgetView: View {
                     )
 
                     Rectangle()
-                        .fill(Color.white.opacity(0.16))
+                        .fill(Color.white.opacity(0.18))
                         .frame(width: 0.8, height: 34)
 
                     summaryRingColumn(
@@ -387,18 +398,19 @@ struct ImprovingWatchRingsWidgetView: View {
                     )
 
                     Rectangle()
-                        .fill(Color.white.opacity(0.16))
+                        .fill(Color.white.opacity(0.18))
                         .frame(width: 0.8, height: 34)
 
                     summaryRingColumn(
                         value: slp,
                         label: "Sueño",
-                        colors: [WatchWidgetPalette.sleepStart, WatchWidgetPalette.sleepEnd, WatchWidgetPalette.sleepStart],
+                        colors: [WatchWidgetPalette.sleepStart, WatchWidgetPalette.sleepMid, WatchWidgetPalette.sleepEnd],
                         track: WatchWidgetPalette.sleepEnd
                     )
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, 2)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 3)
 
             case .accessoryCorner:
                 Text(rec.map { "\($0)%" } ?? "—")
@@ -406,6 +418,7 @@ struct ImprovingWatchRingsWidgetView: View {
                     .font(.system(size: 16, weight: .bold, design: .rounded))
                     .foregroundColor(recTint)
                     .monospacedDigit()
+                    .widgetAccentable()
                     .widgetLabel {
                         Gauge(value: Double(min(max(rec ?? 0, 0), 100)), in: 0...100) {
                             Text("Rec")
@@ -428,7 +441,7 @@ struct ImprovingWatchRingsWidgetView: View {
             }
         }
         .widgetURL(URL(string: "improvingwatch://home"))
-        .containerBackground(.black, for: .widget)
+        .watchComplicationBackground(rectangular: family == .accessoryRectangular)
     }
 
     private func summaryRingColumn(
@@ -446,9 +459,10 @@ struct ImprovingWatchRingsWidgetView: View {
                 trackColor: track,
                 targetLowPct: targetLo,
                 targetHighPct: targetHi,
-                lineWidth: 4.2,
+                lineWidth: 4.4,
                 fontSize: 13.5,
-                showInnerGlow: true
+                showInnerGlow: true,
+                useSystemPlateWhenAccented: false
             )
             .frame(width: 40, height: 40)
 
@@ -472,6 +486,7 @@ struct ImprovingWatchRingsWidget: Widget {
         .configurationDisplayName("Resumen diario")
         .description("Esfuerzo, Recuperación y Sueño en una sola vista.")
         .supportedFamilies([.accessoryRectangular, .accessoryCircular, .accessoryCorner, .accessoryInline])
+        .contentMarginsDisabled()
     }
 }
 
@@ -480,6 +495,7 @@ struct ImprovingWatchRingsWidget: Widget {
 struct ImprovingWatchAlarmWidgetView: View {
     let entry: ImprovingWatchEntry
     @Environment(\.widgetFamily) private var family
+    @Environment(\.widgetRenderingMode) private var renderingMode
 
     private var alarmConfig: WatchSmartAlarmConfig? {
         entry.snapshot?.smartAlarm
@@ -510,21 +526,25 @@ struct ImprovingWatchAlarmWidgetView: View {
                         Image(systemName: isArmed ? "alarm.waves.left.and.right" : "alarm")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundColor(tint)
+                            .widgetAccentable()
                         Text(isArmed ? "Alarma armada" : (enabled ? "Armar en Watch" : "Alarma"))
                             .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                             .foregroundColor(tint)
                             .lineLimit(1)
+                            .widgetAccentable()
                     }
                     Text(rangeText)
                         .font(.system(size: 15, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundColor(.primary)
+                        .foregroundColor(.white)
                         .lineLimit(1)
                     Text(enabled ? (cfg?.mode.title ?? "Sueño ligero") : "Toca para configurar")
                         .font(.system(size: 9.5, design: .rounded))
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.white.opacity(0.65))
                         .lineLimit(1)
                 }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             case .accessoryCorner:
@@ -533,6 +553,7 @@ struct ImprovingWatchAlarmWidgetView: View {
                     .font(.system(size: 15, weight: .bold, design: .rounded))
                     .foregroundColor(tint)
                     .monospacedDigit()
+                    .widgetAccentable()
                     .widgetLabel {
                         Text(isArmed ? "Armada" : "Alarma")
                     }
@@ -541,19 +562,27 @@ struct ImprovingWatchAlarmWidgetView: View {
                 Text(isArmed ? "⏰ \(rangeText) ✓" : (enabled ? "⏰ \(rangeText)" : "⏰ Alarma Off"))
 
             default:
-                VStack(spacing: 1) {
-                    Image(systemName: isArmed ? "alarm.waves.left.and.right" : "alarm")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundColor(tint)
-                    Text(targetText)
-                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundColor(.primary)
+                ZStack {
+                    if renderingMode == .fullColor {
+                        Circle().fill(WatchWidgetPalette.medallionDark)
+                    } else {
+                        AccessoryWidgetBackground()
+                    }
+                    VStack(spacing: 1) {
+                        Image(systemName: isArmed ? "alarm.waves.left.and.right" : "alarm")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(renderingMode == .fullColor ? tint : (enabled ? .white : .white.opacity(0.5)))
+                            .widgetAccentable()
+                        Text(targetText)
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(.white)
+                    }
                 }
             }
         }
         .widgetURL(URL(string: "improvingwatch://alarm"))
-        .containerBackground(.black, for: .widget)
+        .watchComplicationBackground(rectangular: family == .accessoryRectangular)
     }
 }
 
@@ -567,6 +596,7 @@ struct ImprovingWatchAlarmWidget: Widget {
         .configurationDisplayName("Alarma Inteligente")
         .description("Hora objetivo, ventana de sueño ligero y estado armado.")
         .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryRectangular, .accessoryInline])
+        .contentMarginsDisabled()
     }
 }
 

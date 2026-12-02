@@ -4,46 +4,48 @@ import WidgetKit
 // MARK: - Palette & Shared Helpers
 
 enum WatchWidgetPalette {
-    static let medallionDark = Color(red: 0.16, green: 0.16, blue: 0.18)
-    static let cardDark = Color(red: 0.11, green: 0.11, blue: 0.13)
-    static let subtleWhite = Color.white.opacity(0.62)
-    static let mutedWhite = Color.white.opacity(0.42)
+    static let medallionDark = Color(red: 0.11, green: 0.11, blue: 0.13)
+    static let ringCoreDark = Color(red: 0.04, green: 0.04, blue: 0.06)
+    static let cardDark = Color(red: 0.08, green: 0.08, blue: 0.10)
+    static let subtleWhite = Color.white.opacity(0.68)
+    static let mutedWhite = Color.white.opacity(0.46)
 
-    static let improvingEmerald = Color(red: 0.11, green: 0.83, blue: 0.35)
+    static let improvingEmerald = Color(red: 0.11, green: 0.85, blue: 0.37)
 
     // Rings
-    static let sleepStart = Color(red: 0.65, green: 0.76, blue: 1.0)
-    static let sleepEnd = Color(red: 0.43, green: 0.47, blue: 0.98)
+    static let sleepStart = Color(red: 0.66, green: 0.80, blue: 1.0)
+    static let sleepMid = Color(red: 0.54, green: 0.62, blue: 1.0)
+    static let sleepEnd = Color(red: 0.45, green: 0.46, blue: 0.98)
 
-    static let effortStart = Color(red: 1.0, green: 0.88, blue: 0.40)
-    static let effortMid = Color(red: 1.0, green: 0.56, blue: 0.18)
-    static let effortEnd = Color(red: 0.99, green: 0.30, blue: 0.11)
+    static let effortStart = Color(red: 1.0, green: 0.90, blue: 0.42)
+    static let effortMid = Color(red: 1.0, green: 0.55, blue: 0.16)
+    static let effortEnd = Color(red: 0.99, green: 0.28, blue: 0.10)
 
-    static let recoveryLime = Color(red: 0.83, green: 0.94, blue: 0.24)
-    static let recoveryGreen = Color(red: 0.20, green: 0.87, blue: 0.44)
-    static let recoveryTeal = Color(red: 0.08, green: 0.77, blue: 0.51)
-    static let recoveryAmber = Color(red: 0.99, green: 0.76, blue: 0.18)
-    static let recoveryRed = Color(red: 0.97, green: 0.32, blue: 0.28)
+    static let recoveryLime = Color(red: 0.84, green: 0.96, blue: 0.22)
+    static let recoveryGreen = Color(red: 0.20, green: 0.88, blue: 0.44)
+    static let recoveryTeal = Color(red: 0.06, green: 0.78, blue: 0.52)
+    static let recoveryAmber = Color(red: 1.0, green: 0.76, blue: 0.16)
+    static let recoveryRed = Color(red: 0.98, green: 0.30, blue: 0.26)
 
     // Stress & Energy
-    static let stressTeal = Color(red: 0.28, green: 0.82, blue: 0.78)
-    static let stressLime = Color(red: 0.64, green: 0.89, blue: 0.30)
-    static let stressYellow = Color(red: 1.0, green: 0.82, blue: 0.16)
+    static let stressTeal = Color(red: 0.28, green: 0.84, blue: 0.80)
+    static let stressLime = Color(red: 0.64, green: 0.90, blue: 0.30)
+    static let stressYellow = Color(red: 1.0, green: 0.83, blue: 0.15)
     static let stressAmber = Color(red: 1.0, green: 0.55, blue: 0.16)
-    static let stressCoral = Color(red: 0.95, green: 0.33, blue: 0.23)
+    static let stressCoral = Color(red: 0.96, green: 0.32, blue: 0.22)
 
-    static let energyLow = Color(red: 1.0, green: 0.36, blue: 0.12)
+    static let energyLow = Color(red: 1.0, green: 0.35, blue: 0.12)
     static let energyMid = Color(red: 1.0, green: 0.72, blue: 0.16)
-    static let energyHigh = Color(red: 0.36, green: 0.88, blue: 0.24)
+    static let energyHigh = Color(red: 0.34, green: 0.88, blue: 0.24)
 
     // Nutrition & Macros
-    static let caloriesPurple = Color(red: 0.67, green: 0.58, blue: 1.0)
-    static let caloriesBrightTop = Color(red: 0.83, green: 0.78, blue: 1.0)
-    static let fatBlue = Color(red: 0.52, green: 0.66, blue: 1.0)
+    static let caloriesPurple = Color(red: 0.68, green: 0.58, blue: 1.0)
+    static let caloriesBrightTop = Color(red: 0.84, green: 0.78, blue: 1.0)
+    static let fatBlue = Color(red: 0.52, green: 0.68, blue: 1.0)
     static let carbsOrange = Color(red: 1.0, green: 0.66, blue: 0.12)
-    static let proteinPink = Color(red: 0.98, green: 0.39, blue: 0.58)
-    static let nutritionPink = Color(red: 0.86, green: 0.55, blue: 0.92)
-    static let nutritionPeriwinkle = Color(red: 0.52, green: 0.60, blue: 1.0)
+    static let proteinPink = Color(red: 0.99, green: 0.38, blue: 0.58)
+    static let nutritionPink = Color(red: 0.88, green: 0.54, blue: 0.94)
+    static let nutritionPeriwinkle = Color(red: 0.52, green: 0.62, blue: 1.0)
 
     static func recoveryColors(for pct: Int?) -> [Color] {
         guard let v = pct else { return [.gray, .gray] }
@@ -99,47 +101,188 @@ enum WatchWidgetPalette {
         if diff == 0 { return "Cumplido" }
         return "+\(abs(diff))g"
     }
+
+    /// Seamless angular stops so the 12 o'clock rounded start cap never picks up `colors.last`
+    /// from wrapping past 360°.
+    static func seamlessRingGradient(colors: [Color]) -> Gradient {
+        guard let first = colors.first, let last = colors.last, colors.count >= 2 else {
+            return Gradient(colors: colors.isEmpty ? [.white] : colors)
+        }
+        if colors.count == 2 {
+            return Gradient(stops: [
+                .init(color: first, location: 0.00),
+                .init(color: first, location: 0.04),
+                .init(color: last, location: 0.84),
+                .init(color: last, location: 0.94),
+                .init(color: first, location: 0.975),
+                .init(color: first, location: 1.00)
+            ])
+        }
+        let mid = colors[colors.count / 2]
+        return Gradient(stops: [
+            .init(color: first, location: 0.00),
+            .init(color: first, location: 0.04),
+            .init(color: mid, location: 0.44),
+            .init(color: last, location: 0.84),
+            .init(color: last, location: 0.94),
+            .init(color: first, location: 0.975),
+            .init(color: first, location: 1.00)
+        ])
+    }
+
+    /// Seamless open-bottom track stops across 0...360° (visible sweep 0...0.76, hidden gap 0.76...1.0).
+    static func seamlessOpenArcTrackGradient(colors: [Color], opacity: Double = 0.32) -> Gradient {
+        let dimmed = colors.map { $0.opacity(opacity) }
+        guard let first = dimmed.first, let last = dimmed.last, dimmed.count >= 2 else {
+            return Gradient(colors: dimmed.isEmpty ? [Color.white.opacity(opacity)] : dimmed)
+        }
+        let mid = dimmed[dimmed.count / 2]
+        return Gradient(stops: [
+            .init(color: first, location: 0.00),
+            .init(color: mid, location: 0.38),
+            .init(color: last, location: 0.76),
+            .init(color: last, location: 0.84),
+            .init(color: first, location: 0.92),
+            .init(color: first, location: 1.00)
+        ])
+    }
 }
 
-// MARK: - 1. Improving Brand Medallion ("Abrir Improving", replaces Bevel launcher)
+// MARK: - Rendering-Mode-Safe Container Background
+// Critical watchOS 10/11 rule:
+// - NEVER emit an opaque Color.black / dark fill in `.accented` or `.vibrant` modes!
+//   WatchOS renders opaque pixels in `.accented`/`.vibrant` complications using alpha masking,
+//   which turns opaque black into a SOLID WHITE blob.
+// - In `.fullColor` (Multicolor faces & Smart Stack), rectangular cards use deep obsidian dark,
+//   while circular complications use `.clear` containerBackground with rich obsidian dark medallions inside.
+// - In `.accented` / `.vibrant` (tinted/monochrome faces), `.containerBackground` is strictly `.clear`
+//   and circular widgets use `AccessoryWidgetBackground()` so backgrounds stay dark/native and NEVER turn white!
+
+struct WatchComplicationBackgroundModifier: ViewModifier {
+    let isRectangular: Bool
+    @Environment(\.widgetRenderingMode) private var renderingMode
+
+    func body(content: Content) -> some View {
+        content
+            .containerBackground(for: .widget) {
+                if isRectangular && renderingMode == .fullColor {
+                    WatchWidgetPalette.cardDark
+                } else {
+                    Color.clear
+                }
+            }
+    }
+}
+
+extension View {
+    func watchComplicationBackground(rectangular: Bool = false) -> some View {
+        modifier(WatchComplicationBackgroundModifier(isRectangular: rectangular))
+    }
+}
+
+// MARK: - 1. Improving Brand Medallion ("Abrir Improving")
 
 struct ImprovingBrandEmblemView: View {
     @Environment(\.widgetRenderingMode) private var renderingMode
 
     var body: some View {
-        ZStack {
-            Circle()
-                .fill(renderingMode == .fullColor ? WatchWidgetPalette.medallionDark : Color.primary.opacity(0.18))
+        GeometryReader { geo in
+            let side = min(geo.size.width, geo.size.height)
+            let strokeW = max(side * 0.105, 2.2)
+            let dotSize = max(side * 0.16, 3.2)
+            let inset = max(side * 0.185, 3.5)
 
-            // Exact Improving AppIcon geometric mark: subtle track + 68% emerald arc + center dot
             ZStack {
-                Circle()
-                    .stroke(Color.white.opacity(0.22), lineWidth: 5.0)
-                Circle()
-                    .trim(from: 0.0, to: 0.68)
-                    .stroke(
-                        renderingMode == .fullColor ? WatchWidgetPalette.improvingEmerald : Color.primary,
-                        style: StrokeStyle(lineWidth: 5.0, lineCap: .round)
-                    )
-                    .rotationEffect(.degrees(-90))
-                    .widgetAccentable()
-                Circle()
-                    .fill(Color.white)
-                    .frame(width: 7.5, height: 7.5)
+                if renderingMode == .fullColor {
+                    Circle()
+                        .fill(WatchWidgetPalette.medallionDark)
+                } else {
+                    AccessoryWidgetBackground()
+                }
+
+                // Exact Improving AppIcon geometric mark: subtle track + 68% emerald arc + center dot
+                ZStack {
+                    Circle()
+                        .stroke(Color.white.opacity(0.22), lineWidth: strokeW)
+                    Circle()
+                        .trim(from: 0.0, to: 0.68)
+                        .stroke(
+                            renderingMode == .fullColor ? WatchWidgetPalette.improvingEmerald : Color.white,
+                            style: StrokeStyle(lineWidth: strokeW, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(-90))
+                        .widgetAccentable()
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: dotSize, height: dotSize)
+                }
+                .padding(inset)
             }
-            .padding(9)
+            .frame(width: side, height: side)
+            .position(x: geo.size.width / 2, y: geo.size.height / 2)
         }
         .aspectRatio(1, contentMode: .fit)
     }
 }
 
-// MARK: - 2. Custom Pure-SwiftUI Macro & Battery Icons (100% watchOS 10 safe!)
+// MARK: - 2. Custom Pure-SwiftUI Macro & Battery Icons (Alpha-safe in all watchOS modes!)
+
+struct MacroAppleIcon: View {
+    let color: Color
+    var size: CGFloat = 11
+    @Environment(\.widgetRenderingMode) private var renderingMode
+
+    var body: some View {
+        let tint = renderingMode == .fullColor ? color : Color.white
+        Canvas { ctx, sz in
+            let w = sz.width
+            let h = sz.height
+
+            // Stem / small angled leaf
+            var leaf = Path()
+            leaf.move(to: CGPoint(x: w * 0.50, y: h * 0.25))
+            leaf.addQuadCurve(to: CGPoint(x: w * 0.68, y: h * 0.06), control: CGPoint(x: w * 0.52, y: h * 0.09))
+            leaf.addQuadCurve(to: CGPoint(x: w * 0.50, y: h * 0.25), control: CGPoint(x: w * 0.66, y: h * 0.22))
+            ctx.fill(leaf, with: .color(tint))
+
+            // Rounded whole fruit apple silhouette (two symmetrical lobes)
+            var apple = Path()
+            apple.move(to: CGPoint(x: w * 0.50, y: h * 0.30))
+            apple.addCurve(
+                to: CGPoint(x: w * 0.88, y: h * 0.54),
+                control1: CGPoint(x: w * 0.64, y: h * 0.22),
+                control2: CGPoint(x: w * 0.88, y: h * 0.32)
+            )
+            apple.addCurve(
+                to: CGPoint(x: w * 0.50, y: h * 0.90),
+                control1: CGPoint(x: w * 0.88, y: h * 0.78),
+                control2: CGPoint(x: w * 0.66, y: h * 0.96)
+            )
+            apple.addCurve(
+                to: CGPoint(x: w * 0.12, y: h * 0.54),
+                control1: CGPoint(x: w * 0.34, y: h * 0.96),
+                control2: CGPoint(x: w * 0.12, y: h * 0.78)
+            )
+            apple.addCurve(
+                to: CGPoint(x: w * 0.50, y: h * 0.30),
+                control1: CGPoint(x: w * 0.12, y: h * 0.32),
+                control2: CGPoint(x: w * 0.36, y: h * 0.22)
+            )
+            apple.closeSubpath()
+            ctx.fill(apple, with: .color(tint))
+        }
+        .frame(width: size, height: size)
+        .widgetAccentable()
+    }
+}
 
 struct MacroOilBottleIcon: View {
     let color: Color
     var size: CGFloat = 11
+    @Environment(\.widgetRenderingMode) private var renderingMode
 
     var body: some View {
+        let tint = renderingMode == .fullColor ? color : Color.white
         Canvas { ctx, sz in
             let w = sz.width
             let h = sz.height
@@ -147,27 +290,29 @@ struct MacroOilBottleIcon: View {
             ctx.rotate(by: .degrees(38))
             ctx.translateBy(x: -w / 2, y: -h / 2)
 
-            // Cap / neck
             let neck = CGRect(x: w * 0.38, y: h * 0.06, width: w * 0.24, height: h * 0.24)
-            ctx.fill(Path(roundedRect: neck, cornerRadius: 1.0), with: .color(color))
+            ctx.fill(Path(roundedRect: neck, cornerRadius: 1.0), with: .color(tint))
 
-            // Bottle body
+            // Pure vector even-odd cutout (zero blend modes, 100% alpha-safe across all watchOS modes)
             let bodyRect = CGRect(x: w * 0.24, y: h * 0.28, width: w * 0.52, height: h * 0.64)
-            ctx.fill(Path(roundedRect: bodyRect, cornerRadius: 2.2), with: .color(color))
-
-            // Inner label droplet cut
             let dot = CGRect(x: w * 0.40, y: h * 0.50, width: w * 0.20, height: h * 0.20)
-            ctx.fill(Path(ellipseIn: dot), with: .color(Color.black.opacity(0.75)))
+            var bodyPath = Path()
+            bodyPath.addRoundedRect(in: bodyRect, cornerSize: CGSize(width: 2.2, height: 2.2))
+            bodyPath.addEllipse(in: dot)
+            ctx.fill(bodyPath, with: .color(tint), style: FillStyle(eoFill: true))
         }
         .frame(width: size, height: size)
+        .widgetAccentable()
     }
 }
 
 struct MacroWheatIcon: View {
     let color: Color
     var size: CGFloat = 11
+    @Environment(\.widgetRenderingMode) private var renderingMode
 
     var body: some View {
+        let tint = renderingMode == .fullColor ? color : Color.white
         Canvas { ctx, sz in
             let w = sz.width
             let h = sz.height
@@ -178,43 +323,44 @@ struct MacroWheatIcon: View {
             var stem = Path()
             stem.move(to: CGPoint(x: w * 0.5, y: h * 0.14))
             stem.addLine(to: CGPoint(x: w * 0.5, y: h * 0.94))
-            ctx.stroke(stem, with: .color(color), style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
+            ctx.stroke(stem, with: .color(tint), style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
 
             for row in 0..<3 {
                 let y = h * (0.24 + CGFloat(row) * 0.20)
                 let leftG = CGRect(x: w * 0.22, y: y, width: w * 0.24, height: h * 0.15)
                 let rightG = CGRect(x: w * 0.54, y: y, width: w * 0.24, height: h * 0.15)
-                ctx.fill(Path(ellipseIn: leftG), with: .color(color))
-                ctx.fill(Path(ellipseIn: rightG), with: .color(color))
+                ctx.fill(Path(ellipseIn: leftG), with: .color(tint))
+                ctx.fill(Path(ellipseIn: rightG), with: .color(tint))
             }
         }
         .frame(width: size, height: size)
+        .widgetAccentable()
     }
 }
 
 struct MacroDrumstickIcon: View {
     let color: Color
     var size: CGFloat = 11
+    @Environment(\.widgetRenderingMode) private var renderingMode
 
     var body: some View {
+        let tint = renderingMode == .fullColor ? color : Color.white
         Canvas { ctx, sz in
             let w = sz.width
             let h = sz.height
-            // Rounded meat head (top-right)
             let head = CGRect(x: w * 0.34, y: h * 0.08, width: w * 0.56, height: h * 0.56)
-            ctx.fill(Path(ellipseIn: head), with: .color(color))
+            ctx.fill(Path(ellipseIn: head), with: .color(tint))
 
-            // Tapered leg + bone (bottom-left)
             var leg = Path()
             leg.move(to: CGPoint(x: w * 0.45, y: h * 0.45))
             leg.addLine(to: CGPoint(x: w * 0.24, y: h * 0.76))
-            ctx.stroke(leg, with: .color(color), style: StrokeStyle(lineWidth: 2.3, lineCap: .round))
+            ctx.stroke(leg, with: .color(tint), style: StrokeStyle(lineWidth: 2.3, lineCap: .round))
 
-            // Small bone knobs
-            ctx.fill(Path(ellipseIn: CGRect(x: w * 0.08, y: h * 0.66, width: w * 0.20, height: h * 0.20)), with: .color(color))
-            ctx.fill(Path(ellipseIn: CGRect(x: w * 0.18, y: h * 0.76, width: w * 0.20, height: h * 0.20)), with: .color(color))
+            ctx.fill(Path(ellipseIn: CGRect(x: w * 0.08, y: h * 0.66, width: w * 0.20, height: h * 0.20)), with: .color(tint))
+            ctx.fill(Path(ellipseIn: CGRect(x: w * 0.18, y: h * 0.76, width: w * 0.20, height: h * 0.20)), with: .color(tint))
         }
         .frame(width: size, height: size)
+        .widgetAccentable()
     }
 }
 
@@ -248,11 +394,13 @@ struct LuminousRingGauge: View {
     let trackColor: Color
     var targetLowPct: Int? = nil
     var targetHighPct: Int? = nil
-    var lineWidth: CGFloat = 5.0
+    var lineWidth: CGFloat = 5.4
     var fontSize: CGFloat = 15.5
     var showInnerGlow: Bool = true
+    var useSystemPlateWhenAccented: Bool = true
 
     @Environment(\.widgetRenderingMode) private var renderingMode
+    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
 
     private var progress: Double {
         guard let v = value else { return 0 }
@@ -266,29 +414,35 @@ struct LuminousRingGauge: View {
             let glowColor = colors.last ?? .white
 
             ZStack {
-                Circle()
-                    .fill(Color.black.opacity(0.65))
-
-                if showInnerGlow && renderingMode == .fullColor && value != nil {
+                if renderingMode == .fullColor {
                     Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [glowColor.opacity(0.03), glowColor.opacity(0.24)],
-                                center: .center,
-                                startRadius: side * 0.14,
-                                endRadius: side * 0.48
+                        .fill(WatchWidgetPalette.ringCoreDark)
+
+                    if showInnerGlow && !isLuminanceReduced && value != nil {
+                        Circle()
+                            .fill(
+                                RadialGradient(
+                                    colors: [Color.clear, glowColor.opacity(0.34)],
+                                    center: .center,
+                                    startRadius: side * 0.14,
+                                    endRadius: side * 0.48
+                                )
                             )
-                        )
-                        .padding(lineWidth * 0.4)
+                            .padding(lineWidth * 0.35)
+                    }
+                } else if useSystemPlateWhenAccented {
+                    AccessoryWidgetBackground()
                 }
 
+                // Track ring
                 Circle()
                     .stroke(
-                        renderingMode == .fullColor ? trackColor.opacity(0.38) : Color.primary.opacity(0.22),
+                        renderingMode == .fullColor ? trackColor.opacity(0.32) : Color.white.opacity(0.24),
                         lineWidth: lineWidth
                     )
                     .padding(lineWidth / 2.0)
 
+                // Vivid progress arc (seamless angular stops at 12 o'clock)
                 if progress > 0 {
                     Circle()
                         .trim(from: 0, to: progress)
@@ -296,13 +450,13 @@ struct LuminousRingGauge: View {
                             renderingMode == .fullColor
                                 ? AnyShapeStyle(
                                     AngularGradient(
-                                        gradient: Gradient(colors: colors),
+                                        gradient: WatchWidgetPalette.seamlessRingGradient(colors: colors),
                                         center: .center,
                                         startAngle: .degrees(0),
                                         endAngle: .degrees(360)
                                     )
                                 )
-                                : AnyShapeStyle(Color.primary),
+                                : AnyShapeStyle(Color.white),
                             style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                         )
                         .rotationEffect(.degrees(-90))
@@ -345,9 +499,10 @@ struct SegmentedRadialGauge: View {
     let value: Int?
     let isStressSpectrum: Bool
     var isLocked: Bool = false
-    var bottomStatusLabel: String? = nil // When non-nil, renders status word instead of 0/100 (Photo 14)
+    var bottomStatusLabel: String? = nil // Renders status word instead of 0/100 (Photo 14)
     var tickCount: Int = 24
     var fontSize: CGFloat = 16
+    var useSystemPlateWhenAccented: Bool = true
 
     @Environment(\.widgetRenderingMode) private var renderingMode
 
@@ -360,20 +515,26 @@ struct SegmentedRadialGauge: View {
             }()
 
             ZStack {
-                Circle()
-                    .fill(renderingMode == .fullColor ? WatchWidgetPalette.medallionDark : Color.primary.opacity(0.14))
+                if renderingMode == .fullColor {
+                    Circle()
+                        .fill(WatchWidgetPalette.medallionDark)
+                } else if useSystemPlateWhenAccented {
+                    AccessoryWidgetBackground()
+                }
 
                 // 24 radial ticks sweeping 256° from bottom-left (+142°) clockwise to bottom-right (+398°)
-                ForEach(0..<tickCount, id: \.self) { idx in
-                    let frac = Double(idx) / Double(max(tickCount - 1, 1))
-                    let angleDeg = 142.0 + frac * 256.0
-                    let isLit = idx < litTicks
-                    let col = tickColor(frac: frac, isLit: isLit)
-                    Capsule()
-                        .fill(col)
-                        .frame(width: max(side * 0.044, 1.6), height: side * 0.145)
-                        .offset(y: -(side * 0.395))
-                        .rotationEffect(.degrees(angleDeg + 90.0))
+                ZStack {
+                    ForEach(0..<tickCount, id: \.self) { idx in
+                        let frac = Double(idx) / Double(max(tickCount - 1, 1))
+                        let angleDeg = 142.0 + frac * 256.0
+                        let isLit = idx < litTicks
+                        let col = tickColor(frac: frac, isLit: isLit)
+                        Capsule()
+                            .fill(col)
+                            .frame(width: max(side * 0.044, 1.6), height: side * 0.145)
+                            .offset(y: -(side * 0.395))
+                            .rotationEffect(.degrees(angleDeg + 90.0))
+                    }
                 }
                 .widgetAccentable()
 
@@ -392,17 +553,18 @@ struct SegmentedRadialGauge: View {
                 if let statusWord = bottomStatusLabel {
                     Text(statusWord)
                         .font(.system(size: max(side * 0.175, 8.0), weight: .semibold, design: .rounded))
-                        .foregroundColor(renderingMode == .fullColor ? WatchWidgetPalette.nutritionPeriwinkle : .secondary)
+                        .foregroundColor(renderingMode == .fullColor ? WatchWidgetPalette.nutritionPeriwinkle : .white.opacity(0.75))
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                         .offset(y: side * 0.30)
+                        .widgetAccentable()
                 } else {
                     HStack {
                         Text("0")
-                            .foregroundColor(renderingMode == .fullColor ? (isStressSpectrum ? WatchWidgetPalette.stressTeal : .white.opacity(0.85)) : .secondary)
+                            .foregroundColor(renderingMode == .fullColor ? (isStressSpectrum ? WatchWidgetPalette.stressTeal : .white.opacity(0.85)) : .white.opacity(0.7))
                         Spacer()
                         Text("100")
-                            .foregroundColor(renderingMode == .fullColor ? (isStressSpectrum ? WatchWidgetPalette.stressCoral : .white.opacity(0.85)) : .secondary)
+                            .foregroundColor(renderingMode == .fullColor ? (isStressSpectrum ? WatchWidgetPalette.stressCoral : .white.opacity(0.85)) : .white.opacity(0.7))
                     }
                     .font(.system(size: max(side * 0.14, 6.5), weight: .bold, design: .rounded))
                     .monospacedDigit()
@@ -418,7 +580,7 @@ struct SegmentedRadialGauge: View {
 
     private func tickColor(frac: Double, isLit: Bool) -> Color {
         if renderingMode != .fullColor {
-            return isLit ? Color.primary : Color.primary.opacity(0.22)
+            return isLit ? Color.white : Color.white.opacity(0.22)
         }
         let base: Color
         if isStressSpectrum {
@@ -443,6 +605,7 @@ struct OpenBottomArcRing<BottomIcon: View>: View {
     var trackColors: [Color]? = nil
     var lineWidth: CGFloat = 4.8
     var fontSize: CGFloat = 15.0
+    var useSystemPlateWhenAccented: Bool = true
     @ViewBuilder let bottomIcon: () -> BottomIcon
 
     @Environment(\.widgetRenderingMode) private var renderingMode
@@ -456,8 +619,12 @@ struct OpenBottomArcRing<BottomIcon: View>: View {
             let clamped = min(max(progress, 0.0), 1.0)
 
             ZStack {
-                Circle()
-                    .fill(renderingMode == .fullColor ? WatchWidgetPalette.medallionDark : Color.primary.opacity(0.14))
+                if renderingMode == .fullColor {
+                    Circle()
+                        .fill(WatchWidgetPalette.medallionDark)
+                } else if useSystemPlateWhenAccented {
+                    AccessoryWidgetBackground()
+                }
 
                 // Open-bottom track
                 Circle()
@@ -465,9 +632,16 @@ struct OpenBottomArcRing<BottomIcon: View>: View {
                     .stroke(
                         renderingMode == .fullColor
                             ? (trackColors != nil
-                                ? AnyShapeStyle(AngularGradient(gradient: Gradient(colors: trackColors!.map { $0.opacity(0.34) }), center: .center, startAngle: .degrees(0), endAngle: .degrees(274)))
-                                : AnyShapeStyle(strokeColor.opacity(0.25)))
-                            : AnyShapeStyle(Color.primary.opacity(0.22)),
+                                ? AnyShapeStyle(
+                                    AngularGradient(
+                                        gradient: WatchWidgetPalette.seamlessOpenArcTrackGradient(colors: trackColors!, opacity: 0.32),
+                                        center: .center,
+                                        startAngle: .degrees(0),
+                                        endAngle: .degrees(360)
+                                    )
+                                )
+                                : AnyShapeStyle(strokeColor.opacity(0.24)))
+                            : AnyShapeStyle(Color.white.opacity(0.22)),
                         style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                     )
                     .rotationEffect(.degrees(startDegrees))
@@ -478,7 +652,7 @@ struct OpenBottomArcRing<BottomIcon: View>: View {
                     Circle()
                         .trim(from: 0, to: sweepFraction * clamped)
                         .stroke(
-                            renderingMode == .fullColor ? strokeColor : Color.primary,
+                            renderingMode == .fullColor ? strokeColor : Color.white,
                             style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                         )
                         .rotationEffect(.degrees(startDegrees))
@@ -567,7 +741,7 @@ struct RectangularTimelineChartView: View {
                         let x0 = w * CGFloat(min(max(Double(startM - windowStartMin) / spanMin, 0), 1))
                         let x1 = max(w * CGFloat(min(max(Double(endM - windowStartMin) / spanMin, 0), 1)), x0 + 10)
                         let barRect = CGRect(x: x0, y: 1, width: x1 - x0, height: 1.8)
-                        ctx.fill(Path(barRect), with: .color(WatchWidgetPalette.sleepEnd))
+                        ctx.fill(Path(barRect), with: .color(renderingMode == .fullColor ? WatchWidgetPalette.sleepEnd : Color.white.opacity(0.65)))
                     }
 
                     guard !filtered.isEmpty else { return }
@@ -592,7 +766,7 @@ struct RectangularTimelineChartView: View {
                     if !cur.isEmpty { segments.append(cur) }
 
                     let gradColors: [Color] = {
-                        guard renderingMode == .fullColor else { return [Color.primary, Color.primary.opacity(0.6)] }
+                        guard renderingMode == .fullColor else { return [Color.white, Color.white.opacity(0.55)] }
                         if isEnergyMode {
                             return [WatchWidgetPalette.energyHigh, WatchWidgetPalette.energyMid, WatchWidgetPalette.energyLow]
                         }
@@ -618,7 +792,7 @@ struct RectangularTimelineChartView: View {
                         ctx.fill(
                             area,
                             with: .linearGradient(
-                                Gradient(colors: gradColors.map { $0.opacity(isEnergyMode ? 0.36 : 0.28) } + [Color.clear]),
+                                Gradient(colors: gradColors.map { $0.opacity(isEnergyMode ? 0.34 : 0.26) } + [Color.clear]),
                                 startPoint: CGPoint(x: 0, y: 0),
                                 endPoint: CGPoint(x: 0, y: h)
                             )
@@ -635,10 +809,11 @@ struct RectangularTimelineChartView: View {
                         let lp = pt(lastP)
                         let dotColor: Color = renderingMode == .fullColor
                             ? (isEnergyMode ? WatchWidgetPalette.energyColor(for: liveVal) : WatchWidgetPalette.stressColor(for: liveVal))
-                            : .primary
+                            : .white
                         ctx.fill(Path(ellipseIn: CGRect(x: lp.x - 2.6, y: lp.y - 2.6, width: 5.2, height: 5.2)), with: .color(dotColor))
                     }
                 }
+                .widgetAccentable()
 
                 // Right Y-axis (100 / current / 0)
                 VStack(alignment: .trailing, spacing: 0) {
@@ -665,14 +840,15 @@ struct RectangularTimelineChartView: View {
                 GeometryReader { geo in
                     let w = max(geo.size.width - 22, 1)
                     ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.10)).frame(width: w, height: 2.5)
+                        Capsule().fill(Color.white.opacity(0.12)).frame(width: w, height: 2.5)
                         ForEach(Array(rechargeSpans.prefix(4).enumerated()), id: \.offset) { _, sp in
                             let x0 = w * CGFloat(min(max(sp.startFrac, 0), 1))
                             let sw = max(w * CGFloat(max(sp.endFrac - sp.startFrac, 0.04)), 6)
                             Capsule()
-                                .fill(renderingMode == .fullColor ? WatchWidgetPalette.energyHigh.opacity(0.45) : Color.primary.opacity(0.4))
+                                .fill(renderingMode == .fullColor ? WatchWidgetPalette.energyHigh.opacity(0.55) : Color.white.opacity(0.45))
                                 .frame(width: min(sw, w - x0), height: 2.5)
                                 .offset(x: x0)
+                                .widgetAccentable()
                         }
                     }
                 }
@@ -693,8 +869,8 @@ struct RectangularTimelineChartView: View {
                 .foregroundColor(WatchWidgetPalette.subtleWhite)
             }
         }
-        .padding(.vertical, 2)
-        .padding(.horizontal, 3)
+        .padding(.vertical, 5)
+        .padding(.horizontal, 6)
     }
 
     private func formatMod(_ mod: Int) -> String {
@@ -739,10 +915,11 @@ struct RectangularWeeklyCaloriesBarView: View {
                                     ? (isToday
                                         ? LinearGradient(colors: [WatchWidgetPalette.caloriesBrightTop, WatchWidgetPalette.caloriesPurple], startPoint: .top, endPoint: .bottom)
                                         : LinearGradient(colors: [Color(red: 0.30, green: 0.28, blue: 0.42), Color(red: 0.16, green: 0.15, blue: 0.22)], startPoint: .top, endPoint: .bottom))
-                                    : LinearGradient(colors: [isToday ? Color.primary : Color.primary.opacity(0.28), isToday ? Color.primary : Color.primary.opacity(0.28)], startPoint: .top, endPoint: .bottom)
+                                    : LinearGradient(colors: [isToday ? Color.white : Color.white.opacity(0.24), isToday ? Color.white.opacity(0.85) : Color.white.opacity(0.18)], startPoint: .top, endPoint: .bottom)
                             )
                             .frame(maxWidth: .infinity)
                             .frame(height: max(h * CGFloat(frac) * 0.86, 4))
+                            .widgetAccentable(isToday)
                     }
                 }
                 .padding(.trailing, 24)
@@ -754,15 +931,17 @@ struct RectangularWeeklyCaloriesBarView: View {
                     p.addLine(to: CGPoint(x: w, y: goalY))
                 }
                 .stroke(
-                    renderingMode == .fullColor ? WatchWidgetPalette.caloriesBrightTop.opacity(0.70) : Color.primary.opacity(0.55),
+                    renderingMode == .fullColor ? WatchWidgetPalette.caloriesBrightTop.opacity(0.70) : Color.white.opacity(0.55),
                     style: StrokeStyle(lineWidth: 1.2, dash: [1.8, 2.6])
                 )
+                .widgetAccentable()
 
                 Text(WatchWidgetPalette.compactGoalK(safeGoal))
                     .font(.system(size: 10, weight: .bold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundColor(renderingMode == .fullColor ? WatchWidgetPalette.caloriesBrightTop : .primary)
+                    .foregroundColor(renderingMode == .fullColor ? WatchWidgetPalette.caloriesBrightTop : .white)
                     .position(x: w - 12, y: max(goalY, 8))
+                    .widgetAccentable()
 
                 // Bottom-left bold overlay ("225 kcal de más" or "450 faltan kcal")
                 VStack(alignment: .leading, spacing: -1) {
@@ -772,15 +951,14 @@ struct RectangularWeeklyCaloriesBarView: View {
                         .foregroundColor(.white)
                     Text(diff > 0 ? "kcal de más" : "faltan kcal")
                         .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .foregroundColor(Color.white.opacity(0.72))
+                        .foregroundColor(Color.white.opacity(0.78))
                 }
-                .shadow(color: .black.opacity(0.85), radius: 2, x: 0, y: 1)
                 .padding(.leading, 2)
                 .padding(.bottom, 2)
             }
         }
-        .padding(.horizontal, 2)
-        .padding(.vertical, 2)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 5)
     }
 }
 
@@ -796,11 +974,11 @@ struct MiniMacroRing: View {
     var body: some View {
         ZStack {
             Circle()
-                .stroke(renderingMode == .fullColor ? color.opacity(0.26) : Color.primary.opacity(0.22), lineWidth: 2.3)
+                .stroke(renderingMode == .fullColor ? color.opacity(0.26) : Color.white.opacity(0.22), lineWidth: 2.3)
             Circle()
                 .trim(from: 0, to: min(max(progress, 0.0), 1.0))
                 .stroke(
-                    renderingMode == .fullColor ? color : Color.primary,
+                    renderingMode == .fullColor ? color : Color.white,
                     style: StrokeStyle(lineWidth: 2.3, lineCap: .round)
                 )
                 .rotationEffect(.degrees(-90))
