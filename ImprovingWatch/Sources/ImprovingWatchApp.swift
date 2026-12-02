@@ -27,6 +27,9 @@ struct ImprovingWatchApp: App {
                 .environmentObject(workoutManager)
                 .environmentObject(alarmManager)
                 .environmentObject(liveHr)
+                .onOpenURL { url in
+                    store.handleDeepLink(url)
+                }
                 .onAppear {
                     alarmManager.watchStore = store
                     store.refreshOnForeground()

@@ -950,7 +950,58 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
             mode: .lightSleep,
             hapticProfile: .gentleRamp
         ),
-        updatedAt: Date()
+        updatedAt: Date(),
+        fullDateLabel: "Hoy",
+        shortDateLabel: "Hoy",
+        stressCurve24h: [
+            WatchSeriesPoint(minuteOfDay: 0, value: 24),
+            WatchSeriesPoint(minuteOfDay: 120, value: 18),
+            WatchSeriesPoint(minuteOfDay: 240, value: 22),
+            WatchSeriesPoint(minuteOfDay: 360, value: 30),
+            WatchSeriesPoint(minuteOfDay: 480, value: 52),
+            WatchSeriesPoint(minuteOfDay: 600, value: 44),
+            WatchSeriesPoint(minuteOfDay: 720, value: 36),
+            WatchSeriesPoint(minuteOfDay: 840, value: 60),
+            WatchSeriesPoint(minuteOfDay: 960, value: 46),
+            WatchSeriesPoint(minuteOfDay: 1080, value: 55),
+            WatchSeriesPoint(minuteOfDay: 1140, value: 42),
+            WatchSeriesPoint(minuteOfDay: 1200, value: 49),
+            WatchSeriesPoint(minuteOfDay: 1260, value: 38),
+            WatchSeriesPoint(minuteOfDay: 1320, value: 49)
+        ],
+        stressEvents24h: [
+            WatchTimelineEventIcon(id: "p_sleep", minuteOfDay: 210, endMinuteOfDay: 450, kind: "sleep", symbolName: "moon.stars.fill")
+        ],
+        energyCurve24h: [
+            WatchSeriesPoint(minuteOfDay: 0, value: 36),
+            WatchSeriesPoint(minuteOfDay: 180, value: 58),
+            WatchSeriesPoint(minuteOfDay: 420, value: 84),
+            WatchSeriesPoint(minuteOfDay: 660, value: 66),
+            WatchSeriesPoint(minuteOfDay: 900, value: 54),
+            WatchSeriesPoint(minuteOfDay: 1140, value: 38),
+            WatchSeriesPoint(minuteOfDay: 1320, value: 28)
+        ],
+        energyRechargeSpans: [
+            WatchSleepStageSlice(stage: "charge", startFrac: 0.0, endFrac: 0.30)
+        ],
+        nutrition: WatchNutritionDetail(
+            score: 58,
+            unlockKcalThreshold: 630,
+            consumedKcal: 1650,
+            goalKcal: 2100,
+            burnedKcal: 1880,
+            weeklyKcal7d: [1950, 1780, 1920, 1680, 1890, 2050, 1650],
+            fatG: 48,
+            fatGoalG: 70,
+            carbsG: 145,
+            carbsGoalG: 210,
+            proteinG: 112,
+            proteinGoalG: 150,
+            meals: [],
+            factors: [],
+            nutrientGoals: []
+        ),
+        schemaVersion: ImprovingWatchSnapshot.currentSchemaVersion
     )
 }
 

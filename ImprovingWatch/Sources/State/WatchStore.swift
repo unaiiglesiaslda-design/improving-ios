@@ -4,6 +4,15 @@ import WatchConnectivity
 import WatchKit
 import WidgetKit
 
+enum WatchDeepLinkRoute: String, Hashable {
+    case effort
+    case recovery
+    case sleep
+    case stress
+    case energy
+    case nutrition
+}
+
 /// Central watchOS state container:
 /// - Loads persisted `ImprovingWatchSnapshot` immediately from the shared App Group (zero blank launch!).
 /// - Persists local Smart Alarm, Water & Diario overrides so EVERY Watch control works instantaneously
@@ -17,6 +26,9 @@ final class WatchStore: NSObject, ObservableObject {
     @Published var isSyncing: Bool = false
     @Published var toastText: String? = nil
     @Published var lastSyncNote: String? = nil
+    @Published var navigationPath: [WatchDeepLinkRoute] = []
+    @Published var showAlarmModal: Bool = false
+    @Published var showJournalModal: Bool = false
 
     // Offline-first local state so Alarm, Water, and Diario controls ALWAYS respond immediately even if snapshot == nil
     @Published var localSmartAlarmConfig: WatchSmartAlarmConfig
@@ -460,6 +472,49 @@ final class WatchStore: NSObject, ObservableObject {
             try? await Task.sleep(nanoseconds: 2_200_000_000)
             guard !Task.isCancelled else { return }
             self?.toastText = nil
+        }
+    }
+
+    func handleDeepLink(_ url: URL) {
+        guard url.scheme?.lowercased() == "improvingwatch" else { return }
+        let host = (url.host ?? "").lowercased()
+        switch host {
+        case "effort":
+            showAlarmModal = false
+            showJournalModal = false
+            navigationPath = [.effort]
+        case "recovery":
+            showAlarmModal = false
+            showJournalModal = false
+            navigationPath = [.recovery]
+        case "sleep":
+            showAlarmModal = false
+            showJournalModal = false
+            navigationPath = [.sleep]
+        case "stress":
+            showAlarmModal = false
+            showJournalModal = false
+            navigationPath = [.stress]
+        case "energy":
+            showAlarmModal = false
+            showJournalModal = false
+            navigationPath = [.energy]
+        case "nutrition":
+            showAlarmModal = false
+            showJournalModal = false
+            navigationPath = [.nutrition]
+        case "alarm":
+            navigationPath = []
+            showJournalModal = false
+            showAlarmModal = true
+        case "journal":
+            navigationPath = []
+            showAlarmModal = false
+            showJournalModal = true
+        default:
+            showAlarmModal = false
+            showJournalModal = false
+            navigationPath = []
         }
     }
 

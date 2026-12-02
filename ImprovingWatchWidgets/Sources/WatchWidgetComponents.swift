@@ -1,0 +1,811 @@
+import SwiftUI
+import WidgetKit
+
+// MARK: - Palette & Shared Helpers
+
+enum WatchWidgetPalette {
+    static let medallionDark = Color(red: 0.16, green: 0.16, blue: 0.18)
+    static let cardDark = Color(red: 0.11, green: 0.11, blue: 0.13)
+    static let subtleWhite = Color.white.opacity(0.62)
+    static let mutedWhite = Color.white.opacity(0.42)
+
+    static let improvingEmerald = Color(red: 0.11, green: 0.83, blue: 0.35)
+
+    // Rings
+    static let sleepStart = Color(red: 0.65, green: 0.76, blue: 1.0)
+    static let sleepEnd = Color(red: 0.43, green: 0.47, blue: 0.98)
+
+    static let effortStart = Color(red: 1.0, green: 0.88, blue: 0.40)
+    static let effortMid = Color(red: 1.0, green: 0.56, blue: 0.18)
+    static let effortEnd = Color(red: 0.99, green: 0.30, blue: 0.11)
+
+    static let recoveryLime = Color(red: 0.83, green: 0.94, blue: 0.24)
+    static let recoveryGreen = Color(red: 0.20, green: 0.87, blue: 0.44)
+    static let recoveryTeal = Color(red: 0.08, green: 0.77, blue: 0.51)
+    static let recoveryAmber = Color(red: 0.99, green: 0.76, blue: 0.18)
+    static let recoveryRed = Color(red: 0.97, green: 0.32, blue: 0.28)
+
+    // Stress & Energy
+    static let stressTeal = Color(red: 0.28, green: 0.82, blue: 0.78)
+    static let stressLime = Color(red: 0.64, green: 0.89, blue: 0.30)
+    static let stressYellow = Color(red: 1.0, green: 0.82, blue: 0.16)
+    static let stressAmber = Color(red: 1.0, green: 0.55, blue: 0.16)
+    static let stressCoral = Color(red: 0.95, green: 0.33, blue: 0.23)
+
+    static let energyLow = Color(red: 1.0, green: 0.36, blue: 0.12)
+    static let energyMid = Color(red: 1.0, green: 0.72, blue: 0.16)
+    static let energyHigh = Color(red: 0.36, green: 0.88, blue: 0.24)
+
+    // Nutrition & Macros
+    static let caloriesPurple = Color(red: 0.67, green: 0.58, blue: 1.0)
+    static let caloriesBrightTop = Color(red: 0.83, green: 0.78, blue: 1.0)
+    static let fatBlue = Color(red: 0.52, green: 0.66, blue: 1.0)
+    static let carbsOrange = Color(red: 1.0, green: 0.66, blue: 0.12)
+    static let proteinPink = Color(red: 0.98, green: 0.39, blue: 0.58)
+    static let nutritionPink = Color(red: 0.86, green: 0.55, blue: 0.92)
+    static let nutritionPeriwinkle = Color(red: 0.52, green: 0.60, blue: 1.0)
+
+    static func recoveryColors(for pct: Int?) -> [Color] {
+        guard let v = pct else { return [.gray, .gray] }
+        if v >= 67 { return [recoveryLime, recoveryGreen, recoveryTeal] }
+        if v >= 34 { return [recoveryAmber, effortMid, recoveryAmber] }
+        return [effortMid, recoveryRed, recoveryRed]
+    }
+
+    static func recoveryPrimary(for pct: Int?) -> Color {
+        guard let v = pct else { return .secondary }
+        if v >= 67 { return recoveryGreen }
+        if v >= 34 { return recoveryAmber }
+        return recoveryRed
+    }
+
+    static func energyColor(for pct: Int?) -> Color {
+        guard let v = pct else { return .secondary }
+        if v >= 60 { return energyHigh }
+        if v >= 30 { return energyMid }
+        return energyLow
+    }
+
+    static func stressColor(for score: Int?) -> Color {
+        guard let v = score else { return .secondary }
+        if v <= 25 { return stressTeal }
+        if v <= 55 { return stressYellow }
+        return stressCoral
+    }
+
+    static func nutritionQualityWord(for score: Int?) -> String {
+        guard let s = score else { return "bloqueado" }
+        if s >= 80 { return "óptimo" }
+        if s >= 65 { return "bueno" }
+        if s >= 40 { return "justo" }
+        return "bajo"
+    }
+
+    static func compactNumber(_ value: Int) -> String {
+        let absV = abs(value)
+        if absV >= 1000 {
+            return String(format: "%.1fk", locale: Locale(identifier: "es_ES"), Double(value) / 1000.0)
+        }
+        return "\(value)"
+    }
+
+    static func compactGoalK(_ goalKcal: Int) -> String {
+        String(format: "%.1fk", locale: Locale(identifier: "es_ES"), Double(max(goalKcal, 100)) / 1000.0)
+    }
+
+    static func macroDeltaText(consumed: Int, goal: Int) -> String {
+        let diff = goal - consumed
+        if diff > 0 { return "Faltan \(diff)g" }
+        if diff == 0 { return "Cumplido" }
+        return "+\(abs(diff))g"
+    }
+}
+
+// MARK: - 1. Improving Brand Medallion ("Abrir Improving", replaces Bevel launcher)
+
+struct ImprovingBrandEmblemView: View {
+    @Environment(\.widgetRenderingMode) private var renderingMode
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(renderingMode == .fullColor ? WatchWidgetPalette.medallionDark : Color.primary.opacity(0.18))
+
+            // Exact Improving AppIcon geometric mark: subtle track + 68% emerald arc + center dot
+            ZStack {
+                Circle()
+                    .stroke(Color.white.opacity(0.22), lineWidth: 5.0)
+                Circle()
+                    .trim(from: 0.0, to: 0.68)
+                    .stroke(
+                        renderingMode == .fullColor ? WatchWidgetPalette.improvingEmerald : Color.primary,
+                        style: StrokeStyle(lineWidth: 5.0, lineCap: .round)
+                    )
+                    .rotationEffect(.degrees(-90))
+                    .widgetAccentable()
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 7.5, height: 7.5)
+            }
+            .padding(9)
+        }
+        .aspectRatio(1, contentMode: .fit)
+    }
+}
+
+// MARK: - 2. Custom Pure-SwiftUI Macro & Battery Icons (100% watchOS 10 safe!)
+
+struct MacroOilBottleIcon: View {
+    let color: Color
+    var size: CGFloat = 11
+
+    var body: some View {
+        Canvas { ctx, sz in
+            let w = sz.width
+            let h = sz.height
+            ctx.translateBy(x: w / 2, y: h / 2)
+            ctx.rotate(by: .degrees(38))
+            ctx.translateBy(x: -w / 2, y: -h / 2)
+
+            // Cap / neck
+            let neck = CGRect(x: w * 0.38, y: h * 0.06, width: w * 0.24, height: h * 0.24)
+            ctx.fill(Path(roundedRect: neck, cornerRadius: 1.0), with: .color(color))
+
+            // Bottle body
+            let bodyRect = CGRect(x: w * 0.24, y: h * 0.28, width: w * 0.52, height: h * 0.64)
+            ctx.fill(Path(roundedRect: bodyRect, cornerRadius: 2.2), with: .color(color))
+
+            // Inner label droplet cut
+            let dot = CGRect(x: w * 0.40, y: h * 0.50, width: w * 0.20, height: h * 0.20)
+            ctx.fill(Path(ellipseIn: dot), with: .color(Color.black.opacity(0.75)))
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+struct MacroWheatIcon: View {
+    let color: Color
+    var size: CGFloat = 11
+
+    var body: some View {
+        Canvas { ctx, sz in
+            let w = sz.width
+            let h = sz.height
+            ctx.translateBy(x: w / 2, y: h / 2)
+            ctx.rotate(by: .degrees(38))
+            ctx.translateBy(x: -w / 2, y: -h / 2)
+
+            var stem = Path()
+            stem.move(to: CGPoint(x: w * 0.5, y: h * 0.14))
+            stem.addLine(to: CGPoint(x: w * 0.5, y: h * 0.94))
+            ctx.stroke(stem, with: .color(color), style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
+
+            for row in 0..<3 {
+                let y = h * (0.24 + CGFloat(row) * 0.20)
+                let leftG = CGRect(x: w * 0.22, y: y, width: w * 0.24, height: h * 0.15)
+                let rightG = CGRect(x: w * 0.54, y: y, width: w * 0.24, height: h * 0.15)
+                ctx.fill(Path(ellipseIn: leftG), with: .color(color))
+                ctx.fill(Path(ellipseIn: rightG), with: .color(color))
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+struct MacroDrumstickIcon: View {
+    let color: Color
+    var size: CGFloat = 11
+
+    var body: some View {
+        Canvas { ctx, sz in
+            let w = sz.width
+            let h = sz.height
+            // Rounded meat head (top-right)
+            let head = CGRect(x: w * 0.34, y: h * 0.08, width: w * 0.56, height: h * 0.56)
+            ctx.fill(Path(ellipseIn: head), with: .color(color))
+
+            // Tapered leg + bone (bottom-left)
+            var leg = Path()
+            leg.move(to: CGPoint(x: w * 0.45, y: h * 0.45))
+            leg.addLine(to: CGPoint(x: w * 0.24, y: h * 0.76))
+            ctx.stroke(leg, with: .color(color), style: StrokeStyle(lineWidth: 2.3, lineCap: .round))
+
+            // Small bone knobs
+            ctx.fill(Path(ellipseIn: CGRect(x: w * 0.08, y: h * 0.66, width: w * 0.20, height: h * 0.20)), with: .color(color))
+            ctx.fill(Path(ellipseIn: CGRect(x: w * 0.18, y: h * 0.76, width: w * 0.20, height: h * 0.20)), with: .color(color))
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+struct MiniBatteryGlyph: View {
+    let levelFrac: Double
+    let color: Color
+
+    var body: some View {
+        HStack(spacing: 1) {
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .stroke(color, lineWidth: 1.0)
+                    .frame(width: 11, height: 6)
+                RoundedRectangle(cornerRadius: 0.7, style: .continuous)
+                    .fill(color)
+                    .frame(width: max(7.5 * CGFloat(min(max(levelFrac, 0.08), 1.0)), 1.5), height: 3.4)
+                    .padding(.leading, 1.5)
+            }
+            RoundedRectangle(cornerRadius: 0.6)
+                .fill(color)
+                .frame(width: 1.4, height: 2.8)
+        }
+    }
+}
+
+// MARK: - 3. Luminous Full Circular Ring (Photos 1, 2, 7: Sueño, Esfuerzo, Recuperación)
+
+struct LuminousRingGauge: View {
+    let value: Int?
+    let colors: [Color]
+    let trackColor: Color
+    var targetLowPct: Int? = nil
+    var targetHighPct: Int? = nil
+    var lineWidth: CGFloat = 5.0
+    var fontSize: CGFloat = 15.5
+    var showInnerGlow: Bool = true
+
+    @Environment(\.widgetRenderingMode) private var renderingMode
+
+    private var progress: Double {
+        guard let v = value else { return 0 }
+        return min(max(Double(v) / 100.0, 0.0), 1.0)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let side = min(geo.size.width, geo.size.height)
+            let radius = (side - lineWidth) / 2.0
+            let glowColor = colors.last ?? .white
+
+            ZStack {
+                Circle()
+                    .fill(Color.black.opacity(0.65))
+
+                if showInnerGlow && renderingMode == .fullColor && value != nil {
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: [glowColor.opacity(0.03), glowColor.opacity(0.24)],
+                                center: .center,
+                                startRadius: side * 0.14,
+                                endRadius: side * 0.48
+                            )
+                        )
+                        .padding(lineWidth * 0.4)
+                }
+
+                Circle()
+                    .stroke(
+                        renderingMode == .fullColor ? trackColor.opacity(0.38) : Color.primary.opacity(0.22),
+                        lineWidth: lineWidth
+                    )
+                    .padding(lineWidth / 2.0)
+
+                if progress > 0 {
+                    Circle()
+                        .trim(from: 0, to: progress)
+                        .stroke(
+                            renderingMode == .fullColor
+                                ? AnyShapeStyle(
+                                    AngularGradient(
+                                        gradient: Gradient(colors: colors),
+                                        center: .center,
+                                        startAngle: .degrees(0),
+                                        endAngle: .degrees(360)
+                                    )
+                                )
+                                : AnyShapeStyle(Color.primary),
+                            style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(-90))
+                        .padding(lineWidth / 2.0)
+                        .widgetAccentable()
+                }
+
+                // Target-range white ticks for Esfuerzo (Photos 2 & 7)
+                if let lo = targetLowPct, let hi = targetHighPct, hi > lo {
+                    tickMarker(pct: lo, radius: radius, length: lineWidth + 0.6)
+                    tickMarker(pct: min(hi, 100), radius: radius, length: lineWidth + 0.6)
+                }
+
+                Text(value.map { "\($0)" } ?? "—")
+                    .font(.system(size: fontSize, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(.white)
+                    .minimumScaleFactor(0.7)
+                    .lineLimit(1)
+            }
+            .frame(width: side, height: side)
+            .position(x: geo.size.width / 2, y: geo.size.height / 2)
+        }
+        .aspectRatio(1, contentMode: .fit)
+    }
+
+    private func tickMarker(pct: Int, radius: CGFloat, length: CGFloat) -> some View {
+        let deg = Double(min(max(pct, 0), 100)) * 3.6 - 90.0
+        return Rectangle()
+            .fill(Color.white.opacity(0.95))
+            .frame(width: length, height: 1.5)
+            .offset(x: radius)
+            .rotationEffect(.degrees(deg))
+    }
+}
+
+// MARK: - 4. Segmented Radial Tick Gauge (Photo 3 Estrés, Photo 6 & 14 Nutrición)
+
+struct SegmentedRadialGauge: View {
+    let value: Int?
+    let isStressSpectrum: Bool
+    var isLocked: Bool = false
+    var bottomStatusLabel: String? = nil // When non-nil, renders status word instead of 0/100 (Photo 14)
+    var tickCount: Int = 24
+    var fontSize: CGFloat = 16
+
+    @Environment(\.widgetRenderingMode) private var renderingMode
+
+    var body: some View {
+        GeometryReader { geo in
+            let side = min(geo.size.width, geo.size.height)
+            let litTicks: Int = {
+                guard !isLocked, let v = value else { return 0 }
+                return Int((Double(min(max(v, 0), 100)) / 100.0 * Double(tickCount)).rounded())
+            }()
+
+            ZStack {
+                Circle()
+                    .fill(renderingMode == .fullColor ? WatchWidgetPalette.medallionDark : Color.primary.opacity(0.14))
+
+                // 24 radial ticks sweeping 256° from bottom-left (+142°) clockwise to bottom-right (+398°)
+                ForEach(0..<tickCount, id: \.self) { idx in
+                    let frac = Double(idx) / Double(max(tickCount - 1, 1))
+                    let angleDeg = 142.0 + frac * 256.0
+                    let isLit = idx < litTicks
+                    let col = tickColor(frac: frac, isLit: isLit)
+                    Capsule()
+                        .fill(col)
+                        .frame(width: max(side * 0.044, 1.6), height: side * 0.145)
+                        .offset(y: -(side * 0.395))
+                        .rotationEffect(.degrees(angleDeg + 90.0))
+                }
+                .widgetAccentable()
+
+                if isLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: fontSize * 0.85, weight: .semibold))
+                        .foregroundColor(.white)
+                } else {
+                    Text(value.map { "\($0)" } ?? "—")
+                        .font(.system(size: fontSize, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(.white)
+                        .offset(y: bottomStatusLabel == nil ? -1.0 : -3.5)
+                }
+
+                if let statusWord = bottomStatusLabel {
+                    Text(statusWord)
+                        .font(.system(size: max(side * 0.175, 8.0), weight: .semibold, design: .rounded))
+                        .foregroundColor(renderingMode == .fullColor ? WatchWidgetPalette.nutritionPeriwinkle : .secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .offset(y: side * 0.30)
+                } else {
+                    HStack {
+                        Text("0")
+                            .foregroundColor(renderingMode == .fullColor ? (isStressSpectrum ? WatchWidgetPalette.stressTeal : .white.opacity(0.85)) : .secondary)
+                        Spacer()
+                        Text("100")
+                            .foregroundColor(renderingMode == .fullColor ? (isStressSpectrum ? WatchWidgetPalette.stressCoral : .white.opacity(0.85)) : .secondary)
+                    }
+                    .font(.system(size: max(side * 0.14, 6.5), weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .frame(width: side * 0.56)
+                    .offset(y: side * 0.36)
+                }
+            }
+            .frame(width: side, height: side)
+            .position(x: geo.size.width / 2, y: geo.size.height / 2)
+        }
+        .aspectRatio(1, contentMode: .fit)
+    }
+
+    private func tickColor(frac: Double, isLit: Bool) -> Color {
+        if renderingMode != .fullColor {
+            return isLit ? Color.primary : Color.primary.opacity(0.22)
+        }
+        let base: Color
+        if isStressSpectrum {
+            if frac < 0.22 { base = WatchWidgetPalette.stressTeal }
+            else if frac < 0.44 { base = WatchWidgetPalette.stressLime }
+            else if frac < 0.65 { base = WatchWidgetPalette.stressYellow }
+            else if frac < 0.84 { base = WatchWidgetPalette.stressAmber }
+            else { base = WatchWidgetPalette.stressCoral }
+        } else {
+            base = frac < 0.45 ? WatchWidgetPalette.nutritionPink : WatchWidgetPalette.nutritionPeriwinkle
+        }
+        return isLit ? base : base.opacity(0.24)
+    }
+}
+
+// MARK: - 5. Open-Bottom Arc Ring (Photo 3 Energy, Photos 4-6 Macros/Calories, Photo 15 3-Rings)
+
+struct OpenBottomArcRing<BottomIcon: View>: View {
+    let valueText: String
+    let progress: Double // 0...1
+    let strokeColor: Color
+    var trackColors: [Color]? = nil
+    var lineWidth: CGFloat = 4.8
+    var fontSize: CGFloat = 15.0
+    @ViewBuilder let bottomIcon: () -> BottomIcon
+
+    @Environment(\.widgetRenderingMode) private var renderingMode
+
+    private let sweepFraction: Double = 0.76 // ~274° open-bottom arc
+    private let startDegrees: Double = 133.0 // bottom-left start
+
+    var body: some View {
+        GeometryReader { geo in
+            let side = min(geo.size.width, geo.size.height)
+            let clamped = min(max(progress, 0.0), 1.0)
+
+            ZStack {
+                Circle()
+                    .fill(renderingMode == .fullColor ? WatchWidgetPalette.medallionDark : Color.primary.opacity(0.14))
+
+                // Open-bottom track
+                Circle()
+                    .trim(from: 0, to: sweepFraction)
+                    .stroke(
+                        renderingMode == .fullColor
+                            ? (trackColors != nil
+                                ? AnyShapeStyle(AngularGradient(gradient: Gradient(colors: trackColors!.map { $0.opacity(0.34) }), center: .center, startAngle: .degrees(0), endAngle: .degrees(274)))
+                                : AnyShapeStyle(strokeColor.opacity(0.25)))
+                            : AnyShapeStyle(Color.primary.opacity(0.22)),
+                        style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+                    )
+                    .rotationEffect(.degrees(startDegrees))
+                    .padding(lineWidth / 2.0)
+
+                // Active fill arc
+                if clamped > 0.01 {
+                    Circle()
+                        .trim(from: 0, to: sweepFraction * clamped)
+                        .stroke(
+                            renderingMode == .fullColor ? strokeColor : Color.primary,
+                            style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(startDegrees))
+                        .padding(lineWidth / 2.0)
+                        .widgetAccentable()
+                }
+
+                Text(valueText)
+                    .font(.system(size: fontSize, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.62)
+                    .padding(.horizontal, lineWidth + 3)
+                    .offset(y: -1.5)
+
+                bottomIcon()
+                    .offset(y: side * 0.36)
+            }
+            .frame(width: side, height: side)
+            .position(x: geo.size.width / 2, y: geo.size.height / 2)
+        }
+        .aspectRatio(1, contentMode: .fit)
+    }
+}
+
+// MARK: - 6. Rectangular Stress / Energy Timeline Chart (Photos 8, 9, 10, 11)
+
+struct RectangularTimelineChartView: View {
+    let points: [WatchSeriesPoint]
+    let currentValue: Int?
+    let isEnergyMode: Bool
+    let windowHours: Int // 6 or 24
+    var sleepEvent: WatchTimelineEventIcon? = nil
+    var rechargeSpans: [WatchSleepStageSlice] = []
+    var referenceDate: Date = Date()
+
+    @Environment(\.widgetRenderingMode) private var renderingMode
+
+    var body: some View {
+        let nowComps = Calendar.current.dateComponents([.hour, .minute], from: referenceDate)
+        let nowMin = (nowComps.hour ?? 12) * 60 + (nowComps.minute ?? 0)
+        let sortedAll = points.sorted { $0.minuteOfDay < $1.minuteOfDay }
+
+        let windowEndMin: Int = {
+            if let lastM = sortedAll.last?.minuteOfDay {
+                return max(lastM, windowHours == 6 ? min(nowMin, 1439) : lastM)
+            }
+            return max(nowMin, windowHours * 60)
+        }()
+        let windowStartMin: Int = {
+            if windowHours == 6 {
+                return max(windowEndMin - 360, 0)
+            }
+            return sortedAll.first.map { min($0.minuteOfDay, 0) } ?? 0
+        }()
+        let filtered: [WatchSeriesPoint] = {
+            if windowHours == 6 {
+                return sortedAll.filter { $0.minuteOfDay >= windowStartMin && $0.minuteOfDay <= windowEndMin }
+            }
+            return sortedAll
+        }()
+        let spanMin = Double(max(windowEndMin - windowStartMin, 60))
+        let midMin = (windowStartMin + windowEndMin) / 2
+        let liveVal = filtered.last.map { Int($0.value.rounded()) } ?? currentValue
+
+        VStack(spacing: 2) {
+            HStack(spacing: 3) {
+                Canvas { ctx, size in
+                    let w = size.width
+                    let h = size.height
+
+                    // Vertical grid lines (4 intervals matching Photos 8..11)
+                    for frac in [0.0, 0.25, 0.50, 0.75, 0.995] {
+                        let x = w * CGFloat(frac)
+                        var g = Path()
+                        g.move(to: CGPoint(x: x, y: 2))
+                        g.addLine(to: CGPoint(x: x, y: h))
+                        ctx.stroke(g, with: .color(Color.white.opacity(frac > 0.95 ? 0.30 : 0.14)), lineWidth: frac > 0.95 ? 1.0 : 0.7)
+                    }
+
+                    // Sleep blue top bar in Energy All-Day chart (Photo 10)
+                    if isEnergyMode && windowHours >= 24, let slp = sleepEvent {
+                        let endM = slp.endMinuteOfDay ?? min(slp.minuteOfDay + 360, 1440)
+                        let startM = max(0, slp.minuteOfDay * 2 - endM)
+                        let x0 = w * CGFloat(min(max(Double(startM - windowStartMin) / spanMin, 0), 1))
+                        let x1 = max(w * CGFloat(min(max(Double(endM - windowStartMin) / spanMin, 0), 1)), x0 + 10)
+                        let barRect = CGRect(x: x0, y: 1, width: x1 - x0, height: 1.8)
+                        ctx.fill(Path(barRect), with: .color(WatchWidgetPalette.sleepEnd))
+                    }
+
+                    guard !filtered.isEmpty else { return }
+
+                    func pt(_ p: WatchSeriesPoint) -> CGPoint {
+                        let x = w * CGFloat(min(max(Double(p.minuteOfDay - windowStartMin) / spanMin, 0), 1))
+                        let y = 3 + (h - 6) * CGFloat(1.0 - min(max(p.value / 100.0, 0), 1))
+                        return CGPoint(x: x, y: y)
+                    }
+
+                    // Split across >70 min watch-off gaps (Photo 9)
+                    var segments: [[WatchSeriesPoint]] = []
+                    var cur: [WatchSeriesPoint] = []
+                    for p in filtered {
+                        if let last = cur.last, p.minuteOfDay - last.minuteOfDay > 70 {
+                            segments.append(cur)
+                            cur = [p]
+                        } else {
+                            cur.append(p)
+                        }
+                    }
+                    if !cur.isEmpty { segments.append(cur) }
+
+                    let gradColors: [Color] = {
+                        guard renderingMode == .fullColor else { return [Color.primary, Color.primary.opacity(0.6)] }
+                        if isEnergyMode {
+                            return [WatchWidgetPalette.energyHigh, WatchWidgetPalette.energyMid, WatchWidgetPalette.energyLow]
+                        }
+                        return [WatchWidgetPalette.stressCoral, WatchWidgetPalette.stressAmber, WatchWidgetPalette.stressYellow, WatchWidgetPalette.stressLime, WatchWidgetPalette.stressTeal]
+                    }()
+
+                    for seg in segments where seg.count >= 2 {
+                        var line = Path()
+                        var area = Path()
+                        let p0 = pt(seg[0])
+                        line.move(to: p0)
+                        area.move(to: CGPoint(x: p0.x, y: h))
+                        area.addLine(to: p0)
+                        for i in 1..<seg.count {
+                            let cp = pt(seg[i])
+                            line.addLine(to: cp)
+                            area.addLine(to: cp)
+                        }
+                        if let lastSeg = seg.last {
+                            area.addLine(to: CGPoint(x: pt(lastSeg).x, y: h))
+                            area.closeSubpath()
+                        }
+                        ctx.fill(
+                            area,
+                            with: .linearGradient(
+                                Gradient(colors: gradColors.map { $0.opacity(isEnergyMode ? 0.36 : 0.28) } + [Color.clear]),
+                                startPoint: CGPoint(x: 0, y: 0),
+                                endPoint: CGPoint(x: 0, y: h)
+                            )
+                        )
+                        ctx.stroke(
+                            line,
+                            with: .linearGradient(Gradient(colors: gradColors), startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: 0, y: h)),
+                            style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
+                        )
+                    }
+
+                    // Live endpoint dot
+                    if let lastP = filtered.last {
+                        let lp = pt(lastP)
+                        let dotColor: Color = renderingMode == .fullColor
+                            ? (isEnergyMode ? WatchWidgetPalette.energyColor(for: liveVal) : WatchWidgetPalette.stressColor(for: liveVal))
+                            : .primary
+                        ctx.fill(Path(ellipseIn: CGRect(x: lp.x - 2.6, y: lp.y - 2.6, width: 5.2, height: 5.2)), with: .color(dotColor))
+                    }
+                }
+
+                // Right Y-axis (100 / current / 0)
+                VStack(alignment: .trailing, spacing: 0) {
+                    Text("100")
+                        .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+                        .foregroundColor(WatchWidgetPalette.subtleWhite)
+                    Spacer(minLength: 0)
+                    if let lv = liveVal, !filtered.isEmpty {
+                        Text("\(lv)")
+                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(.white)
+                    }
+                    Spacer(minLength: 0)
+                    Text("0")
+                        .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+                        .foregroundColor(WatchWidgetPalette.subtleWhite)
+                }
+                .frame(width: 19)
+            }
+
+            // Bottom subtle green recharge track in Energy All-Day (Photo 10)
+            if isEnergyMode && !filtered.isEmpty {
+                GeometryReader { geo in
+                    let w = max(geo.size.width - 22, 1)
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.10)).frame(width: w, height: 2.5)
+                        ForEach(Array(rechargeSpans.prefix(4).enumerated()), id: \.offset) { _, sp in
+                            let x0 = w * CGFloat(min(max(sp.startFrac, 0), 1))
+                            let sw = max(w * CGFloat(max(sp.endFrac - sp.startFrac, 0.04)), 6)
+                            Capsule()
+                                .fill(renderingMode == .fullColor ? WatchWidgetPalette.energyHigh.opacity(0.45) : Color.primary.opacity(0.4))
+                                .frame(width: min(sw, w - x0), height: 2.5)
+                                .offset(x: x0)
+                        }
+                    }
+                }
+                .frame(height: 3)
+            }
+
+            if !filtered.isEmpty {
+                HStack {
+                    Text(formatMod(windowStartMin))
+                    Spacer()
+                    Text(formatMod(midMin))
+                    Spacer()
+                    Text(formatMod(windowEndMin))
+                    Spacer().frame(width: 20)
+                }
+                .font(.system(size: 8.0, weight: .medium, design: .rounded))
+                .monospacedDigit()
+                .foregroundColor(WatchWidgetPalette.subtleWhite)
+            }
+        }
+        .padding(.vertical, 2)
+        .padding(.horizontal, 3)
+    }
+
+    private func formatMod(_ mod: Int) -> String {
+        let clamped = ((mod % 1440) + 1440) % 1440
+        return String(format: "%d:%02d", clamped / 60, clamped % 60)
+    }
+}
+
+// MARK: - 7. Rectangular Weekly Calories Bar Chart (Photo 12: Resumen de calorías)
+
+struct RectangularWeeklyCaloriesBarView: View {
+    let weeklyKcal7d: [Int]
+    let consumedToday: Int
+    let goalKcal: Int
+
+    @Environment(\.widgetRenderingMode) private var renderingMode
+
+    var body: some View {
+        let vals: [Int] = weeklyKcal7d.count == 7
+            ? weeklyKcal7d
+            : (Array(repeating: 0, count: max(7 - weeklyKcal7d.count, 0)) + Array(weeklyKcal7d.suffix(7)))
+        let safeGoal = max(goalKcal, 500)
+        let maxV = max(max(vals.max() ?? safeGoal, safeGoal), 500)
+        let diff = consumedToday - safeGoal
+        let goalFrac = min(max(Double(safeGoal) / Double(maxV), 0.15), 0.92)
+
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let goalY = h * CGFloat(1.0 - goalFrac)
+
+            ZStack(alignment: .bottomLeading) {
+                // 7 vertical bars (past 6 muted, today bright lavender)
+                HStack(alignment: .bottom, spacing: 4) {
+                    ForEach(0..<7, id: \.self) { idx in
+                        let v = max(vals[idx], 0)
+                        let frac = min(max(Double(v) / Double(maxV), 0.08), 1.0)
+                        let isToday = (idx == 6)
+                        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                            .fill(
+                                renderingMode == .fullColor
+                                    ? (isToday
+                                        ? LinearGradient(colors: [WatchWidgetPalette.caloriesBrightTop, WatchWidgetPalette.caloriesPurple], startPoint: .top, endPoint: .bottom)
+                                        : LinearGradient(colors: [Color(red: 0.30, green: 0.28, blue: 0.42), Color(red: 0.16, green: 0.15, blue: 0.22)], startPoint: .top, endPoint: .bottom))
+                                    : LinearGradient(colors: [isToday ? Color.primary : Color.primary.opacity(0.28), isToday ? Color.primary : Color.primary.opacity(0.28)], startPoint: .top, endPoint: .bottom)
+                            )
+                            .frame(maxWidth: .infinity)
+                            .frame(height: max(h * CGFloat(frac) * 0.86, 4))
+                    }
+                }
+                .padding(.trailing, 24)
+                .padding(.bottom, 1)
+
+                // Horizontal dotted goal line + right compact goal label (e.g. "2,1k")
+                Path { p in
+                    p.move(to: CGPoint(x: 0, y: goalY))
+                    p.addLine(to: CGPoint(x: w, y: goalY))
+                }
+                .stroke(
+                    renderingMode == .fullColor ? WatchWidgetPalette.caloriesBrightTop.opacity(0.70) : Color.primary.opacity(0.55),
+                    style: StrokeStyle(lineWidth: 1.2, dash: [1.8, 2.6])
+                )
+
+                Text(WatchWidgetPalette.compactGoalK(safeGoal))
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(renderingMode == .fullColor ? WatchWidgetPalette.caloriesBrightTop : .primary)
+                    .position(x: w - 12, y: max(goalY, 8))
+
+                // Bottom-left bold overlay ("225 kcal de más" or "450 faltan kcal")
+                VStack(alignment: .leading, spacing: -1) {
+                    Text("\(abs(diff))")
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(.white)
+                    Text(diff > 0 ? "kcal de más" : "faltan kcal")
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .foregroundColor(Color.white.opacity(0.72))
+                }
+                .shadow(color: .black.opacity(0.85), radius: 2, x: 0, y: 1)
+                .padding(.leading, 2)
+                .padding(.bottom, 2)
+            }
+        }
+        .padding(.horizontal, 2)
+        .padding(.vertical, 2)
+    }
+}
+
+// MARK: - 8. Mini Macro Progress Ring (Photo 13: Resumen de Macronutrientes Lista)
+
+struct MiniMacroRing: View {
+    let progress: Double
+    let color: Color
+    var size: CGFloat = 13.5
+
+    @Environment(\.widgetRenderingMode) private var renderingMode
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(renderingMode == .fullColor ? color.opacity(0.26) : Color.primary.opacity(0.22), lineWidth: 2.3)
+            Circle()
+                .trim(from: 0, to: min(max(progress, 0.0), 1.0))
+                .stroke(
+                    renderingMode == .fullColor ? color : Color.primary,
+                    style: StrokeStyle(lineWidth: 2.3, lineCap: .round)
+                )
+                .rotationEffect(.degrees(-90))
+                .widgetAccentable()
+        }
+        .frame(width: size, height: size)
+    }
+}

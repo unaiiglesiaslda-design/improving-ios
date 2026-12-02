@@ -12,8 +12,24 @@ struct WatchRootView: View {
             } else if workoutManager.isActive {
                 WatchActiveWorkoutView()
             } else {
-                NavigationStack {
+                NavigationStack(path: $store.navigationPath) {
                     WatchHomeDashboardView()
+                        .navigationDestination(for: WatchDeepLinkRoute.self) { route in
+                            switch route {
+                            case .effort:
+                                WatchEffortDetailView()
+                            case .recovery:
+                                WatchRecoveryDetailView()
+                            case .sleep:
+                                WatchSleepDetailView()
+                            case .stress:
+                                WatchStressDetailView()
+                            case .energy:
+                                WatchEnergyDetailView()
+                            case .nutrition:
+                                WatchNutritionDetailView()
+                            }
+                        }
                 }
             }
 

@@ -4410,6 +4410,15 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(softStep.tier, 0)
         XCTAssertEqual(softStep.intervalSeconds, 2.8, accuracy: 0.01)
         XCTAssertEqual(WatchSmartAlarmHapticProfile.soft.title, "Suave")
+
+        // 7. Rich WidgetKit placeholder snapshot feeds all 21 Apple Watch complications cleanly
+        let ph = ImprovingWatchSnapshot.placeholder
+        XCTAssertEqual(ph.schemaVersion, ImprovingWatchSnapshot.currentSchemaVersion)
+        XCTAssertFalse((ph.stressCurve24h ?? []).isEmpty)
+        XCTAssertFalse((ph.energyCurve24h ?? []).isEmpty)
+        XCTAssertFalse((ph.energyRechargeSpans ?? []).isEmpty)
+        XCTAssertEqual(ph.nutrition?.weeklyKcal7d.count, 7)
+        XCTAssertNotNil(ph.nutrition?.score)
     }
     #endif
 }

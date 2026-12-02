@@ -1,255 +1,176 @@
 import SwiftUI
 import WidgetKit
 
+// MARK: - Shared Timeline Entry & Provider
+
 struct ImprovingWatchEntry: TimelineEntry {
     let date: Date
     let snapshot: ImprovingWatchSnapshot?
+    let isPreview: Bool
+
+    var freshSnapshot: ImprovingWatchSnapshot? {
+        guard let s = snapshot else { return nil }
+        if isPreview { return s }
+        return s.isStale(now: date) ? nil : s
+    }
 }
 
 struct ImprovingWatchTimelineProvider: TimelineProvider {
     func placeholder(in context: Context) -> ImprovingWatchEntry {
-        ImprovingWatchEntry(date: Date(), snapshot: .placeholder)
+        ImprovingWatchEntry(date: Date(), snapshot: .placeholder, isPreview: true)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (ImprovingWatchEntry) -> Void) {
-        let snap = WatchSnapshotStore.load() ?? (context.isPreview ? .placeholder : nil)
-        completion(ImprovingWatchEntry(date: Date(), snapshot: snap))
+        let loaded = WatchSnapshotStore.load()
+        if context.isPreview {
+            completion(ImprovingWatchEntry(date: Date(), snapshot: loaded ?? .placeholder, isPreview: true))
+        } else {
+            completion(ImprovingWatchEntry(date: Date(), snapshot: loaded, isPreview: false))
+        }
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<ImprovingWatchEntry>) -> Void) {
         let now = Date()
         let snap = WatchSnapshotStore.load()
-        let entry = ImprovingWatchEntry(date: now, snapshot: snap)
-        let nextRefresh = Calendar.current.date(byAdding: .minute, value: 30, to: now) ?? now.addingTimeInterval(1800)
+        let entry = ImprovingWatchEntry(date: now, snapshot: snap, isPreview: false)
+        let nextRefresh = Calendar.current.date(byAdding: .minute, value: 20, to: now) ?? now.addingTimeInterval(1200)
         completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
     }
 }
 
-private enum ComplicationColors {
-    static let green = Color(red: 0.18, green: 0.85, blue: 0.46)
-    static let amber = Color(red: 0.96, green: 0.65, blue: 0.18)
-    static let red = Color(red: 0.95, green: 0.30, blue: 0.35)
-    static let sleep = Color(red: 0.47, green: 0.56, blue: 0.99)
-    static let energy = Color(red: 0.18, green: 0.82, blue: 0.72)
+// MARK: - 1. Abrir Improving (Photo 1 top — Improving Brand Launcher)
 
-    static func recovery(_ pct: Int?) -> Color {
-        guard let v = pct else { return .secondary }
-        if v >= 67 { return green }
-        if v >= 34 { return amber }
-        return red
-    }
-}
-
-/// Static WidgetKit-safe circular progress ring (never uses `@State` animations that freeze at 0 in WidgetKit!).
-private struct StaticComplicationRing: View {
-    let value: Int?
-    let label: String
-    let tint: Color
-    let diameter: CGFloat
-    var lineWidth: CGFloat = 4.0
-
-    @Environment(\.widgetRenderingMode) private var renderingMode
-
-    private var strokeColor: Color {
-        renderingMode == .fullColor ? tint : .primary
-    }
-
-    private var progress: Double {
-        guard let v = value else { return 0 }
-        return min(max(Double(v) / 100.0, 0), 1)
-    }
-
-    var body: some View {
-        VStack(spacing: 1) {
-            ZStack {
-                Circle()
-                    .stroke(Color.primary.opacity(0.22), lineWidth: lineWidth)
-                Circle()
-                    .trim(from: 0, to: progress)
-                    .stroke(strokeColor, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                Text(value.map { "\($0)" } ?? "—")
-                    .font(.system(size: diameter * 0.34, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-            }
-            .frame(width: diameter, height: diameter)
-            if !label.isEmpty {
-                Text(label)
-                    .font(.system(size: 8.5, weight: .semibold, design: .rounded))
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-            }
-        }
-    }
-}
-
-// MARK: - 1. Improving Rings & Recovery Complication (Circular / Corner / Rectangular / Inline)
-
-struct ImprovingWatchRingsWidgetView: View {
+struct ImprovingOpenAppWidgetView: View {
     let entry: ImprovingWatchEntry
     @Environment(\.widgetFamily) private var family
 
-    private var freshSnap: ImprovingWatchSnapshot? {
-        guard let s = entry.snapshot, !s.isStale(now: entry.date) else { return nil }
-        return s
-    }
-
     var body: some View {
-        let rec = freshSnap?.recoveryPct
-        let str = freshSnap?.strainPct
-        let slp = freshSnap?.sleepPct
-        let recTint = ComplicationColors.recovery(rec)
-
-        switch family {
-        case .accessoryRectangular:
-            HStack(spacing: 8) {
-                StaticComplicationRing(value: str, label: "Esf", tint: ComplicationColors.amber, diameter: 34, lineWidth: 3.8)
-                StaticComplicationRing(value: rec, label: "Rec", tint: recTint, diameter: 38, lineWidth: 4.2)
-                StaticComplicationRing(value: slp, label: "Sue", tint: ComplicationColors.sleep, diameter: 34, lineWidth: 3.8)
+        Group {
+            switch family {
+            case .accessoryCorner:
+                ImprovingBrandEmblemView()
+                    .widgetLabel {
+                        Text("Improving")
+                    }
+            case .accessoryInline:
+                Text("Abrir Improving")
+            default:
+                ImprovingBrandEmblemView()
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .containerBackground(.black, for: .widget)
-
-        case .accessoryCorner:
-            Text(rec.map { "\($0)%" } ?? "—")
-                .widgetCurvesContent()
-                .font(.system(size: 16, weight: .bold, design: .rounded))
-                .foregroundColor(recTint)
-                .monospacedDigit()
-                .widgetLabel {
-                    Gauge(value: Double(rec ?? 0), in: 0...100) {
-                        Text("Rec")
-                    }
-                    .tint(recTint)
-                }
-                .containerBackground(.black, for: .widget)
-
-        case .accessoryInline:
-            let recTxt = rec.map { "\($0)%" } ?? "—"
-            let strTxt = str.map { "\($0)%" } ?? "—"
-            let slpTxt = slp.map { "\($0)%" } ?? "—"
-            Text("Rec \(recTxt) · Esf \(strTxt) · Sue \(slpTxt)")
-                .containerBackground(.black, for: .widget)
-
-        default:
-            StaticComplicationRing(value: rec, label: "", tint: recTint, diameter: 42, lineWidth: 4.5)
-                .containerBackground(.black, for: .widget)
         }
+        .widgetURL(URL(string: "improvingwatch://home"))
+        .containerBackground(.black, for: .widget)
     }
 }
 
-struct ImprovingWatchRingsWidget: Widget {
-    let kind: String = "ImprovingWatchRingsWidget"
+struct ImprovingOpenAppWidget: Widget {
+    let kind: String = "ImprovingOpenAppWidget"
 
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: ImprovingWatchTimelineProvider()) { entry in
-            ImprovingWatchRingsWidgetView(entry: entry)
+            ImprovingOpenAppWidgetView(entry: entry)
         }
-        .configurationDisplayName("Anillos Improving")
-        .description("Recuperación, Esfuerzo y Sueño sobre 100.")
-        .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryRectangular, .accessoryInline])
-    }
-}
-
-// MARK: - 2. Energy Bank & Stress Complication
-
-struct ImprovingWatchEnergyWidgetView: View {
-    let entry: ImprovingWatchEntry
-    @Environment(\.widgetFamily) private var family
-
-    private var freshSnap: ImprovingWatchSnapshot? {
-        guard let s = entry.snapshot, !s.isStale(now: entry.date) else { return nil }
-        return s
-    }
-
-    var body: some View {
-        let energy = freshSnap?.energyPct
-        let stress = freshSnap?.stressScore
-
-        switch family {
-        case .accessoryCorner:
-            Text(energy.map { "\($0)%" } ?? "—")
-                .widgetCurvesContent()
-                .font(.system(size: 16, weight: .bold, design: .rounded))
-                .foregroundColor(ComplicationColors.energy)
-                .monospacedDigit()
-                .widgetLabel {
-                    Gauge(value: Double(energy ?? 0), in: 0...100) {
-                        Text("Energía")
-                    }
-                    .tint(ComplicationColors.energy)
-                }
-                .containerBackground(.black, for: .widget)
-
-        case .accessoryInline:
-            let enTxt = energy.map { "\($0)%" } ?? "—"
-            let stTxt = stress.map { "\($0)" } ?? "—"
-            Text("Energía \(enTxt) · Estrés \(stTxt)")
-                .containerBackground(.black, for: .widget)
-
-        default:
-            StaticComplicationRing(value: energy, label: "", tint: ComplicationColors.energy, diameter: 42, lineWidth: 4.5)
-                .containerBackground(.black, for: .widget)
-        }
-    }
-}
-
-struct ImprovingWatchEnergyWidget: Widget {
-    let kind: String = "ImprovingWatchEnergyWidget"
-
-    var body: some WidgetConfiguration {
-        StaticConfiguration(kind: kind, provider: ImprovingWatchTimelineProvider()) { entry in
-            ImprovingWatchEnergyWidgetView(entry: entry)
-        }
-        .configurationDisplayName("Energía Improving")
-        .description("Batería corporal 0–100% y Estrés.")
+        .configurationDisplayName("Abrir Improving")
+        .description("Acceso instantáneo a Improving en tu Apple Watch.")
         .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryInline])
     }
 }
 
-// MARK: - 3. Effort / Strain Complication
+// MARK: - 2. Sueño (Photo 1 bottom)
+
+struct ImprovingSleepWidgetView: View {
+    let entry: ImprovingWatchEntry
+    @Environment(\.widgetFamily) private var family
+
+    var body: some View {
+        let sleep = entry.freshSnapshot?.sleepPct
+
+        Group {
+            switch family {
+            case .accessoryCorner:
+                Text(sleep.map { "\($0)" } ?? "—")
+                    .widgetCurvesContent()
+                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                    .foregroundColor(WatchWidgetPalette.sleepStart)
+                    .monospacedDigit()
+                    .widgetLabel {
+                        Gauge(value: Double(min(max(sleep ?? 0, 0), 100)), in: 0...100) {
+                            Text("Sueño")
+                        }
+                        .tint(LinearGradient(colors: [WatchWidgetPalette.sleepStart, WatchWidgetPalette.sleepEnd], startPoint: .leading, endPoint: .trailing))
+                    }
+            case .accessoryInline:
+                let dur = entry.freshSnapshot?.sleepDurationText ?? "--"
+                Text(sleep.map { "Sueño \($0)% · \(dur)" } ?? "Sueño —")
+            default:
+                LuminousRingGauge(
+                    value: sleep,
+                    colors: [WatchWidgetPalette.sleepStart, WatchWidgetPalette.sleepEnd, WatchWidgetPalette.sleepStart],
+                    trackColor: WatchWidgetPalette.sleepEnd
+                )
+            }
+        }
+        .widgetURL(URL(string: "improvingwatch://sleep"))
+        .containerBackground(.black, for: .widget)
+    }
+}
+
+struct ImprovingSleepWidget: Widget {
+    let kind: String = "ImprovingSleepWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: ImprovingWatchTimelineProvider()) { entry in
+            ImprovingSleepWidgetView(entry: entry)
+        }
+        .configurationDisplayName("Sueño")
+        .description("Puntuación de sueño sobre 100.")
+        .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryInline])
+    }
+}
+
+// MARK: - 3. Esfuerzo (Photo 2 top — preserves kind "ImprovingWatchStrainWidget")
 
 struct ImprovingWatchStrainWidgetView: View {
     let entry: ImprovingWatchEntry
     @Environment(\.widgetFamily) private var family
 
-    private var freshSnap: ImprovingWatchSnapshot? {
-        guard let s = entry.snapshot, !s.isStale(now: entry.date) else { return nil }
-        return s
-    }
-
     var body: some View {
-        let strain = freshSnap?.strainPct
+        let snap = entry.freshSnapshot
+        let strain = snap?.strainPct
 
-        switch family {
-        case .accessoryCorner:
-            Text(strain.map { "\($0)%" } ?? "—")
-                .widgetCurvesContent()
-                .font(.system(size: 16, weight: .bold, design: .rounded))
-                .foregroundColor(ComplicationColors.amber)
-                .monospacedDigit()
-                .widgetLabel {
-                    Gauge(value: Double(min(strain ?? 0, 100)), in: 0...100) {
-                        Text("Esf")
+        Group {
+            switch family {
+            case .accessoryCorner:
+                Text(strain.map { "\($0)" } ?? "—")
+                    .widgetCurvesContent()
+                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                    .foregroundColor(WatchWidgetPalette.effortMid)
+                    .monospacedDigit()
+                    .widgetLabel {
+                        Gauge(value: Double(min(max(strain ?? 0, 0), 100)), in: 0...100) {
+                            Text("Esf")
+                        }
+                        .tint(LinearGradient(colors: [WatchWidgetPalette.effortStart, WatchWidgetPalette.effortMid, WatchWidgetPalette.effortEnd], startPoint: .leading, endPoint: .trailing))
                     }
-                    .tint(ComplicationColors.amber)
+            case .accessoryInline:
+                let strTxt = strain.map { "\($0)%" } ?? "—"
+                if let lo = snap?.optimalStrainLowPct, let hi = snap?.optimalStrainHighPct {
+                    Text("Esfuerzo \(strTxt) · Obj \(lo)–\(hi)%")
+                } else {
+                    Text("Esfuerzo \(strTxt)")
                 }
-                .containerBackground(.black, for: .widget)
-
-        case .accessoryInline:
-            let strTxt = strain.map { "\($0)%" } ?? "—"
-            if let lo = freshSnap?.optimalStrainLowPct, let hi = freshSnap?.optimalStrainHighPct {
-                Text("Esfuerzo \(strTxt) · Obj \(lo)–\(hi)%")
-                    .containerBackground(.black, for: .widget)
-            } else {
-                Text("Esfuerzo \(strTxt)")
-                    .containerBackground(.black, for: .widget)
+            default:
+                LuminousRingGauge(
+                    value: strain,
+                    colors: [WatchWidgetPalette.effortStart, WatchWidgetPalette.effortMid, WatchWidgetPalette.effortEnd],
+                    trackColor: WatchWidgetPalette.effortMid,
+                    targetLowPct: snap?.optimalStrainLowPct,
+                    targetHighPct: snap?.optimalStrainHighPct
+                )
             }
-
-        default:
-            StaticComplicationRing(value: strain, label: "", tint: ComplicationColors.amber, diameter: 42, lineWidth: 4.5)
-                .containerBackground(.black, for: .widget)
         }
+        .widgetURL(URL(string: "improvingwatch://effort"))
+        .containerBackground(.black, for: .widget)
     }
 }
 
@@ -260,13 +181,301 @@ struct ImprovingWatchStrainWidget: Widget {
         StaticConfiguration(kind: kind, provider: ImprovingWatchTimelineProvider()) { entry in
             ImprovingWatchStrainWidgetView(entry: entry)
         }
-        .configurationDisplayName("Esfuerzo Improving")
-        .description("Esfuerzo diario sobre 100% y objetivo.")
+        .configurationDisplayName("Esfuerzo")
+        .description("Esfuerzo diario con marcas de rango óptimo.")
         .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryInline])
     }
 }
 
-// MARK: - 4. Smart Alarm Complication (Circular / Corner / Rectangular / Inline)
+// MARK: - 4. Recuperación (Photo 2 bottom)
+
+struct ImprovingRecoveryWidgetView: View {
+    let entry: ImprovingWatchEntry
+    @Environment(\.widgetFamily) private var family
+
+    var body: some View {
+        let rec = entry.freshSnapshot?.recoveryPct
+        let tint = WatchWidgetPalette.recoveryPrimary(for: rec)
+
+        Group {
+            switch family {
+            case .accessoryCorner:
+                Text(rec.map { "\($0)" } ?? "—")
+                    .widgetCurvesContent()
+                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                    .foregroundColor(tint)
+                    .monospacedDigit()
+                    .widgetLabel {
+                        Gauge(value: Double(min(max(rec ?? 0, 0), 100)), in: 0...100) {
+                            Text("Rec")
+                        }
+                        .tint(tint)
+                    }
+            case .accessoryInline:
+                Text(rec.map { "Recuperación \($0)%" } ?? "Recuperación —")
+            default:
+                LuminousRingGauge(
+                    value: rec,
+                    colors: WatchWidgetPalette.recoveryColors(for: rec),
+                    trackColor: tint
+                )
+            }
+        }
+        .widgetURL(URL(string: "improvingwatch://recovery"))
+        .containerBackground(.black, for: .widget)
+    }
+}
+
+struct ImprovingRecoveryWidget: Widget {
+    let kind: String = "ImprovingRecoveryWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: ImprovingWatchTimelineProvider()) { entry in
+            ImprovingRecoveryWidgetView(entry: entry)
+        }
+        .configurationDisplayName("Recuperación")
+        .description("Nivel diario de recuperación fisiológica.")
+        .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryInline])
+    }
+}
+
+// MARK: - 5. Estrés Circular Gauge (Photo 3 top)
+
+struct ImprovingStressWidgetView: View {
+    let entry: ImprovingWatchEntry
+    @Environment(\.widgetFamily) private var family
+
+    var body: some View {
+        let stress = entry.freshSnapshot?.stressScore
+        let tint = WatchWidgetPalette.stressColor(for: stress)
+
+        Group {
+            switch family {
+            case .accessoryCorner:
+                Text(stress.map { "\($0)" } ?? "—")
+                    .widgetCurvesContent()
+                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                    .foregroundColor(tint)
+                    .monospacedDigit()
+                    .widgetLabel {
+                        Gauge(value: Double(min(max(stress ?? 0, 0), 100)), in: 0...100) {
+                            Text("Estrés")
+                        }
+                        .tint(LinearGradient(colors: [WatchWidgetPalette.stressTeal, WatchWidgetPalette.stressYellow, WatchWidgetPalette.stressCoral], startPoint: .leading, endPoint: .trailing))
+                    }
+            case .accessoryInline:
+                Text(stress.map { "Estrés \($0)/100" } ?? "Estrés —")
+            default:
+                SegmentedRadialGauge(
+                    value: stress,
+                    isStressSpectrum: true
+                )
+            }
+        }
+        .widgetURL(URL(string: "improvingwatch://stress"))
+        .containerBackground(.black, for: .widget)
+    }
+}
+
+struct ImprovingStressWidget: Widget {
+    let kind: String = "ImprovingStressWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: ImprovingWatchTimelineProvider()) { entry in
+            ImprovingStressWidgetView(entry: entry)
+        }
+        .configurationDisplayName("Estrés")
+        .description("Medidor segmentado de estrés fisiológico (0–100).")
+        .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryInline])
+    }
+}
+
+// MARK: - 6. Reservas de energía Circular (Photo 3 bottom — preserves kind "ImprovingWatchEnergyWidget")
+
+struct ImprovingWatchEnergyWidgetView: View {
+    let entry: ImprovingWatchEntry
+    @Environment(\.widgetFamily) private var family
+
+    var body: some View {
+        let energy = entry.freshSnapshot?.energyPct
+        let stress = entry.freshSnapshot?.stressScore
+        let tint = WatchWidgetPalette.energyColor(for: energy)
+        let frac = Double(min(max(energy ?? 0, 0), 100)) / 100.0
+
+        Group {
+            switch family {
+            case .accessoryCorner:
+                Text(energy.map { "\($0)" } ?? "—")
+                    .widgetCurvesContent()
+                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                    .foregroundColor(tint)
+                    .monospacedDigit()
+                    .widgetLabel {
+                        Gauge(value: Double(min(max(energy ?? 0, 0), 100)), in: 0...100) {
+                            Text("Energía")
+                        }
+                        .tint(tint)
+                    }
+            case .accessoryInline:
+                let enTxt = energy.map { "\($0)%" } ?? "—"
+                let stTxt = stress.map { "\($0)" } ?? "—"
+                Text("Energía \(enTxt) · Estrés \(stTxt)")
+            default:
+                OpenBottomArcRing(
+                    valueText: energy.map { "\($0)" } ?? "—",
+                    progress: frac,
+                    strokeColor: tint,
+                    trackColors: [WatchWidgetPalette.energyLow, WatchWidgetPalette.energyMid, WatchWidgetPalette.energyHigh]
+                ) {
+                    MiniBatteryGlyph(levelFrac: frac, color: .white)
+                }
+            }
+        }
+        .widgetURL(URL(string: "improvingwatch://energy"))
+        .containerBackground(.black, for: .widget)
+    }
+}
+
+struct ImprovingWatchEnergyWidget: Widget {
+    let kind: String = "ImprovingWatchEnergyWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: ImprovingWatchTimelineProvider()) { entry in
+            ImprovingWatchEnergyWidgetView(entry: entry)
+        }
+        .configurationDisplayName("Reservas de energía")
+        .description("Batería corporal 0–100% con indicador de carga.")
+        .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryInline])
+    }
+}
+
+// MARK: - 7. Resumen diario (Photo 7 — preserves kind "ImprovingWatchRingsWidget")
+
+struct ImprovingWatchRingsWidgetView: View {
+    let entry: ImprovingWatchEntry
+    @Environment(\.widgetFamily) private var family
+
+    var body: some View {
+        let snap = entry.freshSnapshot
+        let rec = snap?.recoveryPct
+        let str = snap?.strainPct
+        let slp = snap?.sleepPct
+        let recTint = WatchWidgetPalette.recoveryPrimary(for: rec)
+
+        Group {
+            switch family {
+            case .accessoryRectangular:
+                HStack(spacing: 4) {
+                    summaryRingColumn(
+                        value: str,
+                        label: "Esfuerzo",
+                        colors: [WatchWidgetPalette.effortStart, WatchWidgetPalette.effortMid, WatchWidgetPalette.effortEnd],
+                        track: WatchWidgetPalette.effortMid,
+                        targetLo: snap?.optimalStrainLowPct,
+                        targetHi: snap?.optimalStrainHighPct
+                    )
+
+                    Rectangle()
+                        .fill(Color.white.opacity(0.16))
+                        .frame(width: 0.8, height: 34)
+
+                    summaryRingColumn(
+                        value: rec,
+                        label: "Recuperación",
+                        colors: WatchWidgetPalette.recoveryColors(for: rec),
+                        track: recTint
+                    )
+
+                    Rectangle()
+                        .fill(Color.white.opacity(0.16))
+                        .frame(width: 0.8, height: 34)
+
+                    summaryRingColumn(
+                        value: slp,
+                        label: "Sueño",
+                        colors: [WatchWidgetPalette.sleepStart, WatchWidgetPalette.sleepEnd, WatchWidgetPalette.sleepStart],
+                        track: WatchWidgetPalette.sleepEnd
+                    )
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, 2)
+
+            case .accessoryCorner:
+                Text(rec.map { "\($0)%" } ?? "—")
+                    .widgetCurvesContent()
+                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                    .foregroundColor(recTint)
+                    .monospacedDigit()
+                    .widgetLabel {
+                        Gauge(value: Double(min(max(rec ?? 0, 0), 100)), in: 0...100) {
+                            Text("Rec")
+                        }
+                        .tint(recTint)
+                    }
+
+            case .accessoryInline:
+                let recTxt = rec.map { "\($0)%" } ?? "—"
+                let strTxt = str.map { "\($0)%" } ?? "—"
+                let slpTxt = slp.map { "\($0)%" } ?? "—"
+                Text("Esf \(strTxt) · Rec \(recTxt) · Sue \(slpTxt)")
+
+            default:
+                LuminousRingGauge(
+                    value: rec,
+                    colors: WatchWidgetPalette.recoveryColors(for: rec),
+                    trackColor: recTint
+                )
+            }
+        }
+        .widgetURL(URL(string: "improvingwatch://home"))
+        .containerBackground(.black, for: .widget)
+    }
+
+    private func summaryRingColumn(
+        value: Int?,
+        label: String,
+        colors: [Color],
+        track: Color,
+        targetLo: Int? = nil,
+        targetHi: Int? = nil
+    ) -> some View {
+        VStack(spacing: 3) {
+            LuminousRingGauge(
+                value: value,
+                colors: colors,
+                trackColor: track,
+                targetLowPct: targetLo,
+                targetHighPct: targetHi,
+                lineWidth: 4.2,
+                fontSize: 13.5,
+                showInnerGlow: true
+            )
+            .frame(width: 40, height: 40)
+
+            Text(label)
+                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                .foregroundColor(.white.opacity(0.92))
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+struct ImprovingWatchRingsWidget: Widget {
+    let kind: String = "ImprovingWatchRingsWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: ImprovingWatchTimelineProvider()) { entry in
+            ImprovingWatchRingsWidgetView(entry: entry)
+        }
+        .configurationDisplayName("Resumen diario")
+        .description("Esfuerzo, Recuperación y Sueño en una sola vista.")
+        .supportedFamilies([.accessoryRectangular, .accessoryCircular, .accessoryCorner, .accessoryInline])
+    }
+}
+
+// MARK: - 8. Smart Alarm Complication (Preserved & deep-linked to Alarma)
 
 struct ImprovingWatchAlarmWidgetView: View {
     let entry: ImprovingWatchEntry
@@ -288,63 +497,63 @@ struct ImprovingWatchAlarmWidgetView: View {
         let cfg = alarmConfig
         let enabled = cfg?.enabled == true
         let tint: Color = isArmed
-            ? ComplicationColors.green
-            : (enabled ? ComplicationColors.sleep : .secondary)
+            ? WatchWidgetPalette.recoveryGreen
+            : (enabled ? WatchWidgetPalette.sleepStart : .secondary)
         let targetText = enabled ? (cfg?.targetTimeText ?? "--:--") : "Off"
         let rangeText = enabled ? (cfg?.windowRangeText ?? "--:--") : "Desactivada"
 
-        switch family {
-        case .accessoryRectangular:
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    Image(systemName: isArmed ? "alarm.waves.left.and.right" : "alarm")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(tint)
-                    Text(isArmed ? "Alarma armada" : (enabled ? "Armar en Watch" : "Alarma"))
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .foregroundColor(tint)
+        Group {
+            switch family {
+            case .accessoryRectangular:
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Image(systemName: isArmed ? "alarm.waves.left.and.right" : "alarm")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(tint)
+                        Text(isArmed ? "Alarma armada" : (enabled ? "Armar en Watch" : "Alarma"))
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(tint)
+                            .lineLimit(1)
+                    }
+                    Text(rangeText)
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text(enabled ? (cfg?.mode.title ?? "Sueño ligero") : "Toca para configurar")
+                        .font(.system(size: 9.5, design: .rounded))
+                        .foregroundColor(.secondary)
                         .lineLimit(1)
                 }
-                Text(rangeText)
-                    .font(.system(size: 15, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundColor(.primary)
-                    .lineLimit(1)
-                Text(enabled ? (cfg?.mode.title ?? "Sueño ligero") : "Toca para configurar")
-                    .font(.system(size: 9.5, design: .rounded))
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .containerBackground(.black, for: .widget)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-        case .accessoryCorner:
-            Text(targetText)
-                .widgetCurvesContent()
-                .font(.system(size: 15, weight: .bold, design: .rounded))
-                .foregroundColor(tint)
-                .monospacedDigit()
-                .widgetLabel {
-                    Text(isArmed ? "Armada" : "Alarma")
-                }
-                .containerBackground(.black, for: .widget)
-
-        case .accessoryInline:
-            Text(isArmed ? "⏰ \(rangeText) ✓" : (enabled ? "⏰ \(rangeText)" : "⏰ Alarma Off"))
-                .containerBackground(.black, for: .widget)
-
-        default:
-            VStack(spacing: 1) {
-                Image(systemName: isArmed ? "alarm.waves.left.and.right" : "alarm")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundColor(tint)
+            case .accessoryCorner:
                 Text(targetText)
-                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .widgetCurvesContent()
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .foregroundColor(tint)
                     .monospacedDigit()
-                    .foregroundColor(.primary)
+                    .widgetLabel {
+                        Text(isArmed ? "Armada" : "Alarma")
+                    }
+
+            case .accessoryInline:
+                Text(isArmed ? "⏰ \(rangeText) ✓" : (enabled ? "⏰ \(rangeText)" : "⏰ Alarma Off"))
+
+            default:
+                VStack(spacing: 1) {
+                    Image(systemName: isArmed ? "alarm.waves.left.and.right" : "alarm")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(tint)
+                    Text(targetText)
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(.primary)
+                }
             }
-            .containerBackground(.black, for: .widget)
         }
+        .widgetURL(URL(string: "improvingwatch://alarm"))
+        .containerBackground(.black, for: .widget)
     }
 }
 
@@ -361,12 +570,26 @@ struct ImprovingWatchAlarmWidget: Widget {
     }
 }
 
+// MARK: - Root WidgetBundle (Nested sub-bundles for SwiftUI WidgetBundleBuilder safety)
+
+struct ImprovingWatchSummaryAndAlarmBundle: WidgetBundle {
+    var body: some Widget {
+        ImprovingWatchRingsWidget()
+        ImprovingWatchAlarmWidget()
+    }
+}
+
 @main
 struct ImprovingWatchWidgetBundle: WidgetBundle {
     var body: some Widget {
-        ImprovingWatchRingsWidget()
-        ImprovingWatchEnergyWidget()
+        ImprovingOpenAppWidget()
+        ImprovingSleepWidget()
         ImprovingWatchStrainWidget()
-        ImprovingWatchAlarmWidget()
+        ImprovingRecoveryWidget()
+        ImprovingStressWidget()
+        ImprovingWatchEnergyWidget()
+        ImprovingWatchSummaryAndAlarmBundle().body
+        ImprovingWatchMacroWidgetsBundle().body
+        ImprovingWatchRectWidgetsBundle().body
     }
 }

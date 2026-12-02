@@ -13,9 +13,6 @@ struct WatchHomeDashboardView: View {
     @EnvironmentObject var liveHr: WatchLiveHRMonitor
     @Environment(\.isLuminanceReduced) private var isLuminanceReduced
 
-    @State private var showAlarmModal = false
-    @State private var showJournalModal = false
-
     private var currentFullDateLabel: String {
         if let lbl = store.snapshot?.fullDateLabel, !lbl.isEmpty, store.snapshot?.dateIso == store.currentIsoDay() {
             return lbl
@@ -323,7 +320,7 @@ struct WatchHomeDashboardView: View {
             ToolbarItem(placement: .topBarLeading) {
                 Button {
                     WKInterfaceDevice.current().play(.click)
-                    showAlarmModal = true
+                    store.showAlarmModal = true
                 } label: {
                     Image(systemName: "alarm.fill")
                         .font(.system(size: 13.5, weight: .semibold))
@@ -333,7 +330,7 @@ struct WatchHomeDashboardView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     WKInterfaceDevice.current().play(.click)
-                    showJournalModal = true
+                    store.showJournalModal = true
                 } label: {
                     Image(systemName: "list.clipboard.fill")
                         .font(.system(size: 13.5, weight: .semibold))
@@ -341,10 +338,10 @@ struct WatchHomeDashboardView: View {
                 }
             }
         }
-        .sheet(isPresented: $showAlarmModal) {
+        .sheet(isPresented: $store.showAlarmModal) {
             WatchSmartAlarmView()
         }
-        .sheet(isPresented: $showJournalModal) {
+        .sheet(isPresented: $store.showJournalModal) {
             NavigationStack {
                 WatchQuickLogView(isModal: true)
             }
