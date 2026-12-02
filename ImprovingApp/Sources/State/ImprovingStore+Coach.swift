@@ -390,6 +390,23 @@ extension ImprovingStore {
                 "resumen": w.effortImpactSummary
             ]
         }
+        if !whoopSensorCacheByDate.isEmpty || whoopConnected || d?.dualSensorFusionLabel != nil {
+            var dualInfo: [String: Any] = [
+                "modo_fusion": dualSensorFusionMode.displayName,
+                "modelo_whoop": preferredWhoopModel.displayName,
+                "whoop_conectada": whoopConnected,
+                "dias_cache_whoop": whoopSensorCacheByDate.count
+            ]
+            if let fl = d?.dualSensorFusionLabel { dualInfo["origen_hoy"] = fl }
+            if let hl = d?.hrvSourceDeviceLabel { dualInfo["dispositivo_vfc"] = hl }
+            if let sl = d?.sleepSourceLabel { dualInfo["dispositivo_sueno"] = sl }
+            if let stl = d?.stressSourceLabel { dualInfo["dispositivo_estres"] = stl }
+            if let cov = d?.whoopNightCoveragePct { dualInfo["cobertura_nocturna_whoop_pct"] = cov }
+            if let conc = d?.dualSensorConcordanceLabel { dualInfo["concordancia_sensores"] = conc }
+            if let wHrv = d?.watchBaselineHrvMs { dualInfo["vfc_referencia_watch_ms"] = wHrv }
+            if let wRhr = d?.watchBaselineRhrBpm { dualInfo["fcr_referencia_watch_ppm"] = wRhr }
+            payload["fusion_sensores_dual"] = dualInfo
+        }
         if !redactPIIFromAI && !latestLabsSummary.isEmpty {
             payload["analiticas_recientes"] = latestLabsSummary
         }

@@ -299,7 +299,9 @@ enum WhoopExportImporter {
                     watchBaselineHrvMs: imp.watchBaselineHrvMs ?? cur.watchBaselineHrvMs,
                     watchBaselineHrvLabel: imp.watchBaselineHrvLabel ?? cur.watchBaselineHrvLabel,
                     watchBaselineHrvSampleCount: imp.watchBaselineHrvSampleCount ?? cur.watchBaselineHrvSampleCount,
-                    watchBaselineRhrBpm: imp.watchBaselineRhrBpm ?? cur.watchBaselineRhrBpm
+                    watchBaselineRhrBpm: imp.watchBaselineRhrBpm ?? cur.watchBaselineRhrBpm,
+                    dualSensorConcordanceLabel: imp.dualSensorConcordanceLabel ?? cur.dualSensorConcordanceLabel,
+                    whoopNightCoveragePct: imp.whoopNightCoveragePct ?? cur.whoopNightCoveragePct
                 )
                 // Strict real-sleep gating: never let stale or micro-sleep scores survive a merge!
                 if !combined.hasRecordedSleep {

@@ -1954,6 +1954,9 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
     var watchBaselineHrvLabel: String? = nil
     var watchBaselineHrvSampleCount: Int? = nil
     var watchBaselineRhrBpm: Double? = nil
+    /// Cross-device concordance & WHOOP nocturnal coverage diagnostics (optional, backward-compatible).
+    var dualSensorConcordanceLabel: String? = nil
+    var whoopNightCoveragePct: Int? = nil
 
     /// Minimum real asleep duration (2 hours) required for a session to qualify as a genuine primary sleep
     /// rather than a short couch doze, sensor glitch, or partial early-night fragment at ~01:00 AM.
@@ -1987,6 +1990,7 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         case hrvSampleCount, detectedNapMinutes, detectedNapSpans, sleepPerformancePct
         case dualSensorFusionLabel, sleepSourceLabel, stressSourceLabel, hrvSourceDeviceLabel
         case watchBaselineHrvMs, watchBaselineHrvLabel, watchBaselineHrvSampleCount, watchBaselineRhrBpm
+        case dualSensorConcordanceLabel, whoopNightCoveragePct
     }
 
     init(
@@ -2049,7 +2053,9 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         watchBaselineHrvMs: Double? = nil,
         watchBaselineHrvLabel: String? = nil,
         watchBaselineHrvSampleCount: Int? = nil,
-        watchBaselineRhrBpm: Double? = nil
+        watchBaselineRhrBpm: Double? = nil,
+        dualSensorConcordanceLabel: String? = nil,
+        whoopNightCoveragePct: Int? = nil
     ) {
         self.dateIso = dateIso
         self.liveHrBpm = liveHrBpm
@@ -2111,6 +2117,8 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         self.watchBaselineHrvLabel = watchBaselineHrvLabel
         self.watchBaselineHrvSampleCount = watchBaselineHrvSampleCount
         self.watchBaselineRhrBpm = watchBaselineRhrBpm
+        self.dualSensorConcordanceLabel = dualSensorConcordanceLabel
+        self.whoopNightCoveragePct = whoopNightCoveragePct
     }
 
     init(from decoder: Decoder) throws {
@@ -2176,6 +2184,8 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         watchBaselineHrvLabel = try c.decodeIfPresent(String.self, forKey: .watchBaselineHrvLabel)
         watchBaselineHrvSampleCount = try c.decodeIfPresent(Int.self, forKey: .watchBaselineHrvSampleCount)
         watchBaselineRhrBpm = try c.decodeIfPresent(Double.self, forKey: .watchBaselineRhrBpm)
+        dualSensorConcordanceLabel = try c.decodeIfPresent(String.self, forKey: .dualSensorConcordanceLabel)
+        whoopNightCoveragePct = try c.decodeIfPresent(Int.self, forKey: .whoopNightCoveragePct)
     }
 }
 
@@ -2218,6 +2228,8 @@ enum DualSensorFusionMode: String, Codable, CaseIterable, Identifiable, Hashable
 
 /// Compact 5-minute aggregated WHOOP BLE telemetry bin persisted per day so cross-device fusion with
 /// Apple Watch / HealthKit is completely order-independent and non-destructive across re-syncs.
+/// Carries a compact 5-bpm 1 Hz duration histogram (`hrBpm5HistogramSec`) and active 1-min HR points
+/// (`minuteHrValues`) so HIIT intervals, Karvonen Z4/Z5 seconds, and Watch dropout healing keep full fidelity!
 struct WhoopBleFiveMinBin: Codable, Equatable, Hashable {
     var minuteOfDay: Int       // 0, 5, 10, ..., 1435
     var epochSec: Int64        // Unix timestamp of bin start
@@ -2231,6 +2243,76 @@ struct WhoopBleFiveMinBin: Codable, Equatable, Hashable {
     var motionDeltaG: Double? = nil // Mean consecutive 1 Hz gravity L2 delta (g) for wrist stillness
     var stepDelta: Int? = nil
     var skinTempRawMedian: Int? = nil // WHOOP 4.0 raw ADC (550...2040) or WHOOP 5 centidegree raw
+    /// Exact weighted HR sum for additive chunk-boundary merges (backward-compatible).
+    var hrSumBpm: Double? = nil
+    /// True once banked historical offload populated this bin (authoritative over sparse live BLE samples).
+    var isHistoricalAuthoritative: Bool? = nil
+    /// Profile-independent 5-bpm bucket histogram (`(bpm/5)*5 -> seconds`) for exact 1 Hz Karvonen Z0..Z5 zones!
+    var hrBpm5HistogramSec: [Int: Int]? = nil
+    /// Active 1-minute mean HR (`offset 0...4 -> bpm`) for Watch partial dropout gap-healing & HIIT curves.
+    var minuteHrValues: [Int: Double]? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case minuteOfDay, epochSec, avgHrBpm, minHrBpm, maxHrBpm, hrSampleCount
+        case rmssdMs, rrBeatCount, rsaRespRpm, motionDeltaG, stepDelta, skinTempRawMedian
+        case hrSumBpm, isHistoricalAuthoritative, hrBpm5HistogramSec, minuteHrValues
+    }
+
+    init(
+        minuteOfDay: Int,
+        epochSec: Int64,
+        avgHrBpm: Double,
+        minHrBpm: Double,
+        maxHrBpm: Double,
+        hrSampleCount: Int,
+        rmssdMs: Double? = nil,
+        rrBeatCount: Int = 0,
+        rsaRespRpm: Double? = nil,
+        motionDeltaG: Double? = nil,
+        stepDelta: Int? = nil,
+        skinTempRawMedian: Int? = nil,
+        hrSumBpm: Double? = nil,
+        isHistoricalAuthoritative: Bool? = nil,
+        hrBpm5HistogramSec: [Int: Int]? = nil,
+        minuteHrValues: [Int: Double]? = nil
+    ) {
+        self.minuteOfDay = minuteOfDay
+        self.epochSec = epochSec
+        self.avgHrBpm = avgHrBpm
+        self.minHrBpm = minHrBpm
+        self.maxHrBpm = maxHrBpm
+        self.hrSampleCount = hrSampleCount
+        self.rmssdMs = rmssdMs
+        self.rrBeatCount = rrBeatCount
+        self.rsaRespRpm = rsaRespRpm
+        self.motionDeltaG = motionDeltaG
+        self.stepDelta = stepDelta
+        self.skinTempRawMedian = skinTempRawMedian
+        self.hrSumBpm = hrSumBpm
+        self.isHistoricalAuthoritative = isHistoricalAuthoritative
+        self.hrBpm5HistogramSec = hrBpm5HistogramSec
+        self.minuteHrValues = minuteHrValues
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        minuteOfDay = try c.decode(Int.self, forKey: .minuteOfDay)
+        epochSec = try c.decode(Int64.self, forKey: .epochSec)
+        avgHrBpm = try c.decode(Double.self, forKey: .avgHrBpm)
+        minHrBpm = try c.decode(Double.self, forKey: .minHrBpm)
+        maxHrBpm = try c.decode(Double.self, forKey: .maxHrBpm)
+        hrSampleCount = try c.decode(Int.self, forKey: .hrSampleCount)
+        rmssdMs = try c.decodeIfPresent(Double.self, forKey: .rmssdMs)
+        rrBeatCount = try c.decodeIfPresent(Int.self, forKey: .rrBeatCount) ?? 0
+        rsaRespRpm = try c.decodeIfPresent(Double.self, forKey: .rsaRespRpm)
+        motionDeltaG = try c.decodeIfPresent(Double.self, forKey: .motionDeltaG)
+        stepDelta = try c.decodeIfPresent(Int.self, forKey: .stepDelta)
+        skinTempRawMedian = try c.decodeIfPresent(Int.self, forKey: .skinTempRawMedian)
+        hrSumBpm = try c.decodeIfPresent(Double.self, forKey: .hrSumBpm)
+        isHistoricalAuthoritative = try c.decodeIfPresent(Bool.self, forKey: .isHistoricalAuthoritative)
+        hrBpm5HistogramSec = try c.decodeIfPresent([Int: Int].self, forKey: .hrBpm5HistogramSec)
+        minuteHrValues = try c.decodeIfPresent([Int: Double].self, forKey: .minuteHrValues)
+    }
 }
 
 /// Durable per-day WHOOP BLE sensor cache stored alongside `realHistory` in its own partitioned JSON file.

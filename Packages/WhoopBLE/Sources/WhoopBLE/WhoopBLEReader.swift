@@ -65,10 +65,21 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
     @Published public private(set) var firmwareVersion: String?
     @Published public private(set) var strapClockDriftSeconds: Int?
     @Published public private(set) var backlogPagesBehind: Int?
+    @Published public private(set) var autoReconnectEnabled: Bool = true
+    @Published public private(set) var lastKnownStrapUUID: String?
 
     /// Stream of all decoded readings from the strap.
     public let readings: AsyncStream<WhoopReading>
     private let continuation: AsyncStream<WhoopReading>.Continuation
+
+    private static let lastStrapUUIDKey = "improving_last_whoop_peripheral_uuid_v1"
+    private static let restoreIdentifier = "com.improving.whoop.ble.central.v1"
+
+    private struct QueuedWrite {
+        let bytes: [UInt8]
+        let withResponse: Bool
+        let label: String
+    }
 
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
@@ -77,8 +88,19 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
     private var activeFamily: DeviceFamily = .whoop4
     private var reassembler = Reassembler(family: .whoop4)
     private var commandSeq: UInt8 = 1
+    private var bondProbeSent = false
     private var connectHandshakeDone = false
+    private var gotClockReplyThisLink = false
+    private var gotDataRangeReplyThisLink = false
+    private var autoOffloadDispatchedThisLink = false
+    private var userRequestedDisconnect = false
+    private var reconnectAttemptCount = 0
     private var pendingHistoryFrames: [ParsedFrame] = []
+    private var commandQueue: [QueuedWrite] = []
+    private var isWriteInFlight = false
+    private var writeWatchdogTask: Task<Void, Never>?
+    private var pendingAutoOffloadTask: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
     private var disModel: String?
     private var disSerial: String?
     private var disHardwareRev: String?
@@ -87,27 +109,54 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
     private var sessionOldestUnix: Int?
     private var sessionNewestUnix: Int?
 
+    /// Number of serialized BLE writes currently queued behind the in-flight command.
+    public var pendingQueuedCommandCount: Int { commandQueue.count }
+
     public override init() {
         var cont: AsyncStream<WhoopReading>.Continuation!
         self.readings = AsyncStream<WhoopReading> { cont = $0 }
         self.continuation = cont
+        self.lastKnownStrapUUID = UserDefaults.standard.string(forKey: Self.lastStrapUUIDKey)
         super.init()
+        #if os(iOS)
+        self.central = CBCentralManager(
+            delegate: self,
+            queue: .main,
+            options: [CBCentralManagerOptionRestoreIdentifierKey: Self.restoreIdentifier]
+        )
+        #else
         self.central = CBCentralManager(delegate: self, queue: .main)
+        #endif
     }
 
     deinit {
+        writeWatchdogTask?.cancel()
+        pendingAutoOffloadTask?.cancel()
+        reconnectTask?.cancel()
         continuation.finish()
     }
 
     // MARK: - Public Controls
 
     /// Start scanning for a WHOOP strap (scans both 4.0 and 5.0/MG custom services if `model` is nil).
+    /// Checks already-known/bonded peripherals first for instant reconnect before scanning the air.
     public func startScanning(for model: WhoopModel? = nil) {
         if let model { targetModel = model }
+        userRequestedDisconnect = false
+        autoReconnectEnabled = true
+        reconnectAttemptCount = 0
+        reconnectTask?.cancel()
+
         guard central.state == .poweredOn else {
             emit(.log("Bluetooth not powered on (state=\(central.state.rawValue))"))
             return
         }
+
+        // Fast-path: check if iOS already holds our bonded strap connected or known by UUID
+        if attemptFastReconnect(for: model ?? targetModel) {
+            return
+        }
+
         let services: [CBUUID] = model.map { [$0.scanService] } ?? [
             WhoopModel.whoop4.scanService,
             WhoopModel.whoop5mg.scanService,
@@ -119,12 +168,25 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         emit(.log("Scanning for WHOOP services: \(services.map(\.uuidString).joined(separator: ", "))"))
     }
 
+    /// Reconnects silently to the last paired WHOOP strap (if known) when Bluetooth is powered on.
+    @discardableResult
+    public func reconnectLastStrapIfKnown(model: WhoopModel? = nil) -> Bool {
+        if let model { targetModel = model }
+        guard autoReconnectEnabled, !userRequestedDisconnect else { return false }
+        guard central.state == .poweredOn else { return false }
+        guard connectionState == .idle || connectionState == .disconnected else { return false }
+        return attemptFastReconnect(for: model ?? targetModel)
+    }
+
     public func stopScanning() {
         central.stopScan()
         if connectionState == .scanning { connectionState = .idle }
     }
 
     public func disconnect() {
+        userRequestedDisconnect = true
+        autoReconnectEnabled = false
+        reconnectTask?.cancel()
         central.stopScan()
         if let p = peripheral {
             central.cancelPeripheralConnection(p)
@@ -133,9 +195,17 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         connectionState = .disconnected
     }
 
+    /// Forget the cached peripheral UUID so the next scan pairs fresh.
+    public func forgetPairedStrap() {
+        UserDefaults.standard.removeObject(forKey: Self.lastStrapUUIDKey)
+        lastKnownStrapUUID = nil
+        disconnect()
+    }
+
     /// Send a safe, curated `WhoopCommand` framed for the connected strap family (4.0 CRC8 vs 5/MG puffin CRC16).
+    /// All writes are strictly serialized (1 in-flight write at a time) so WHOOP 4.0 never drops back-to-back GATT commands.
     public func sendCommand(_ command: WhoopCommand, payload: [UInt8] = [0x00], withResponse: Bool = true) {
-        guard let peripheral, let cmdChar = commandCharacteristic else {
+        guard peripheral != nil, commandCharacteristic != nil else {
             emit(.log("Cannot send \(command.label): not connected"))
             return
         }
@@ -147,8 +217,7 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         case .whoop5:
             bytes = puffinCommandFrame(cmd: command.rawValue, seq: seq, payload: payload)
         }
-        let writeType: CBCharacteristicWriteType = withResponse ? .withResponse : .withoutResponse
-        peripheral.writeValue(Data(bytes), for: cmdChar, type: writeType)
+        enqueueWrite(bytes, withResponse: withResponse, label: command.label)
     }
 
     /// Toggle realtime custom-service HR streaming on the strap.
@@ -185,7 +254,7 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
 
     /// Trigger a short, reversible haptic vibration test on the connected strap.
     public func sendHapticTest() {
-        guard let peripheral, let cmdChar = commandCharacteristic else {
+        guard peripheral != nil, commandCharacteristic != nil else {
             emit(.log("No se pudo vibrar: WHOOP no conectada"))
             return
         }
@@ -199,7 +268,7 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
                 seq: nextSeq(),
                 payload: MaverickHaptics.notificationBuzz(loops: 2)
             )
-            peripheral.writeValue(Data(bytes), for: cmdChar, type: .withResponse)
+            enqueueWrite(bytes, withResponse: true, label: "Maverick Haptic Buzz")
             emit(.log("Vibración de prueba enviada a WHOOP 5.0 / MG"))
         }
     }
@@ -260,7 +329,108 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         emit(.log("Alarma háptica desactivada en WHOOP"))
     }
 
-    // MARK: - Internals
+    // MARK: - Internals (Serialized Write Queue + Auto-Reconnect + RTC-Gated Offload)
+
+    private func enqueueWrite(_ bytes: [UInt8], withResponse: Bool, label: String) {
+        commandQueue.append(QueuedWrite(bytes: bytes, withResponse: withResponse, label: label))
+        drainCommandQueue()
+    }
+
+    private func drainCommandQueue() {
+        guard !isWriteInFlight, !commandQueue.isEmpty else { return }
+        guard let peripheral, let cmdChar = commandCharacteristic else {
+            commandQueue.removeAll()
+            return
+        }
+        let next = commandQueue.removeFirst()
+        let writeType: CBCharacteristicWriteType = next.withResponse ? .withResponse : .withoutResponse
+        if next.withResponse {
+            isWriteInFlight = true
+            writeWatchdogTask?.cancel()
+            writeWatchdogTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard !Task.isCancelled, let self, self.isWriteInFlight else { return }
+                self.isWriteInFlight = false
+                self.emit(.log("BLE write timeout (\(next.label)); advancing queue"))
+                self.drainCommandQueue()
+            }
+        }
+        peripheral.writeValue(Data(next.bytes), for: cmdChar, type: writeType)
+        if !next.withResponse {
+            drainCommandQueue()
+        }
+    }
+
+    private func completeInFlightWrite() {
+        writeWatchdogTask?.cancel()
+        writeWatchdogTask = nil
+        isWriteInFlight = false
+        drainCommandQueue()
+    }
+
+    @discardableResult
+    private func attemptFastReconnect(for model: WhoopModel) -> Bool {
+        // 1. Check peripherals already connected to iOS exposing WHOOP services
+        let connected = central.retrieveConnectedPeripherals(withServices: [
+            model.scanService,
+            model.fallbackScanModel.scanService,
+        ])
+        if let existing = connected.first {
+            connectPeripheral(existing, model: model, reason: "Reconnecting to already-connected strap")
+            return true
+        }
+        // 2. Check our last bonded peripheral UUID
+        if let uuidStr = lastKnownStrapUUID, let uuid = UUID(uuidString: uuidStr) {
+            let known = central.retrievePeripherals(withIdentifiers: [uuid])
+            if let saved = known.first {
+                connectPeripheral(saved, model: model, reason: "Reconnecting to paired \(model.displayName)")
+                return true
+            }
+        }
+        return false
+    }
+
+    private func connectPeripheral(_ p: CBPeripheral, model: WhoopModel, reason: String) {
+        connectedModel = model
+        activeFamily = model.deviceFamily
+        reassembler = Reassembler(family: activeFamily)
+        strapName = p.name
+        peripheral = p
+        peripheral?.delegate = self
+        connectionState = .connecting
+        central.stopScan()
+        central.connect(p, options: nil)
+        emit(.log("\(reason): \(p.name ?? model.displayName)"))
+    }
+
+    private func scheduleAutoReconnectIfNeeded() {
+        guard autoReconnectEnabled, !userRequestedDisconnect, central.state == .poweredOn else { return }
+        let delaysSec: [UInt64] = [2, 5, 12, 25, 45]
+        guard reconnectAttemptCount < delaysSec.count else {
+            emit(.log("Auto-reconnect paused after \(delaysSec.count) attempts"))
+            return
+        }
+        let delay = delaysSec[reconnectAttemptCount]
+        reconnectAttemptCount += 1
+        reconnectTask?.cancel()
+        reconnectTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            guard self.connectionState == .disconnected || self.connectionState == .idle else { return }
+            if !self.attemptFastReconnect(for: self.targetModel) {
+                self.emit(.log("Auto-reconnect attempt \(self.reconnectAttemptCount): strap out of range"))
+            }
+        }
+    }
+
+    private func triggerGatedHistoricalOffloadIfReady() {
+        guard connectHandshakeDone, !autoOffloadDispatchedThisLink, !isOffloadingHistory else { return }
+        guard gotClockReplyThisLink && gotDataRangeReplyThisLink else { return }
+        autoOffloadDispatchedThisLink = true
+        pendingAutoOffloadTask?.cancel()
+        pendingAutoOffloadTask = nil
+        requestHistoricalData()
+    }
 
     private func nextSeq() -> UInt8 {
         let s = commandSeq
@@ -274,9 +444,19 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
     }
 
     private func resetLinkState() {
+        writeWatchdogTask?.cancel()
+        writeWatchdogTask = nil
+        pendingAutoOffloadTask?.cancel()
+        pendingAutoOffloadTask = nil
+        commandQueue.removeAll()
+        isWriteInFlight = false
         peripheral = nil
         commandCharacteristic = nil
+        bondProbeSent = false
         connectHandshakeDone = false
+        gotClockReplyThisLink = false
+        gotDataRangeReplyThisLink = false
+        autoOffloadDispatchedThisLink = false
         isOffloadingHistory = false
         pendingHistoryFrames.removeAll()
         disModel = nil
@@ -294,6 +474,7 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
     private func runPostBondHandshake() {
         guard !connectHandshakeDone else { return }
         connectHandshakeDone = true
+        reconnectAttemptCount = 0
         connectionState = .ready
 
         switch activeFamily {
@@ -312,6 +493,16 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
             sendCommand(.toggleRealtimeHR, payload: [0x01])
             sendCommand(.getDataRange, payload: [0x00])
         }
+
+        // Fallback safety timer: if firmware skips GET_CLOCK or GET_DATA_RANGE, still trigger offload after 2.4s!
+        pendingAutoOffloadTask?.cancel()
+        pendingAutoOffloadTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_400_000_000)
+            guard !Task.isCancelled, let self else { return }
+            guard self.connectHandshakeDone, !self.autoOffloadDispatchedThisLink, !self.isOffloadingHistory else { return }
+            self.autoOffloadDispatchedThisLink = true
+            self.requestHistoricalData()
+        }
     }
 
     private func handleCompleteFrame(_ raw: [UInt8]) {
@@ -320,12 +511,14 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
 
         let nowUnix = Int(Date().timeIntervalSince1970)
 
-        // Capture strap RTC clock, firmware version, and GET_DATA_RANGE window for accurate historical offload
+        // Capture strap RTC clock, firmware version, and GET_DATA_RANGE window before historical offload begins
         if parsed.typeName == "COMMAND_RESPONSE" {
             if let strapClock = parsed.parsed["clock"]?.intValue, strapClock > 0 {
                 sessionDeviceClockRef = strapClock
                 sessionWallClockRef = nowUnix
                 strapClockDriftSeconds = nowUnix - strapClock
+                gotClockReplyThisLink = true
+                triggerGatedHistoricalOffloadIfReady()
             }
             if let fw = parsed.parsed["fw_harvard"]?.stringValue ?? parsed.parsed["fw_version"]?.stringValue {
                 firmwareVersion = fw
@@ -338,6 +531,8 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
                 if let behind = DataRange.pagesBehind(from: raw, cmdOff: cmdOff) {
                     backlogPagesBehind = behind
                 }
+                gotDataRangeReplyThisLink = true
+                triggerGatedHistoricalOffloadIfReady()
             }
         }
 
@@ -399,8 +594,40 @@ extension WhoopBLEReader: CBCentralManagerDelegate {
         let state = central.state
         Task { @MainActor in
             self.bluetoothState = state
+            if state == .poweredOn && self.autoReconnectEnabled && !self.userRequestedDisconnect {
+                _ = self.reconnectLastStrapIfKnown()
+            }
         }
     }
+
+    #if os(iOS)
+    nonisolated public func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
+        let restored = (dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral]) ?? []
+        guard let p = restored.first else { return }
+        Task { @MainActor in
+            self.peripheral = p
+            self.peripheral?.delegate = self
+            self.strapName = p.name
+            let restoredModel = WhoopModel.persisted
+            self.connectedModel = restoredModel
+            self.activeFamily = restoredModel.deviceFamily
+            self.reassembler = Reassembler(family: self.activeFamily)
+            self.emit(.log("Restored background WHOOP BLE link: \(p.name ?? restoredModel.displayName)"))
+            if p.state == .connected {
+                self.connectionState = .discovering
+                p.discoverServices([
+                    self.activeFamily == .whoop5 ? WhoopModel.whoop5mg.scanService : WhoopModel.whoop4.scanService,
+                    Self.heartRateServiceUUID,
+                    Self.batteryServiceUUID,
+                    Self.deviceInfoServiceUUID,
+                ])
+            } else {
+                self.connectionState = .connecting
+                central.connect(p, options: nil)
+            }
+        }
+    }
+    #endif
 
     nonisolated public func centralManager(
         _ central: CBCentralManager,
@@ -419,23 +646,17 @@ extension WhoopBLEReader: CBCentralManagerDelegate {
             } else {
                 detectedModel = self.targetModel
             }
-
-            self.connectedModel = detectedModel
-            self.activeFamily = detectedModel.deviceFamily
-            self.reassembler = Reassembler(family: self.activeFamily)
-            self.strapName = peripheral.name
-            self.peripheral = peripheral
-            self.peripheral?.delegate = self
-            self.connectionState = .connecting
-            central.stopScan()
-            central.connect(peripheral, options: nil)
-            self.emit(.log("Connecting to \(peripheral.name ?? "WHOOP") as \(detectedModel.displayName)"))
+            self.connectPeripheral(peripheral, model: detectedModel, reason: "Connecting")
         }
     }
 
     nonisolated public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        let idStr = peripheral.identifier.uuidString
         Task { @MainActor in
+            UserDefaults.standard.set(idStr, forKey: Self.lastStrapUUIDKey)
+            self.lastKnownStrapUUID = idStr
             self.connectionState = .discovering
+            self.bondProbeSent = false
             self.connectHandshakeDone = false
             peripheral.discoverServices([
                 self.activeFamily == .whoop5 ? WhoopModel.whoop5mg.scanService : WhoopModel.whoop4.scanService,
@@ -456,6 +677,7 @@ extension WhoopBLEReader: CBCentralManagerDelegate {
             self.resetLinkState()
             self.connectionState = .disconnected
             self.emit(.log("Disconnected\(msg.map { ": \($0)" } ?? "")"))
+            self.scheduleAutoReconnectIfNeeded()
         }
     }
 }
@@ -493,15 +715,16 @@ extension WhoopBLEReader: CBPeripheralDelegate {
                 }
             }
 
-            if let cmdChar = self.commandCharacteristic, !self.connectHandshakeDone {
+            if self.commandCharacteristic != nil, !self.bondProbeSent, !self.connectHandshakeDone {
+                self.bondProbeSent = true
                 switch self.activeFamily {
                 case .whoop4:
-                    // Trigger OS bond via one confirmed GET_BATTERY_LEVEL write on 61080002.
+                    // Trigger OS bond via one confirmed GET_BATTERY_LEVEL write on 61080002 (serialized via queue).
                     let bondProbe = WhoopCommand.getBatteryLevel.frame(seq: self.nextSeq(), payload: [0x00])
-                    peripheral.writeValue(Data(bondProbe), for: cmdChar, type: .withResponse)
+                    self.enqueueWrite(bondProbe, withResponse: true, label: "WHOOP 4.0 Bond Probe")
                 case .whoop5:
                     // Write fixed CLIENT_HELLO to fd4b0002 to start session.
-                    peripheral.writeValue(Data(DeviceFamily.whoop5ClientHello), for: cmdChar, type: .withResponse)
+                    self.enqueueWrite(DeviceFamily.whoop5ClientHello, withResponse: true, label: "WHOOP 5 CLIENT_HELLO")
                 }
             }
         }
@@ -516,10 +739,16 @@ extension WhoopBLEReader: CBPeripheralDelegate {
         Task { @MainActor in
             if let errText {
                 self.emit(.log("Write error on \(characteristic.uuid.uuidString): \(errText)"))
+                self.completeInFlightWrite()
                 return
             }
             if characteristic.uuid == CBUUID(string: self.activeFamily.commandCharacteristicUUIDString) {
-                self.runPostBondHandshake()
+                if !self.connectHandshakeDone {
+                    self.completeInFlightWrite()
+                    self.runPostBondHandshake()
+                } else {
+                    self.completeInFlightWrite()
+                }
             }
         }
     }

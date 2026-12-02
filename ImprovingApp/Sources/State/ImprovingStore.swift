@@ -199,6 +199,8 @@ final class ImprovingStore: ObservableObject {
     @Published var whoopDeviceName: String = "WHOOP 4.0"
     @Published var whoopFirmwareVersion: String? = nil
     @Published var whoopBacklogPagesBehind: Int? = nil
+    @Published var whoopClockDriftSeconds: Int? = nil
+    @Published var whoopHasSavedStrap: Bool = false
     @Published var whoopBatteryPct: Int? = nil
     @Published var preferredWhoopModel: WhoopModel = .whoop4
     @Published var dualSensorFusionMode: DualSensorFusionMode = .autoBestOfBoth

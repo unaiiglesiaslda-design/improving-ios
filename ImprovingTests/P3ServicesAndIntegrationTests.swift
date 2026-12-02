@@ -3321,7 +3321,8 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(fusedAuto.wristTempAbsoluteC, 36.4, "Apple Watch absolute temp must be preserved")
         XCTAssertEqual(fusedAuto.stepsCount, 9_850, "Apple Watch steps must be preserved")
         XCTAssertEqual(fusedAuto.hrvSourceDeviceLabel, "WHOOP 4.0 BLE")
-        XCTAssertTrue(fusedAuto.hrvMethodLabel?.contains("WHOOP 4.0 + Watch (SWS)") == true)
+        XCTAssertTrue(fusedAuto.hrvMethodLabel?.contains("WHOOP 4.0 + Watch") == true)
+        XCTAssertTrue(fusedAuto.hrvMethodLabel?.contains("SWS") == true)
         XCTAssertGreaterThan(fusedAuto.hrvMs ?? 0, 65.0, "WHOOP 4.0 continuous RMSSD inside Watch SWS should replace sparse Watch HRV")
         XCTAssertEqual(fusedAuto.restingHrBpm ?? 0, 50.0, accuracy: 0.5)
         XCTAssertEqual(fusedAuto.watchBaselineHrvMs, 62.0, "Watch baseline HRV must be preserved for lossless mode switching")
@@ -3416,6 +3417,250 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(reloaded.whoopSensorCacheByDate["2026-11-29"]?.binsByMinute.count, cache["2026-11-29"]?.binsByMinute.count)
         XCTAssertEqual(reloaded.realHistory["2026-11-29"]?.dualSensorFusionLabel, "Fusión Dual · WHOOP 4.0 + Watch")
         XCTAssertNotNil(reloaded.realHistory["2026-11-29"]?.recoveryPct)
+    }
+
+    @MainActor
+    func testDualSensorFusionV2ChunkBoundariesHiitGapHealingLastSwsNapsAndCoach() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone.current
+
+        let prevDay = try XCTUnwrap(AppFormatters.parseIsoDay("2026-11-29", calendar: cal))
+        let wakeDay = try XCTUnwrap(AppFormatters.parseIsoDay("2026-11-30", calendar: cal))
+        let prevStart = Int(cal.startOfDay(for: prevDay).timeIntervalSince1970)
+        let wakeStart = Int(cal.startOfDay(for: wakeDay).timeIntervalSince1970)
+        let profile = UserPhysiologyProfile(ageYears: 28, sex: .male, weightKg: 74, heightCm: 178) // maxHr=188
+
+        // 1. Chunk-boundary additive merge + historical authority over live ticks
+        let binStart = wakeStart + 10 * 3600
+        let chunk1Hrs = (0..<120).map { HRSample(ts: binStart + $0, bpm: 60) }
+        let chunk2Hrs = (120..<300).map { HRSample(ts: binStart + $0, bpm: 110) }
+        var boundaryCache: [String: WhoopBleDailySensorCache] = [:]
+        DualSensorFusionEngine.ingestStreamsIntoCache(Streams(hr: chunk1Hrs), family: .whoop4, cache: &boundaryCache, isHistoricalOffload: true, calendar: cal)
+        DualSensorFusionEngine.ingestStreamsIntoCache(Streams(hr: chunk2Hrs), family: .whoop4, cache: &boundaryCache, isHistoricalOffload: true, calendar: cal)
+        // Sparse live tick must NEVER overwrite authoritative historical bin!
+        DualSensorFusionEngine.ingestStreamsIntoCache(Streams(hr: [HRSample(ts: binStart + 5, bpm: 165)]), family: .whoop4, cache: &boundaryCache, isHistoricalOffload: false, calendar: cal)
+
+        let mergedBin = try XCTUnwrap(boundaryCache["2026-11-30"]?.binsByMinute[10 * 60])
+        XCTAssertEqual(mergedBin.hrSampleCount, 300)
+        XCTAssertEqual(mergedBin.avgHrBpm, 90.0, accuracy: 0.5, "Split 5-min bin must merge weighted sum additively across chunks")
+        XCTAssertEqual(mergedBin.maxHrBpm, 110.0, accuracy: 0.5, "Live BLE tick must not pollute authoritative historical bin")
+        XCTAssertEqual(mergedBin.isHistoricalAuthoritative, true)
+
+        // 2. 1 Hz HIIT interval preservation via hrBpm5HistogramSec (Zone 5 sprints inside 5-min bins!)
+        var hiitHrs: [HRSample] = []
+        let hiitStart = wakeStart + 17 * 3600
+        for binIdx in 0..<3 { // 15-min HIIT: each 5-min bin has 90s sprint @ 184 bpm (Z5) + 210s jog @ 122 bpm (Z1)
+            let bStart = hiitStart + binIdx * 300
+            for s in 0..<90 { hiitHrs.append(HRSample(ts: bStart + s, bpm: 184)) }
+            for s in 90..<300 { hiitHrs.append(HRSample(ts: bStart + s, bpm: 122)) }
+        }
+        var hiitCache: [String: WhoopBleDailySensorCache] = [:]
+        DualSensorFusionEngine.ingestStreamsIntoCache(Streams(hr: hiitHrs), family: .whoop4, cache: &hiitCache, isHistoricalOffload: true, calendar: cal)
+        let hiitBins = hiitCache["2026-11-30"]?.sortedBins ?? []
+        let hiitZones = DualSensorFusionEngine.karvonenZoneSeconds6(from: hiitBins, rhrRef: 52.0, maxHr: 188.0)
+        XCTAssertGreaterThanOrEqual(hiitZones[5], 240, "1 Hz histogram must preserve Zone 5 sprint seconds instead of averaging them away!")
+        let hiitWorkouts = DualSensorFusionEngine.detectStandaloneWhoopWorkouts(
+            dateIso: "2026-11-30",
+            bins: hiitBins,
+            existingWorkouts: [],
+            sleepSpan: nil,
+            rhrRef: 52.0,
+            maxHr: 188.0,
+            profile: profile,
+            calendar: cal
+        )
+        XCTAssertEqual(hiitWorkouts.count, 1)
+        XCTAssertTrue(hiitWorkouts[0].title.contains("Alta intensidad"))
+        XCTAssertGreaterThanOrEqual(hiitWorkouts[0].hrZoneSeconds6?[5] ?? 0, 240)
+
+        // 3. Partial optical dropout gap-healing (> 90s gap in middle of Apple Watch workout)
+        let wkStart = Int64(wakeStart + 16 * 3600)
+        var watchPts: [TimedBiometricPoint] = []
+        // Watch records 16:00-16:06 and 16:20-16:30, dropping optical HR for 14 min in the middle!
+        for m in 0...6 {
+            watchPts.append(TimedBiometricPoint(minuteOfDay: 16 * 60 + m, value: 145, epochSec: wkStart + Int64(m * 60)))
+        }
+        for m in 20...30 {
+            watchPts.append(TimedBiometricPoint(minuteOfDay: 16 * 60 + m, value: 152, epochSec: wkStart + Int64(m * 60)))
+        }
+        let watchWorkoutWithDropout = EffortEventItem(
+            id: UUID().uuidString,
+            title: "Fuerza + Remo",
+            timeRange: "16:00 - 16:30",
+            durationMin: 30,
+            avgHrBpm: 148,
+            strainScore: 9.2,
+            strainPct: 44,
+            categoryLabel: "Fuerza",
+            kcal: 310,
+            dateIso: "2026-11-30",
+            startEpochSec: wkStart,
+            sourceName: "Apple Watch",
+            hrZoneSeconds6: [0, 0, 600, 360, 0, 0],
+            hrSamples: watchPts,
+            routePoints: [WorkoutRoutePoint(latitude: 43.26, longitude: -2.93, altitudeM: 12, speedMps: 0, epochSec: wkStart)]
+        )
+        var dropoutWhoopHrs: [HRSample] = []
+        for s in stride(from: 0, to: 30 * 60, by: 5) {
+            dropoutWhoopHrs.append(HRSample(ts: Int(wkStart) + s, bpm: 164))
+        }
+        var dropoutCache: [String: WhoopBleDailySensorCache] = [:]
+        DualSensorFusionEngine.ingestStreamsIntoCache(Streams(hr: dropoutWhoopHrs), family: .whoop4, cache: &dropoutCache, isHistoricalOffload: true, calendar: cal)
+        let healedWorkout = DualSensorFusionEngine.enrichWorkoutWithWhoop(
+            workout: watchWorkoutWithDropout,
+            bins: dropoutCache["2026-11-30"]?.sortedBins ?? [],
+            rhrRef: 52.0,
+            maxHr: 188.0,
+            profile: profile
+        )
+        XCTAssertGreaterThan(healedWorkout.hrSamples?.count ?? 0, watchPts.count + 8, "WHOOP 1-min HR should splice cleanly into the 14-min Watch optical dropout")
+        XCTAssertEqual(healedWorkout.routePoints?.count, 1, "Watch GPS route must remain untouched")
+        XCTAssertGreaterThan(healedWorkout.avgHrBpm, 148)
+
+        // 4. Last-SWS prioritization in `.whoop` mode + concordance + Watch-off lights-out latency & daytime nap!
+        var nightHrs: [HRSample] = []
+        var nightRrs: [RRInterval] = []
+        var nightGrav: [GravitySample] = []
+        let slStart = prevStart + 23 * 3600
+        let slEnd = wakeStart + 6 * 3600 + 30 * 60
+        let earlySwsStart = wakeStart + 0 * 3600 + 30 * 60
+        let earlySwsEnd = wakeStart + 1 * 3600 + 15 * 60
+        let lateSwsStart = wakeStart + 4 * 3600 + 30 * 60
+        let lateSwsEnd = wakeStart + 5 * 3600 + 15 * 60
+
+        for bStart in stride(from: slStart, to: slEnd, by: 300) {
+            let inLateSws = (bStart >= lateSwsStart && bStart < lateSwsEnd)
+            let bpm = inLateSws ? 49 : 52
+            for s in 0..<20 {
+                nightHrs.append(HRSample(ts: bStart + s * 5, bpm: bpm))
+                nightGrav.append(GravitySample(ts: bStart + s * 5, x: 0.01, y: 0.01, z: 0.999))
+                nightGrav.append(GravitySample(ts: bStart + s * 5 + 1, x: 0.011, y: 0.01, z: 0.999))
+            }
+            // Early SWS: ~50 ms RMSSD; Late SWS: ~92 ms RMSSD!
+            let alt = inLateSws ? 46.0 : 25.0
+            for beat in 0..<60 {
+                let rr = Int((1180.0 + (beat % 2 == 0 ? alt : -alt)).rounded())
+                nightRrs.append(RRInterval(ts: bStart + beat * 2, rrMs: rr, srcChannel: .whoop4Historical))
+            }
+        }
+        // Daytime quiet 40-min nap at 14:30 - 15:10 (still gravity + low HR ~52 bpm)
+        let napStart = wakeStart + 14 * 3600 + 30 * 60
+        let napEnd = wakeStart + 15 * 3600 + 10 * 60
+        for bStart in stride(from: napStart, to: napEnd, by: 300) {
+            for s in 0..<20 {
+                nightHrs.append(HRSample(ts: bStart + s * 5, bpm: 52))
+                nightGrav.append(GravitySample(ts: bStart + s * 5, x: 0.01, y: 0.01, z: 0.999))
+                nightGrav.append(GravitySample(ts: bStart + s * 5 + 1, x: 0.011, y: 0.01, z: 0.999))
+            }
+        }
+
+        var fullCache: [String: WhoopBleDailySensorCache] = [:]
+        DualSensorFusionEngine.ingestStreamsIntoCache(Streams(hr: nightHrs, rr: nightRrs, gravity: nightGrav), family: .whoop4, cache: &fullCache, isHistoricalOffload: true, calendar: cal)
+
+        let twoSwsDay = RealBiometricDaySummary(
+            dateIso: "2026-11-30",
+            restingHrBpm: 50.0,
+            hrvMs: 60.0,
+            hrvMethodLabel: "RMSSD · WHOOP",
+            asleepMinutes: 450,
+            deepMinutes: 90,
+            sleepSession: SleepSessionDetail(
+                startEpochSec: Int64(slStart),
+                endEpochSec: Int64(slEnd),
+                sourceName: "Apple Watch",
+                stages: [
+                    SleepStageBlock(id: "e_sws", stage: .deep, startEpochSec: Int64(earlySwsStart), endEpochSec: Int64(earlySwsEnd)),
+                    SleepStageBlock(id: "mid_c", stage: .core, startEpochSec: Int64(earlySwsEnd), endEpochSec: Int64(lateSwsStart)),
+                    SleepStageBlock(id: "l_sws", stage: .deep, startEpochSec: Int64(lateSwsStart), endEpochSec: Int64(lateSwsEnd))
+                ]
+            )
+        )
+        let fusedLastSws = DualSensorFusionEngine.fuseDayWithWhoopCache(
+            day: twoSwsDay,
+            cache: fullCache,
+            fusionMode: .autoBestOfBoth,
+            hrvMethod: .whoop,
+            profile: profile,
+            observedPeakHrBpm: 0,
+            priorWhoopSkinTempRawBaseline: nil,
+            whoop4AnchorRaw: Whoop4SkinTemp.anchorRaw,
+            restingHrHint: 51.0,
+            lnHrvBaselineMean: log(72.0),
+            daytimeLnHrvBaselineMean: log(52.0),
+            calendar: cal
+        )
+        XCTAssertTrue(fusedLastSws.hrvMethodLabel?.contains("Último SWS") == true)
+        XCTAssertGreaterThan(fusedLastSws.hrvMs ?? 0, 82.0, "WHOOP mode should prioritize the final SWS cycle (~92 ms) over the early SWS cycle (~50 ms)")
+        XCTAssertNotNil(fusedLastSws.dualSensorConcordanceLabel)
+        XCTAssertTrue(fusedLastSws.dualSensorConcordanceLabel?.contains("ΔFCR Watch/WHOOP") == true)
+        XCTAssertGreaterThanOrEqual(fusedLastSws.whoopNightCoveragePct ?? 0, 90)
+        XCTAssertEqual(fusedLastSws.detectedNapMinutes, 40, "Quiet 40-min WHOOP afternoon nap must be detected automatically")
+        XCTAssertEqual(fusedLastSws.detectedNapSpans?.count, 1)
+
+        // Watch-off night honors explicit Lights-Out button + computes hrDipPct & continuityPct!
+        let lightsOutDt = Date(timeIntervalSince1970: TimeInterval(slStart - 18 * 60))
+        let watchOffRescued = DualSensorFusionEngine.fuseDayWithWhoopCache(
+            day: RealBiometricDaySummary(dateIso: "2026-11-30"),
+            cache: fullCache,
+            fusionMode: .autoBestOfBoth,
+            hrvMethod: .bevel,
+            profile: profile,
+            observedPeakHrBpm: 0,
+            priorWhoopSkinTempRawBaseline: nil,
+            whoop4AnchorRaw: Whoop4SkinTemp.anchorRaw,
+            restingHrHint: 51.0,
+            lnHrvBaselineMean: log(72.0),
+            daytimeLnHrvBaselineMean: log(52.0),
+            daytimeHrRef: 68.0,
+            explicitLightsOutDate: lightsOutDt,
+            calendar: cal
+        )
+        XCTAssertEqual(watchOffRescued.sleepSession?.latencyMinutes, 18)
+        XCTAssertNotNil(watchOffRescued.sleepSession?.lightsOutTimeLabel)
+        XCTAssertGreaterThan(watchOffRescued.sleepSession?.hrDipPct ?? 0, 15.0)
+        XCTAssertGreaterThanOrEqual(watchOffRescued.sleepSession?.continuityPct ?? 0, 80)
+
+        // 5. 90-day raw cache pruning leaves recent days intact while trimming stale raw bins
+        var pruneCache = fullCache
+        pruneCache["2026-06-01"] = WhoopBleDailySensorCache(dateIso: "2026-06-01", deviceFamilyRaw: "whoop4", binsByMinute: [:], lastUpdatedEpoch: 0)
+        let prunedCount = DualSensorFusionEngine.pruneOldCache(&pruneCache, keepDays: 90, referenceDate: wakeDay, calendar: cal)
+        XCTAssertEqual(prunedCount, 1)
+        XCTAssertNil(pruneCache["2026-06-01"])
+        XCTAssertNotNil(pruneCache["2026-11-30"])
+
+        // 6. Gemini AI Coach JSON surfaces dual-sensor fusion & concordance context!
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_v2_coach_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+        store.hasImportedOrPairedRealData = true
+        let todayIso = store.selectedDateIso
+        let todayFused = RealBiometricDaySummary(
+            dateIso: todayIso,
+            restingHrBpm: fusedLastSws.restingHrBpm,
+            hrvMs: fusedLastSws.hrvMs,
+            hrvMethodLabel: fusedLastSws.hrvMethodLabel,
+            asleepMinutes: fusedLastSws.asleepMinutes,
+            sleepPct: 86,
+            recoveryPct: 82,
+            dualSensorFusionLabel: fusedLastSws.dualSensorFusionLabel,
+            sleepSourceLabel: fusedLastSws.sleepSourceLabel,
+            stressSourceLabel: fusedLastSws.stressSourceLabel,
+            hrvSourceDeviceLabel: fusedLastSws.hrvSourceDeviceLabel,
+            watchBaselineHrvMs: fusedLastSws.watchBaselineHrvMs,
+            watchBaselineRhrBpm: fusedLastSws.watchBaselineRhrBpm,
+            dualSensorConcordanceLabel: fusedLastSws.dualSensorConcordanceLabel,
+            whoopNightCoveragePct: fusedLastSws.whoopNightCoveragePct
+        )
+        store.realHistory[todayIso] = todayFused
+        store.whoopSensorCacheByDate = fullCache
+        store.dataRevision += 1
+
+        let coachJson = store.buildBiometricContextJson().json
+        XCTAssertTrue(coachJson.contains("fusion_sensores_dual"))
+        XCTAssertTrue(coachJson.contains("concordancia_sensores"))
+        XCTAssertTrue(coachJson.contains("cobertura_nocturna_whoop_pct"))
     }
     #endif
 }

@@ -1044,7 +1044,10 @@ extension ImprovingStore {
         }
         if let bHr = snap.whoopBroadcastHrEnabled { whoopBroadcastHrEnabled = bHr }
         if let wAlarm = snap.whoopFirmwareAlarmSyncEnabled { whoopFirmwareAlarmSyncEnabled = wAlarm }
-        if let wCache = snap.whoopSensorCacheByDate { whoopSensorCacheByDate = wCache }
+        if var wCache = snap.whoopSensorCacheByDate {
+            _ = DualSensorFusionEngine.pruneOldCache(&wCache, keepDays: 90)
+            whoopSensorCacheByDate = wCache
+        }
 
         // Automatically migrate retired Gemini 2.0 / 2.5-flash-lite defaults to live Auto-Discovery ("auto")
         if snap.selectedGeminiModel == "gemini-2.5-flash-lite" || snap.selectedGeminiModel == "gemini-2.0-flash" || snap.selectedGeminiModel.isEmpty {

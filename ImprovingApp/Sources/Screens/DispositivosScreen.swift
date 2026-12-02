@@ -1623,6 +1623,22 @@ private struct WhoopDualSensorHubCard: View {
                     .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.6))
                 }
             }
+
+            if let conc = store.currentDaySummary?.dualSensorConcordanceLabel, !conc.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.system(size: 11))
+                        .foregroundColor(BevelColors.emeraldEnd)
+                    Text(conc)
+                        .font(ImprovingFont.caption(10.5))
+                        .foregroundColor(BevelColors.textSecondary)
+                        .lineLimit(2)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.greenSoftBg))
+            }
         }
     }
 
@@ -1644,6 +1660,21 @@ private struct WhoopDualSensorHubCard: View {
             }
             .tint(BevelColors.emeraldEnd)
 
+            if let drift = store.whoopClockDriftSeconds, abs(drift) > 60 {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "clock.badge.exclamationmark")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(BevelColors.amberStart)
+                        .padding(.top, 1)
+                    Text("Desfase detectado en el reloj interno de la WHOOP (\(drift) s). Mantén activa tu alarma de respaldo en iPhone/Watch.")
+                        .font(ImprovingFont.caption(10.5))
+                        .foregroundColor(BevelColors.amberStart)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.amberStart.opacity(0.10)))
+            }
+
             Toggle(isOn: Binding(
                 get: { store.whoopBroadcastHrEnabled },
                 set: { store.setWhoopBroadcastHr($0) }
@@ -1659,6 +1690,20 @@ private struct WhoopDualSensorHubCard: View {
                 }
             }
             .tint(BevelColors.skyBlue)
+
+            if store.whoopHasSavedStrap {
+                HStack {
+                    Label("Reconexión automática BLE activa", systemImage: "arrow.triangle.2.circlepath.circle.fill")
+                        .font(ImprovingFont.caption(10.5))
+                        .foregroundColor(BevelColors.emeraldEnd)
+                    Spacer()
+                    Button("Olvidar pulsera", role: .destructive) {
+                        store.forgetPairedWhoopStrap()
+                    }
+                    .font(ImprovingFont.caption(10.5))
+                }
+                .padding(.top, 2)
+            }
         }
     }
 
