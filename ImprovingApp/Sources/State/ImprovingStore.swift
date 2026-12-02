@@ -1082,7 +1082,7 @@ final class ImprovingStore: ObservableObject {
             recentHistory: completedRecent14
         )
         if let emp = empiricalAdaptiveTdee {
-            return (base.bmrKcal, emp.blendedMaintenanceKcal, base.usedRealBasal)
+            return (bmrKcal: base.bmrKcal, maintenanceKcal: emp.blendedMaintenanceKcal, usedRealBasal: base.usedRealBasal)
         }
         return base
     }
@@ -1984,7 +1984,7 @@ final class ImprovingStore: ObservableObject {
 
     var runningBiomechanicsSnapshot: NeuromuscularFatigueSnapshot? {
         let recentWks = trailingCalendarSummaries(days: 28)
-            .compactMap(\.summary)
+            .compactMap { $0.summary }
             .flatMap(\.workouts)
         return WhoopPhysiologyEngine.evaluateRunningBiomechanics(recentWorkouts: recentWks)
     }
@@ -2040,13 +2040,13 @@ final class ImprovingStore: ObservableObject {
                 "anchor_raw": tc.anchorRaw,
                 "slope_c_por_raw": tc.slopeCPerRaw,
                 "noches_emparejadas": tc.pairedNights
-            ]
+            ] as [String: Any]
         }
         if let rc = rhrCal {
             report["calibracion_fcr_watch_whoop"] = [
                 "offset_ppm": rc.offsetBpm,
                 "noches_emparejadas": rc.pairedNights
-            ]
+            ] as [String: Any]
         }
         if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]),
            let json = String(data: data, encoding: .utf8) {

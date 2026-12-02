@@ -1708,8 +1708,7 @@ private struct WhoopDualSensorHubCard: View {
 
             // Phase 6: 48-hour anonymized dual-sensor diagnostic JSON export + live confidence & LTHR badge
             HStack(spacing: 8) {
-                let conf = store.todayConfidenceEvaluation
-                Label("\(conf.tier.displayLabel) · LTHR \(store.dynamicLthrEstimate.lthrBpm) ppm", systemImage: "waveform.path.ecg")
+                Label("\(store.todayConfidenceEvaluation.tier.displayLabel) · LTHR \(store.dynamicLthrEstimate.lthrBpm) ppm", systemImage: "waveform.path.ecg")
                     .font(ImprovingFont.caption(10.5))
                     .foregroundColor(BevelColors.textSecondary)
                     .lineLimit(1)

@@ -137,7 +137,7 @@ enum DualSensorFusionEngine {
         for r in sortedRR where (300...2000).contains(r.rrMs) && isPlausibleTs(r.ts) {
             let info = dayAndBin(for: r.ts)
             var dayMap = rrByKey[info.iso] ?? [:]
-            var entry = dayMap[info.minuteOfDay] ?? ([], [], info.binEpoch)
+            var entry = dayMap[info.minuteOfDay] ?? (hist: [], other: [], binEpoch: info.binEpoch)
             let isHistorical = (r.srcChannel == .whoop4Historical || r.srcChannel == .whoop5Historical)
             if isHistorical {
                 entry.hist.append((ts: r.ts, rrMs: r.rrMs))
@@ -164,7 +164,7 @@ enum DualSensorFusionEngine {
                 guard deltaG.isFinite && deltaG <= 8.0 else { continue }
                 let info = dayAndBin(for: cur.ts)
                 var dayMap = gravByKey[info.iso] ?? [:]
-                var entry = dayMap[info.minuteOfDay] ?? (0.0, 0, 0.0, 0, info.binEpoch)
+                var entry = dayMap[info.minuteOfDay] ?? (sum: 0.0, count: 0, dynSum: 0.0, dynCount: 0, binEpoch: info.binEpoch)
                 entry.sum += deltaG
                 entry.count += 1
                 if let da = cur.dynAccel, da.isFinite && da >= 0.0 && da <= 8.0 {
@@ -890,33 +890,33 @@ enum DualSensorFusionEngine {
 
             // Emission log-scores for [deep, core, rem]
             var eDeep = 0.0
-            var eCore = 0.25
+            var eCore = 0.85
             var eRem = 0.0
 
             // Deep (SWS): lowest HR, high parasympathetic RMSSD, low LF/HF, steady HR, very still, strongest in 1st half
-            eDeep += (0.55 - hrNorm) * 1.35
+            eDeep += (0.45 - hrNorm) * 1.35
             eDeep += rmZ * 0.55
-            if lfhf < 1.1 { eDeep += 0.40 } else if lfhf > 2.2 { eDeep -= 0.45 }
-            if hrVar <= 4.5 { eDeep += 0.35 } else if hrVar >= 9.0 { eDeep -= 0.55 }
-            if isStill { eDeep += 0.30 } else { eDeep -= 0.65 }
-            if nightFrac <= 0.50 { eDeep += 0.55 } else if nightFrac >= 0.72 { eDeep -= 0.65 }
+            if lfhf < 1.1 { eDeep += 0.35 } else if lfhf > 2.2 { eDeep -= 0.45 }
+            if hrVar <= 4.5 { eDeep += 0.30 } else if hrVar >= 9.0 { eDeep -= 0.55 }
+            if isStill { eDeep += 0.25 } else { eDeep -= 0.65 }
+            if nightFrac <= 0.50 { eDeep += 0.50 } else if nightFrac >= 0.72 { eDeep -= 0.65 }
 
             // REM: elevated/variable HR relative to nadir, lower vagal RMSSD or higher LF/HF, still body, 2nd half of night
-            eRem += (hrNorm - 0.30) * 1.15
+            eRem += (hrNorm - 0.35) * 1.15
             eRem -= rmZ * 0.35
-            if lfhf >= 1.6 { eRem += 0.55 }
-            if hrVar >= 5.5 { eRem += 0.60 } else if hrVar <= 2.5 { eRem -= 0.25 }
-            if isStill { eRem += 0.25 } else { eRem -= 0.50 }
+            if lfhf >= 1.6 { eRem += 0.50 }
+            if hrVar >= 5.5 { eRem += 0.60 } else if hrVar <= 2.5 { eRem -= 0.30 }
+            if isStill { eRem += 0.20 } else { eRem -= 0.50 }
             if elapsedMin < 45.0 {
                 eRem -= 4.0 // physiological REM onset latency gate
             } else if nightFrac >= 0.42 {
-                eRem += 0.60
+                eRem += 0.50
             } else {
                 eRem -= 0.35
             }
 
-            // Core (Light): neutral baseline bridge state
-            eCore += (1.0 - abs(hrNorm - 0.45)) * 0.30
+            // Core (Light): primary physiological baseline state (~45–55% of night)
+            eCore += (1.0 - abs(hrNorm - 0.50)) * 0.40
             if !isStill { eCore += 0.35 }
 
             let emit = [eDeep, eCore, eRem]

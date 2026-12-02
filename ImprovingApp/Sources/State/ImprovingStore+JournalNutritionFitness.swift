@@ -234,8 +234,9 @@ extension ImprovingStore {
             } else {
                 baseCentered = cur
             }
-            let prevStrain = activeHistory[iso]?.strainPct.map(Double.init)
-            let sleepMin = (idx + 1 < windowIsos.count ? activeHistory[windowIsos[idx + 1]]?.asleepMinutes : activeHistory[iso]?.asleepMinutes).map(Double.init)
+            let prevStrain = activeHistory[iso]?.strainPct.map { Double($0) }
+            let nextOrCurSleep = (idx + 1 < windowIsos.count) ? activeHistory[windowIsos[idx + 1]]?.asleepMinutes : activeHistory[iso]?.asleepMinutes
+            let sleepMin = nextOrCurSleep.map { Double($0) }
             let isWknd: Bool = {
                 guard let dt = isoFormatter.date(from: iso) else { return false }
                 let wd = cal.component(.weekday, from: dt)

@@ -1,4 +1,5 @@
 import Foundation
+import AppleWatchReader
 
 // MARK: - Precision Masterplan Engines (Phases 1–6)
 // Pure, deterministic, zero-I/O physiological & statistical engines extending `WhoopPhysiologyEngine`:
@@ -240,7 +241,7 @@ extension WhoopPhysiologyEngine {
         }
         let sDiffs = rawDiffs.sorted()
         let qdDrr = 0.5 * (quantile(sDiffs, 0.75) - quantile(sDiffs, 0.25))
-        let th1 = min(max(5.2 * qdDrr, 150.0), globalMed * 0.40, 480.0)
+        let th1 = min(min(max(5.2 * qdDrr, 150.0), globalMed * 0.40), 480.0)
 
         var cleanTimes: [Double] = []
         var cleanVals: [Double] = []
@@ -849,7 +850,7 @@ extension WhoopPhysiologyEngine {
         for (iso, day) in history {
             guard let watchC = day.wristTempAbsoluteC, (32.0...39.5).contains(watchC) else { continue }
             guard let c = cache[iso], c.deviceFamilyRaw == "whoop4" else { continue }
-            let raws = c.sortedBins.compactMap(\.skinTempRawMedian).map(Double.init)
+            let raws = c.sortedBins.compactMap(\.skinTempRawMedian).map { Double($0) }
             guard raws.count >= 6, let medRaw = robustMedian(raws) else { continue }
             pairs.append((medRaw, watchC))
         }
@@ -1232,7 +1233,9 @@ extension WhoopPhysiologyEngine {
         observations: [(dateIso: String, value: Double, prevStrainPct: Double?, sleepMin: Double?, isWeekend: Bool)]
     ) -> [String: Double] {
         guard observations.count >= 12 else {
-            return Dictionary(uniqueKeysWithValues: observations.map { ($0.dateIso, $0.value) })
+            var fallback: [String: Double] = [:]
+            for obs in observations { fallback[obs.dateIso] = obs.value }
+            return fallback
         }
         let meanY = observations.reduce(0.0) { $0 + $1.value } / Double(observations.count)
         let validStrains = observations.compactMap { $0.prevStrainPct }
@@ -1273,7 +1276,9 @@ extension WhoopPhysiologyEngine {
             if pivot != col { aug.swapAt(col, pivot) }
             let diag = aug[col][col]
             guard abs(diag) > 1e-9 else {
-                return Dictionary(uniqueKeysWithValues: observations.map { ($0.dateIso, $0.value) })
+                var fallback: [String: Double] = [:]
+                for obs in observations { fallback[obs.dateIso] = obs.value }
+                return fallback
             }
             for c in col..<4 { aug[col][c] /= diag }
             for r in 0..<3 where r != col {

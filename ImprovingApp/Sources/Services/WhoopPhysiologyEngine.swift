@@ -1448,9 +1448,11 @@ enum WhoopPhysiologyEngine {
                 return nil
             }
             let wVal = min(max(v, med - winsorK * robustSigma), med + winsorK * robustSigma)
-            return (i, wVal)
+            return (idx: i, val: wVal)
         }
-        let activeSeries = filteredWindow.isEmpty ? window.enumerated().map { ($0.offset, min(max($0.element, med - 3.0 * robustSigma), med + 3.0 * robustSigma)) } : filteredWindow
+        let activeSeries: [(idx: Int, val: Double)] = filteredWindow.isEmpty
+            ? window.enumerated().map { (idx: $0.offset, val: min(max($0.element, med - 3.0 * robustSigma), med + 3.0 * robustSigma)) }
+            : filteredWindow
 
         let wMean: Double
         let effSigma: Double

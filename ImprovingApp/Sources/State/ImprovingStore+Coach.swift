@@ -410,13 +410,14 @@ extension ImprovingStore {
         // Strict Precision & Confidence Grounding (prevents overclaiming when calibrating or FDR q >= 0.10!)
         let confEval = todayConfidenceEvaluation
         let drivers = todayRecoveryDriversBreakdown
+        let confDict: [String: Any] = [
+            "nivel": confEval.tier.rawValue,
+            "puntuacion_pct": confEval.scorePct,
+            "noches_baseline": confEval.baselineNights,
+            "detalle": confEval.reason
+        ]
         var precisionBlock: [String: Any] = [
-            "confianza_datos": [
-                "nivel": confEval.tier.rawValue,
-                "puntuacion_pct": confEval.scorePct,
-                "noches_baseline": confEval.baselineNights,
-                "detalle": confEval.reason
-            ],
+            "confianza_datos": confDict,
             "lthr_estimado_ppm": dynamicLthrEstimate.lthrBpm,
             "regla_rigor": "No afirmes causalidad si noches_baseline < 14 o q_fdr >= 0.10; menciona incertidumbre cuando nivel == calibrando."
         ]
@@ -432,12 +433,13 @@ extension ImprovingStore {
         if let si = d?.baevskySiMean { precisionBlock["baevsky_si_diurno"] = si }
         if let slope = d?.sleepSession?.recoverySlopeBpmPerHour { precisionBlock["pendiente_fc_nocturna_ppm_h"] = slope }
         if let empTdee = empiricalAdaptiveTdee {
-            precisionBlock["tdee_empirico_adaptativo"] = [
+            let tdeeDict: [String: Any] = [
                 "tdee_kcal": empTdee.blendedMaintenanceKcal,
                 "ingesta_media_kcal": empTdee.avgIntakeKcal,
                 "cambio_peso_semanal_kg": empTdee.trendDeltaKgPerWeek,
                 "adherencia_pct": empTdee.adherencePct
             ]
+            precisionBlock["tdee_empirico_adaptativo"] = tdeeDict
         }
         if let bioRun = runningBiomechanicsSnapshot {
             var bioMap: [String: Any] = ["fatiga_neuromuscular_elevada": bioRun.fatigueElevated]
