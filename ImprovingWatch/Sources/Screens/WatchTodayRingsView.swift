@@ -1,21 +1,23 @@
 import SwiftUI
+import WatchKit
 
 typealias WatchTodayRingsView = WatchHomeDashboardView
 
 /// Full Bevel-style Apple Watch Home Dashboard (Photos 001..006):
 /// Top floating Alarm & Journal toolbar buttons -> Spanish date -> 3 tinted capsule rings ->
 /// Estrés y Energía -> Monitor de salud (6 vitals 2x3 grid) -> Carga cardíaca -> Nutrición -> Entrenar & Ajustes.
+/// Merges real-time watchOS HealthKit wrist vitals alongside synced iPhone fused data so data is NEVER blank.
 struct WatchHomeDashboardView: View {
     @EnvironmentObject var store: WatchStore
     @EnvironmentObject var alarmManager: WatchSmartAlarmManager
-    @StateObject private var liveHr = WatchLiveHRMonitor()
+    @EnvironmentObject var liveHr: WatchLiveHRMonitor
     @Environment(\.isLuminanceReduced) private var isLuminanceReduced
 
     @State private var showAlarmModal = false
     @State private var showJournalModal = false
 
     private var currentFullDateLabel: String {
-        if let lbl = store.snapshot?.fullDateLabel, !lbl.isEmpty {
+        if let lbl = store.snapshot?.fullDateLabel, !lbl.isEmpty, store.snapshot?.dateIso == store.currentIsoDay() {
             return lbl
         }
         let f = DateFormatter()
@@ -33,11 +35,12 @@ struct WatchHomeDashboardView: View {
         let stress: Int? = isStale ? nil : snap?.stressScore
         let energy: Int? = isStale ? nil : snap?.energyPct
         let liveBpm: Int? = liveHr.currentBpm ?? (isStale ? nil : snap?.lastDaytimeHrBpm)
-        let lastHrv: Double? = isStale ? nil : (snap?.lastDaytimeHrvMs ?? snap?.hrvMs)
+        let lastHrv: Double? = (isStale ? nil : (snap?.lastDaytimeHrvMs ?? snap?.hrvMs)) ?? liveHr.latestHrvMs
+        let needsSyncBanner = (snap == nil) || isStale || ((snap?.schemaVersion ?? 1) < ImprovingWatchSnapshot.currentSchemaVersion)
 
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                // 1. Date header + 3 Hero Tinted Capsule Rings (Photo 001)
+                // 1. Date header + optional compact Sync pill (never blocks the dashboard!)
                 Text(currentFullDateLabel)
                     .font(.system(size: 19, weight: .bold, design: .rounded))
                     .foregroundColor(.white)
@@ -45,214 +48,223 @@ struct WatchHomeDashboardView: View {
                     .minimumScaleFactor(0.85)
                     .padding(.top, 2)
 
-                if snap == nil {
-                    syncEmptyCard
-                } else {
-                    HStack(spacing: 5) {
-                        NavigationLink {
-                            WatchEffortDetailView()
-                        } label: {
-                            WatchHeroCapsuleRingView(
-                                value: strain,
-                                sfSymbol: "flame.fill",
-                                iconColor: WatchPalette.strainAmber,
-                                ringColors: [WatchPalette.strainYellow, WatchPalette.strainAmber, WatchPalette.strainCoral],
-                                trackTint: WatchPalette.strainAmber,
-                                capsuleTint: WatchPalette.strainAmber,
-                                targetLowPct: isStale ? nil : snap?.optimalStrainLowPct,
-                                targetHighPct: isStale ? nil : snap?.optimalStrainHighPct,
-                                dimmed: isLuminanceReduced
-                            )
-                        }
-                        .buttonStyle(.plain)
+                if needsSyncBanner {
+                    syncCompactBanner
+                }
 
-                        NavigationLink {
-                            WatchRecoveryDetailView()
-                        } label: {
-                            WatchHeroCapsuleRingView(
-                                value: recovery,
-                                sfSymbol: "leaf.fill",
-                                iconColor: WatchPalette.recoveryGreen,
-                                ringColors: WatchPalette.recoveryRingColors(for: recovery),
-                                trackTint: WatchPalette.recoveryGreen,
-                                capsuleTint: WatchPalette.recoveryGreen,
-                                dimmed: isLuminanceReduced
-                            )
-                        }
-                        .buttonStyle(.plain)
-
-                        NavigationLink {
-                            WatchSleepDetailView()
-                        } label: {
-                            WatchHeroCapsuleRingView(
-                                value: sleep,
-                                sfSymbol: "moon.fill",
-                                iconColor: WatchPalette.sleepPeriwinkle,
-                                ringColors: [WatchPalette.sleepPeriwinkle, WatchPalette.sleepIndigo],
-                                trackTint: WatchPalette.sleepIndigo,
-                                capsuleTint: WatchPalette.sleepIndigo,
-                                dimmed: isLuminanceReduced
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    // 2. Estrés y Energía (Photo 002)
-                    sectionHeader("Estrés y Energía")
-
+                // 3 Hero Tinted Capsule Rings (Photo 001)
+                HStack(spacing: 5) {
                     NavigationLink {
-                        WatchStressDetailView(liveBpm: liveBpm)
+                        WatchEffortDetailView()
                     } label: {
-                        HStack(spacing: 8) {
-                            WatchSegmentedArcGauge(
-                                valuePct: stress,
-                                tickCount: 24,
-                                diameter: 74,
-                                isStressSpectrum: true,
-                                isLocked: false,
-                                subtitle: WatchPalette.stressLabel(for: stress)
-                            )
-
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "waveform.path.ecg")
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundColor(.white.opacity(0.9))
-                                    Text(lastHrv.map { "\(Int($0.rounded()))" } ?? "—")
-                                        .font(.system(size: 15, weight: .bold, design: .rounded))
-                                        .monospacedDigit()
-                                        .foregroundColor(.white)
-                                    Text("ms")
-                                        .font(.system(size: 11, weight: .medium, design: .rounded))
-                                        .foregroundColor(WatchPalette.textSecondary)
-                                }
-
-                                Rectangle()
-                                    .fill(Color.white.opacity(0.10))
-                                    .frame(height: 0.7)
-
-                                HStack(spacing: 4) {
-                                    Image(systemName: "heart.fill")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundColor(.white.opacity(0.9))
-                                    Text(liveBpm.map { "\($0)" } ?? "—")
-                                        .font(.system(size: 15, weight: .bold, design: .rounded))
-                                        .monospacedDigit()
-                                        .foregroundColor(.white)
-                                    Text("ppm")
-                                        .font(.system(size: 11, weight: .medium, design: .rounded))
-                                        .foregroundColor(WatchPalette.textSecondary)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(WatchPalette.cardSurface))
-                        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(WatchPalette.cardBorder, lineWidth: 0.6))
+                        WatchHeroCapsuleRingView(
+                            value: strain,
+                            sfSymbol: "flame.fill",
+                            iconColor: WatchPalette.strainAmber,
+                            ringColors: [WatchPalette.strainYellow, WatchPalette.strainAmber, WatchPalette.strainCoral],
+                            trackTint: WatchPalette.strainAmber,
+                            capsuleTint: WatchPalette.strainAmber,
+                            targetLowPct: isStale ? nil : snap?.optimalStrainLowPct,
+                            targetHighPct: isStale ? nil : snap?.optimalStrainHighPct,
+                            dimmed: isLuminanceReduced
+                        )
+                        .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
 
                     NavigationLink {
-                        WatchEnergyDetailView()
+                        WatchRecoveryDetailView()
                     } label: {
-                        WatchSegmentedEnergyBar(pct: energy)
+                        WatchHeroCapsuleRingView(
+                            value: recovery,
+                            sfSymbol: "leaf.fill",
+                            iconColor: WatchPalette.recoveryGreen,
+                            ringColors: WatchPalette.recoveryRingColors(for: recovery),
+                            trackTint: WatchPalette.recoveryGreen,
+                            capsuleTint: WatchPalette.recoveryGreen,
+                            dimmed: isLuminanceReduced
+                        )
+                        .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
 
-                    // 3. Monitor de salud 2x3 Grid (Photos 003..004)
-                    sectionHeader("Monitor de salud")
-
-                    let vitals = resolvedHealthMetrics(from: snap, isStale: isStale)
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
-                        ForEach(vitals) { metric in
-                            NavigationLink {
-                                WatchHealthMetricDetailView(metric: metric)
-                            } label: {
-                                healthMonitorTile(metric)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-
-                    // 4. Carga cardíaca (Photo 005)
-                    sectionHeader("Carga cardíaca")
-
-                    let cardio = snap?.cardioLoad
                     NavigationLink {
-                        WatchCardioLoadDetailView()
+                        WatchSleepDetailView()
                     } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(alignment: .firstTextBaseline) {
-                                Text(cardio.map { "\($0.currentLoad)" } ?? "—")
-                                    .font(.system(size: 20, weight: .bold, design: .rounded))
-                                    .monospacedDigit()
-                                    .foregroundColor(.white)
-                                Spacer()
-                                Text(cardio?.stateTitle ?? "Calibrando")
-                                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                                    .foregroundColor(WatchPalette.textSecondary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                            }
-
-                            WatchCardioLoadChartView(
-                                points: cardio?.points ?? [0, 0],
-                                optLow: cardio?.optLowSeries ?? [],
-                                optHigh: cardio?.optHighSeries ?? [],
-                                showNodes: false,
-                                height: 48
-                            )
-                        }
-                        .padding(10)
-                        .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(WatchPalette.cardSurface))
-                        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(WatchPalette.cardBorder, lineWidth: 0.6))
-                    }
-                    .buttonStyle(.plain)
-
-                    // 5. Nutrición (Photo 006)
-                    sectionHeader("Nutrición")
-
-                    let nut = snap?.nutrition
-                    let consumed = nut?.consumedKcal ?? snap?.caloriesToday ?? 0
-                    let goal = nut?.goalKcal ?? snap?.caloriesGoal ?? 2200
-                    let diffKcal = goal - consumed
-                    let nutLocked = (nut?.score == nil)
-                    NavigationLink {
-                        WatchNutritionDetailView()
-                    } label: {
-                        HStack(spacing: 6) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "apple.logo")
-                                        .font(.system(size: 13))
-                                        .foregroundColor(.white)
-                                    Text("\(abs(diffKcal))")
-                                        .font(.system(size: 18, weight: .bold, design: .rounded))
-                                        .monospacedDigit()
-                                        .foregroundColor(.white)
-                                }
-                                Text(diffKcal >= 0 ? "Faltan kcal" : "Exceso kcal")
-                                    .font(.system(size: 12, weight: .medium, design: .rounded))
-                                    .foregroundColor(WatchPalette.textSecondary)
-                            }
-                            Spacer(minLength: 2)
-                            WatchSegmentedArcGauge(
-                                valuePct: nut?.score,
-                                tickCount: 24,
-                                diameter: 66,
-                                isStressSpectrum: false,
-                                isLocked: nutLocked,
-                                subtitle: nil
-                            )
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(WatchPalette.cardSurface))
-                        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(WatchPalette.cardBorder, lineWidth: 0.6))
+                        WatchHeroCapsuleRingView(
+                            value: sleep,
+                            sfSymbol: "moon.fill",
+                            iconColor: WatchPalette.sleepPeriwinkle,
+                            ringColors: [WatchPalette.sleepPeriwinkle, WatchPalette.sleepIndigo],
+                            trackTint: WatchPalette.sleepIndigo,
+                            capsuleTint: WatchPalette.sleepIndigo,
+                            dimmed: isLuminanceReduced
+                        )
+                        .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }
+
+                // 2. Estrés y Energía (Photo 002)
+                sectionHeader("Estrés y Energía")
+
+                NavigationLink {
+                    WatchStressDetailView(liveBpm: liveBpm)
+                } label: {
+                    HStack(spacing: 8) {
+                        WatchSegmentedArcGauge(
+                            valuePct: stress,
+                            tickCount: 24,
+                            diameter: 74,
+                            isStressSpectrum: true,
+                            isLocked: false,
+                            subtitle: WatchPalette.stressLabel(for: stress)
+                        )
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "waveform.path.ecg")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundColor(.white.opacity(0.9))
+                                Text(lastHrv.map { "\(Int($0.rounded()))" } ?? "—")
+                                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(.white)
+                                Text("ms")
+                                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                                    .foregroundColor(WatchPalette.textSecondary)
+                            }
+
+                            Rectangle()
+                                .fill(Color.white.opacity(0.10))
+                                .frame(height: 0.7)
+
+                            HStack(spacing: 4) {
+                                Image(systemName: "heart.fill")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(.white.opacity(0.9))
+                                Text(liveBpm.map { "\($0)" } ?? "—")
+                                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(.white)
+                                Text("ppm")
+                                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                                    .foregroundColor(WatchPalette.textSecondary)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 10)
+                    .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(WatchPalette.cardSurface))
+                    .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(WatchPalette.cardBorder, lineWidth: 0.6))
+                    .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                NavigationLink {
+                    WatchEnergyDetailView()
+                } label: {
+                    WatchSegmentedEnergyBar(pct: energy)
+                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                // 3. Monitor de salud 2x3 Grid (Photos 003..004)
+                sectionHeader("Monitor de salud")
+
+                let vitals = resolvedHealthMetrics(from: snap, isStale: isStale)
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                    ForEach(vitals) { metric in
+                        NavigationLink {
+                            WatchHealthMetricDetailView(metric: metric)
+                        } label: {
+                            healthMonitorTile(metric)
+                                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                // 4. Carga cardíaca (Photo 005)
+                sectionHeader("Carga cardíaca")
+
+                let cardio = isStale ? nil : snap?.cardioLoad
+                NavigationLink {
+                    WatchCardioLoadDetailView()
+                } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(cardio.map { "\($0.currentLoad)" } ?? "—")
+                                .font(.system(size: 20, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(.white)
+                            Spacer()
+                            Text(cardio?.stateTitle ?? "Calibrando")
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(WatchPalette.textSecondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+
+                        WatchCardioLoadChartView(
+                            points: cardio?.points ?? [0, 0],
+                            optLow: cardio?.optLowSeries ?? [],
+                            optHigh: cardio?.optHighSeries ?? [],
+                            showNodes: false,
+                            height: 48
+                        )
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(WatchPalette.cardSurface))
+                    .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(WatchPalette.cardBorder, lineWidth: 0.6))
+                    .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                // 5. Nutrición (Photo 006)
+                sectionHeader("Nutrición")
+
+                let nut = snap?.nutrition
+                let consumed = nut?.consumedKcal ?? snap?.caloriesToday ?? 0
+                let goal = nut?.goalKcal ?? snap?.caloriesGoal ?? 2200
+                let diffKcal = goal - consumed
+                let nutLocked = (nut?.score == nil)
+                NavigationLink {
+                    WatchNutritionDetailView()
+                } label: {
+                    HStack(spacing: 6) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "apple.logo")
+                                    .font(.system(size: 13))
+                                    .foregroundColor(.white)
+                                Text("\(abs(diffKcal))")
+                                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(.white)
+                            }
+                            Text(diffKcal >= 0 ? "Faltan kcal" : "Exceso kcal")
+                                .font(.system(size: 12, weight: .medium, design: .rounded))
+                                .foregroundColor(WatchPalette.textSecondary)
+                        }
+                        Spacer(minLength: 2)
+                        WatchSegmentedArcGauge(
+                            valuePct: nut?.score,
+                            tickCount: 24,
+                            diameter: 66,
+                            isStressSpectrum: false,
+                            isLocked: nutLocked,
+                            subtitle: nil
+                        )
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 10)
+                    .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(WatchPalette.cardSurface))
+                    .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(WatchPalette.cardBorder, lineWidth: 0.6))
+                    .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                }
+                .buttonStyle(.plain)
 
                 // 6. Entrenar & Ajustes (Photo 006)
                 VStack(spacing: 6) {
@@ -274,6 +286,7 @@ struct WatchHomeDashboardView: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 11)
                         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(WatchPalette.cardSurface))
+                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(.plain)
 
@@ -295,6 +308,7 @@ struct WatchHomeDashboardView: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 11)
                         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(WatchPalette.cardSurface))
+                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
@@ -304,22 +318,25 @@ struct WatchHomeDashboardView: View {
             .padding(.bottom, 12)
         }
         .background(Color.black.ignoresSafeArea())
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button {
+                    WKInterfaceDevice.current().play(.click)
                     showAlarmModal = true
                 } label: {
                     Image(systemName: "alarm.fill")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 13.5, weight: .semibold))
                         .foregroundColor(alarmManager.isArmedOrMonitoring ? WatchPalette.recoveryGreen : .white)
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
+                    WKInterfaceDevice.current().play(.click)
                     showJournalModal = true
                 } label: {
                     Image(systemName: "list.clipboard.fill")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 13.5, weight: .semibold))
                         .foregroundColor(.white)
                 }
             }
@@ -333,38 +350,35 @@ struct WatchHomeDashboardView: View {
             }
         }
         .onAppear {
+            store.refreshOnForeground()
             liveHr.start()
-            if store.snapshot == nil || (store.snapshot?.isStale() == true) {
-                store.requestLatestFromPhone()
-            }
-        }
-        .onDisappear {
-            liveHr.stop()
         }
     }
 
-    private var syncEmptyCard: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "iphone.and.arrow.forward")
-                .font(.system(size: 24))
-                .foregroundColor(WatchPalette.sleepIndigo)
-            Text("Abre Improving en tu iPhone")
-                .font(.system(size: 13, weight: .bold, design: .rounded))
-                .multilineTextAlignment(.center)
-            Text("Tus anillos, vitals, sueño y nutrición se sincronizarán al instante.")
-                .font(.system(size: 10.5, design: .rounded))
-                .foregroundColor(WatchPalette.textSecondary)
-                .multilineTextAlignment(.center)
-            Button("Sincronizar ahora") {
-                store.requestLatestFromPhone()
+    private var syncCompactBanner: some View {
+        Button {
+            store.requestLatestFromPhone(userInitiated: true)
+            liveHr.refreshWristVitals()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: store.isSyncing ? "arrow.triangle.2.circlepath" : "iphone.and.arrow.forward")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(WatchPalette.sleepPeriwinkle)
+                Text(store.isSyncing ? "Sincronizando..." : "Toca para sincronizar iPhone")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 2)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(WatchPalette.sleepIndigo)
-            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(WatchPalette.sleepIndigo.opacity(0.24)))
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(WatchPalette.sleepPeriwinkle.opacity(0.35), lineWidth: 0.7))
+            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
-        .frame(maxWidth: .infinity)
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(WatchPalette.cardSurface))
+        .buttonStyle(.plain)
+        .disabled(store.isSyncing)
     }
 
     private func sectionHeader(_ text: String) -> some View {
@@ -418,19 +432,62 @@ struct WatchHomeDashboardView: View {
     }
 
     private func resolvedHealthMetrics(from snap: ImprovingWatchSnapshot?, isStale: Bool) -> [WatchHealthMetricDetail] {
+        let fmt1: (Double) -> String = { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) }
         if let list = snap?.healthMetrics, !list.isEmpty, !isStale {
-            return list
+            // Supplement any missing individual reading with real live wrist HealthKit readings
+            return list.map { m in
+                guard m.valueText == "—" else { return m }
+                var copy = m
+                switch m.id {
+                case "resp":
+                    if let v = liveHr.latestRespRateRpm {
+                        copy.valueText = fmt1(v)
+                        copy.statusLabel = (v >= m.bandLow && v <= m.bandHigh) ? "Normal" : "Fuera de rango"
+                        copy.severity = (v >= m.bandLow && v <= m.bandHigh) ? "normal" : "warning"
+                        if copy.points.isEmpty { copy.points = [v] }
+                    }
+                case "rhr":
+                    if let v = liveHr.latestRestingHrBpm {
+                        copy.valueText = fmt1(v)
+                        copy.statusLabel = (v >= m.bandLow && v <= m.bandHigh) ? "Normal" : (v < m.bandLow ? "Óptimo" : "Alto")
+                        copy.severity = v > m.bandHigh ? "warning" : "normal"
+                        if copy.points.isEmpty { copy.points = [v] }
+                    }
+                case "hrv":
+                    if let v = liveHr.latestHrvMs {
+                        copy.valueText = fmt1(v)
+                        copy.statusLabel = v < m.bandLow ? "Bajo" : "Normal"
+                        copy.severity = v < m.bandLow ? "warning" : "normal"
+                        if copy.points.isEmpty { copy.points = [v] }
+                    }
+                case "spo2":
+                    if let v = liveHr.latestSpo2Pct {
+                        copy.valueText = fmt1(v)
+                        copy.statusLabel = v >= 95 ? "Normal" : "Bajo"
+                        copy.severity = v >= 95 ? "normal" : "warning"
+                        if copy.points.isEmpty { copy.points = [v] }
+                    }
+                default:
+                    break
+                }
+                return copy
+            }
         }
-        let hrvTxt = (!isStale ? snap?.hrvMs : nil).map { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) } ?? "—"
-        let rhrTxt = (!isStale ? snap?.restingHrBpm : nil).map { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) } ?? "—"
-        let slpTxt = (!isStale ? snap?.sleepDurationText : nil) ?? "—"
+
+        let respVal = liveHr.latestRespRateRpm
+        let rhrVal = (!isStale ? snap?.restingHrBpm : nil) ?? liveHr.latestRestingHrBpm
+        let hrvVal = (!isStale ? snap?.hrvMs : nil) ?? liveHr.latestHrvMs
+        let spo2Val = liveHr.latestSpo2Pct
+        let slpTxt = (!isStale ? snap?.sleepDurationText : nil)
+        let cleanSleep = (slpTxt == nil || slpTxt == "--") ? "—" : slpTxt!
+
         return [
-            WatchHealthMetricDetail(id: "resp", shortTitle: "FR", sfSymbol: "lungs.fill", valueText: "—", unitText: "rpm", statusLabel: "Sin datos", severity: "nodata", bandLabel: "—", bandLow: 12, bandHigh: 18, points: [], trends: []),
-            WatchHealthMetricDetail(id: "rhr", shortTitle: "FCR", sfSymbol: "heart.fill", valueText: rhrTxt, unitText: "ppm", statusLabel: rhrTxt == "—" ? "Sin datos" : "Normal", severity: rhrTxt == "—" ? "nodata" : "normal", bandLabel: "—", bandLow: 48, bandHigh: 62, points: [], trends: []),
-            WatchHealthMetricDetail(id: "hrv", shortTitle: "VFC", sfSymbol: "waveform.path.ecg", valueText: hrvTxt, unitText: "ms", statusLabel: hrvTxt == "—" ? "Sin datos" : "Normal", severity: hrvTxt == "—" ? "nodata" : "normal", bandLabel: "—", bandLow: 45, bandHigh: 90, points: [], trends: []),
-            WatchHealthMetricDetail(id: "spo2", shortTitle: "SpO₂", sfSymbol: "drop.fill", valueText: "—", unitText: "%", statusLabel: "Sin datos", severity: "nodata", bandLabel: "95-100", bandLow: 95, bandHigh: 100, points: [], trends: []),
-            WatchHealthMetricDetail(id: "temp", shortTitle: "Temp.", sfSymbol: "thermometer.medium", valueText: "—", unitText: "°C", statusLabel: "Sin datos", severity: "nodata", bandLabel: "—", bandLow: 35.5, bandHigh: 36.8, points: [], trends: []),
-            WatchHealthMetricDetail(id: "sleep", shortTitle: "Sueño", sfSymbol: "bed.double.fill", valueText: slpTxt, unitText: "", statusLabel: slpTxt == "—" ? "Sin datos" : "Normal", severity: slpTxt == "—" ? "nodata" : "normal", bandLabel: "—", bandLow: 7.0, bandHigh: 9.0, points: [], trends: [])
+            WatchHealthMetricDetail(id: "resp", shortTitle: "FR", sfSymbol: "lungs.fill", valueText: respVal.map(fmt1) ?? "—", unitText: "rpm", statusLabel: respVal == nil ? "Sin datos" : "Normal", severity: respVal == nil ? "nodata" : "normal", bandLabel: "12,0-18,0", bandLow: 12, bandHigh: 18, points: respVal.map { [$0] } ?? [], trends: []),
+            WatchHealthMetricDetail(id: "rhr", shortTitle: "FCR", sfSymbol: "heart.fill", valueText: rhrVal.map(fmt1) ?? "—", unitText: "ppm", statusLabel: rhrVal == nil ? "Sin datos" : "Normal", severity: rhrVal == nil ? "nodata" : "normal", bandLabel: "48,0-62,0", bandLow: 48, bandHigh: 62, points: rhrVal.map { [$0] } ?? [], trends: []),
+            WatchHealthMetricDetail(id: "hrv", shortTitle: "VFC", sfSymbol: "waveform.path.ecg", valueText: hrvVal.map(fmt1) ?? "—", unitText: "ms", statusLabel: hrvVal == nil ? "Sin datos" : "Normal", severity: hrvVal == nil ? "nodata" : "normal", bandLabel: "45,0-90,0", bandLow: 45, bandHigh: 90, points: hrvVal.map { [$0] } ?? [], trends: []),
+            WatchHealthMetricDetail(id: "spo2", shortTitle: "SpO₂", sfSymbol: "drop.fill", valueText: spo2Val.map(fmt1) ?? "—", unitText: "%", statusLabel: spo2Val == nil ? "Sin datos" : "Normal", severity: spo2Val == nil ? "nodata" : "normal", bandLabel: "95,0-100,0", bandLow: 95, bandHigh: 100, points: spo2Val.map { [$0] } ?? [], trends: []),
+            WatchHealthMetricDetail(id: "temp", shortTitle: "Temp.", sfSymbol: "thermometer.medium", valueText: "—", unitText: "°C", statusLabel: "Sin datos", severity: "nodata", bandLabel: "35,5-36,8", bandLow: 35.5, bandHigh: 36.8, points: [], trends: []),
+            WatchHealthMetricDetail(id: "sleep", shortTitle: "Sueño", sfSymbol: "bed.double.fill", valueText: cleanSleep, unitText: "", statusLabel: cleanSleep == "—" ? "Sin datos" : "Normal", severity: cleanSleep == "—" ? "nodata" : "normal", bandLabel: "7h00-9h00", bandLow: 7.0, bandHigh: 9.0, points: [], trends: [])
         ]
     }
 }

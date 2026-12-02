@@ -80,6 +80,7 @@ struct ImprovingApp: App {
                         store.handleAppBecameActive()
                         // Rely on contentChanged diff rather than burning WidgetKit daily reload quota!
                         store.publishWidgetSnapshot(triggerReload: true, forceReload: false)
+                        store.pushWatchSnapshotNow(force: true)
                     case .background:
                         Self.scheduleBackgroundRefresh()
                         let bgId = UIApplication.shared.beginBackgroundTask(withName: "ImprovingFlush")

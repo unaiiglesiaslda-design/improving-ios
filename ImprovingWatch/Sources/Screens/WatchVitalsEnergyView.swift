@@ -6,17 +6,19 @@ typealias WatchVitalsEnergyView = WatchEnergyDetailView
 
 struct WatchStressDetailView: View {
     @EnvironmentObject var store: WatchStore
+    @EnvironmentObject var liveHr: WatchLiveHRMonitor
     var liveBpm: Int? = nil
 
     var body: some View {
         let snap = store.snapshot
         let score = snap?.stressScore
         let dateTxt = snap?.shortDateLabel ?? snap?.dateLabel ?? "Hoy"
-        let lastHrv = snap?.lastDaytimeHrvMs ?? snap?.hrvMs
-        let lastHr = liveBpm ?? snap?.lastDaytimeHrBpm ?? snap?.restingHrBpm.map { Int($0.rounded()) }
+        let lastHrv = snap?.lastDaytimeHrvMs ?? snap?.hrvMs ?? liveHr.latestHrvMs
+        let lastHr = liveHr.currentBpm ?? liveBpm ?? snap?.lastDaytimeHrBpm ?? snap?.restingHrBpm.map { Int($0.rounded()) } ?? liveHr.latestRestingHrBpm.map { Int($0.rounded()) }
         let highMin = snap?.stressHighMin ?? 0
         let medMin = snap?.stressMediumMin ?? 0
         let lowMin = snap?.stressLowMin ?? 0
+        let curve = snap?.stressCurve24h ?? []
 
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
@@ -30,12 +32,21 @@ struct WatchStressDetailView: View {
                         .foregroundColor(.white.opacity(0.9))
                 }
 
-                WatchTimeline24hChartView(
-                    points: snap?.stressCurve24h ?? [],
-                    events: snap?.stressEvents24h ?? [],
-                    currentValue: score,
-                    isEnergyMode: false
-                )
+                if curve.isEmpty {
+                    Text("Sincroniza con iPhone para ver la curva de estrés de 24 h.")
+                        .font(.system(size: 11.5, design: .rounded))
+                        .foregroundColor(WatchPalette.textSecondary)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.06)))
+                } else {
+                    WatchTimeline24hChartView(
+                        points: curve,
+                        events: snap?.stressEvents24h ?? [],
+                        currentValue: score,
+                        isEnergyMode: false
+                    )
+                }
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(lastHrv.map { "\(Int($0.rounded())) ms" } ?? "— ms")
@@ -115,6 +126,7 @@ struct WatchEnergyDetailView: View {
         let charged = snap?.energyChargedPct ?? 0
         let drained = snap?.energyDrainedPct ?? 0
         let events = snap?.energyEvents24h ?? []
+        let curve = snap?.energyCurve24h ?? []
 
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
@@ -128,13 +140,22 @@ struct WatchEnergyDetailView: View {
                         .foregroundColor(.white.opacity(0.9))
                 }
 
-                WatchTimeline24hChartView(
-                    points: snap?.energyCurve24h ?? [],
-                    events: snap?.stressEvents24h ?? [],
-                    currentValue: energy,
-                    isEnergyMode: true,
-                    rechargeSpans: snap?.energyRechargeSpans ?? []
-                )
+                if curve.isEmpty {
+                    Text("Sincroniza con iPhone para ver tu batería corporal de 24 h.")
+                        .font(.system(size: 11.5, design: .rounded))
+                        .foregroundColor(WatchPalette.textSecondary)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.06)))
+                } else {
+                    WatchTimeline24hChartView(
+                        points: curve,
+                        events: snap?.stressEvents24h ?? [],
+                        currentValue: energy,
+                        isEnergyMode: true,
+                        rechargeSpans: snap?.energyRechargeSpans ?? []
+                    )
+                }
 
                 // +Charged | -Drained split summary (Photo 034)
                 HStack(spacing: 0) {
@@ -282,6 +303,11 @@ struct WatchHealthMetricDetailView: View {
                             }
                         }
                     }
+                } else {
+                    Text("Sincroniza varios días en iPhone para ver las tendencias de 3 a 90 días.")
+                        .font(.system(size: 11, design: .rounded))
+                        .foregroundColor(WatchPalette.textMuted)
+                        .padding(.top, 4)
                 }
             }
             .padding(.horizontal, 6)

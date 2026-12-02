@@ -13,6 +13,18 @@ struct WatchWorkoutLauncherView: View {
                     .foregroundColor(WatchPalette.textSecondary)
                     .padding(.horizontal, 4)
 
+                if workoutManager.isStarting {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Iniciando sesión...")
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .foregroundColor(WatchPalette.strainAmber)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(9)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(WatchPalette.cardSurface))
+                }
+
                 if let err = workoutManager.errorText {
                     Text(err)
                         .font(.system(size: 10.5, design: .rounded))
@@ -47,11 +59,13 @@ struct WatchWorkoutLauncherView: View {
                                 }
                                 Spacer()
                             }
-                            .padding(.vertical, 7)
+                            .padding(.vertical, 8)
                             .padding(.horizontal, 9)
                             .background(RoundedRectangle(cornerRadius: 12).fill(WatchPalette.cardSurface))
+                            .contentShape(RoundedRectangle(cornerRadius: 12))
                         }
                         .buttonStyle(.plain)
+                        .disabled(workoutManager.isStarting)
                     }
                 }
 
@@ -77,11 +91,13 @@ struct WatchWorkoutLauncherView: View {
                                 .font(.system(size: 9))
                                 .foregroundColor(WatchPalette.textMuted)
                         }
-                        .padding(.vertical, 7)
+                        .padding(.vertical, 8)
                         .padding(.horizontal, 9)
                         .background(RoundedRectangle(cornerRadius: 12).fill(WatchPalette.cardSurface))
+                        .contentShape(RoundedRectangle(cornerRadius: 12))
                     }
                     .buttonStyle(.plain)
+                    .disabled(workoutManager.isStarting)
                 }
             }
             .padding(.horizontal, 4)
@@ -279,6 +295,29 @@ struct WatchActiveWorkoutView: View {
                 isContinuous: false,
                 isHapticFeedbackEnabled: true
             )
+
+            // Quick tap steppers alongside Digital Crown
+            HStack(spacing: 6) {
+                Button(crownField == .weight ? "-2,5" : "-1") {
+                    if crownField == .weight {
+                        wm.draftWeightKg = max(0, wm.draftWeightKg - 2.5)
+                    } else {
+                        wm.draftReps = max(1, wm.draftReps - 1)
+                    }
+                }
+                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .buttonStyle(.bordered)
+
+                Button(crownField == .weight ? "+2,5" : "+1") {
+                    if crownField == .weight {
+                        wm.draftWeightKg = min(350, wm.draftWeightKg + 2.5)
+                    } else {
+                        wm.draftReps = min(60, wm.draftReps + 1)
+                    }
+                }
+                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .buttonStyle(.bordered)
+            }
 
             Button {
                 wm.logCurrentStrengthSet()

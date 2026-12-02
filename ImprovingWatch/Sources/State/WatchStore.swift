@@ -6,21 +6,76 @@ import WidgetKit
 
 /// Central watchOS state container:
 /// - Loads persisted `ImprovingWatchSnapshot` immediately from the shared App Group (zero blank launch!).
-/// - Mirrors live snapshots pushed from iPhone (`WCSession.updateApplicationContext` / `sendMessage`) and reloads complications.
-/// - Sends guaranteed-delivery `WatchInboundEvent` actions back to iPhone (`transferUserInfo`) with optimistic local UI feedback.
+/// - Persists local Smart Alarm, Water & Diario overrides so EVERY Watch control works instantaneously
+///   even before/without iPhone reachability, then converges seamlessly with iPhone snapshots.
+/// - Auto-syncs on foreground resume, on `sessionReachabilityDidChange` -> `true`, and whenever a legacy v1 snapshot is detected.
+/// - Sends guaranteed-delivery `WatchInboundEvent` actions back to iPhone (`sendMessage` when reachable + `transferUserInfo` fallback).
 @MainActor
 final class WatchStore: NSObject, ObservableObject {
     @Published var snapshot: ImprovingWatchSnapshot? = nil
     @Published var isPhoneReachable: Bool = false
     @Published var isSyncing: Bool = false
     @Published var toastText: String? = nil
+    @Published var lastSyncNote: String? = nil
+
+    // Offline-first local state so Alarm, Water, and Diario controls ALWAYS respond immediately even if snapshot == nil
+    @Published var localSmartAlarmConfig: WatchSmartAlarmConfig
+    @Published var localWaterGlasses: Int = 0
+    @Published var localCheckedHabitIds: Set<String> = []
+    @Published var localActiveLightsOutEpoch: Double? = nil
 
     private var toastClearTask: Task<Void, Never>? = nil
+    private var lastAutoPullAttempt: Date = .distantPast
+    private var pendingOutboundEvents: [WatchInboundEvent] = []
+
+    private static let alarmDefaultsKey = "improving.watch.local_alarm_cfg.v1"
+    private static let waterDayDefaultsKey = "improving.watch.local_water_day.v1"
+    private static let waterCountDefaultsKey = "improving.watch.local_water_count.v1"
+    private static let habitsDayDefaultsKey = "improving.watch.local_habits_day.v1"
+    private static let habitsIdsDefaultsKey = "improving.watch.local_habits_ids.v1"
 
     override init() {
+        let loadedSnap = WatchSnapshotStore.load()
+        if let savedData = UserDefaults.standard.data(forKey: Self.alarmDefaultsKey),
+           let savedAlarm = try? JSONDecoder().decode(WatchSmartAlarmConfig.self, from: savedData) {
+            self.localSmartAlarmConfig = loadedSnap?.smartAlarm ?? savedAlarm
+        } else {
+            self.localSmartAlarmConfig = loadedSnap?.smartAlarm
+                ?? WatchSmartAlarmConfig(enabled: true, targetHour: 7, targetMinute: 30, windowMinutes: 30, mode: .lightSleep, hapticProfile: .gentleRamp)
+        }
         super.init()
-        self.snapshot = WatchSnapshotStore.load()
+
+        self.snapshot = loadedSnap
+        self.localActiveLightsOutEpoch = loadedSnap?.activeLightsOutEpoch
+        let today = currentIsoDay()
+        if let snap = loadedSnap, snap.dateIso == today {
+            self.localWaterGlasses = snap.waterGlassesToday
+            self.localCheckedHabitIds = Set(snap.checkedHabitIds)
+        } else {
+            if UserDefaults.standard.string(forKey: Self.waterDayDefaultsKey) == today {
+                self.localWaterGlasses = UserDefaults.standard.integer(forKey: Self.waterCountDefaultsKey)
+            }
+            if UserDefaults.standard.string(forKey: Self.habitsDayDefaultsKey) == today,
+               let arr = UserDefaults.standard.stringArray(forKey: Self.habitsIdsDefaultsKey) {
+                self.localCheckedHabitIds = Set(arr)
+            }
+        }
         activateConnectivity()
+    }
+
+    var effectiveSmartAlarmConfig: WatchSmartAlarmConfig {
+        snapshot?.smartAlarm ?? localSmartAlarmConfig
+    }
+
+    var effectiveWaterGlasses: Int {
+        if let snap = snapshot, snap.dateIso == currentIsoDay() {
+            return snap.waterGlassesToday
+        }
+        return localWaterGlasses
+    }
+
+    var effectiveWaterGoal: Int {
+        snapshot?.waterGoalGlasses ?? 8
     }
 
     private func activateConnectivity() {
@@ -30,19 +85,45 @@ final class WatchStore: NSObject, ObservableObject {
         session.activate()
     }
 
-    func requestLatestFromPhone() {
+    /// Called automatically when the Watch app opens or returns to `.active` foreground.
+    func refreshOnForeground() {
         guard WCSession.isSupported() else { return }
         let session = WCSession.default
         guard session.activationState == .activated else {
             session.activate()
             return
         }
-        // Apply any pending applicationContext immediately
+        isPhoneReachable = session.isReachable
         if !session.receivedApplicationContext.isEmpty {
-            ingestContextPayload(session.receivedApplicationContext)
+            ingestContextPayload(session.receivedApplicationContext, onlyIfNewerOrRicher: true)
+        }
+        let needsUpgrade = (snapshot == nil)
+            || ((snapshot?.schemaVersion ?? 1) < ImprovingWatchSnapshot.currentSchemaVersion)
+            || (snapshot?.healthMetrics == nil)
+            || (snapshot?.dateIso != currentIsoDay())
+            || (Date().timeIntervalSince(snapshot?.updatedAt ?? .distantPast) > 15.0)
+        if needsUpgrade && Date().timeIntervalSince(lastAutoPullAttempt) > 5.0 {
+            lastAutoPullAttempt = Date()
+            requestLatestFromPhone(userInitiated: false)
+        }
+    }
+
+    func requestLatestFromPhone(userInitiated: Bool = true) {
+        guard WCSession.isSupported() else { return }
+        let session = WCSession.default
+        guard session.activationState == .activated else {
+            session.activate()
+            return
+        }
+        // Always inspect any queued applicationContext immediately
+        if !session.receivedApplicationContext.isEmpty {
+            ingestContextPayload(session.receivedApplicationContext, onlyIfNewerOrRicher: !userInitiated)
         }
         guard session.isReachable else {
-            showToast("Abre Improving en iPhone")
+            if userInitiated {
+                lastSyncNote = "iPhone no accesible ahora"
+                showToast("Abre Improving en iPhone")
+            }
             return
         }
         isSyncing = true
@@ -52,44 +133,89 @@ final class WatchStore: NSObject, ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.isSyncing = false
-                    self.ingestContextPayload(reply)
-                    WKInterfaceDevice.current().play(.click)
-                    self.showToast("Sincronizado")
+                    if self.ingestContextPayload(reply, onlyIfNewerOrRicher: false) {
+                        self.lastSyncNote = "Sincronizado"
+                        if userInitiated {
+                            WKInterfaceDevice.current().play(.click)
+                            self.showToast("Sincronizado ✓")
+                        }
+                    } else if userInitiated {
+                        self.lastSyncNote = "Sin datos nuevos"
+                        self.showToast("Abre Improving en iPhone")
+                    }
                 }
             },
-            errorHandler: { [weak self] _ in
+            errorHandler: { [weak self] err in
                 Task { @MainActor [weak self] in
-                    self?.isSyncing = false
+                    guard let self else { return }
+                    self.isSyncing = false
+                    self.lastSyncNote = err.localizedDescription
+                    if userInitiated {
+                        self.showToast("Reintenta con iPhone abierto")
+                    }
                 }
             }
         )
     }
 
     func logWaterGlass() {
+        adjustWaterGlasses(delta: 1)
+    }
+
+    func adjustWaterGlasses(delta: Int) {
+        guard delta != 0 else { return }
+        let today = currentIsoDay()
+        let nextVal = min(max(effectiveWaterGlasses + delta, 0), 30)
+        guard nextVal != effectiveWaterGlasses || delta > 0 else { return }
+
         WKInterfaceDevice.current().play(.click)
-        let iso = currentIsoDay()
+        localWaterGlasses = nextVal
+        UserDefaults.standard.set(today, forKey: Self.waterDayDefaultsKey)
+        UserDefaults.standard.set(nextVal, forKey: Self.waterCountDefaultsKey)
+
         if var snap = snapshot {
-            snap.waterGlassesToday = min(snap.waterGlassesToday + 1, 30)
+            snap.waterGlassesToday = nextVal
+            if var nut = snap.nutrition {
+                if let idx = nut.nutrientGoals.firstIndex(where: { $0.id == "water" }) {
+                    nut.nutrientGoals[idx].consumed = nextVal * 250
+                }
+                snap.nutrition = nut
+            }
             snap.updatedAt = Date()
             applySnapshot(snap)
         }
         let event = WatchInboundEvent(
             kind: .addWaterGlass,
-            dateIso: iso,
-            waterDelta: 1
+            dateIso: today,
+            waterDelta: delta
         )
         sendEventToPhone(event)
-        showToast("+1 vaso registrado")
+        showToast(delta > 0 ? "+1 vaso (\(nextVal))" : "-1 vaso (\(nextVal))")
     }
 
     func isHabitChecked(_ habitId: String) -> Bool {
-        snapshot?.checkedHabitIds.contains(habitId) == true
+        if let snap = snapshot, snap.dateIso == currentIsoDay() {
+            if snap.checkedHabitIds.contains(habitId) { return true }
+            if let h = snap.journalHabits?.first(where: { $0.id == habitId }) {
+                return h.isChecked
+            }
+            return false
+        }
+        return localCheckedHabitIds.contains(habitId)
     }
 
     func toggleQuickHabit(id: String, label: String) {
         WKInterfaceDevice.current().play(.click)
-        let iso = currentIsoDay()
+        let today = currentIsoDay()
         let nextEnabled = !isHabitChecked(id)
+        if nextEnabled {
+            localCheckedHabitIds.insert(id)
+        } else {
+            localCheckedHabitIds.remove(id)
+        }
+        UserDefaults.standard.set(today, forKey: Self.habitsDayDefaultsKey)
+        UserDefaults.standard.set(Array(localCheckedHabitIds).sorted(), forKey: Self.habitsIdsDefaultsKey)
+
         if var snap = snapshot {
             var set = Set(snap.checkedHabitIds)
             if nextEnabled {
@@ -107,7 +233,7 @@ final class WatchStore: NSObject, ObservableObject {
         }
         let event = WatchInboundEvent(
             kind: .toggleHabit,
-            dateIso: iso,
+            dateIso: today,
             habitId: id,
             habitEnabled: nextEnabled
         )
@@ -154,11 +280,39 @@ final class WatchStore: NSObject, ObservableObject {
         )
         sendEventToPhone(event)
         WKInterfaceDevice.current().play(.success)
-        showToast("Sesión enviada al iPhone")
+        showToast("Fuerza enviada al iPhone ✓")
+    }
+
+    func submitCompletedCardioSession(
+        title: String,
+        durationMin: Int,
+        kcal: Int,
+        rpe: Int,
+        avgHrBpm: Int,
+        distanceKm: Double?
+    ) {
+        let iso = currentIsoDay()
+        let event = WatchInboundEvent(
+            kind: .logCardioWorkout,
+            dateIso: iso,
+            workoutTitle: title,
+            durationMin: durationMin,
+            kcal: kcal,
+            rpe: rpe,
+            distanceKm: distanceKm,
+            avgHrBpm: avgHrBpm > 0 ? avgHrBpm : nil
+        )
+        sendEventToPhone(event)
+        WKInterfaceDevice.current().play(.success)
+        showToast("\(title) enviado al iPhone ✓")
     }
 
     func updateSmartAlarmConfig(_ config: WatchSmartAlarmConfig) {
         let iso = currentIsoDay()
+        localSmartAlarmConfig = config
+        if let data = try? JSONEncoder().encode(config) {
+            UserDefaults.standard.set(data, forKey: Self.alarmDefaultsKey)
+        }
         if var snap = snapshot {
             snap.smartAlarm = config
             snap.updatedAt = Date()
@@ -170,10 +324,14 @@ final class WatchStore: NSObject, ObservableObject {
             alarmConfig: config
         )
         sendEventToPhone(event)
-        showToast("Alarma \(config.targetTimeText) sincronizada")
+        showToast(config.enabled ? "Alarma \(config.targetTimeText) ✓" : "Sin alarma ✓")
     }
 
     func reportSmartAlarmArmed(config: WatchSmartAlarmConfig, windowStart: Date, target: Date, lightsOutDate: Date? = nil) {
+        localSmartAlarmConfig = config
+        if let data = try? JSONEncoder().encode(config) {
+            UserDefaults.standard.set(data, forKey: Self.alarmDefaultsKey)
+        }
         let iso = currentIsoDay()
         let event = WatchInboundEvent(
             kind: .smartAlarmArmed,
@@ -188,6 +346,7 @@ final class WatchStore: NSObject, ObservableObject {
 
     func reportLightsOutStarted(at date: Date) {
         let wakeIso = SmartWakeEngine.wakeDateIso(forLightsOut: date)
+        localActiveLightsOutEpoch = date.timeIntervalSince1970
         if var snap = snapshot {
             snap.activeLightsOutEpoch = date.timeIntervalSince1970
             snap.updatedAt = Date()
@@ -203,6 +362,7 @@ final class WatchStore: NSObject, ObservableObject {
     }
 
     func reportLightsOutCancelled(wakeDateIso: String) {
+        localActiveLightsOutEpoch = nil
         if var snap = snapshot {
             snap.activeLightsOutEpoch = nil
             snap.updatedAt = Date()
@@ -213,6 +373,7 @@ final class WatchStore: NSObject, ObservableObject {
             dateIso: wakeDateIso
         )
         sendEventToPhone(event)
+        showToast("Luces apagadas cancelado")
     }
 
     func reportSmartAlarmDismissed(record: WatchSmartAlarmWakeRecord) {
@@ -227,12 +388,17 @@ final class WatchStore: NSObject, ObservableObject {
     private func sendEventToPhone(_ event: WatchInboundEvent) {
         guard WCSession.isSupported(), let payload = event.encodedUserInfo() else { return }
         let session = WCSession.default
+        guard session.activationState == .activated else {
+            pendingOutboundEvents.append(event)
+            session.activate()
+            return
+        }
         if session.isReachable {
             session.sendMessage(
                 payload,
                 replyHandler: { [weak self] reply in
                     Task { @MainActor [weak self] in
-                        self?.ingestContextPayload(reply)
+                        _ = self?.ingestContextPayload(reply, onlyIfNewerOrRicher: false)
                     }
                 },
                 errorHandler: { _ in
@@ -245,16 +411,45 @@ final class WatchStore: NSObject, ObservableObject {
         }
     }
 
-    private func ingestContextPayload(_ dict: [String: Any]) {
+    private func flushPendingOutboundEvents() {
+        guard !pendingOutboundEvents.isEmpty else { return }
+        let queued = pendingOutboundEvents
+        pendingOutboundEvents.removeAll()
+        for ev in queued {
+            sendEventToPhone(ev)
+        }
+    }
+
+    @discardableResult
+    private func ingestContextPayload(_ dict: [String: Any], onlyIfNewerOrRicher: Bool = false) -> Bool {
         guard let data = dict[WatchSnapshotStore.contextPayloadKey] as? Data,
               let decoded = try? JSONDecoder().decode(ImprovingWatchSnapshot.self, from: data) else {
-            return
+            return false
+        }
+        if onlyIfNewerOrRicher, let cur = snapshot {
+            let curIsRicher = cur.schemaVersion > decoded.schemaVersion
+            let curIsNewer = cur.updatedAt > decoded.updatedAt
+            if curIsRicher && curIsNewer {
+                return false
+            }
         }
         applySnapshot(decoded)
+        return true
     }
 
     private func applySnapshot(_ snap: ImprovingWatchSnapshot) {
         self.snapshot = snap
+        if let sa = snap.smartAlarm {
+            self.localSmartAlarmConfig = sa
+            if let data = try? JSONEncoder().encode(sa) {
+                UserDefaults.standard.set(data, forKey: Self.alarmDefaultsKey)
+            }
+        }
+        if snap.dateIso == currentIsoDay() {
+            self.localWaterGlasses = snap.waterGlassesToday
+            self.localCheckedHabitIds = Set(snap.checkedHabitIds)
+        }
+        self.localActiveLightsOutEpoch = snap.activeLightsOutEpoch
         WatchSnapshotStore.save(snap, reloadWidgets: true)
     }
 
@@ -285,10 +480,11 @@ extension WatchStore: WCSessionDelegate {
         Task { @MainActor in
             self.isPhoneReachable = reachable
             if !ctx.isEmpty {
-                self.ingestContextPayload(ctx)
+                _ = self.ingestContextPayload(ctx, onlyIfNewerOrRicher: false)
             }
+            self.flushPendingOutboundEvents()
             if reachable {
-                self.requestLatestFromPhone()
+                self.requestLatestFromPhone(userInitiated: false)
             }
         }
     }
@@ -297,18 +493,27 @@ extension WatchStore: WCSessionDelegate {
         let reachable = session.isReachable
         Task { @MainActor in
             self.isPhoneReachable = reachable
+            if reachable {
+                self.requestLatestFromPhone(userInitiated: false)
+            }
         }
     }
 
     nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
         Task { @MainActor in
-            self.ingestContextPayload(applicationContext)
+            _ = self.ingestContextPayload(applicationContext, onlyIfNewerOrRicher: false)
+        }
+    }
+
+    nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        Task { @MainActor in
+            _ = self.ingestContextPayload(userInfo, onlyIfNewerOrRicher: false)
         }
     }
 
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
         Task { @MainActor in
-            self.ingestContextPayload(message)
+            _ = self.ingestContextPayload(message, onlyIfNewerOrRicher: false)
         }
     }
 }

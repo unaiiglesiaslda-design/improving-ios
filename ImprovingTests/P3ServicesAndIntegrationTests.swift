@@ -4342,22 +4342,25 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertNotNil(unlockedSnap.nutrition?.score)
         XCTAssertEqual(unlockedSnap.nutrition?.meals.count, 1)
 
-        // 3. Compact JSON encoding (< 55 KB WatchConnectivity budget) + lossless round-trip
-        let encoded = try JSONEncoder().encode(unlockedSnap)
-        XCTAssertLessThan(encoded.count, 55_000, "Watch snapshot payload must stay compact for WCSession applicationContext")
+        // 3. Schema v2 + Compact JSON encoding (< 55 KB WatchConnectivity budget) + lossless round-trip
+        XCTAssertEqual(unlockedSnap.schemaVersion, ImprovingWatchSnapshot.currentSchemaVersion)
+        let compacted = unlockedSnap.compacted(maxBytes: 50_000)
+        let encoded = try JSONEncoder().encode(compacted)
+        XCTAssertLessThan(encoded.count, 50_000, "Compacted Watch snapshot must stay under WCSession sendMessage 65 KB limit")
         let decoded = try JSONDecoder().decode(ImprovingWatchSnapshot.self, from: encoded)
-        XCTAssertTrue(decoded.visibleStateEquals(unlockedSnap))
+        XCTAssertTrue(decoded.visibleStateEquals(compacted))
 
-        // 4. Backward compatibility: legacy v1 snapshot JSON without extended fields decodes cleanly
+        // 4. Backward compatibility: legacy v1 snapshot JSON without extended fields decodes cleanly with schemaVersion == 1
         let legacyJson = """
         {"dateIso":"2026-12-02","dateLabel":"Hoy","strainPct":40,"recoveryPct":70,"sleepPct":85,"energyPct":60,"stressScore":30,"sleepDurationText":"7h 30m","sleepNeedText":"8h 00m","caloriesToday":0,"caloriesGoal":2200,"waterGlassesToday":2,"waterGoalGlasses":8,"checkedHabitIds":[],"routines":[],"maxHrBpm":190,"restingHrForZones":55.0,"updatedAt":0}
         """.data(using: .utf8)!
         let legacyDecoded = try JSONDecoder().decode(ImprovingWatchSnapshot.self, from: legacyJson)
         XCTAssertEqual(legacyDecoded.strainPct, 40)
+        XCTAssertEqual(legacyDecoded.schemaVersion, 1)
         XCTAssertNil(legacyDecoded.nutrition)
         XCTAssertNil(legacyDecoded.healthMetrics)
 
-        // 5. Bidirectional `.updateWorkoutRpe` sync + idempotency
+        // 5. Bidirectional `.updateWorkoutRpe`, signed water +/-, habit uncheck -> .unset, and `.logCardioWorkout`
         let bridge = WatchConnectivityBridge.shared
         bridge.resetForTests()
         let rpeEv = WatchInboundEvent(
@@ -4372,6 +4375,35 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertTrue(bridge.handleInboundEvent(rpeDecoded, into: store))
         XCTAssertFalse(bridge.handleInboundEvent(rpeDecoded, into: store)) // Duplicate rejected
         XCTAssertEqual(store.realHistory[todayIso]?.workouts.first(where: { $0.id == "wk_bike_watch" })?.rpe, 8)
+
+        let waterPlus = WatchInboundEvent(eventId: "w_plus_1", kind: .addWaterGlass, dateIso: todayIso, waterDelta: 2)
+        let waterMinus = WatchInboundEvent(eventId: "w_minus_1", kind: .addWaterGlass, dateIso: todayIso, waterDelta: -1)
+        XCTAssertTrue(bridge.handleInboundEvent(waterPlus, into: store))
+        XCTAssertEqual(store.hydrationGlassesByDate[todayIso], 2)
+        XCTAssertTrue(bridge.handleInboundEvent(waterMinus, into: store))
+        XCTAssertEqual(store.hydrationGlassesByDate[todayIso], 1)
+
+        let habitOn = WatchInboundEvent(eventId: "h_on_1", kind: .toggleHabit, dateIso: todayIso, habitId: "magnesium", habitEnabled: true)
+        let habitOff = WatchInboundEvent(eventId: "h_off_1", kind: .toggleHabit, dateIso: todayIso, habitId: "magnesium", habitEnabled: false)
+        XCTAssertTrue(bridge.handleInboundEvent(habitOn, into: store))
+        XCTAssertEqual(store.journalCheckinsByDate[todayIso]?["magnesium"], .yes)
+        XCTAssertTrue(bridge.handleInboundEvent(habitOff, into: store))
+        XCTAssertEqual(store.journalCheckinsByDate[todayIso]?["magnesium"], .unset)
+
+        let cardioEv = WatchInboundEvent(
+            eventId: "watch_run_1",
+            kind: .logCardioWorkout,
+            dateIso: todayIso,
+            workoutTitle: "Carrera",
+            durationMin: 32,
+            kcal: 340,
+            rpe: 7,
+            distanceKm: 5.2,
+            avgHrBpm: 154
+        )
+        XCTAssertTrue(bridge.handleInboundEvent(cardioEv, into: store))
+        XCTAssertFalse(bridge.handleInboundEvent(cardioEv, into: store)) // Duplicate rejected
+        XCTAssertTrue(store.realHistory[todayIso]?.workouts.contains(where: { $0.title == "Carrera" && $0.rpe == 7 }) == true)
 
         // 6. Soft haptic profile ramp step
         let softStep = SmartWakeEngine.hapticRampStep(elapsedSeconds: 18.0, profile: .soft)

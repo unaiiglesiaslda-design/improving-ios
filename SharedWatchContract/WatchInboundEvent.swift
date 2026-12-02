@@ -23,6 +23,7 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
         case lightsOutStarted
         case lightsOutCancelled
         case updateWorkoutRpe
+        case logCardioWorkout
     }
 
     var eventId: String
@@ -37,6 +38,8 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
     var durationMin: Int?
     var kcal: Int?
     var rpe: Int?
+    var distanceKm: Double?
+    var avgHrBpm: Int?
     var completedSets: [WatchCompletedSetPayload]?
     var alarmConfig: WatchSmartAlarmConfig?
     var alarmWindowStartDate: Date?
@@ -57,6 +60,8 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
         durationMin: Int? = nil,
         kcal: Int? = nil,
         rpe: Int? = nil,
+        distanceKm: Double? = nil,
+        avgHrBpm: Int? = nil,
         completedSets: [WatchCompletedSetPayload]? = nil,
         alarmConfig: WatchSmartAlarmConfig? = nil,
         alarmWindowStartDate: Date? = nil,
@@ -76,6 +81,8 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
         self.durationMin = durationMin
         self.kcal = kcal
         self.rpe = rpe
+        self.distanceKm = distanceKm
+        self.avgHrBpm = avgHrBpm
         self.completedSets = completedSets
         self.alarmConfig = alarmConfig
         self.alarmWindowStartDate = alarmWindowStartDate

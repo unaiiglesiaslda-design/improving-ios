@@ -592,8 +592,11 @@ struct WatchCardioLoadChartView: View {
 
     var body: some View {
         Canvas { ctx, size in
-            guard points.count >= 2 else { return }
-            let allVals = points + optLow + optHigh
+            guard !points.isEmpty else { return }
+            let plotPoints = points.count == 1 ? [points[0], points[0]] : points
+            let plotLow = optLow.count == 1 ? [optLow[0], optLow[0]] : optLow
+            let plotHigh = optHigh.count == 1 ? [optHigh[0], optHigh[0]] : optHigh
+            let allVals = plotPoints + plotLow + plotHigh
             let minV = (allVals.min() ?? 0) * 0.85
             let maxV = max((allVals.max() ?? 10) * 1.12, minV + 5.0)
             let span = max(maxV - minV, 1.0)
@@ -603,21 +606,21 @@ struct WatchCardioLoadChartView: View {
             let h = max(size.height - padY * 2, 1)
 
             func ptX(_ i: Int) -> CGFloat {
-                padX + w * CGFloat(i) / CGFloat(max(points.count - 1, 1))
+                padX + w * CGFloat(i) / CGFloat(max(plotPoints.count - 1, 1))
             }
             func ptY(_ v: Double) -> CGFloat {
                 padY + h * CGFloat(1.0 - (v - minV) / span)
             }
 
             // Shaded optimal band
-            if optLow.count == points.count && optHigh.count == points.count {
+            if plotLow.count == plotPoints.count && plotHigh.count == plotPoints.count {
                 var band = Path()
-                for i in 0..<points.count {
-                    let p = CGPoint(x: ptX(i), y: ptY(optHigh[i]))
+                for i in 0..<plotPoints.count {
+                    let p = CGPoint(x: ptX(i), y: ptY(plotHigh[i]))
                     if i == 0 { band.move(to: p) } else { band.addLine(to: p) }
                 }
-                for i in stride(from: points.count - 1, through: 0, by: -1) {
-                    band.addLine(to: CGPoint(x: ptX(i), y: ptY(optLow[i])))
+                for i in stride(from: plotPoints.count - 1, through: 0, by: -1) {
+                    band.addLine(to: CGPoint(x: ptX(i), y: ptY(plotLow[i])))
                 }
                 band.closeSubpath()
                 ctx.fill(band, with: .color(WatchPalette.cardioBand.opacity(0.55)))
@@ -625,22 +628,22 @@ struct WatchCardioLoadChartView: View {
 
             // Load polyline
             var line = Path()
-            for i in 0..<points.count {
-                let p = CGPoint(x: ptX(i), y: ptY(points[i]))
+            for i in 0..<plotPoints.count {
+                let p = CGPoint(x: ptX(i), y: ptY(plotPoints[i]))
                 if i == 0 { line.move(to: p) } else { line.addLine(to: p) }
             }
             ctx.stroke(line, with: .color(WatchPalette.cardioLavender), style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round))
 
             if showNodes {
-                for i in 0..<points.count {
-                    let c = CGPoint(x: ptX(i), y: ptY(points[i]))
-                    let r: CGFloat = (i == points.count - 1) ? 4.2 : 3.4
+                for i in 0..<plotPoints.count {
+                    let c = CGPoint(x: ptX(i), y: ptY(plotPoints[i]))
+                    let r: CGFloat = (i == plotPoints.count - 1) ? 4.2 : 3.4
                     let rect = CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
                     ctx.fill(Path(ellipseIn: rect), with: .color(Color(red: 0.14, green: 0.14, blue: 0.18)))
-                    ctx.stroke(Path(ellipseIn: rect), with: .color(i == points.count - 1 ? Color.white.opacity(0.85) : Color.white.opacity(0.55)), lineWidth: 1.6)
+                    ctx.stroke(Path(ellipseIn: rect), with: .color(i == plotPoints.count - 1 ? Color.white.opacity(0.85) : Color.white.opacity(0.55)), lineWidth: 1.6)
                 }
-            } else if let last = points.last {
-                let c = CGPoint(x: ptX(points.count - 1), y: ptY(last))
+            } else if let last = plotPoints.last {
+                let c = CGPoint(x: ptX(plotPoints.count - 1), y: ptY(last))
                 let halo = CGRect(x: c.x - 6, y: c.y - 6, width: 12, height: 12)
                 ctx.fill(Path(ellipseIn: halo), with: .color(Color.white.opacity(0.18)))
                 let dot = CGRect(x: c.x - 3.6, y: c.y - 3.6, width: 7.2, height: 7.2)

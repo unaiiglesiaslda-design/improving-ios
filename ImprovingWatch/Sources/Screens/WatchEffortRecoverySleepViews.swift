@@ -1,108 +1,113 @@
 import SwiftUI
 import MapKit
 import CoreLocation
+import WatchKit
 
-// MARK: - 1. Effort Detail View (Photos 007..010) — 2 Vertical Pages (Summary + HR Zones)
+// MARK: - 1. Effort Detail View (Photos 007..010)
 
 struct WatchEffortDetailView: View {
     @EnvironmentObject var store: WatchStore
-    @State private var pageIndex: Int = 0
+    @EnvironmentObject var liveHr: WatchLiveHRMonitor
 
     var body: some View {
         let snap = store.snapshot
         let strain = snap?.strainPct
         let totalDurMin = snap?.totalActiveDurationMin ?? (snap?.activities ?? []).reduce(0) { $0 + $1.durationMin }
-        let totalKcal = snap?.totalBurnedKcal ?? 0
+        let snapKcal = snap?.totalBurnedKcal ?? 0
+        let totalKcal = snapKcal > 0 ? snapKcal : (liveHr.todayActiveKcal ?? 0)
         let activities = snap?.activities ?? []
         let zones6 = snap?.hrZoneMinutes6 ?? [0, 0, 0, 0, 0, 0]
 
-        TabView(selection: $pageIndex) {
-            // Page 0: Ring + Duration + Energy + Activities (Photos 007..009)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Spacer()
-                        WatchLargeDetailRingView(
-                            value: strain,
-                            ringColors: [WatchPalette.strainYellow, WatchPalette.strainAmber, WatchPalette.strainCoral],
-                            innerTint: WatchPalette.strainAmber,
-                            targetLowPct: snap?.optimalStrainLowPct,
-                            targetHighPct: snap?.optimalStrainHighPct
-                        )
-                        Spacer()
-                    }
-                    .padding(.vertical, 4)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Spacer()
+                    WatchLargeDetailRingView(
+                        value: strain,
+                        ringColors: [WatchPalette.strainYellow, WatchPalette.strainAmber, WatchPalette.strainCoral],
+                        innerTint: WatchPalette.strainAmber,
+                        targetLowPct: snap?.optimalStrainLowPct,
+                        targetHighPct: snap?.optimalStrainHighPct
+                    )
+                    Spacer()
+                }
+                .padding(.vertical, 4)
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(totalDurMin) min")
-                            .font(.system(size: 22, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundColor(.white)
-                        Text("Duración")
-                            .font(.system(size: 13.5, weight: .medium, design: .rounded))
-                            .foregroundColor(WatchPalette.textSecondary)
-                    }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(totalDurMin) min")
+                        .font(.system(size: 22, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(.white)
+                    Text("Duración")
+                        .font(.system(size: 13.5, weight: .medium, design: .rounded))
+                        .foregroundColor(WatchPalette.textSecondary)
+                }
 
-                    Divider().opacity(0.25)
+                Divider().opacity(0.25)
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(totalKcal) kcal")
-                            .font(.system(size: 22, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundColor(.white)
-                        Text("Energía")
-                            .font(.system(size: 13.5, weight: .medium, design: .rounded))
-                            .foregroundColor(WatchPalette.textSecondary)
-                    }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(totalKcal) kcal")
+                        .font(.system(size: 22, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(.white)
+                    Text("Energía")
+                        .font(.system(size: 13.5, weight: .medium, design: .rounded))
+                        .foregroundColor(WatchPalette.textSecondary)
+                }
 
-                    Text("\(activities.count) \(activities.count == 1 ? "actividad" : "actividades")")
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
-                        .foregroundColor(WatchPalette.textMuted)
-                        .padding(.top, 4)
+                Text("\(activities.count) \(activities.count == 1 ? "actividad" : "actividades")")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundColor(WatchPalette.textMuted)
+                    .padding(.top, 4)
 
+                if activities.isEmpty {
+                    Text("Tus entrenamientos de hoy aparecerán aquí al sincronizar.")
+                        .font(.system(size: 11.5, design: .rounded))
+                        .foregroundColor(WatchPalette.textSecondary)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.06)))
+                } else {
                     ForEach(activities) { act in
                         NavigationLink {
                             WatchActivityDetailView(activityId: act.id, fallback: act)
                         } label: {
                             activitySummaryCard(act)
+                                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
-
-                    NavigationLink {
-                        WatchWorkoutLauncherView()
-                    } label: {
-                        Label("Iniciar entrenamiento", systemImage: "plus.circle.fill")
-                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                            .foregroundColor(WatchPalette.strainAmber)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 9)
-                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(WatchPalette.strainAmber.opacity(0.16)))
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, 2)
                 }
-                .padding(.horizontal, 6)
-                .padding(.bottom, 14)
-            }
-            .tag(0)
 
-            // Page 1: Daily Heart Rate Zones 0..5 (Photo 010)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
+                Divider().opacity(0.25)
+                    .padding(.top, 4)
+
+                VStack(alignment: .leading, spacing: 8) {
                     Text("Zonas de FC")
                         .font(.system(size: 14, weight: .semibold, design: .rounded))
                         .foregroundColor(WatchPalette.textSecondary)
 
                     WatchHRZoneBarsView(zoneMinutes6: zones6)
                 }
-                .padding(.horizontal, 6)
-                .padding(.bottom, 14)
+
+                NavigationLink {
+                    WatchWorkoutLauncherView()
+                } label: {
+                    Label("Iniciar entrenamiento", systemImage: "plus.circle.fill")
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .foregroundColor(WatchPalette.strainAmber)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(WatchPalette.strainAmber.opacity(0.18)))
+                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
             }
-            .tag(1)
+            .padding(.horizontal, 6)
+            .padding(.bottom, 14)
         }
-        .tabViewStyle(.verticalPage)
-        .navigationTitle(pageIndex == 0 ? "Esfuerzo" : "Frecuencia cardíaca")
+        .navigationTitle("Esfuerzo")
         .containerBackground(
             LinearGradient(
                 colors: [WatchPalette.effortBgTop, WatchPalette.effortBgBottom],
@@ -267,20 +272,25 @@ struct WatchActivityDetailView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     // Perceived Effort (interactive RPE editor synced to iPhone!)
                     Button {
+                        WKInterfaceDevice.current().play(.click)
                         showRpeEditor = true
                     } label: {
                         HStack {
-                            VStack(alignment: .leading, spacing: 4) {
+                            VStack(alignment: .leading, spacing: 3) {
                                 Text("Esfuerzo percibido")
-                                    .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                    .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                                    .foregroundColor(WatchPalette.textSecondary)
+                                Text(act.rpe.map { WatchPalette.rpeDescription($0) } ?? "Toca para puntuar")
+                                    .font(.system(size: 15.5, weight: .bold, design: .rounded))
                                     .foregroundColor(.white)
-                                Text(act.rpe.map { WatchPalette.rpeDescription($0) } ?? "Añadir RPE")
-                                    .font(.system(size: 16, weight: .bold, design: .rounded))
-                                    .foregroundColor(act.rpe == nil ? WatchPalette.textSecondary : .white)
                             }
                             Spacer()
                             rpeRingBadge(rpe: act.rpe)
                         }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color.white.opacity(0.08)))
+                        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.7))
+                        .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                     }
                     .buttonStyle(.plain)
 
@@ -506,6 +516,7 @@ private struct WatchActivityRouteMapView: View {
         }
         .frame(height: 82)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .allowsHitTesting(false)
     }
 }
 
@@ -599,27 +610,48 @@ private struct WatchRpePickerSheet: View {
     }
 
     var body: some View {
-        VStack(spacing: 8) {
-            Text("Esfuerzo percibido")
-                .font(.system(size: 13, weight: .bold, design: .rounded))
-            Picker("RPE", selection: $rpe) {
-                ForEach(1...10, id: \.self) { v in
-                    Text("\(v) · \(WatchPalette.rpeDescription(v))")
-                        .font(.system(size: 14, weight: .semibold, design: .rounded))
-                        .tag(v)
-                }
-            }
-            .pickerStyle(.wheel)
-            .frame(height: 76)
+        NavigationStack {
+            VStack(spacing: 8) {
+                HStack(spacing: 10) {
+                    Button("-") {
+                        WKInterfaceDevice.current().play(.click)
+                        rpe = max(1, rpe - 1)
+                    }
+                    .buttonStyle(.bordered)
+                    .frame(width: 40)
 
-            Button("Guardar") {
-                onSave(rpe)
-                dismiss()
+                    VStack(spacing: 1) {
+                        Text("\(rpe)/10")
+                            .font(.system(size: 22, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(WatchPalette.strainAmber)
+                        Text(WatchPalette.rpeDescription(rpe))
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundColor(WatchPalette.textSecondary)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    Button("+") {
+                        WKInterfaceDevice.current().play(.click)
+                        rpe = min(10, rpe + 1)
+                    }
+                    .buttonStyle(.bordered)
+                    .frame(width: 40)
+                }
+
+                Button("Guardar") {
+                    WKInterfaceDevice.current().play(.success)
+                    onSave(rpe)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(WatchPalette.strainAmber)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(WatchPalette.strainAmber)
+            .padding(.horizontal, 6)
+            .navigationTitle("RPE")
+            .navigationBarTitleDisplayMode(.inline)
         }
-        .padding(.horizontal, 6)
     }
 }
 
@@ -627,12 +659,13 @@ private struct WatchRpePickerSheet: View {
 
 struct WatchRecoveryDetailView: View {
     @EnvironmentObject var store: WatchStore
+    @EnvironmentObject var liveHr: WatchLiveHRMonitor
 
     var body: some View {
         let snap = store.snapshot
         let rec = snap?.recoveryPct
-        let hrv = snap?.hrvMs
-        let rhr = snap?.restingHrBpm
+        let hrv = snap?.hrvMs ?? liveHr.latestHrvMs
+        let rhr = snap?.restingHrBpm ?? liveHr.latestRestingHrBpm
         let sd = snap?.sleepDetail
         let sleepPct = snap?.sleepPct ?? 0
         let activityCount = (sd != nil ? 1 : 0) + (sd?.naps.count ?? 0)
@@ -696,6 +729,7 @@ struct WatchRecoveryDetailView: View {
                         WatchPrimarySleepDetailView(detail: detail)
                     } label: {
                         sleepActivityCard(title: "Sueño principal", timeRange: detail.timeRangeLabel, sleepPct: sleepPct)
+                            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(.plain)
 
@@ -867,6 +901,7 @@ struct WatchSleepDetailView: View {
                             .background(Color.black.opacity(0.32))
                         }
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(.plain)
 
@@ -910,6 +945,9 @@ struct WatchPrimarySleepDetailView: View {
             VStack(alignment: .leading, spacing: 10) {
                 if !detail.stages.isEmpty {
                     WatchSleepHypnogramView(stages: detail.stages)
+                        .padding(.top, 2)
+                } else {
+                    sleepProportionBar(detail)
                         .padding(.top, 2)
                 }
 
@@ -969,6 +1007,28 @@ struct WatchPrimarySleepDetailView: View {
                 .foregroundColor(WatchPalette.textSecondary)
         }
     }
+
+    private func sleepProportionBar(_ d: WatchSleepDetail) -> some View {
+        let total = max(d.awakeMinutes + d.remMinutes + d.coreMinutes + d.deepMinutes, 1)
+        let parts: [(Color, Int)] = [
+            (WatchPalette.sleepDeepPurple, d.deepMinutes),
+            (WatchPalette.sleepIndigo, d.coreMinutes),
+            (WatchPalette.sleepPeriwinkle, d.remMinutes),
+            (WatchPalette.sleepAwakeOrange, d.awakeMinutes)
+        ]
+        return GeometryReader { geo in
+            HStack(spacing: 2) {
+                ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+                    if part.1 > 0 {
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(part.0)
+                            .frame(width: max(geo.size.width * CGFloat(Double(part.1) / Double(total)) - 2, 4))
+                    }
+                }
+            }
+        }
+        .frame(height: 12)
+    }
 }
 
 // MARK: - 5. Cardio Load Detail View (Photos 040..041)
@@ -1004,8 +1064,20 @@ struct WatchCardioLoadDetailView: View {
                     bandColor: WatchPalette.cardioLavender
                 )
 
+                let stateRows: [WatchCardioLoadStateRow] = {
+                    if let s = cardio?.states, !s.isEmpty { return s }
+                    return [
+                        WatchCardioLoadStateRow(id: "Calibrando", title: "Calibrando", colorKey: "gray", percent: 100),
+                        WatchCardioLoadStateRow(id: "Desentrenamiento", title: "Desentrenamiento", colorKey: "orange", percent: 0),
+                        WatchCardioLoadStateRow(id: "Pico de forma", title: "Pico de forma", colorKey: "sky", percent: 0),
+                        WatchCardioLoadStateRow(id: "Manteniéndose", title: "Manteniéndose", colorKey: "lavender", percent: 0),
+                        WatchCardioLoadStateRow(id: "Productivo", title: "Productivo", colorKey: "green", percent: 0),
+                        WatchCardioLoadStateRow(id: "Fatigado", title: "Fatigado", colorKey: "pink", percent: 0),
+                        WatchCardioLoadStateRow(id: "Entrenamiento excesivo", title: "Entrenamiento excesivo", colorKey: "magenta", percent: 0)
+                    ]
+                }()
                 VStack(spacing: 9) {
-                    ForEach(cardio?.states ?? []) { st in
+                    ForEach(stateRows) { st in
                         HStack(alignment: .firstTextBaseline, spacing: 7) {
                             Circle()
                                 .fill(WatchPalette.cardioStateColor(st.colorKey))

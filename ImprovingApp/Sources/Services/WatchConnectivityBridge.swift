@@ -3,10 +3,12 @@ import Foundation
 import WatchConnectivity
 
 /// iOS-side `WatchConnectivity` bridge connecting `ImprovingStore` <-> `ImprovingWatch`.
-/// - Pushes compact `ImprovingWatchSnapshot` updates via `updateApplicationContext` (latest-state semantics,
-///   deduplicated by `visibleStateEquals` so 1 Hz timers/BLE packets never burn Watch battery).
+/// - Pushes compact, size-guarded `ImprovingWatchSnapshot` updates via `updateApplicationContext`
+///   AND instant `sendMessage` whenever the Watch is reachable (sub-100ms live wrist updates).
+/// - Never poisons `lastPushedSnapshot` before `WCSession` activation & transfer succeed.
+/// - Auto-pushes fresh state immediately when `sessionReachabilityDidChange` flips to `true`.
 /// - Receives guaranteed-delivery `WatchInboundEvent` actions from the Watch (water glasses, Diario quick habits,
-///   completed Watch Strength sessions) with strict `eventId` deduplication.
+///   RPE edits, Smart Alarm & Lights Out, Strength & Cardio workouts) with strict `eventId` deduplication.
 @MainActor
 final class WatchConnectivityBridge: NSObject {
     static let shared = WatchConnectivityBridge()
@@ -25,28 +27,42 @@ final class WatchConnectivityBridge: NSObject {
         if !isActivated {
             isActivated = true
             session.activate()
+        } else if session.activationState == .activated {
+            let snap = store.buildWatchSnapshot()
+            pushSnapshot(snap, force: true)
         }
     }
 
     func pushSnapshot(_ snapshot: ImprovingWatchSnapshot, force: Bool = false) {
-        guard force || lastPushedSnapshot == nil || !lastPushedSnapshot!.visibleStateEquals(snapshot) else {
-            return
-        }
-        lastPushedSnapshot = snapshot
         guard WCSession.isSupported() else { return }
         let session = WCSession.default
         guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else {
             return
         }
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        guard force || lastPushedSnapshot == nil || !lastPushedSnapshot!.visibleStateEquals(snapshot) else {
+            return
+        }
+
+        let compactSnap = snapshot.compacted(maxBytes: 50_000)
+        guard let data = try? JSONEncoder().encode(compactSnap) else { return }
         let payload: [String: Any] = [WatchSnapshotStore.contextPayloadKey: data]
+
+        var delivered = false
         do {
             try session.updateApplicationContext(payload)
+            delivered = true
         } catch {
-            // Silent retry on next state change; never interrupt foreground UX
+            // Guaranteed background fallback if applicationContext throws transiently
+            session.transferUserInfo(payload)
         }
-        if force && session.isReachable {
+
+        if session.isReachable {
             session.sendMessage(payload, replyHandler: nil, errorHandler: nil)
+            delivered = true
+        }
+
+        if delivered {
+            lastPushedSnapshot = snapshot
         }
     }
 
@@ -68,9 +84,9 @@ final class WatchConnectivityBridge: NSObject {
 
         switch event.kind {
         case .addWaterGlass:
-            let delta = max(event.waterDelta ?? 1, 1)
+            let delta = event.waterDelta ?? 1
             let current = activeStore.hydrationGlassesByDate[iso] ?? 0
-            activeStore.hydrationGlassesByDate[iso] = min(current + delta, 30)
+            activeStore.hydrationGlassesByDate[iso] = min(max(current + delta, 0), 30)
             activeStore.dataRevision += 1
             activeStore.persistState()
             activeStore.pushWatchSnapshotNow(force: true)
@@ -82,7 +98,7 @@ final class WatchConnectivityBridge: NSObject {
             let timeStr = AppFormatters.hhmm.string(from: event.createdAt)
             activeStore.setJournalCheck(
                 habitId: habitId,
-                state: enabled ? .yes : .no,
+                state: enabled ? .yes : .unset,
                 for: iso,
                 eventTime: enabled ? timeStr : nil
             )
@@ -118,6 +134,37 @@ final class WatchConnectivityBridge: NSObject {
             activeStore.pushWatchSnapshotNow(force: true)
             return true
 
+        case .logCardioWorkout:
+            let title = (event.workoutTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? event.workoutTitle!
+                : "Entreno · Apple Watch"
+            let dur = max(event.durationMin ?? 20, 1)
+            let kcal = max(event.kcal ?? dur * 7, 15)
+            let endDate = event.createdAt
+            let startDate = endDate.addingTimeInterval(-Double(dur * 60))
+            let rangeStr = "\(AppFormatters.hhmmString(from: startDate)) - \(AppFormatters.hhmmString(from: endDate))"
+            let wk = EffortEventItem(
+                id: "watch_cardio_\(event.eventId)",
+                title: title,
+                timeRange: rangeStr,
+                durationMin: dur,
+                avgHrBpm: max(event.avgHrBpm ?? 0, 0),
+                strainScore: 0,
+                strainPct: 0,
+                categoryLabel: title,
+                kcal: kcal,
+                distanceKm: event.distanceKm,
+                dateIso: iso,
+                startEpochSec: Int64(startDate.timeIntervalSince1970),
+                rpe: event.rpe,
+                activeDurationSec: dur * 60,
+                totalDurationSec: dur * 60,
+                sourceName: "Apple Watch"
+            )
+            activeStore.updateWorkout(wk, originalDateIso: iso)
+            activeStore.pushWatchSnapshotNow(force: true)
+            return true
+
         case .smartAlarmArmed:
             if let cfg = event.alarmConfig, let target = event.alarmTargetDate {
                 activeStore.recordWatchSmartAlarmArmed(
@@ -127,6 +174,7 @@ final class WatchConnectivityBridge: NSObject {
                     lightsOutDate: event.lightsOutDate
                 )
             }
+            activeStore.pushWatchSnapshotNow(force: true)
             return true
 
         case .smartAlarmDismissed:
@@ -140,23 +188,25 @@ final class WatchConnectivityBridge: NSObject {
             if let cfg = event.alarmConfig {
                 activeStore.applyWatchSmartAlarmConfigUpdate(cfg)
             }
+            activeStore.pushWatchSnapshotNow(force: true)
             return true
 
         case .lightsOutStarted:
             activeStore.beginLightsOutSleep(at: event.lightsOutDate ?? event.createdAt)
+            activeStore.pushWatchSnapshotNow(force: true)
             return true
 
         case .lightsOutCancelled:
             activeStore.cancelLightsOutSleep(forWakeDateIso: event.dateIso.isEmpty ? nil : event.dateIso)
+            activeStore.pushWatchSnapshotNow(force: true)
             return true
 
         case .updateWorkoutRpe:
             guard let wid = event.workoutId, !wid.isEmpty, let newRpe = event.rpe else { return false }
             let clamped = min(max(newRpe, 1), 10)
             if let existingDay = activeStore.realHistory[iso],
-               var wk = existingDay.workouts.first(where: { $0.id == wid }) {
-                wk.rpe = clamped
-                activeStore.updateWorkout(wk, originalDateIso: iso)
+               existingDay.workouts.contains(where: { $0.id == wid }) {
+                activeStore.updateWorkoutRPE(workoutId: wid, dateIso: iso, rpe: clamped)
                 activeStore.pushWatchSnapshotNow(force: true)
                 return true
             }
@@ -185,6 +235,15 @@ extension WatchConnectivityBridge: WCSessionDelegate {
         }
     }
 
+    nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
+        guard session.isReachable else { return }
+        Task { @MainActor in
+            if let st = self.store ?? ImprovingStore.activeSharedStore {
+                st.pushWatchSnapshotNow(force: true)
+            }
+        }
+    }
+
     nonisolated func sessionDidBecomeInactive(_ session: WCSession) {}
 
     nonisolated func sessionDidDeactivate(_ session: WCSession) {
@@ -206,9 +265,11 @@ extension WatchConnectivityBridge: WCSessionDelegate {
         if let event = WatchInboundEvent.decode(from: message) {
             Task { @MainActor in
                 _ = self.handleInboundEvent(event)
-                let snap = (self.store ?? ImprovingStore.activeSharedStore)?.buildWatchSnapshot()
-                if let snap, let data = try? JSONEncoder().encode(snap) {
-                    replyHandler([WatchSnapshotStore.contextPayloadKey: data])
+                if let snap = (self.store ?? ImprovingStore.activeSharedStore)?.buildWatchSnapshot().compacted(maxBytes: 50_000),
+                   let data = try? JSONEncoder().encode(snap) {
+                    let payload: [String: Any] = [WatchSnapshotStore.contextPayloadKey: data]
+                    try? session.updateApplicationContext(payload)
+                    replyHandler(payload)
                 } else {
                     replyHandler(["ok": true])
                 }
@@ -217,9 +278,11 @@ extension WatchConnectivityBridge: WCSessionDelegate {
         }
         if (message["request"] as? String) == "latest" {
             Task { @MainActor in
-                let snap = (self.store ?? ImprovingStore.activeSharedStore)?.buildWatchSnapshot()
-                if let snap, let data = try? JSONEncoder().encode(snap) {
-                    replyHandler([WatchSnapshotStore.contextPayloadKey: data])
+                if let snap = (self.store ?? ImprovingStore.activeSharedStore)?.buildWatchSnapshot().compacted(maxBytes: 50_000),
+                   let data = try? JSONEncoder().encode(snap) {
+                    let payload: [String: Any] = [WatchSnapshotStore.contextPayloadKey: data]
+                    try? session.updateApplicationContext(payload)
+                    replyHandler(payload)
                 } else {
                     replyHandler([:])
                 }

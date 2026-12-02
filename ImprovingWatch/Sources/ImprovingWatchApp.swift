@@ -14,9 +14,11 @@ final class ImprovingWatchAppDelegate: NSObject, WKApplicationDelegate {
 @main
 struct ImprovingWatchApp: App {
     @WKApplicationDelegateAdaptor(ImprovingWatchAppDelegate.self) private var appDelegate
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var store = WatchStore()
     @StateObject private var workoutManager = WatchWorkoutManager()
     @StateObject private var alarmManager = WatchSmartAlarmManager.shared
+    @StateObject private var liveHr = WatchLiveHRMonitor()
 
     var body: some Scene {
         WindowGroup {
@@ -24,8 +26,23 @@ struct ImprovingWatchApp: App {
                 .environmentObject(store)
                 .environmentObject(workoutManager)
                 .environmentObject(alarmManager)
+                .environmentObject(liveHr)
                 .onAppear {
                     alarmManager.watchStore = store
+                    store.refreshOnForeground()
+                    liveHr.start()
+                }
+                .onChange(of: scenePhase) { _, newPhase in
+                    switch newPhase {
+                    case .active:
+                        alarmManager.watchStore = store
+                        store.refreshOnForeground()
+                        liveHr.start()
+                    case .background, .inactive:
+                        liveHr.stop()
+                    @unknown default:
+                        break
+                    }
                 }
         }
     }

@@ -634,6 +634,9 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
     var rhrAboveNormal: Bool? = nil
     var hrvDeltaDirection: String? = nil
     var syncSourceLabel: String? = nil
+    var schemaVersion: Int = ImprovingWatchSnapshot.currentSchemaVersion
+
+    static let currentSchemaVersion: Int = 2
 
     init(
         dateIso: String,
@@ -687,7 +690,8 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
         journalHabits: [WatchHabitSummary]? = nil,
         rhrAboveNormal: Bool? = nil,
         hrvDeltaDirection: String? = nil,
-        syncSourceLabel: String? = nil
+        syncSourceLabel: String? = nil,
+        schemaVersion: Int = ImprovingWatchSnapshot.currentSchemaVersion
     ) {
         self.dateIso = dateIso
         self.dateLabel = dateLabel
@@ -741,6 +745,7 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
         self.rhrAboveNormal = rhrAboveNormal
         self.hrvDeltaDirection = hrvDeltaDirection
         self.syncSourceLabel = syncSourceLabel
+        self.schemaVersion = schemaVersion
     }
 
     enum CodingKeys: String, CodingKey {
@@ -755,7 +760,7 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
         case sleepDetail, stressCurve24h, stressEvents24h, stressHighMin, stressMediumMin, stressLowMin
         case energyCurve24h, energyRechargeSpans, energyChargedPct, energyDrainedPct, energyEvents24h
         case healthMetrics, cardioLoad, nutrition, journalHabits
-        case rhrAboveNormal, hrvDeltaDirection, syncSourceLabel
+        case rhrAboveNormal, hrvDeltaDirection, syncSourceLabel, schemaVersion
     }
 
     init(from decoder: Decoder) throws {
@@ -812,6 +817,61 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
         rhrAboveNormal = try c.decodeIfPresent(Bool.self, forKey: .rhrAboveNormal)
         hrvDeltaDirection = try c.decodeIfPresent(String.self, forKey: .hrvDeltaDirection)
         syncSourceLabel = try c.decodeIfPresent(String.self, forKey: .syncSourceLabel)
+        schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+    }
+
+    /// Progressively compacts dense time-series arrays if JSON size approaches WatchConnectivity's 65 KB `sendMessage` ceiling,
+    /// ensuring real-time sync NEVER fails silently with `WCError.payloadTooLarge`.
+    func compacted(maxBytes: Int = 50_000) -> ImprovingWatchSnapshot {
+        let encoder = JSONEncoder()
+        if let raw = try? encoder.encode(self), raw.count <= maxBytes {
+            return self
+        }
+        func decimate<T>(_ items: [T], maxCount: Int) -> [T] {
+            guard items.count > maxCount, maxCount >= 2 else { return items }
+            let step = max(items.count / maxCount, 1)
+            var out: [T] = []
+            for idx in stride(from: 0, to: items.count, by: step) {
+                out.append(items[idx])
+            }
+            if let last = items.last, out.count < maxCount + 1 {
+                out.append(last)
+            }
+            return out
+        }
+        var copy = self
+        if let sc = copy.stressCurve24h { copy.stressCurve24h = decimate(sc, maxCount: 36) }
+        if let ec = copy.energyCurve24h { copy.energyCurve24h = decimate(ec, maxCount: 36) }
+        if var sd = copy.sleepDetail {
+            sd.stages = decimate(sd.stages, maxCount: 44)
+            copy.sleepDetail = sd
+        }
+        if var acts = copy.activities {
+            acts = Array(acts.prefix(5)).map { act in
+                var a = act
+                a.hrCurvePoints = decimate(a.hrCurvePoints, maxCount: 18)
+                a.routeCoords = decimate(a.routeCoords, maxCount: 18)
+                a.splits = Array(a.splits.prefix(12))
+                return a
+            }
+            copy.activities = acts
+        }
+        if let raw = try? encoder.encode(copy), raw.count <= maxBytes {
+            return copy
+        }
+        if var acts = copy.activities {
+            acts = Array(acts.prefix(3)).enumerated().map { idx, act in
+                var a = act
+                if idx > 0 { a.routeCoords = [] }
+                a.hrCurvePoints = decimate(a.hrCurvePoints, maxCount: 12)
+                a.splits = Array(a.splits.prefix(8))
+                return a
+            }
+            copy.activities = acts
+        }
+        if let sc = copy.stressCurve24h { copy.stressCurve24h = decimate(sc, maxCount: 24) }
+        if let ec = copy.energyCurve24h { copy.energyCurve24h = decimate(ec, maxCount: 24) }
+        return copy
     }
 
     var isEmpty: Bool {

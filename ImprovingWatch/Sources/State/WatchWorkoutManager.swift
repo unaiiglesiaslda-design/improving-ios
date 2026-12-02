@@ -48,6 +48,7 @@ enum WatchWorkoutPreset: String, CaseIterable, Identifiable {
 @MainActor
 final class WatchWorkoutManager: NSObject, ObservableObject {
     @Published var isActive: Bool = false
+    @Published var isStarting: Bool = false
     @Published var isPaused: Bool = false
     @Published var isFinishing: Bool = false
     @Published var showRpeSheet: Bool = false
@@ -60,6 +61,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     @Published var activeKcal: Int = 0
     @Published var distanceKm: Double = 0.0
     @Published var liveZoneIndex: Int = 0 // 0...5
+    private var hrSampleSum: Double = 0
+    private var hrSampleCount: Int = 0
 
     // Strength session state (Digital Crown editable!)
     @Published var routineExercises: [WatchRoutineExerciseSummary] = []
@@ -154,16 +157,19 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     }
 
     private func launchHealthKitSession(activityType: HKWorkoutActivityType, locationType: HKWorkoutSessionLocationType) {
+        guard !isStarting && !isActive else { return }
         guard HKHealthStore.isHealthDataAvailable() else {
             errorText = "HealthKit no disponible"
             return
         }
         errorText = nil
+        isStarting = true
 
-        let typesToShare: Set<HKSampleType> = [HKObjectType.workoutType()]
+        var typesToShare: Set<HKSampleType> = [HKObjectType.workoutType()]
         var typesToRead: Set<HKObjectType> = [HKObjectType.workoutType()]
         for id in [HKQuantityTypeIdentifier.heartRate, .activeEnergyBurned, .distanceWalkingRunning, .distanceCycling] {
             if let q = HKQuantityType.quantityType(forIdentifier: id) {
+                typesToShare.insert(q)
                 typesToRead.insert(q)
             }
         }
@@ -172,6 +178,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 guard ok else {
+                    self.isStarting = false
                     self.errorText = err?.localizedDescription ?? "Permiso de Salud denegado"
                     return
                 }
@@ -198,6 +205,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             self.activeKcal = 0
             self.distanceKm = 0.0
             self.liveZoneIndex = 0
+            self.hrSampleSum = 0
+            self.hrSampleCount = 0
             self.isPaused = false
             self.isFinishing = false
             self.showRpeSheet = false
@@ -205,14 +214,26 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
 
             let startDate = Date()
             newSession.startActivity(with: startDate)
-            newBuilder.beginCollection(withStart: startDate) { [weak self] _, _ in
+            newBuilder.beginCollection(withStart: startDate) { [weak self] ok, err in
                 Task { @MainActor [weak self] in
-                    self?.isActive = true
-                    WKInterfaceDevice.current().play(.start)
+                    guard let self else { return }
+                    self.isStarting = false
+                    if ok {
+                        self.isActive = true
+                        WKInterfaceDevice.current().play(.start)
+                    } else {
+                        newSession.end()
+                        self.session = nil
+                        self.builder = nil
+                        self.errorText = err?.localizedDescription ?? "No se pudo iniciar la recopilación"
+                        WKInterfaceDevice.current().play(.failure)
+                    }
                 }
             }
         } catch {
-            self.errorText = "No se pudo iniciar la sesión"
+            self.isStarting = false
+            self.errorText = "No se pudo iniciar la sesión: \(error.localizedDescription)"
+            WKInterfaceDevice.current().play(.failure)
         }
     }
 
@@ -298,11 +319,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
 
     func requestFinish() {
         stopRestTimer()
-        if isStrengthMode {
-            showRpeSheet = true
-        } else {
-            finishWorkout(rpe: 7, store: nil)
-        }
+        showRpeSheet = true
     }
 
     func finishWorkout(rpe: Int, store: WatchStore?) {
@@ -316,6 +333,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         let title = workoutTitle
         let setsCopy = completedSets
         let sendStrength = isStrengthMode && !setsCopy.isEmpty
+        let avgHr = hrSampleCount > 0 ? Int((hrSampleSum / Double(hrSampleCount)).rounded()) : liveHrBpm
+        let distCopy: Double? = distanceKm > 0.02 ? distanceKm : nil
 
         let endDate = Date()
         session?.end()
@@ -329,6 +348,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                             durationMin: durationMin,
                             kcal: finalKcal,
                             rpe: rpe,
+                            avgHrBpm: avgHr,
+                            distanceKm: distCopy,
                             sets: setsCopy,
                             store: store
                         )
@@ -342,6 +363,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                 durationMin: durationMin,
                 kcal: finalKcal,
                 rpe: rpe,
+                avgHrBpm: avgHr,
+                distanceKm: distCopy,
                 sets: setsCopy,
                 store: store
             )
@@ -356,6 +379,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         session = nil
         builder = nil
         isActive = false
+        isStarting = false
         isPaused = false
         isFinishing = false
         WKInterfaceDevice.current().play(.failure)
@@ -367,23 +391,37 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         durationMin: Int,
         kcal: Int,
         rpe: Int,
+        avgHrBpm: Int,
+        distanceKm: Double?,
         sets: [WatchCompletedSetPayload],
         store: WatchStore?
     ) {
-        if sendStrength, let store {
-            store.submitCompletedStrengthSession(
-                title: title,
-                durationMin: durationMin,
-                kcal: kcal,
-                rpe: rpe,
-                sets: sets
-            )
+        if let store {
+            if sendStrength {
+                store.submitCompletedStrengthSession(
+                    title: title,
+                    durationMin: durationMin,
+                    kcal: kcal,
+                    rpe: rpe,
+                    sets: sets
+                )
+            } else {
+                store.submitCompletedCardioSession(
+                    title: title,
+                    durationMin: durationMin,
+                    kcal: kcal,
+                    rpe: rpe,
+                    avgHrBpm: avgHrBpm,
+                    distanceKm: distanceKm
+                )
+            }
         } else {
             WKInterfaceDevice.current().play(.success)
         }
         session = nil
         builder = nil
         isActive = false
+        isStarting = false
         isPaused = false
         isFinishing = false
     }
@@ -466,6 +504,8 @@ extension WatchWorkoutManager: HKLiveWorkoutBuilderDelegate {
             if let hr = latestHr {
                 self.liveHrBpm = hr
                 self.liveZoneIndex = self.computeZoneIndex(bpm: hr)
+                self.hrSampleSum += Double(hr)
+                self.hrSampleCount += 1
             }
             if let k = latestKcal { self.activeKcal = k }
             if let d = latestDistKm { self.distanceKm = d }

@@ -185,7 +185,12 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
             baselineSleepingHrBpm: baselineRhr
         )
 
-        session.start(at: schedule.sessionStartDate)
+        if schedule.sessionStartDate.timeIntervalSinceNow <= 5.0 {
+            // Wake window is already open (e.g. testing alarm 10 min from now with 30 min window): start immediately!
+            session.start()
+        } else {
+            session.start(at: schedule.sessionStartDate)
+        }
 
         let newState = WatchSmartAlarmArmedState(
             isArmed: true,
@@ -216,7 +221,7 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
     @discardableResult
     func armFromSavedConfig(markLightsOut: Bool = true) -> String {
         let snap = watchStore?.snapshot ?? WatchSnapshotStore.load()
-        var cfg = snap?.smartAlarm ?? WatchSmartAlarmConfig(enabled: true)
+        var cfg = watchStore?.effectiveSmartAlarmConfig ?? snap?.smartAlarm ?? WatchSmartAlarmConfig(enabled: true)
         cfg.enabled = true
         let rhr = snap?.restingHrForZones ?? snap?.restingHrBpm ?? 55.0
         let lo: Date? = markLightsOut ? Date() : nil
@@ -231,10 +236,10 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
     /// - Automatically arms the Smart Alarm `WKExtendedRuntimeSession` if enabled.
     /// - Works even without an alarm (e.g. weekends) to measure exact Time to Fall Asleep!
     @discardableResult
-    func beginLightsOutSleep(armAlarmIfEnabled: Bool = true) -> String {
+    func beginLightsOutSleep(armAlarmIfEnabled: Bool = true, explicitConfig: WatchSmartAlarmConfig? = nil) -> String {
         let now = Date()
         let snap = watchStore?.snapshot ?? WatchSnapshotStore.load()
-        let cfg = snap?.smartAlarm
+        let cfg = explicitConfig ?? watchStore?.effectiveSmartAlarmConfig ?? snap?.smartAlarm
         let rhr = snap?.restingHrForZones ?? snap?.restingHrBpm ?? 55.0
 
         watchStore?.reportLightsOutStarted(at: now)

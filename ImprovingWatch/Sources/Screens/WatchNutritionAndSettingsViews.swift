@@ -5,6 +5,7 @@ import WatchKit
 
 struct WatchNutritionDetailView: View {
     @EnvironmentObject var store: WatchStore
+    @EnvironmentObject var liveHr: WatchLiveHRMonitor
     @State private var pageIndex: Int = 0
 
     var body: some View {
@@ -303,9 +304,26 @@ struct WatchNutritionDetailView: View {
                         let pct = min(max(Int((Double(row.consumed) / Double(goalSafe) * 100.0).rounded()), 0), 100)
                         let remaining = max(row.goal - row.consumed, 0)
                         VStack(alignment: .leading, spacing: 7) {
-                            Text(row.title)
-                                .font(.system(size: 15, weight: .bold, design: .rounded))
-                                .foregroundColor(.white)
+                            HStack {
+                                Text(row.title)
+                                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                                    .foregroundColor(.white)
+                                Spacer()
+                                if row.id == "water" {
+                                    Button {
+                                        store.adjustWaterGlasses(delta: 1)
+                                    } label: {
+                                        Text("+250 ml")
+                                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 3)
+                                            .background(Capsule().fill(WatchPalette.hydrationBlue))
+                                            .contentShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
 
                             GeometryReader { geo in
                                 ZStack(alignment: .leading) {
@@ -405,7 +423,17 @@ struct WatchNutritionDetailView: View {
     }
 
     private func resolvedNutrition(from snap: ImprovingWatchSnapshot?) -> WatchNutritionDetail {
-        if let n = snap?.nutrition { return n }
+        let waterMl = store.effectiveWaterGlasses * 250
+        let waterGoalMl = store.effectiveWaterGoal * 250
+        if var n = snap?.nutrition {
+            if let idx = n.nutrientGoals.firstIndex(where: { $0.id == "water" }) {
+                n.nutrientGoals[idx].consumed = waterMl
+            }
+            if n.burnedKcal <= 0, let hkKcal = liveHr.todayActiveKcal, hkKcal > 0 {
+                n.burnedKcal = hkKcal
+            }
+            return n
+        }
         let goal = snap?.caloriesGoal ?? 2044
         let consumed = snap?.caloriesToday ?? 0
         return WatchNutritionDetail(
@@ -413,7 +441,7 @@ struct WatchNutritionDetailView: View {
             unlockKcalThreshold: max(Int((Double(goal) * 0.30).rounded()), 300),
             consumedKcal: consumed,
             goalKcal: goal,
-            burnedKcal: snap?.totalBurnedKcal ?? 0,
+            burnedKcal: snap?.totalBurnedKcal ?? liveHr.todayActiveKcal ?? 0,
             weeklyKcal7d: [0, 0, 0, 0, 0, 0, consumed],
             fatG: 0,
             fatGoalG: 68,
@@ -424,11 +452,15 @@ struct WatchNutritionDetailView: View {
             meals: [],
             factors: [
                 WatchFoodFactorRow(id: "veg", emoji: "🥬", title: "Verdura", score: 0, progress: 0, isNegative: false),
-                WatchFoodFactorRow(id: "grains", emoji: "🌾", title: "Cereales integrales", score: 0, progress: 0, isNegative: false)
+                WatchFoodFactorRow(id: "grains", emoji: "🌾", title: "Cereales integrales", score: 0, progress: 0, isNegative: false),
+                WatchFoodFactorRow(id: "fruit", emoji: "🍎", title: "Fruta", score: 0, progress: 0, isNegative: false),
+                WatchFoodFactorRow(id: "fats", emoji: "🥑", title: "Grasas saludables", score: 0, progress: 0, isNegative: false)
             ],
             nutrientGoals: [
                 WatchNutrientGoalRow(id: "prot", title: "Proteína", consumed: 0, goal: 153, unit: "g"),
-                WatchNutrientGoalRow(id: "carbs", title: "Carbohidratos", consumed: 0, goal: 204, unit: "g")
+                WatchNutrientGoalRow(id: "carbs", title: "Carbohidratos", consumed: 0, goal: 204, unit: "g"),
+                WatchNutrientGoalRow(id: "fat", title: "Grasas", consumed: 0, goal: 68, unit: "g"),
+                WatchNutrientGoalRow(id: "water", title: "Hidratación", consumed: waterMl, goal: waterGoalMl, unit: "ml")
             ]
         )
     }
@@ -439,6 +471,7 @@ struct WatchNutritionDetailView: View {
 struct WatchSettingsView: View {
     @EnvironmentObject var store: WatchStore
     @EnvironmentObject var alarmManager: WatchSmartAlarmManager
+    @EnvironmentObject var liveHr: WatchLiveHRMonitor
     @State private var showAlarmModal = false
 
     var body: some View {
@@ -462,15 +495,31 @@ struct WatchSettingsView: View {
                     }
 
                     if let updated = store.snapshot?.updatedAt {
-                        Text("Actualizado \(updated, style: .time)")
+                        Text("Actualizado \(updated, style: .time) · v\(store.snapshot?.schemaVersion ?? 1)")
+                            .font(.system(size: 10.5, design: .rounded))
+                            .foregroundColor(WatchPalette.textMuted)
+                    } else {
+                        Text("Sin snapshot de iPhone aún")
                             .font(.system(size: 10.5, design: .rounded))
                             .foregroundColor(WatchPalette.textMuted)
                     }
 
+                    Text(liveHr.healthKitAuthorized ? "Apple Salud Watch: Activo" : "Apple Salud Watch: Pendiente")
+                        .font(.system(size: 10.5, design: .rounded))
+                        .foregroundColor(liveHr.healthKitAuthorized ? WatchPalette.recoveryGreen : WatchPalette.textMuted)
+
+                    if let note = store.lastSyncNote, !note.isEmpty {
+                        Text(note)
+                            .font(.system(size: 10, design: .rounded))
+                            .foregroundColor(WatchPalette.sleepPeriwinkle)
+                    }
+
                     Button {
-                        store.requestLatestFromPhone()
+                        store.requestLatestFromPhone(userInitiated: true)
+                        liveHr.start()
+                        liveHr.refreshWristVitals()
                     } label: {
-                        Label(store.isSyncing ? "Sincronizando..." : "Sincronizar con iPhone", systemImage: "arrow.triangle.2.circlepath")
+                        Label(store.isSyncing ? "Sincronizando..." : "Sincronizar ahora", systemImage: "arrow.triangle.2.circlepath")
                             .font(.system(size: 12, weight: .semibold, design: .rounded))
                             .frame(maxWidth: .infinity)
                     }
@@ -483,9 +532,11 @@ struct WatchSettingsView: View {
 
                 // Quick Links
                 Button {
+                    WKInterfaceDevice.current().play(.click)
                     showAlarmModal = true
                 } label: {
-                    settingsRow(icon: "alarm.fill", tint: WatchPalette.sleepPeriwinkle, title: "Alarma inteligente", detail: store.snapshot?.smartAlarm?.enabled == true ? (store.snapshot?.smartAlarm?.windowRangeText ?? "Activa") : "Off")
+                    let cfg = store.effectiveSmartAlarmConfig
+                    settingsRow(icon: "alarm.fill", tint: WatchPalette.sleepPeriwinkle, title: "Alarma inteligente", detail: cfg.enabled ? cfg.windowRangeText : "Sin alarma")
                 }
                 .buttonStyle(.plain)
 
@@ -497,9 +548,9 @@ struct WatchSettingsView: View {
                 .buttonStyle(.plain)
 
                 NavigationLink {
-                    WatchQuickLogView()
+                    WatchQuickLogView(isModal: false)
                 } label: {
-                    settingsRow(icon: "list.clipboard.fill", tint: WatchPalette.recoveryGreen, title: "Diario y agua", detail: "\(store.snapshot?.waterGlassesToday ?? 0)/\(store.snapshot?.waterGoalGlasses ?? 8)")
+                    settingsRow(icon: "list.clipboard.fill", tint: WatchPalette.recoveryGreen, title: "Diario y agua", detail: "\(store.effectiveWaterGlasses)/\(store.effectiveWaterGoal) vasos")
                 }
                 .buttonStyle(.plain)
             }
@@ -534,6 +585,7 @@ struct WatchSettingsView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
         .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(WatchPalette.cardSurface))
+        .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
     }
 }
 

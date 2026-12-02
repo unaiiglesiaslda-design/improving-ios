@@ -12,7 +12,7 @@ struct WatchSmartAlarmView: View {
     @State private var showSettings = false
 
     private var activeConfig: WatchSmartAlarmConfig {
-        store.snapshot?.smartAlarm ?? WatchSmartAlarmConfig(enabled: true, targetHour: 7, targetMinute: 30, windowMinutes: 30, mode: .lightSleep, hapticProfile: .gentleRamp)
+        store.effectiveSmartAlarmConfig
     }
 
     private var isArmedForCurrentConfig: Bool {
@@ -23,7 +23,7 @@ struct WatchSmartAlarmView: View {
         if alarmManager.armedState.hasActiveLightsOut(), let d = alarmManager.armedState.lightsOutDate {
             return d
         }
-        if let ep = store.snapshot?.activeLightsOutEpoch {
+        if let ep = store.localActiveLightsOutEpoch ?? store.snapshot?.activeLightsOutEpoch {
             let d = Date(timeIntervalSince1970: ep)
             let age = Date().timeIntervalSince(d)
             if age >= -60 && age <= 14 * 3600 { return d }
@@ -48,33 +48,27 @@ struct WatchSmartAlarmView: View {
 
                     if let msg = alarmManager.statusMessage {
                         Text(msg)
-                            .font(.system(size: 10, design: .rounded))
+                            .font(.system(size: 10.5, design: .rounded))
                             .foregroundColor(WatchPalette.textSecondary)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 4)
                     }
                 }
                 .padding(.horizontal, 6)
-                .padding(.bottom, 10)
+                .padding(.bottom, 12)
             }
             .navigationTitle("Alarma")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(.white)
-                    }
-                }
+                // watchOS 10 sheets provide the native circular top-left close button automatically;
+                // keeping only `.topBarTrailing` avoids toolbar collision so `...` ALWAYS renders and taps reliably!
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
+                        WKInterfaceDevice.current().play(.click)
                         showSettings = true
                     } label: {
                         Image(systemName: "ellipsis")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 13.5, weight: .bold))
                             .foregroundColor(.white)
                     }
                 }
@@ -133,16 +127,23 @@ struct WatchSmartAlarmView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             Button {
+                WKInterfaceDevice.current().play(.click)
                 showTimePicker = true
             } label: {
-                Text(rangeDisplay)
-                    .font(.system(size: 18, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundColor(cfg.enabled ? .white : WatchPalette.textSecondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.05)))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.28), lineWidth: 1))
+                VStack(spacing: 2) {
+                    Text(rangeDisplay)
+                        .font(.system(size: 18, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(cfg.enabled ? .white : WatchPalette.textSecondary)
+                    Text(cfg.enabled ? "\(cfg.mode.watchTitle) · \(cfg.hapticProfile.title)" : "Toca para elegir hora")
+                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                        .foregroundColor(WatchPalette.textSecondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.06)))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.28), lineWidth: 1))
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.plain)
 
@@ -173,32 +174,63 @@ struct WatchSmartAlarmView: View {
                     .tint(WatchPalette.recoveryRed.opacity(0.85))
                 }
                 .padding(.top, 2)
+            } else if !cfg.enabled && activeLightsOutDate != nil {
+                VStack(spacing: 6) {
+                    Text("Luces apagadas ✓")
+                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                        .foregroundColor(WatchPalette.sleepPeriwinkle)
+                    Button(role: .destructive) {
+                        alarmManager.cancelLightsOut()
+                    } label: {
+                        Text("Cancelar")
+                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
             } else {
                 Button {
                     if cfg.enabled {
-                        if store.snapshot?.smartAlarm != nil {
-                            _ = alarmManager.beginLightsOutSleep(armAlarmIfEnabled: true)
-                        } else {
-                            let now = Date()
-                            let rhr = store.snapshot?.restingHrForZones ?? store.snapshot?.restingHrBpm ?? 55.0
-                            store.updateSmartAlarmConfig(cfg)
-                            store.reportLightsOutStarted(at: now)
-                            _ = alarmManager.arm(config: cfg, baselineRhr: rhr, lightsOutOverride: now)
-                        }
+                        _ = alarmManager.beginLightsOutSleep(armAlarmIfEnabled: true, explicitConfig: cfg)
                     } else {
-                        _ = alarmManager.beginLightsOutSleep(armAlarmIfEnabled: false)
+                        _ = alarmManager.beginLightsOutSleep(armAlarmIfEnabled: false, explicitConfig: cfg)
                     }
                 } label: {
-                    Text(activeLightsOutDate != nil && !cfg.enabled ? "Luces apagadas ✓" : "Inicio")
+                    Text("Inicio")
                         .font(.system(size: 16, weight: .bold, design: .rounded))
                         .foregroundColor(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 11)
-                        .background(Capsule().fill(Color.white.opacity(0.18)))
+                        .background(Capsule().fill(Color.white.opacity(0.20)))
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 2)
             }
+
+            Button {
+                WKInterfaceDevice.current().play(.click)
+                showSettings = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(WatchPalette.textSecondary)
+                    Text("Tipo, intervalo y háptica")
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .foregroundColor(WatchPalette.textSecondary)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(WatchPalette.textMuted)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.white.opacity(0.06)))
+                .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 2)
         }
     }
 
@@ -281,6 +313,7 @@ struct WatchSmartAlarmView: View {
 
     private func countdownText(to date: Date) -> String {
         let sec = max(Int(date.timeIntervalSinceNow), 0)
+        if sec <= 5 { return "Ventana activa ahora" }
         let h = sec / 3600
         let m = (sec % 3600) / 60
         if h > 0 { return "Ventana abre en \(h)h \(String(format: "%02d", m))m" }
@@ -307,7 +340,7 @@ struct WatchSmartAlarmRingingView: View {
     }
 
     private var snoozeMinutes: Int {
-        store.snapshot?.smartAlarm?.snoozeMinutes ?? 5
+        store.effectiveSmartAlarmConfig.snoozeMinutes
     }
 
     var body: some View {
@@ -355,7 +388,7 @@ struct WatchSmartAlarmRingingView: View {
     }
 }
 
-// MARK: - Digital Crown Wake Time Picker Sheet
+// MARK: - Digital Crown + Quick Stepper Wake Time Picker Sheet
 
 private struct WatchAlarmTimePickerSheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -370,49 +403,82 @@ private struct WatchAlarmTimePickerSheet: View {
     }
 
     var body: some View {
-        VStack(spacing: 10) {
-            Text("Hora límite")
-                .font(.system(size: 13, weight: .bold, design: .rounded))
-                .foregroundColor(WatchPalette.textSecondary)
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 8) {
+                    HStack(spacing: 4) {
+                        Picker("Hora", selection: $hour) {
+                            ForEach(0..<24, id: \.self) { h in
+                                Text(String(format: "%02d", h))
+                                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .tag(h)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.wheel)
+                        .frame(height: 66)
 
-            HStack(spacing: 4) {
-                Picker("Hora", selection: $hour) {
-                    ForEach(0..<24, id: \.self) { h in
-                        Text(String(format: "%02d", h))
-                            .font(.system(size: 22, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .tag(h)
+                        Text(":")
+                            .font(.system(size: 20, weight: .bold, design: .rounded))
+                            .foregroundColor(WatchPalette.textSecondary)
+
+                        Picker("Min", selection: $minute) {
+                            ForEach(0..<60, id: \.self) { m in
+                                Text(String(format: "%02d", m))
+                                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .tag(m)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.wheel)
+                        .frame(height: 66)
                     }
-                }
-                .pickerStyle(.wheel)
-                .frame(height: 76)
+                    .padding(.horizontal, 4)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(WatchPalette.cardSurface))
 
-                Text(":")
-                    .font(.system(size: 22, weight: .bold, design: .rounded))
-                    .foregroundColor(WatchPalette.textSecondary)
-
-                Picker("Min", selection: $minute) {
-                    ForEach(0..<60, id: \.self) { m in
-                        Text(String(format: "%02d", m))
-                            .font(.system(size: 22, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .tag(m)
+                    HStack(spacing: 6) {
+                        Button("-15m") { shiftMinutes(-15) }
+                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                            .buttonStyle(.bordered)
+                        Button("-5m") { shiftMinutes(-5) }
+                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                            .buttonStyle(.bordered)
+                        Button("+5m") { shiftMinutes(5) }
+                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                            .buttonStyle(.bordered)
+                        Button("+15m") { shiftMinutes(15) }
+                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                            .buttonStyle(.bordered)
                     }
-                }
-                .pickerStyle(.wheel)
-                .frame(height: 76)
-            }
-            .padding(.horizontal, 6)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(WatchPalette.cardSurface))
 
-            Button("Guardar") {
-                onSave(hour, minute)
-                dismiss()
+                    Button {
+                        WKInterfaceDevice.current().play(.success)
+                        onSave(hour, minute)
+                        dismiss()
+                    } label: {
+                        Text("Guardar \(String(format: "%02d:%02d", hour, minute))")
+                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(WatchPalette.sleepIndigo)
+                }
+                .padding(.horizontal, 4)
+                .padding(.bottom, 8)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(WatchPalette.sleepIndigo)
+            .navigationTitle("Hora límite")
+            .navigationBarTitleDisplayMode(.inline)
         }
-        .padding(.horizontal, 6)
+    }
+
+    private func shiftMinutes(_ delta: Int) {
+        WKInterfaceDevice.current().play(.click)
+        let total = (((hour * 60 + minute + delta) % 1440) + 1440) % 1440
+        hour = total / 60
+        minute = total % 60
     }
 }
 
@@ -521,17 +587,8 @@ private struct WatchAlarmSettingsSheet: View {
                 .padding(.horizontal, 6)
                 .padding(.bottom, 14)
             }
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(.white)
-                    }
-                }
-            }
+            .navigationTitle("Ajustes")
+            .navigationBarTitleDisplayMode(.inline)
             .background(Color.black.ignoresSafeArea())
         }
     }

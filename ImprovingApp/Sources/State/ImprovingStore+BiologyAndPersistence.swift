@@ -490,7 +490,7 @@ extension ImprovingStore {
         let targetIso = todayIso
         let dateLbl = hasReal ? "Hoy" : "Sin sincronizar"
 
-        let nutTotals = hasReal ? nutritionDayTotals(for: todayIso) : (kcal: 0, fatG: 0.0, carbsG: 0.0, proteinG: 0.0, score: nil as Int?, mealCount: 0)
+        let nutTotals = nutritionDayTotals(for: todayIso)
         let sleepDur: String = {
             if let d = targetDay, d.hasRecordedSleep, let m = d.asleepMinutes, m > 0 {
                 return "\(m / 60)h \(String(format: "%02d", m % 60))m"
@@ -543,7 +543,7 @@ extension ImprovingStore {
         let targetDay: RealBiometricDaySummary? = hasReal ? realHistory[todayIso] : nil
         let dateLbl = hasReal ? "Hoy" : "Sin sincronizar"
 
-        let nutTotals = hasReal ? nutritionDayTotals(for: todayIso) : (kcal: 0, fatG: 0.0, carbsG: 0.0, proteinG: 0.0, score: nil as Int?, mealCount: 0)
+        let nutTotals = nutritionDayTotals(for: todayIso)
         let sleepDur: String = {
             if let d = targetDay, d.hasRecordedSleep, let m = d.asleepMinutes, m > 0 {
                 return "\(m / 60)h \(String(format: "%02d", m % 60))m"
@@ -609,13 +609,6 @@ extension ImprovingStore {
         let shortDateStr = shortDateFmt.string(from: todayStart).replacingOccurrences(of: ".", with: "").capitalized
 
         // 1. Activities & HR zones for Effort + Activity Detail (photos 007..020)
-        let hrZoneMin6: [Int] = {
-            guard let d = targetDay else { return [0, 0, 0, 0, 0, 0] }
-            let z0 = d.hrZone0Minutes ?? 0
-            let z15 = d.hrZoneMinutes
-            let pad = (0..<5).map { idx in idx < z15.count ? z15[idx] : 0 }
-            return [z0] + pad
-        }()
         let activitiesList: [WatchActivitySummary] = (targetDay?.workouts ?? []).prefix(8).map { w in
             let hrPts: [WatchSeriesPoint] = {
                 let raw = w.hrSamples ?? []
@@ -672,6 +665,29 @@ extension ImprovingStore {
                 }
                 return w.timeRange
             }()
+            let resolvedZoneSec6: [Int]? = {
+                if let sec6 = w.hrZoneSeconds6, sec6.reduce(0, +) > 0 { return sec6 }
+                if let min6 = w.hrZoneMinutes6, min6.reduce(0, +) > 0 { return min6.map { $0 * 60 } }
+                if let raw = w.hrSamples, raw.count >= 2 {
+                    var buckets = [0, 0, 0, 0, 0, 0]
+                    let hrr = max(Double(maxHr) - rhrZones, 40.0)
+                    let totalSec = Double(max(w.activeDurationSec ?? (w.durationMin * 60), 60))
+                    let perSampleSec = max(Int((totalSec / Double(raw.count)).rounded()), 5)
+                    for pt in raw {
+                        let frac = (pt.value - rhrZones) / hrr
+                        let z: Int
+                        if frac < 0.50 { z = 0 }
+                        else if frac < 0.60 { z = 1 }
+                        else if frac < 0.70 { z = 2 }
+                        else if frac < 0.80 { z = 3 }
+                        else if frac < 0.90 { z = 4 }
+                        else { z = 5 }
+                        buckets[z] += perSampleSec
+                    }
+                    return buckets
+                }
+                return w.hrZoneSeconds6
+            }()
             return WatchActivitySummary(
                 id: w.id,
                 title: w.title,
@@ -691,14 +707,32 @@ extension ImprovingStore {
                 hrRecovery1MinBpm: w.hrRecovery1MinBpm,
                 sourceName: w.sourceName,
                 locationName: w.locationName,
-                hrZoneSeconds6: w.hrZoneSeconds6,
+                hrZoneSeconds6: resolvedZoneSec6,
                 hrCurvePoints: hrPts,
                 routeCoords: coords,
                 splits: splitRows
             )
         }
+        let hrZoneMin6: [Int] = {
+            if let d = targetDay {
+                let z0 = d.hrZone0Minutes ?? 0
+                let z15 = d.hrZoneMinutes
+                let pad = (0..<5).map { idx in idx < z15.count ? z15[idx] : 0 }
+                let daily = [z0] + pad
+                if daily.reduce(0, +) > 0 { return daily }
+            }
+            var summedSec = [0, 0, 0, 0, 0, 0]
+            for act in activitiesList {
+                if let sec6 = act.hrZoneSeconds6 {
+                    for i in 0..<min(sec6.count, 6) {
+                        summedSec[i] += max(sec6[i], 0)
+                    }
+                }
+            }
+            return summedSec.map { Int((Double($0) / 60.0).rounded()) }
+        }()
         let totalActiveMin = activitiesList.reduce(0) { $0 + $1.durationMin }
-        let burnedKcalToday = hasReal ? burnedCalories(for: todayIso) : 0
+        let burnedKcalToday = burnedCalories(for: todayIso)
 
         // 2. Sleep & Primary Sleep Detail (photos 023..029)
         let sleepDetailObj: WatchSleepDetail? = {
@@ -812,30 +846,43 @@ extension ImprovingStore {
             return out
         }
 
-        let stressPts5m = targetDay?.stressSamples5m ?? []
-        let stressCurve = decimateSeries(stressPts5m)
+        let stressPtsRaw: [TimedBiometricPoint] = {
+            if let s5 = targetDay?.stressSamples5m, !s5.isEmpty { return s5 }
+            if let s24 = targetDay?.stressSeries24h, !s24.isEmpty {
+                return s24.enumerated().map { TimedBiometricPoint(minuteOfDay: $0.offset * 60, value: $0.element) }
+            }
+            return []
+        }()
+        let stressStepMin = (targetDay?.stressSamples5m.isEmpty == false) ? 5 : 60
+        let stressCurve = decimateSeries(stressPtsRaw)
         var sHigh = 0, sMed = 0, sLow = 0
-        for pt in stressPts5m {
-            if pt.value >= 55.0 { sHigh += 5 }
-            else if pt.value >= 26.0 { sMed += 5 }
-            else { sLow += 5 }
+        for pt in stressPtsRaw {
+            if pt.value >= 55.0 { sHigh += stressStepMin }
+            else if pt.value >= 26.0 { sMed += stressStepMin }
+            else { sLow += stressStepMin }
         }
 
-        let energyPts5m = targetDay?.energySamples5m ?? []
-        let energyCurve = decimateSeries(energyPts5m)
+        let energyPtsRaw: [TimedBiometricPoint] = {
+            if let e5 = targetDay?.energySamples5m, !e5.isEmpty { return e5 }
+            if let e24 = targetDay?.energySeries24h, !e24.isEmpty {
+                return e24.enumerated().map { TimedBiometricPoint(minuteOfDay: $0.offset * 60, value: $0.element) }
+            }
+            return []
+        }()
+        let sortedEnergyPts = energyPtsRaw.sorted { $0.minuteOfDay < $1.minuteOfDay }
+        let energyCurve = decimateSeries(sortedEnergyPts)
         var chargedTotal = 0.0
         var drainedTotal = 0.0
         var rechargeSpans: [WatchSleepStageSlice] = []
-        if energyPts5m.count >= 2 {
-            let sortedE = energyPts5m.sorted { $0.minuteOfDay < $1.minuteOfDay }
+        if sortedEnergyPts.count >= 2 {
             var curSpanStart: Int? = nil
             var curSpanEnd: Int = 0
-            for i in 1..<sortedE.count {
-                let dVal = sortedE[i].value - sortedE[i - 1].value
+            for i in 1..<sortedEnergyPts.count {
+                let dVal = sortedEnergyPts[i].value - sortedEnergyPts[i - 1].value
                 if dVal > 0.15 {
                     chargedTotal += dVal
-                    if curSpanStart == nil { curSpanStart = sortedE[i - 1].minuteOfDay }
-                    curSpanEnd = sortedE[i].minuteOfDay
+                    if curSpanStart == nil { curSpanStart = sortedEnergyPts[i - 1].minuteOfDay }
+                    curSpanEnd = sortedEnergyPts[i].minuteOfDay
                 } else {
                     if dVal < -0.15 { drainedTotal += abs(dVal) }
                     if let st = curSpanStart, curSpanEnd > st {
@@ -856,6 +903,12 @@ extension ImprovingStore {
                 ))
             }
         }
+        func energyDeltaInWindow(startMod: Int, endMod: Int) -> Int? {
+            let slice = sortedEnergyPts.filter { $0.minuteOfDay >= max(0, startMod - 10) && $0.minuteOfDay <= min(1439, endMod + 10) }
+            guard slice.count >= 2, let first = slice.first, let last = slice.last else { return nil }
+            let d = Int((last.value - first.value).rounded())
+            return d == 0 ? nil : d
+        }
 
         var timelineEvents: [WatchTimelineEventIcon] = []
         var energyRows: [WatchEnergyEventRow] = []
@@ -875,7 +928,8 @@ extension ImprovingStore {
                 kind: "sleep",
                 symbolName: "moon.stars.fill"
             ))
-            let sleepCharge = max(Int(chargedTotal.rounded()) - (sd.naps.isEmpty ? 0 : 2), min(sd.asleepMinutes / 14, 55))
+            let sleepCharge = energyDeltaInWindow(startMod: sleepStartMod, endMod: sleepEndMod).map { max($0, 1) }
+                ?? max(Int(chargedTotal.rounded()) - (sd.naps.isEmpty ? 0 : 2), min(sd.asleepMinutes / 14, 55))
             energyRows.append(WatchEnergyEventRow(
                 id: "en_sleep",
                 title: "Sueño principal",
@@ -929,7 +983,12 @@ extension ImprovingStore {
                 kind: "workout",
                 symbolName: sym
             ))
-            let drainEst = max(Int((Double(wk.strainPct) * 0.14).rounded()), 1)
+            let drainEst: Int = {
+                if let realD = energyDeltaInWindow(startMod: wkMod, endMod: wkMod + wk.durationMin), realD < 0 {
+                    return abs(realD)
+                }
+                return max(Int((Double(wk.strainPct) * 0.14).rounded()), 1)
+            }()
             energyRows.insert(WatchEnergyEventRow(
                 id: "en_wk_\(wk.id)",
                 title: wk.title,
@@ -1094,7 +1153,7 @@ extension ImprovingStore {
         let weekly7Kcal: [Int] = (0..<7).reversed().map { back in
             guard let dt = cal.date(byAdding: .day, value: -back, to: todayStart) else { return 0 }
             let iso = isoFormatter.string(from: dt)
-            return hasReal ? nutritionDayTotals(for: iso).kcal : 0
+            return nutritionDayTotals(for: iso).kcal
         }
         let todayMealsList: [WatchMealSummary] = (mealsByDate[todayIso] ?? []).prefix(12).map { m in
             WatchMealSummary(
@@ -1154,8 +1213,14 @@ extension ImprovingStore {
                 WatchHabitSummary(id: e.id, emoji: e.emoji, title: e.title, isChecked: checkedSet.contains(e.id))
             }
 
-        let lastHrVal = targetDay?.liveHrBpm ?? targetDay?.restingHrBpm.map { Int($0.rounded()) }
-        let lastHrvVal = targetDay?.hrvMs
+        let lastHrVal: Int? = targetDay?.liveHrBpm
+            ?? targetDay?.workouts.last?.hrSamples?.last.map { Int($0.value.rounded()) }
+            ?? targetDay?.restingHrBpm.map { Int($0.rounded()) }
+        let lastHrvVal: Double? = targetDay?.sleepSession?.sleepHrvSamples.last?.value ?? targetDay?.hrvMs
+        let resolvedStressScore: Int? = stressPtsRaw.last.map { min(max(Int($0.value.rounded()), 1), 100) }
+            ?? targetDay?.stressScore
+        let resolvedEnergyPct: Int? = targetDay?.energyBankPercent
+            ?? sortedEnergyPts.last.map { min(max(Int($0.value.rounded()), 0), 100) }
 
         return ImprovingWatchSnapshot(
             dateIso: todayIso,
@@ -1163,8 +1228,8 @@ extension ImprovingStore {
             strainPct: targetDay?.strainPct,
             recoveryPct: validRecoveryPct(for: targetDay),
             sleepPct: validSleepPct(for: targetDay),
-            energyPct: targetDay?.energyBankPercent,
-            stressScore: targetDay?.stressSamples5m.last.map { Int($0.value.rounded()) } ?? targetDay?.stressScore,
+            energyPct: resolvedEnergyPct,
+            stressScore: resolvedStressScore,
             hrvMs: targetDay?.hrvMs,
             restingHrBpm: targetDay?.restingHrBpm,
             sleepDurationText: sleepDur,
@@ -1212,7 +1277,8 @@ extension ImprovingStore {
             journalHabits: watchHabits,
             rhrAboveNormal: rhrElevated,
             hrvDeltaDirection: hrvDirectionToday,
-            syncSourceLabel: targetDay?.dualSensorFusionLabel ?? (whoopConnected ? "Apple Watch + WHOOP" : "Apple Watch")
+            syncSourceLabel: targetDay?.dualSensorFusionLabel ?? (whoopConnected ? "Apple Watch + WHOOP" : "Apple Watch"),
+            schemaVersion: ImprovingWatchSnapshot.currentSchemaVersion
         )
     }
 

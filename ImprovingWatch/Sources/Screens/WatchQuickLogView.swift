@@ -2,10 +2,10 @@ import SwiftUI
 import WatchKit
 
 /// Quick Journal & Daily Actions modal opened from the top-right clipboard button on Watch Home (Photo 001).
-/// Mirrors iPhone Diario habits bidirectionally + water glass logging + 2-min guided haptic breathing.
+/// Mirrors iPhone Diario habits bidirectionally + +/- water glass logging + 2-min guided haptic breathing.
+/// Works instantaneously even offline via `WatchStore`'s local optimistic state + guaranteed `transferUserInfo` sync.
 struct WatchQuickLogView: View {
     var isModal: Bool = false
-    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var store: WatchStore
     @State private var showBreatheSheet = false
 
@@ -18,45 +18,61 @@ struct WatchQuickLogView: View {
     ]
 
     var body: some View {
-        let water = store.snapshot?.waterGlassesToday ?? 0
-        let goal = store.snapshot?.waterGoalGlasses ?? 8
+        let water = store.effectiveWaterGlasses
+        let goal = store.effectiveWaterGoal
         let habits: [WatchHabitSummary] = {
             if let synced = store.snapshot?.journalHabits, !synced.isEmpty {
                 return synced
             }
-            return fallbackHabits.map { item in
-                WatchHabitSummary(id: item.id, emoji: item.emoji, title: item.title, isChecked: store.isHabitChecked(item.id))
-            }
+            return fallbackHabits
         }()
 
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                // +1 Water Glass quick button
-                Button {
-                    store.logWaterGlass()
-                } label: {
-                    HStack {
+                // Water Glass +/- card (instant local + iPhone sync)
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 6) {
                         Image(systemName: "drop.fill")
-                            .font(.system(size: 15))
+                            .font(.system(size: 14))
                             .foregroundColor(WatchPalette.hydrationBlue)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("+1 vaso de agua")
+                            Text("Hidratación")
                                 .font(.system(size: 13, weight: .bold, design: .rounded))
                                 .foregroundColor(.white)
-                            Text("\(water) / \(goal) vasos hoy")
+                            Text("\(water)/\(goal) vasos · \(water * 250) ml")
                                 .font(.system(size: 10.5, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundColor(WatchPalette.textSecondary)
                         }
                         Spacer()
-                        Image(systemName: "plus.circle.fill")
-                            .font(.system(size: 17))
-                            .foregroundColor(WatchPalette.hydrationBlue)
                     }
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(WatchPalette.cardSurface))
+
+                    HStack(spacing: 8) {
+                        Button {
+                            store.adjustWaterGlasses(delta: -1)
+                        } label: {
+                            Image(systemName: "minus")
+                                .font(.system(size: 13, weight: .bold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(water <= 0)
+
+                        Button {
+                            store.adjustWaterGlasses(delta: 1)
+                        } label: {
+                            Label("+1 vaso", systemImage: "plus")
+                                .font(.system(size: 12, weight: .bold, design: .rounded))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(WatchPalette.hydrationBlue)
+                    }
                 }
-                .buttonStyle(.plain)
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(WatchPalette.cardSurface))
 
                 // Synced Diario Habits from iPhone
                 Text("Hábitos de hoy")
@@ -65,7 +81,7 @@ struct WatchQuickLogView: View {
                     .padding(.top, 2)
 
                 ForEach(habits) { item in
-                    let active = store.isHabitChecked(item.id) || item.isChecked
+                    let active = store.isHabitChecked(item.id)
                     Button {
                         store.toggleQuickHabit(id: item.id, label: item.title)
                     } label: {
@@ -77,20 +93,30 @@ struct WatchQuickLogView: View {
                                 .font(.system(size: 13, weight: .semibold, design: .rounded))
                                 .foregroundColor(.white)
                                 .lineLimit(2)
+                                .multilineTextAlignment(.leading)
                             Spacer()
                             Image(systemName: active ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 15))
+                                .font(.system(size: 16))
                                 .foregroundColor(active ? WatchPalette.recoveryGreen : WatchPalette.textMuted)
                         }
-                        .padding(.vertical, 8)
+                        .padding(.vertical, 9)
                         .padding(.horizontal, 10)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(WatchPalette.cardSurface))
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(active ? WatchPalette.recoveryGreen.opacity(0.14) : WatchPalette.cardSurface)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(active ? WatchPalette.recoveryGreen.opacity(0.40) : Color.clear, lineWidth: 0.8)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
 
                 // 2-min calm haptic breathing
                 Button {
+                    WKInterfaceDevice.current().play(.click)
                     showBreatheSheet = true
                 } label: {
                     HStack {
@@ -101,10 +127,14 @@ struct WatchQuickLogView: View {
                             .font(.system(size: 13, weight: .semibold, design: .rounded))
                             .foregroundColor(.white)
                         Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(WatchPalette.energyTeal)
                     }
-                    .padding(.vertical, 9)
+                    .padding(.vertical, 10)
                     .padding(.horizontal, 10)
                     .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(WatchPalette.energyTeal.opacity(0.18)))
+                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
@@ -112,19 +142,7 @@ struct WatchQuickLogView: View {
             .padding(.bottom, 12)
         }
         .navigationTitle("Diario")
-        .toolbar {
-            if isModal {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(.white)
-                    }
-                }
-            }
-        }
+        .navigationBarTitleDisplayMode(.inline)
         .background(Color.black.ignoresSafeArea())
         .sheet(isPresented: $showBreatheSheet) {
             WatchBreatheSheet()
@@ -146,46 +164,52 @@ private struct WatchBreatheSheet: View {
                     .frame(width: phaseInhale ? 78 : 48, height: phaseInhale ? 78 : 48)
                     .animation(.easeInOut(duration: 4.0), value: phaseInhale)
                 Image(systemName: "wind")
-                    .font(.system(size: 22))
+                    .font(.system(size: 20, weight: .semibold))
                     .foregroundColor(WatchPalette.energyTeal)
             }
             .frame(height: 82)
 
-            Text(phaseInhale ? "Inhala suave" : "Exhala despacio")
-                .font(.system(size: 13, weight: .bold, design: .rounded))
+            Text(phaseInhale ? "Inhala suave" : "Exhala lento")
+                .font(.system(size: 14, weight: .bold, design: .rounded))
+                .foregroundColor(.white)
 
             Text(String(format: "%02d:%02d", remainingSec / 60, remainingSec % 60))
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .font(.system(size: 15, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundColor(WatchPalette.textSecondary)
+
+            Button("Terminar") {
+                runTask?.cancel()
+                dismiss()
+            }
+            .buttonStyle(.bordered)
+            .font(.system(size: 11.5, weight: .semibold))
         }
         .onAppear {
-            startBreathing()
+            startBreathingLoop()
         }
         .onDisappear {
             runTask?.cancel()
-            runTask = nil
         }
     }
 
-    private func startBreathing() {
+    private func startBreathingLoop() {
         runTask?.cancel()
-        remainingSec = 120
-        phaseInhale = true
-        WKInterfaceDevice.current().play(.directionUp)
         runTask = Task { @MainActor in
-            var tick = 0
+            var phaseTick = 0
+            WKInterfaceDevice.current().play(.start)
             while !Task.isCancelled && remainingSec > 0 {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard !Task.isCancelled else { break }
                 remainingSec -= 1
-                tick += 1
-                if tick % 4 == 0 && remainingSec > 0 {
+                phaseTick += 1
+                if phaseTick >= 4 {
+                    phaseTick = 0
                     phaseInhale.toggle()
                     WKInterfaceDevice.current().play(phaseInhale ? .directionUp : .directionDown)
                 }
             }
-            if !Task.isCancelled {
+            if !Task.isCancelled && remainingSec <= 0 {
                 WKInterfaceDevice.current().play(.success)
                 dismiss()
             }
