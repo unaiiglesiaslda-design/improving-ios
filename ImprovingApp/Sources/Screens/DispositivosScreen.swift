@@ -1381,6 +1381,7 @@ private struct ShortcutsAutomationGuideSheet: View {
 
 private struct WhoopDualSensorHubCard: View {
     @ObservedObject var store: ImprovingStore
+    @State private var diagnosticCopied = false
 
     private var statusSubtitle: String {
         if store.whoopOffloadingHistory {
@@ -1704,6 +1705,27 @@ private struct WhoopDualSensorHubCard: View {
                 }
                 .padding(.top, 2)
             }
+
+            // Phase 6: 48-hour anonymized dual-sensor diagnostic JSON export + live confidence & LTHR badge
+            HStack(spacing: 8) {
+                let conf = store.todayConfidenceEvaluation
+                Label("\(conf.tier.displayLabel) · LTHR \(store.dynamicLthrEstimate.lthrBpm) ppm", systemImage: "waveform.path.ecg")
+                    .font(ImprovingFont.caption(10.5))
+                    .foregroundColor(BevelColors.textSecondary)
+                    .lineLimit(1)
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = store.exportDualSensorDiagnosticsJson()
+                    AppHaptics.lightImpact()
+                    diagnosticCopied = true
+                } label: {
+                    Label(diagnosticCopied ? "Copiado 48h" : "Diagnóstico 48h", systemImage: diagnosticCopied ? "checkmark.circle.fill" : "doc.on.doc")
+                        .font(ImprovingFont.caption(10.5))
+                        .fontWeight(.semibold)
+                        .foregroundColor(diagnosticCopied ? BevelColors.emeraldEnd : BevelColors.skyBlue)
+                }
+            }
+            .padding(.top, 2)
         }
     }
 

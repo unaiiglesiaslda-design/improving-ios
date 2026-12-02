@@ -867,6 +867,8 @@ extension ImprovingStore {
         var priorTemp: [Double] = []
         var priorWhoopSkinTempRaw: [Double] = []
         let whoop4SkinTempAnchor = DualSensorFusionEngine.computePerDeviceWhoop4SkinTempAnchor(cache: whoopSensorCacheByDate)
+        let whoop4TempCal = WhoopPhysiologyEngine.calibrateWhoop4TempAgainstWatch(history: realHistory, cache: whoopSensorCacheByDate)
+        let whoopRhrBiasCal = WhoopPhysiologyEngine.calibrateWhoopRhrBiasAgainstWatch(history: realHistory, cache: whoopSensorCacheByDate)
         var priorDaytimeHr: [Double] = []
         var priorDaytimeLnHrv: [Double] = []
         var priorSleepSchedules: [(startMinuteOfDay: Int, endMinuteOfDay: Int)] = []
@@ -1336,7 +1338,7 @@ extension ImprovingStore {
                     let splitItems: [WorkoutSplitItem]? = w.splits.isEmpty ? nil : w.splits.map {
                         WorkoutSplitItem(index: $0.index, segmentKm: $0.segmentKm, cumulativeKm: $0.cumulativeKm, durationSec: $0.durationSec, avgSpeedKmh: $0.avgSpeedKmh, avgHrBpm: $0.avgHrBpm)
                     }
-                    return EffortEventItem(
+                    var wkItem = EffortEventItem(
                         id: w.id.uuidString,
                         title: w.name,
                         timeRange: "\(timeFmt.string(from: w.startDate)) - \(timeFmt.string(from: w.endDate))",
@@ -1350,6 +1352,7 @@ extension ImprovingStore {
                         elevationM: w.elevationAscendedM,
                         dateIso: iso,
                         startEpochSec: sEp,
+                        avgPowerW: w.avgPowerW,
                         hrZoneMinutes6: zMin6,
                         hrRecovery1MinBpm: w.hrRecovery1MinBpm,
                         activeDurationSec: w.activeDurationSeconds,
@@ -1361,8 +1364,16 @@ extension ImprovingStore {
                         hrZoneSeconds6: zSec6,
                         hrSamples: hrPts,
                         routePoints: rPts,
-                        splits: splitItems
+                        splits: splitItems,
+                        avgGroundContactTimeMs: w.avgGroundContactTimeMs,
+                        avgVerticalOscillationCm: w.avgVerticalOscillationCm,
+                        avgStrideLengthM: w.avgStrideLengthM
                     )
+                    if let pRes = WhoopPhysiologyEngine.computePowerTssAndDecoupling(workout: wkItem, ftpW: nil, rhrBpm: rhrRef, maxHrBpm: maxHr) {
+                        if pRes.tss > 0 { wkItem.powerTss = pRes.tss }
+                        if let dec = pRes.aerobicDecouplingPct { wkItem.aerobicDecouplingPct = dec }
+                    }
+                    return wkItem
                 }
                 // Merge HealthKit workouts: preserve user annotations (RPE/exercises/notes) + manual/CSV workouts,
                 // while reconciling (removing) HealthKit workouts that were deleted in Apple Health!
@@ -1510,7 +1521,7 @@ extension ImprovingStore {
                     profile: userProfile,
                     observedPeakHrBpm: observedPeak,
                     priorWhoopSkinTempRawBaseline: priorWhoopTempMed,
-                    whoop4AnchorRaw: whoop4SkinTempAnchor,
+                    whoop4AnchorRaw: whoop4TempCal?.anchorRaw ?? whoop4SkinTempAnchor,
                     restingHrHint: rhrRef,
                     lnHrvBaselineMean: lnHrvBaseline.mean,
                     daytimeLnHrvBaselineMean: daytimeLnHrvBaseline.mean,
@@ -1520,7 +1531,9 @@ extension ImprovingStore {
                     healthKitDaytimeHrv: daytimeHrvTuples,
                     daytimeHrRef: dayHrRef7d,
                     explicitLightsOutDate: lightsOutForIso,
-                    calendar: cal
+                    calendar: cal,
+                    whoop4TempSlopeCPerRaw: whoop4TempCal?.slopeCPerRaw,
+                    whoopRhrBiasOffsetBpm: whoopRhrBiasCal?.offsetBpm ?? 0.0
                 )
                 hasReal = true
                 if hasDayWhoopBins && !d.stressSamples5m.isEmpty {
@@ -1638,6 +1651,13 @@ extension ImprovingStore {
                 hrvScaleOverride: finalHrvScale,
                 lutealPhaseActive: lutealActive
             ) : nil
+            let confEval = WhoopPhysiologyEngine.evaluateDayConfidence(day: d, baselineNights: finalLnHrvBaseline.count)
+            d.confidenceTierRaw = confEval.tier.rawValue
+            if hasSleepForRecovery, let hVal = d.hrvMs, hVal > 2.0, let rVal = d.restingHrBpm, rVal > 25.0 {
+                let zH = (log(hVal) - finalLnHrvBaseline.mean) / max(finalLnHrvBaseline.sigma, activeMethod.hrvFloorSigma)
+                let zR = (rhrBaseline.mean - rVal) / max(rhrBaseline.sigma, 1.8)
+                d.parasympatheticSaturationFlag = (zH <= -0.80 && zR >= 0.80) ? true : nil
+            }
 
             // 8. High-Resolution Cardio & Biomechanical Muscular Strain
             if let strainPair = WhoopPhysiologyEngine.computeBevelStrain(
@@ -2063,12 +2083,19 @@ extension ImprovingStore {
             return
         }
         let family = (whoopBleReader.connectedModel ?? preferredWhoopModel).deviceFamily
+        let nowEp = Int64(Date().timeIntervalSince1970)
+        let badClockHrCount = streams.hr.filter { $0.ts < DualSensorFusionEngine.minPlausibleEpochSec || $0.ts > Int(nowEp) + 86_400 }.count
         let touchedDates = DualSensorFusionEngine.ingestStreamsIntoCache(
             streams,
             family: family,
             cache: &whoopSensorCacheByDate,
-            isHistoricalOffload: true
+            isHistoricalOffload: true,
+            nowEpoch: nowEp,
+            enforceStrictWallClockCeiling: true
         )
+        if badClockHrCount > 0 {
+            bleLogs = (["⚠ Cuarentena reloj WHOOP: \(badClockHrCount) lecturas con fecha corrupta descartadas"] + bleLogs).prefix(20).map { $0 }
+        }
         if !touchedDates.isEmpty {
             hasImportedOrPairedRealData = true
             clearPreviewSeededArtifactsOnRealData()
@@ -2111,6 +2138,8 @@ extension ImprovingStore {
             observedPeakHrBpm: observedPeak
         )
         let whoop4Anchor = DualSensorFusionEngine.computePerDeviceWhoop4SkinTempAnchor(cache: whoopSensorCacheByDate)
+        let whoop4TempCal = WhoopPhysiologyEngine.calibrateWhoop4TempAgainstWatch(history: realHistory, cache: whoopSensorCacheByDate)
+        let whoopRhrBiasCal = WhoopPhysiologyEngine.calibrateWhoopRhrBiasAgainstWatch(history: realHistory, cache: whoopSensorCacheByDate)
 
         // Seed causal priors for WHOOP skin temp raw baseline, resting HR, HRV & daytime HR
         var priorWhoopRaws: [Double] = []
@@ -2150,13 +2179,15 @@ extension ImprovingStore {
                 profile: userProfile,
                 observedPeakHrBpm: observedPeak,
                 priorWhoopSkinTempRawBaseline: tempBaseRaw,
-                whoop4AnchorRaw: whoop4Anchor,
+                whoop4AnchorRaw: whoop4TempCal?.anchorRaw ?? whoop4Anchor,
                 restingHrHint: rhrHint,
                 lnHrvBaselineMean: lnHrvMean,
                 daytimeLnHrvBaselineMean: log(max(norms.hrvExpectedMs * 0.72, 12.0)),
                 daytimeHrRef: dayHrRef7d,
                 explicitLightsOutDate: lightsOutForIso,
-                calendar: cal
+                calendar: cal,
+                whoop4TempSlopeCPerRaw: whoop4TempCal?.slopeCPerRaw,
+                whoopRhrBiasOffsetBpm: whoopRhrBiasCal?.offsetBpm ?? 0.0
             )
             updatedHistory[iso] = fused
             if let r = fused.restingHrBpm { priorRhrs.append(r) }

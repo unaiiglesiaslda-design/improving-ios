@@ -1016,7 +1016,9 @@ enum AppleHealthExportImporter {
         method: HRVCalculationMethod = .bevel,
         workoutLoadSpans: [(span: ClosedRange<Int64>, strainPct: Int)] = [],
         activeKcalBuckets5m: [Int: Double] = [:],
-        includeWorkoutStress: Bool = true
+        includeWorkoutStress: Bool = true,
+        daytimeHrP10: Double? = nil,
+        baevskySiBuckets5m: [Int: Double] = [:]
     ) -> [TimedBiometricPoint] {
         guard !hrSamples.isEmpty else { return [] }
         var buckets: [Int: (sumBpm: Double, count: Int, epoch: Int64)] = [:]
@@ -1143,8 +1145,19 @@ enum AppleHealthExportImporter {
                 }
             }
 
-            let excess = max(effectiveBpm - rhrRef, 0.0)
-            var stress = (excess / (hrr * 0.56)) * 86.0 * localHrvFactor
+            // Anchor awake non-workout resting floor to stationary daytime p10 HR when available (removes orthostatic lying->sitting bias)
+            let awakeFloorHr: Double = {
+                guard !isSleeping, let p10 = daytimeHrP10, p10 > rhrRef else { return rhrRef }
+                return min(p10, rhrRef + 14.0)
+            }()
+            let awakeHrr = max(maxHr - awakeFloorHr, 42.0)
+            let excess = max(effectiveBpm - awakeFloorHr, 0.0)
+            var stress = (excess / (awakeHrr * 0.56)) * 86.0 * localHrvFactor
+            if !isSleeping, steps5m < 280 && kcal5m < 28.0, let si = baevskySiBuckets5m[bin], si > 5.0 {
+                // Blend beat-to-beat Baevsky Stress Index (50->15, 150->44, 400->70, 900->92) for sympathetic specificity
+                let siStress = min(max(12.0 + 26.5 * max(log(si / 45.0), 0.0), 8.0), 96.0)
+                stress = 0.72 * stress + 0.28 * siStress
+            }
             if !isSleeping && (steps5m >= 280 || kcal5m >= 28.0) {
                 // High unlogged ambulation/exertion (brisk walk, stairs, chores) capped so physical motion never fakes high autonomic stress
                 stress = min(stress, 32.0)

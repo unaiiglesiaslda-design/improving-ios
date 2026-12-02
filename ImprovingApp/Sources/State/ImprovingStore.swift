@@ -720,17 +720,31 @@ final class ImprovingStore: ObservableObject {
             strengthLogs: strengthLogs,
             anchorDate: selectedDate,
             spanDays: spanDays,
-            windowPageOffset: windowPageOffset
+            windowPageOffset: windowPageOffset,
+            profile: userProfile
         )
         cachedTrainingLoad[key] = computed
         return computed
     }
 
     func muscleGroupSnapshots(for date: Date? = nil) -> [MuscleGroupSnapshot] {
-        WhoopPhysiologyEngine.computeMuscleGroupSnapshots(
+        let refDate = date ?? selectedDate
+        let cal = Calendar.current
+        let wKg = max(latestBodyWeightKg ?? userProfile.weightKg, 40.0)
+        var recentProtGPerKg: [Double] = []
+        for back in 0..<3 {
+            if let dt = cal.date(byAdding: .day, value: -back, to: refDate) {
+                let iso = isoFormatter.string(from: dt)
+                let pG = (mealsByDate[iso] ?? []).reduce(0) { $0 + $1.proteinG }
+                if pG >= 25 { recentProtGPerKg.append(Double(pG) / wKg) }
+            }
+        }
+        let avgProtGKg = recentProtGPerKg.isEmpty ? nil : (recentProtGPerKg.reduce(0, +) / Double(recentProtGPerKg.count))
+        return WhoopPhysiologyEngine.computeMuscleGroupSnapshots(
             history: activeHistory,
             strengthLogs: strengthLogs,
-            anchorDate: date ?? selectedDate
+            anchorDate: refDate,
+            recentProteinGPerKg: avgProtGKg
         )
     }
 
@@ -1032,6 +1046,30 @@ final class ImprovingStore: ObservableObject {
         }
     }
 
+    var empiricalAdaptiveTdee: EmpiricalTdeeResult? {
+        let todayIso = isoFormatter.string(from: Date())
+        let completedRecent14 = activeHistory.keys
+            .filter { $0 < todayIso }
+            .sorted()
+            .suffix(14)
+            .compactMap { activeHistory[$0] }
+        let hkMaint = WhoopPhysiologyEngine.computeCalibratedMaintenanceKcal(
+            profile: userProfile,
+            recentHistory: completedRecent14
+        ).maintenanceKcal
+        var intakeByDate: [String: Int] = [:]
+        for (iso, meals) in mealsByDate where !meals.isEmpty {
+            intakeByDate[iso] = meals.reduce(0) { $0 + $1.kcal }
+        }
+        return WhoopPhysiologyEngine.computeEmpiricalAdaptiveTdee(
+            profile: userProfile,
+            history: activeHistory,
+            intakeKcalByDate: intakeByDate,
+            anchorDate: selectedDate,
+            healthKitMaintenanceKcal: hkMaint
+        )
+    }
+
     var calibratedMetabolicSnapshot: (bmrKcal: Int, maintenanceKcal: Int, usedRealBasal: Bool) {
         let todayIso = isoFormatter.string(from: Date())
         let completedRecent14 = activeHistory.keys
@@ -1039,10 +1077,14 @@ final class ImprovingStore: ObservableObject {
             .sorted()
             .suffix(14)
             .compactMap { activeHistory[$0] }
-        return WhoopPhysiologyEngine.computeCalibratedMaintenanceKcal(
+        let base = WhoopPhysiologyEngine.computeCalibratedMaintenanceKcal(
             profile: userProfile,
             recentHistory: completedRecent14
         )
+        if let emp = empiricalAdaptiveTdee {
+            return (base.bmrKcal, emp.blendedMaintenanceKcal, base.usedRealBasal)
+        }
+        return base
     }
 
     var effectiveNutritionGoals: (kcal: Int, fatG: Int, carbsG: Int, proteinG: Int) {
@@ -1853,14 +1895,164 @@ final class ImprovingStore: ObservableObject {
         let jMap = journalCheckinsByDate[selectedDateIso] ?? [:]
         let mood = journalMoodByDate[selectedDateIso]
         let note = journalNote(for: selectedDateIso)
+        let lutealActive = WhoopPhysiologyEngine.computeCyclePhase(
+            settings: cycleTrackingSettings,
+            referenceDate: selectedDate
+        )?.isLutealCalibrationActive == true
         return WhoopPhysiologyEngine.computeProactiveImmunityRadar(
             todaySummary: currentDaySummary,
             trailing60Summaries: trailing60,
             acwr: overtrainingAssessment.acwr,
             journalToday: jMap,
             moodToday: mood,
-            noteToday: note
+            noteToday: note,
+            lutealPhaseActive: lutealActive
         )
+    }
+
+    // MARK: - Precision Diagnostics, Recovery Drivers, Dynamic LTHR & Dual-Sensor 48h Export (Phases 1–6)
+
+    var todayConfidenceEvaluation: DayConfidenceEvaluation {
+        let priorNights = activeHistory.values.filter { $0.dateIso < selectedDateIso && $0.hrvMs != nil }.count
+        let day = currentDaySummary ?? RealBiometricDaySummary(dateIso: selectedDateIso)
+        return WhoopPhysiologyEngine.evaluateDayConfidence(day: day, baselineNights: priorNights)
+    }
+
+    var todayRecoveryDriversBreakdown: RecoveryDriversBreakdown {
+        guard let d = currentDaySummary, d.hasRecordedSleep else {
+            return RecoveryDriversBreakdown(drivers: [], parasympatheticSaturationDetected: false, parasympatheticNote: nil)
+        }
+        let priorDays = activeHistory.values.filter { $0.dateIso < selectedDateIso }.sorted { $0.dateIso < $1.dateIso }
+        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile)
+        let activeMethod = hrvCalculationMethod
+        let priorLnHrv = priorDays.compactMap { ($0.hrvMs ?? 0) > 2.0 ? log($0.hrvMs!) : nil }
+        let priorRhr = priorDays.compactMap(\.restingHrBpm).filter { $0 > 25.0 }
+        let priorResp = priorDays.compactMap(\.respRateRpm).filter { $0 > 5.0 }
+        let lnHrvBase = WhoopPhysiologyEngine.computeRollingBaseline(
+            priorValues: priorLnHrv,
+            populationMean: log(max(norms.hrvExpectedMs * activeMethod.hrvPopulationScale, 15.0)),
+            populationSigma: activeMethod.hrvPopulationSigma,
+            floorSigma: activeMethod.hrvFloorSigma,
+            windowDays: activeMethod.baselineWindowDays,
+            useEwmaDecay: activeMethod.usesEwmaBaselineDecay,
+            ewmaHalfLifeDays: activeMethod.ewmaHalfLifeDays
+        )
+        let rhrBase = WhoopPhysiologyEngine.computeRollingBaseline(
+            priorValues: priorRhr,
+            populationMean: norms.restingHrExpected,
+            populationSigma: WhoopPhysiologyEngine.baselinePopulationRhrSigma,
+            floorSigma: WhoopPhysiologyEngine.baselineFloorRhrSigma,
+            windowDays: activeMethod.baselineWindowDays,
+            useEwmaDecay: activeMethod.usesEwmaBaselineDecay,
+            ewmaHalfLifeDays: activeMethod.ewmaHalfLifeDays
+        )
+        let respBase = WhoopPhysiologyEngine.computeRollingBaseline(
+            priorValues: priorResp,
+            populationMean: (norms.respLowRpm + norms.respHighRpm) / 2.0,
+            populationSigma: WhoopPhysiologyEngine.baselinePopulationRespSigma,
+            floorSigma: WhoopPhysiologyEngine.baselineFloorRespSigma,
+            windowDays: activeMethod.baselineWindowDays,
+            useEwmaDecay: activeMethod.usesEwmaBaselineDecay,
+            ewmaHalfLifeDays: activeMethod.ewmaHalfLifeDays
+        )
+        let lutealActive = WhoopPhysiologyEngine.computeCyclePhase(
+            settings: cycleTrackingSettings,
+            referenceDate: selectedDate
+        )?.isLutealCalibrationActive == true
+        let sleepMetric = (activeMethod == .whoop) ? (d.sleepPerformancePct ?? d.sleepPct) : d.sleepPct
+        return WhoopPhysiologyEngine.computeRecoveryDrivers(
+            hrvMs: d.hrvMs,
+            rhrBpm: d.restingHrBpm,
+            respRpm: d.respRateRpm,
+            spo2Pct: d.spo2Percent,
+            wristTempDeltaC: d.wristTempDeltaC,
+            lnHrvBaseline: lnHrvBase,
+            rhrBaseline: rhrBase,
+            respBaseline: respBase,
+            profile: userProfile,
+            sleepPct: sleepMetric,
+            method: activeMethod,
+            lutealPhaseActive: lutealActive
+        )
+    }
+
+    var dynamicLthrEstimate: LactateThresholdEstimate {
+        let hist = activeHistory.values.sorted { $0.dateIso < $1.dateIso }
+        let peak = WhoopPhysiologyEngine.computeObservedPeakHrBpm(history: hist, profile: userProfile)
+        return WhoopPhysiologyEngine.estimateDynamicLthr(history: hist, profile: userProfile, observedPeakHrBpm: peak)
+    }
+
+    var runningBiomechanicsSnapshot: NeuromuscularFatigueSnapshot? {
+        let recentWks = trailingCalendarSummaries(days: 28)
+            .compactMap(\.summary)
+            .flatMap(\.workouts)
+        return WhoopPhysiologyEngine.evaluateRunningBiomechanics(recentWorkouts: recentWks)
+    }
+
+    /// Exports an anonymized 48-hour dual-sensor diagnostic JSON report (Watch vs WHOOP concordance, R-R coverage,
+    /// over-count rejections, RTC drift, skin-temp/RHR cross-calibration & zone totals) for real-hardware tuning.
+    func exportDualSensorDiagnosticsJson() -> String {
+        let cal = Calendar.current
+        let anchor = cal.startOfDay(for: selectedDate)
+        let last2Isos: [String] = [1, 0].compactMap { back in
+            cal.date(byAdding: .day, value: -back, to: anchor).map { isoFormatter.string(from: $0) }
+        }
+        let tempCal = WhoopPhysiologyEngine.calibrateWhoop4TempAgainstWatch(history: realHistory, cache: whoopSensorCacheByDate)
+        let rhrCal = WhoopPhysiologyEngine.calibrateWhoopRhrBiasAgainstWatch(history: realHistory, cache: whoopSensorCacheByDate)
+        let daysPayload: [[String: Any]] = last2Isos.map { iso in
+            let d = realHistory[iso]
+            let c = whoopSensorCacheByDate[iso]
+            let bins = c?.sortedBins ?? []
+            let overCountRejectedBins = bins.filter { $0.rrOverCountRejected == true }.count
+            var row: [String: Any] = [
+                "fecha": iso,
+                "whoop_bins_5m": bins.count,
+                "whoop_latidos_rr": c?.totalRrBeats ?? 0,
+                "whoop_bins_sobreconteo_rechazados": overCountRejectedBins
+            ]
+            if let fl = d?.dualSensorFusionLabel { row["origen_fusion"] = fl }
+            if let conc = d?.dualSensorConcordanceLabel { row["concordancia"] = conc }
+            if let cov = d?.whoopNightCoveragePct { row["cobertura_nocturna_whoop_pct"] = cov }
+            if let r = d?.restingHrBpm { row["fcr_final_ppm"] = r }
+            if let wr = d?.watchBaselineRhrBpm { row["fcr_watch_ppm"] = wr }
+            if let h = d?.hrvMs { row["vfc_final_ms"] = h }
+            if let wh = d?.watchBaselineHrvMs { row["vfc_watch_ms"] = wh }
+            if let lfhf = d?.overnightLfHfRatio { row["lf_hf_nocturno"] = lfhf }
+            if let si = d?.baevskySiMean { row["baevsky_si_diurno"] = si }
+            if let p10 = d?.daytimeHrP10Bpm { row["fc_diurna_p10_ppm"] = p10 }
+            if let slope = d?.sleepSession?.recoverySlopeBpmPerHour { row["pendiente_recuperacion_ppm_h"] = slope }
+            if let zones = d?.hrZoneMinutes { row["zonas_fc_z1_z5_min"] = zones }
+            return row
+        }
+        var report: [String: Any] = [
+            "generado_utc": ISO8601DateFormatter().string(from: Date()),
+            "modo_fusion": dualSensorFusionMode.rawValue,
+            "modelo_whoop": preferredWhoopModel.rawValue,
+            "whoop_conectada": whoopConnected,
+            "deriva_reloj_whoop_seg": whoopClockDriftSeconds ?? 0,
+            "dias_cache_whoop": whoopSensorCacheByDate.count,
+            "lthr_estimado_ppm": dynamicLthrEstimate.lthrBpm,
+            "confianza_hoy": todayConfidenceEvaluation.tier.rawValue,
+            "dias_48h": daysPayload
+        ]
+        if let tc = tempCal {
+            report["calibracion_temp_watch_whoop"] = [
+                "anchor_raw": tc.anchorRaw,
+                "slope_c_por_raw": tc.slopeCPerRaw,
+                "noches_emparejadas": tc.pairedNights
+            ]
+        }
+        if let rc = rhrCal {
+            report["calibracion_fcr_watch_whoop"] = [
+                "offset_ppm": rc.offsetBpm,
+                "noches_emparejadas": rc.pairedNights
+            ]
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]),
+           let json = String(data: data, encoding: .utf8) {
+            return json
+        }
+        return "{}"
     }
 
     func applyImmunityProtectiveProtocol() {

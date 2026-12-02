@@ -658,6 +658,12 @@ struct EffortEventItem: Identifiable, Codable, Hashable {
     var locationName: String? = nil
     var splits: [WorkoutSplitItem]? = nil
     var loggedExercises: [WorkoutExerciseEntry]? = nil
+    var hrRecovery2MinBpm: Double? = nil
+    var aerobicDecouplingPct: Double? = nil
+    var powerTss: Double? = nil
+    var avgGroundContactTimeMs: Double? = nil
+    var avgVerticalOscillationCm: Double? = nil
+    var avgStrideLengthM: Double? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, title, timeRange, durationMin, avgHrBpm, strainScore, strainPct
@@ -667,6 +673,8 @@ struct EffortEventItem: Identifiable, Codable, Hashable {
         case activeDurationSec, totalDurationSec, totalKcal, minHrBpm, maxHrBpm
         case sourceName, reflectionNote, hrZoneSeconds6, hrSamples
         case routePoints, locationName, splits, loggedExercises
+        case hrRecovery2MinBpm, aerobicDecouplingPct, powerTss
+        case avgGroundContactTimeMs, avgVerticalOscillationCm, avgStrideLengthM
     }
 
     init(
@@ -703,7 +711,13 @@ struct EffortEventItem: Identifiable, Codable, Hashable {
         routePoints: [WorkoutRoutePoint]? = nil,
         locationName: String? = nil,
         splits: [WorkoutSplitItem]? = nil,
-        loggedExercises: [WorkoutExerciseEntry]? = nil
+        loggedExercises: [WorkoutExerciseEntry]? = nil,
+        hrRecovery2MinBpm: Double? = nil,
+        aerobicDecouplingPct: Double? = nil,
+        powerTss: Double? = nil,
+        avgGroundContactTimeMs: Double? = nil,
+        avgVerticalOscillationCm: Double? = nil,
+        avgStrideLengthM: Double? = nil
     ) {
         self.id = id
         self.title = title
@@ -739,6 +753,12 @@ struct EffortEventItem: Identifiable, Codable, Hashable {
         self.locationName = locationName
         self.splits = splits
         self.loggedExercises = loggedExercises
+        self.hrRecovery2MinBpm = hrRecovery2MinBpm
+        self.aerobicDecouplingPct = aerobicDecouplingPct
+        self.powerTss = powerTss
+        self.avgGroundContactTimeMs = avgGroundContactTimeMs
+        self.avgVerticalOscillationCm = avgVerticalOscillationCm
+        self.avgStrideLengthM = avgStrideLengthM
     }
 
     init(from decoder: Decoder) throws {
@@ -777,6 +797,12 @@ struct EffortEventItem: Identifiable, Codable, Hashable {
         locationName = try c.decodeIfPresent(String.self, forKey: .locationName)
         splits = try c.decodeIfPresent([WorkoutSplitItem].self, forKey: .splits)
         loggedExercises = try c.decodeIfPresent([WorkoutExerciseEntry].self, forKey: .loggedExercises)
+        hrRecovery2MinBpm = try c.decodeIfPresent(Double.self, forKey: .hrRecovery2MinBpm)
+        aerobicDecouplingPct = try c.decodeIfPresent(Double.self, forKey: .aerobicDecouplingPct)
+        powerTss = try c.decodeIfPresent(Double.self, forKey: .powerTss)
+        avgGroundContactTimeMs = try c.decodeIfPresent(Double.self, forKey: .avgGroundContactTimeMs)
+        avgVerticalOscillationCm = try c.decodeIfPresent(Double.self, forKey: .avgVerticalOscillationCm)
+        avgStrideLengthM = try c.decodeIfPresent(Double.self, forKey: .avgStrideLengthM)
     }
 }
 
@@ -884,6 +910,9 @@ struct SleepSessionDetail: Codable, Equatable {
     var sleepHrvSamples: [TimedBiometricPoint] = []
     var sleepRespSamples: [TimedBiometricPoint] = []
     var sleepSpo2Samples: [TimedBiometricPoint] = []
+    var recoverySlopeBpmPerHour: Double? = nil
+    var nadirMinuteOfDay: Int? = nil
+    var isWhoopEstimatedStaging: Bool? = nil
 }
 
 enum JournalCheckState: String, Codable {
@@ -947,6 +976,8 @@ struct JournalHabitImpactItem: Identifiable, Equatable {
     var pValue: Double? = nil
     var isStatisticallySignificant: Bool = false
     var statisticalBadge: String? = nil
+    var fdrQValue: Double? = nil
+    var isConfounderAdjusted: Bool = false
 
     var daysRemainingFor30d: Int {
         max(30 - max(loggedDaysCount, daysSpanCount), 0)
@@ -1957,6 +1988,12 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
     /// Cross-device concordance & WHOOP nocturnal coverage diagnostics (optional, backward-compatible).
     var dualSensorConcordanceLabel: String? = nil
     var whoopNightCoveragePct: Int? = nil
+    /// Precision Masterplan telemetry (optional, 100% backward-compatible).
+    var confidenceTierRaw: String? = nil
+    var baevskySiMean: Double? = nil
+    var overnightLfHfRatio: Double? = nil
+    var parasympatheticSaturationFlag: Bool? = nil
+    var daytimeHrP10Bpm: Double? = nil
 
     /// Minimum real asleep duration (2 hours) required for a session to qualify as a genuine primary sleep
     /// rather than a short couch doze, sensor glitch, or partial early-night fragment at ~01:00 AM.
@@ -1991,6 +2028,7 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         case dualSensorFusionLabel, sleepSourceLabel, stressSourceLabel, hrvSourceDeviceLabel
         case watchBaselineHrvMs, watchBaselineHrvLabel, watchBaselineHrvSampleCount, watchBaselineRhrBpm
         case dualSensorConcordanceLabel, whoopNightCoveragePct
+        case confidenceTierRaw, baevskySiMean, overnightLfHfRatio, parasympatheticSaturationFlag, daytimeHrP10Bpm
     }
 
     init(
@@ -2055,7 +2093,12 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         watchBaselineHrvSampleCount: Int? = nil,
         watchBaselineRhrBpm: Double? = nil,
         dualSensorConcordanceLabel: String? = nil,
-        whoopNightCoveragePct: Int? = nil
+        whoopNightCoveragePct: Int? = nil,
+        confidenceTierRaw: String? = nil,
+        baevskySiMean: Double? = nil,
+        overnightLfHfRatio: Double? = nil,
+        parasympatheticSaturationFlag: Bool? = nil,
+        daytimeHrP10Bpm: Double? = nil
     ) {
         self.dateIso = dateIso
         self.liveHrBpm = liveHrBpm
@@ -2119,6 +2162,11 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         self.watchBaselineRhrBpm = watchBaselineRhrBpm
         self.dualSensorConcordanceLabel = dualSensorConcordanceLabel
         self.whoopNightCoveragePct = whoopNightCoveragePct
+        self.confidenceTierRaw = confidenceTierRaw
+        self.baevskySiMean = baevskySiMean
+        self.overnightLfHfRatio = overnightLfHfRatio
+        self.parasympatheticSaturationFlag = parasympatheticSaturationFlag
+        self.daytimeHrP10Bpm = daytimeHrP10Bpm
     }
 
     init(from decoder: Decoder) throws {
@@ -2186,6 +2234,11 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         watchBaselineRhrBpm = try c.decodeIfPresent(Double.self, forKey: .watchBaselineRhrBpm)
         dualSensorConcordanceLabel = try c.decodeIfPresent(String.self, forKey: .dualSensorConcordanceLabel)
         whoopNightCoveragePct = try c.decodeIfPresent(Int.self, forKey: .whoopNightCoveragePct)
+        confidenceTierRaw = try c.decodeIfPresent(String.self, forKey: .confidenceTierRaw)
+        baevskySiMean = try c.decodeIfPresent(Double.self, forKey: .baevskySiMean)
+        overnightLfHfRatio = try c.decodeIfPresent(Double.self, forKey: .overnightLfHfRatio)
+        parasympatheticSaturationFlag = try c.decodeIfPresent(Bool.self, forKey: .parasympatheticSaturationFlag)
+        daytimeHrP10Bpm = try c.decodeIfPresent(Double.self, forKey: .daytimeHrP10Bpm)
     }
 }
 
@@ -2251,11 +2304,18 @@ struct WhoopBleFiveMinBin: Codable, Equatable, Hashable {
     var hrBpm5HistogramSec: [Int: Int]? = nil
     /// Active 1-minute mean HR (`offset 0...4 -> bpm`) for Watch partial dropout gap-healing & HIIT curves.
     var minuteHrValues: [Int: Double]? = nil
+    /// Precision Phase 1–2 frequency-domain & autonomic stress fields (optional, backward-compatible).
+    var hfPowerMs2: Double? = nil
+    var lfHfRatio: Double? = nil
+    var baevskySi: Double? = nil
+    var dynAccelG: Double? = nil
+    var rrOverCountRejected: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
         case minuteOfDay, epochSec, avgHrBpm, minHrBpm, maxHrBpm, hrSampleCount
         case rmssdMs, rrBeatCount, rsaRespRpm, motionDeltaG, stepDelta, skinTempRawMedian
         case hrSumBpm, isHistoricalAuthoritative, hrBpm5HistogramSec, minuteHrValues
+        case hfPowerMs2, lfHfRatio, baevskySi, dynAccelG, rrOverCountRejected
     }
 
     init(
@@ -2274,7 +2334,12 @@ struct WhoopBleFiveMinBin: Codable, Equatable, Hashable {
         hrSumBpm: Double? = nil,
         isHistoricalAuthoritative: Bool? = nil,
         hrBpm5HistogramSec: [Int: Int]? = nil,
-        minuteHrValues: [Int: Double]? = nil
+        minuteHrValues: [Int: Double]? = nil,
+        hfPowerMs2: Double? = nil,
+        lfHfRatio: Double? = nil,
+        baevskySi: Double? = nil,
+        dynAccelG: Double? = nil,
+        rrOverCountRejected: Bool? = nil
     ) {
         self.minuteOfDay = minuteOfDay
         self.epochSec = epochSec
@@ -2292,6 +2357,11 @@ struct WhoopBleFiveMinBin: Codable, Equatable, Hashable {
         self.isHistoricalAuthoritative = isHistoricalAuthoritative
         self.hrBpm5HistogramSec = hrBpm5HistogramSec
         self.minuteHrValues = minuteHrValues
+        self.hfPowerMs2 = hfPowerMs2
+        self.lfHfRatio = lfHfRatio
+        self.baevskySi = baevskySi
+        self.dynAccelG = dynAccelG
+        self.rrOverCountRejected = rrOverCountRejected
     }
 
     init(from decoder: Decoder) throws {
@@ -2312,6 +2382,11 @@ struct WhoopBleFiveMinBin: Codable, Equatable, Hashable {
         isHistoricalAuthoritative = try c.decodeIfPresent(Bool.self, forKey: .isHistoricalAuthoritative)
         hrBpm5HistogramSec = try c.decodeIfPresent([Int: Int].self, forKey: .hrBpm5HistogramSec)
         minuteHrValues = try c.decodeIfPresent([Int: Double].self, forKey: .minuteHrValues)
+        hfPowerMs2 = try c.decodeIfPresent(Double.self, forKey: .hfPowerMs2)
+        lfHfRatio = try c.decodeIfPresent(Double.self, forKey: .lfHfRatio)
+        baevskySi = try c.decodeIfPresent(Double.self, forKey: .baevskySi)
+        dynAccelG = try c.decodeIfPresent(Double.self, forKey: .dynAccelG)
+        rrOverCountRejected = try c.decodeIfPresent(Bool.self, forKey: .rrOverCountRejected)
     }
 }
 

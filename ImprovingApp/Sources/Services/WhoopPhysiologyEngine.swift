@@ -1178,9 +1178,14 @@ enum WhoopPhysiologyEngine {
                     if d <= th1 {
                         sqDiffSum += d * d
                         diffCount += 1
+                        prevClean = rr
+                    } else {
+                        // Break contiguity on sudden artifact jump (> th1) so it cannot poison the next pair
+                        prevClean = nil
                     }
+                } else {
+                    prevClean = rr
                 }
-                prevClean = rr
             }
         }
 
@@ -1433,34 +1438,45 @@ enum WhoopPhysiologyEngine {
         let mad = absDevs.count % 2 == 1 ? absDevs[absDevs.count / 2] : (absDevs[absDevs.count / 2 - 1] + absDevs[absDevs.count / 2]) / 2.0
         let robustSigma = max(1.4826 * mad, floorSigma)
 
-        // Winsorize extreme outliers (> 3 SD) so single illness/alcohol nights never skew baseline
-        let clamped = window.map { min(max($0, med - 3.0 * robustSigma), med + 3.0 * robustSigma) }
+        // Early-life anti-anchoring (n < 8): use wider Winsor band & faster half-life so 1-2 initial outliers never lock the baseline;
+        // once mature (n >= 10), reject hard outliers (> 5σ, e.g. acute fever) from dragging the baseline center!
+        let isYoung = n < 8
+        let winsorK = isYoung ? 3.5 : 3.0
+        let hardGateK = 5.0
+        let filteredWindow: [(idx: Int, val: Double)] = window.enumerated().compactMap { (i, v) in
+            if !isYoung && n >= 10 && abs(v - med) > hardGateK * robustSigma {
+                return nil
+            }
+            let wVal = min(max(v, med - winsorK * robustSigma), med + winsorK * robustSigma)
+            return (i, wVal)
+        }
+        let activeSeries = filteredWindow.isEmpty ? window.enumerated().map { ($0.offset, min(max($0.element, med - 3.0 * robustSigma), med + 3.0 * robustSigma)) } : filteredWindow
 
         let wMean: Double
         let effSigma: Double
-        if useEwmaDecay && n >= 2 {
-            // WHOOP recency-weighted exponential decay inside the rolling 30d window
-            let halfLife = max(ewmaHalfLifeDays, 3.0)
+        if useEwmaDecay && activeSeries.count >= 2 {
+            // WHOOP recency-weighted exponential decay inside the rolling window (adaptive early-life half-life <= 3.5d)
+            let halfLife = isYoung ? min(max(ewmaHalfLifeDays, 3.0), 3.5) : max(ewmaHalfLifeDays, 3.0)
             var weightedSum = 0.0
             var weightTotal = 0.0
-            for (i, val) in clamped.enumerated() {
-                let ageDays = Double(n - 1 - i)
+            for item in activeSeries {
+                let ageDays = Double(n - 1 - item.idx)
                 let w = pow(0.5, ageDays / halfLife)
-                weightedSum += w * val
+                weightedSum += w * item.val
                 weightTotal += w
             }
-            wMean = weightTotal > 0 ? (weightedSum / weightTotal) : (clamped.reduce(0, +) / Double(n))
-            var varSum = 0.0
-            for (i, val) in clamped.enumerated() {
-                let ageDays = Double(n - 1 - i)
+            wMean = weightTotal > 0 ? (weightedSum / weightTotal) : (activeSeries.reduce(0.0) { $0 + $1.val } / Double(activeSeries.count))
+            var weightedAbsDev = 0.0
+            for item in activeSeries {
+                let ageDays = Double(n - 1 - item.idx)
                 let w = pow(0.5, ageDays / halfLife)
-                let d = val - wMean
-                varSum += w * d * d
+                weightedAbsDev += w * abs(item.val - wMean)
             }
-            let weightedSd = weightTotal > 0 ? sqrt(varSum / weightTotal) : robustSigma
-            effSigma = max(0.55 * robustSigma + 0.45 * weightedSd, floorSigma)
+            // MAD-EWMA Gaussian-equivalent dispersion (`sigma = 1.253 * E[|X - mu|]`) blended with rolling MAD
+            let madEwmaSigma = weightTotal > 0 ? (1.253 * (weightedAbsDev / weightTotal)) : robustSigma
+            effSigma = max(0.50 * robustSigma + 0.50 * madEwmaSigma, floorSigma)
         } else {
-            wMean = clamped.reduce(0, +) / Double(clamped.count)
+            wMean = activeSeries.reduce(0.0) { $0 + $1.val } / Double(activeSeries.count)
             effSigma = robustSigma
         }
 
@@ -2497,15 +2513,16 @@ enum WhoopPhysiologyEngine {
 
     // MARK: - Acute/Chronic EWMA Training Load Engine (Cardio & Muscular — Matches Bevel 7-State Breakdown!)
 
-    /// Computes genuine Bevel-style Acute (7d EWMA) vs Chronic (28d EWMA) Cardio or Muscular Training Load
-    /// strictly from real recorded workouts, HR zones, active calories, and logged strength sets.
+    /// Computes genuine Bevel-style Acute (7d EWMA) vs Chronic (42d EWMA) Cardio or Muscular Training Load
+    /// strictly from real pre-logarithmic TRIMP / Power TSS, HR zones, real profile body weight, and logged strength sets.
     static func computeTrainingLoadAnalysis(
         tab: TrainingLoadTab,
         history: [String: RealBiometricDaySummary],
         strengthLogs: [StrengthLoggedSet],
         anchorDate: Date,
         spanDays: Int,
-        windowPageOffset: Int
+        windowPageOffset: Int,
+        profile: UserPhysiologyProfile = UserPhysiologyProfile()
     ) -> TrainingLoadAnalysis {
         let cal = Calendar.current
         let anchorStart = cal.startOfDay(for: anchorDate)
@@ -2525,6 +2542,11 @@ enum WhoopPhysiologyEngine {
 
         let setsByDay = Dictionary(grouping: strengthLogs.filter(\.completed), by: \.dateIso)
         let firstHistoryIso = history.keys.sorted().first ?? isoFmt.string(from: anchorStart)
+        let observedPeak = computeObservedPeakHrBpm(history: Array(history.values), profile: profile)
+        let norms = computePersonalizedNorms(profile: profile, observedPeakHrBpm: observedPeak)
+        let maxHr = Double(norms.maxHrBpm)
+        let defaultRhr = norms.restingHrExpected
+        let userWeightKg = max(profile.weightKg, 40.0)
 
         // Bevel / Banister standard: ATL = 7 days, CTL = 42 days (6 weeks)
         let alphaAcute = 2.0 / (7.0 + 1.0)
@@ -2545,9 +2567,15 @@ enum WhoopPhysiologyEngine {
             let dailyStimulus: Double
             if tab == .cardio {
                 if let d = summary {
-                    // Bevel Cardio Load strictly tracks intentional workouts (with HR zone fallback only when workouts weren't exported separately)
+                    let dayRhr = d.restingHrBpm ?? defaultRhr
+                    // Pre-logarithmic Power TSS / Banister TRIMP preserves linear proportionality for long endurance sessions!
                     let workoutStim = d.workouts.reduce(0.0) { acc, w in
-                        acc + Double(w.strainPct) * 0.44
+                        acc + computeRawCardioTrimpForTrainingLoad(
+                            workout: w,
+                            profile: profile,
+                            rhrBpm: dayRhr,
+                            maxHrBpm: maxHr
+                        )
                     }
                     let zoneSum = d.hrZoneMinutes.reduce(0, +)
                     let zoneStim: Double = {
@@ -2560,10 +2588,10 @@ enum WhoopPhysiologyEngine {
                     dailyStimulus = 0.0
                 }
             } else {
-                // Muscular load: biomechanical logged exercises + real strength workouts + logged strength sets & tonnage
+                // Muscular load: biomechanical logged exercises (using real userWeightKg!) + real strength workouts + logged sets
                 let wkStrengthStim: Double = (summary?.workouts ?? []).reduce(0.0) { acc, w in
                     if let exList = w.loggedExercises, !exList.isEmpty {
-                        let bioLoad = computeBiomechanicalMuscularLoad(for: w, userWeightKg: 72.0)
+                        let bioLoad = computeBiomechanicalMuscularLoad(for: w, userWeightKg: userWeightKg)
                         return acc + bioLoad * 0.85
                     }
                     let isStr = w.categoryLabel.localizedCaseInsensitiveContains("fuerza")
@@ -2864,7 +2892,8 @@ enum WhoopPhysiologyEngine {
     static func computeMuscleGroupSnapshots(
         history: [String: RealBiometricDaySummary],
         strengthLogs: [StrengthLoggedSet],
-        anchorDate: Date
+        anchorDate: Date,
+        recentProteinGPerKg: Double? = nil
     ) -> [MuscleGroupSnapshot] {
         let cal = Calendar.current
         let anchorStart = cal.startOfDay(for: anchorDate)
@@ -2872,20 +2901,54 @@ enum WhoopPhysiologyEngine {
         isoFmt.locale = Locale(identifier: "en_US_POSIX")
         isoFmt.dateFormat = "yyyy-MM-dd"
 
+        // Anatomical muscle recovery time constants (tau in hours):
+        // Large compound groups recover slower (~66–72h) vs smaller isolation/stabilizer groups (~40–48h)
+        func recoveryTauHours(for muscle: MuscleGroupKind) -> Double {
+            switch muscle {
+            case .cuadriceps, .isquiotibiales, .gluteos, .lumbares:
+                return 68.0
+            case .pectorales, .dorsales, .espaldaAlta, .aductores, .abductores:
+                return 58.0
+            case .hombros, .trapecio, .triceps, .flexoresCadera:
+                return 48.0
+            case .biceps, .antebrazo, .pantorrillas, .abdominales, .oblicuos, .cuello, .manguitoRotador:
+                return 42.0
+            }
+        }
+
+        // Modulate recovery speed modestly by recent 3-day Recovery % & protein adequacy (g/kg)
+        let recent3Recs: [Double] = (0..<3).compactMap { back -> Double? in
+            guard let dt = cal.date(byAdding: .day, value: -back, to: anchorStart),
+                  let r = history[isoFmt.string(from: dt)]?.recoveryPct else { return nil }
+            return Double(r)
+        }
+        let recSpeedFactor: Double = {
+            guard !recent3Recs.isEmpty else { return 1.0 }
+            let avgRec = recent3Recs.reduce(0, +) / Double(recent3Recs.count)
+            // 85% recovery -> ~10% faster clearance; 35% recovery -> ~15% slower clearance
+            return min(max(1.0 + (avgRec - 65.0) * 0.0045, 0.82), 1.15)
+        }()
+        let proteinSpeedFactor: Double = {
+            guard let gkg = recentProteinGPerKg, gkg > 0.3 else { return 1.0 }
+            if gkg >= 1.6 { return 1.06 }
+            if gkg < 1.1 { return 0.90 }
+            return 1.0
+        }()
+        let globalSpeedMult = recSpeedFactor * proteinSpeedFactor
+
         var fatigueMap: [MuscleGroupKind: Double] = [:]
         var setsMap: [MuscleGroupKind: Int] = [:]
         var volMap: [MuscleGroupKind: Double] = [:]
         var trainedCountMap: [MuscleGroupKind: Int] = [:]
         var loadMap: [MuscleGroupKind: Double] = [:]
 
-        // Look back 14 days for physiological freshness decay (48-72h half-life) and 30 days for volume/load
+        // Look back 14 days for anatomical freshness decay and 30 days for volume/load
         let setsByDay = Dictionary(grouping: strengthLogs.filter(\.completed), by: \.dateIso)
 
         for back in 0..<30 {
             guard let dt = cal.date(byAdding: .day, value: -back, to: anchorStart) else { continue }
             let iso = isoFmt.string(from: dt)
             let hoursAgo = Double(back * 24 + 12)
-            let decay = exp(-hoursAgo / 56.0) // ~39h half-life (~85-95% recovered after 5 days)
             let loadDecay = exp(-Double(back) / 10.0)
 
             // 1. Explicit logged strength sets (exact exercise -> muscle mapping!)
@@ -2893,6 +2956,7 @@ enum WhoopPhysiologyEngine {
                 for s in daySets {
                     let vol = Double(s.reps) * max(s.weightKg, 10.0)
                     for m in s.primaryMuscles {
+                        let decay = exp(-(hoursAgo * globalSpeedMult) / recoveryTauHours(for: m))
                         setsMap[m, default: 0] += 1
                         volMap[m, default: 0] += vol
                         trainedCountMap[m, default: 0] += 1
@@ -2902,6 +2966,7 @@ enum WhoopPhysiologyEngine {
                         }
                     }
                     for m in s.secondaryMuscles {
+                        let decay = exp(-(hoursAgo * globalSpeedMult) / recoveryTauHours(for: m))
                         volMap[m, default: 0] += vol * 0.4
                         trainedCountMap[m, default: 0] += 1
                         loadMap[m, default: 0] += (2.0 + vol / 440.0) * loadDecay
@@ -2922,6 +2987,7 @@ enum WhoopPhysiologyEngine {
                     let mapping = inferMusclesForWorkout(w)
                     let baseStim = max(Double(w.strainPct) * 1.15, Double(w.durationMin) * 0.65)
                     for m in mapping.primary {
+                        let decay = exp(-(hoursAgo * globalSpeedMult) / recoveryTauHours(for: m))
                         trainedCountMap[m, default: 0] += 1
                         loadMap[m, default: 0] += baseStim * 0.45 * loadDecay
                         if back < 14 {
@@ -2929,6 +2995,7 @@ enum WhoopPhysiologyEngine {
                         }
                     }
                     for m in mapping.secondary {
+                        let decay = exp(-(hoursAgo * globalSpeedMult) / recoveryTauHours(for: m))
                         trainedCountMap[m, default: 0] += 1
                         loadMap[m, default: 0] += baseStim * 0.22 * loadDecay
                         if back < 14 {
@@ -3946,65 +4013,25 @@ enum WhoopPhysiologyEngine {
         acwr: Double,
         journalToday: [String: JournalCheckState],
         moodToday: Int?,
-        noteToday: String
+        noteToday: String,
+        lutealPhaseActive: Bool = false
     ) -> ProactiveImmunityRadarSnapshot {
-        let prior = trailing60Summaries.dropLast()
-        func mean(_ vals: [Double]) -> Double? {
-            guard vals.count >= 4 else { return nil }
-            return vals.reduce(0, +) / Double(vals.count)
-        }
-        let baseHrv = mean(prior.compactMap(\.hrvMs))
-        let baseRhr = mean(prior.compactMap(\.restingHrBpm))
-        let baseResp = mean(prior.compactMap(\.respRateRpm))
-        let tempPriorVals: [Double] = prior.compactMap { s in
-            if let a = s.wristTempAbsoluteC { return a }
-            if let d = s.wristTempDeltaC { return 35.8 + d }
-            return nil
-        }
-        let baseTemp = mean(tempPriorVals)
+        let prior = Array(trailing60Summaries.dropLast())
+        let multi = computeMultivariateIllnessDistance(
+            today: todaySummary,
+            priorSummaries: prior,
+            lutealPhaseActive: lutealPhaseActive
+        )
+        var signals = multi.signals
+        var score = multi.earlyWarningTriggered ? 4 : (multi.alignedSignalCount >= 2 && multi.mahalanobisDistance >= 2.6 ? 3 : 0)
 
-        var signals: [String] = []
-        var score = 0
-
-        if let curHrv = todaySummary?.hrvMs, let bHrv = baseHrv, bHrv > 5 {
-            let pct = ((curHrv - bHrv) / bHrv) * 100.0
-            if pct <= -18.0 {
+        // Retain fallback single-vital checks when < 4 prior nights exist for robust personal sigma
+        if prior.count < 4, let relDelta = todaySummary?.wristTempDeltaC {
+            let effTemp = lutealPhaseActive ? (relDelta - 0.30) : relDelta
+            if effTemp >= 0.45 {
                 score += 2
-                signals.append(String(format: "VFC %.0f%% bajo tu base", pct))
-            } else if pct <= -11.0 {
-                score += 1
-                signals.append(String(format: "VFC %.0f%% vs base", pct))
-            }
-        }
-        if let curRhr = todaySummary?.restingHrBpm, let bRhr = baseRhr {
-            let delta = curRhr - bRhr
-            if delta >= 4.5 {
-                score += 2
-                signals.append(String(format: "FCR +%.1f ppm", locale: Locale(identifier: "es_ES"), delta))
-            } else if delta >= 2.8 {
-                score += 1
-                signals.append(String(format: "FCR +%.1f ppm", locale: Locale(identifier: "es_ES"), delta))
-            }
-        }
-        let curTempVal: Double? = todaySummary?.wristTempAbsoluteC ?? todaySummary?.wristTempDeltaC.map { 35.8 + $0 }
-        if let curTemp = curTempVal, let bTemp = baseTemp {
-            let tDelta = curTemp - bTemp
-            if tDelta >= 0.40 {
-                score += 2
-                signals.append(String(format: "Temp. muñeca +%.2f °C", locale: Locale(identifier: "es_ES"), tDelta))
-            } else if tDelta >= 0.25 {
-                score += 1
-                signals.append(String(format: "Temp. muñeca +%.2f °C", locale: Locale(identifier: "es_ES"), tDelta))
-            }
-        } else if let relDelta = todaySummary?.wristTempDeltaC, relDelta >= 0.40 {
-            score += 2
-            signals.append(String(format: "Temp. muñeca +%.2f °C", locale: Locale(identifier: "es_ES"), relDelta))
-        }
-        if let curResp = todaySummary?.respRateRpm, let bResp = baseResp {
-            let rDelta = curResp - bResp
-            if rDelta >= 1.3 {
-                score += 2
-                signals.append(String(format: "FR +%.1f rpm", locale: Locale(identifier: "es_ES"), rDelta))
+                let txt = String(format: "Temp. muñeca +%.2f °C", locale: Locale(identifier: "es_ES"), relDelta)
+                if !signals.contains(txt) { signals.append(txt) }
             }
         }
         let lowNote = noteToday.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
@@ -4020,9 +4047,8 @@ enum WhoopPhysiologyEngine {
             signals.append("Posibles síntomas descritos en nota")
         }
 
-        // Strict illness-only detection: no "Vigilancia autonómica preventiva" (riskLevel == 1 removed).
-        // Only raise riskLevel == 2 when explicit illness/fever is reported OR multiple real vitals deviate sharply.
-        let riskLevel: Int = (hasFeverOrIllness || score >= 4) ? 2 : 0
+        // Strict illness-only detection: trigger when explicit illness/fever OR multivariate Mahalanobis distance confirms multi-vital deviation
+        let riskLevel: Int = (hasFeverOrIllness || multi.earlyWarningTriggered || score >= 4) ? 2 : 0
 
         var mismatch: String? = nil
         if riskLevel == 2, let rec = todaySummary?.recoveryPct, todaySummary?.hasRecordedSleep == true,
@@ -4030,7 +4056,7 @@ enum WhoopPhysiologyEngine {
             mismatch = "Tu biometría marca \(rec)% en verde, pero reportas síntomas de posible enfermedad: priorizamos el descanso y recortamos el esfuerzo objetivo."
         }
 
-        let confidence = min(94, 55 + signals.count * 10)
+        let confidence = min(96, 56 + signals.count * 9 + (multi.earlyWarningTriggered ? 8 : 0))
         let strainCut = riskLevel == 2 ? 32 : 0
         let extraWater = riskLevel == 2 ? 750 : 0
         let earlyBed = riskLevel == 2 ? 45 : 0
@@ -4039,7 +4065,8 @@ enum WhoopPhysiologyEngine {
         let summary: String
         if riskLevel == 2 {
             headline = "Posible enfermedad detectada"
-            summary = "Señales reales detectadas: \(signals.joined(separator: ", ")). Reduce el esfuerzo físico hoy, prioriza descanso y vigila tu evolución."
+            let dmNote = multi.mahalanobisDistance >= 2.0 ? String(format: " (distancia multivariable %.1fσ)", locale: Locale(identifier: "es_ES"), multi.mahalanobisDistance) : ""
+            summary = "Señales reales detectadas\(dmNote): \(signals.joined(separator: ", ")). Reduce el esfuerzo físico hoy, prioriza descanso y vigila tu evolución."
         } else {
             headline = "Sin señales de enfermedad"
             summary = "Tus constantes nocturnas reales están dentro de tu rango habitual."

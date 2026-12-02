@@ -407,6 +407,47 @@ extension ImprovingStore {
             if let wRhr = d?.watchBaselineRhrBpm { dualInfo["fcr_referencia_watch_ppm"] = wRhr }
             payload["fusion_sensores_dual"] = dualInfo
         }
+        // Strict Precision & Confidence Grounding (prevents overclaiming when calibrating or FDR q >= 0.10!)
+        let confEval = todayConfidenceEvaluation
+        let drivers = todayRecoveryDriversBreakdown
+        var precisionBlock: [String: Any] = [
+            "confianza_datos": [
+                "nivel": confEval.tier.rawValue,
+                "puntuacion_pct": confEval.scorePct,
+                "noches_baseline": confEval.baselineNights,
+                "detalle": confEval.reason
+            ],
+            "lthr_estimado_ppm": dynamicLthrEstimate.lthrBpm,
+            "regla_rigor": "No afirmes causalidad si noches_baseline < 14 o q_fdr >= 0.10; menciona incertidumbre cuando nivel == calibrando."
+        ]
+        if !drivers.drivers.isEmpty {
+            precisionBlock["drivers_recuperacion"] = drivers.drivers.map { dr in
+                ["factor": dr.label, "delta_pts": dr.deltaPoints, "detalle": dr.detail] as [String: Any]
+            }
+        }
+        if drivers.parasympatheticSaturationDetected, let note = drivers.parasympatheticNote {
+            precisionBlock["saturacion_parasimpatica"] = note
+        }
+        if let lfhf = d?.overnightLfHfRatio { precisionBlock["lf_hf_nocturno"] = lfhf }
+        if let si = d?.baevskySiMean { precisionBlock["baevsky_si_diurno"] = si }
+        if let slope = d?.sleepSession?.recoverySlopeBpmPerHour { precisionBlock["pendiente_fc_nocturna_ppm_h"] = slope }
+        if let empTdee = empiricalAdaptiveTdee {
+            precisionBlock["tdee_empirico_adaptativo"] = [
+                "tdee_kcal": empTdee.blendedMaintenanceKcal,
+                "ingesta_media_kcal": empTdee.avgIntakeKcal,
+                "cambio_peso_semanal_kg": empTdee.trendDeltaKgPerWeek,
+                "adherencia_pct": empTdee.adherencePct
+            ]
+        }
+        if let bioRun = runningBiomechanicsSnapshot {
+            var bioMap: [String: Any] = ["fatiga_neuromuscular_elevada": bioRun.fatigueElevated]
+            if let g = bioRun.avgGctMs { bioMap["tiempo_contacto_ms"] = g }
+            if let o = bioRun.avgVerticalOscCm { bioMap["oscilacion_vertical_cm"] = o }
+            if let s = bioRun.avgStrideLenM { bioMap["longitud_zancada_m"] = s }
+            if let txt = bioRun.summary { bioMap["alerta"] = txt }
+            precisionBlock["biomecanica_carrera"] = bioMap
+        }
+        payload["precision_y_confianza"] = precisionBlock
         if !redactPIIFromAI && !latestLabsSummary.isEmpty {
             payload["analiticas_recientes"] = latestLabsSummary
         }

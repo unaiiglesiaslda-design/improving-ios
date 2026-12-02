@@ -210,11 +210,14 @@ extension ImprovingStore {
             }
         }
 
-        // Compute rolling 14-day baseline-centered deviation for each index once >= 7 trailing outcomes exist
+        // Compute rolling 14-day baseline-centered deviation AND confounder-residualized outcomes
+        // (removes prior-day strain, sleep duration, and weekend bias before running Welch t-tests!)
         var detrendedByIdx: [Double?] = Array(repeating: nil, count: windowIsos.count)
         var detrendedCount = 0
+        var confounderObs: [(dateIso: String, value: Double, prevStrainPct: Double?, sleepMin: Double?, isWeekend: Bool)] = []
         for idx in 0..<windowIsos.count {
             guard let cur = outcomesByIdx[idx] else { continue }
+            let iso = windowIsos[idx]
             let startIdx = max(0, idx - 14)
             var trail: [Double] = []
             if startIdx < idx {
@@ -222,15 +225,32 @@ extension ImprovingStore {
                     if let v = outcomesByIdx[j] { trail.append(v) }
                 }
             }
+            let baseCentered: Double
             if trail.count >= 7 {
                 let baseMean = trail.reduce(0.0, +) / Double(trail.count)
-                detrendedByIdx[idx] = cur - baseMean
+                baseCentered = cur - baseMean
+                detrendedByIdx[idx] = baseCentered
                 detrendedCount += 1
+            } else {
+                baseCentered = cur
             }
+            let prevStrain = activeHistory[iso]?.strainPct.map(Double.init)
+            let sleepMin = (idx + 1 < windowIsos.count ? activeHistory[windowIsos[idx + 1]]?.asleepMinutes : activeHistory[iso]?.asleepMinutes).map(Double.init)
+            let isWknd: Bool = {
+                guard let dt = isoFormatter.date(from: iso) else { return false }
+                let wd = cal.component(.weekday, from: dt)
+                return wd == 1 || wd == 7
+            }()
+            confounderObs.append((dateIso: iso, value: baseCentered, prevStrainPct: prevStrain, sleepMin: sleepMin, isWeekend: isWknd))
         }
         let useRollingDetrend = detrendedCount >= 14
+        let residualMap = confounderObs.count >= 14
+            ? WhoopPhysiologyEngine.residualizeMetricForConfounders(observations: confounderObs)
+            : [:]
+        let didAdjustConfounders = !residualMap.isEmpty
 
         var items: [JournalHabitImpactItem] = []
+        var fdrInput: [(id: String, pValue: Double)] = []
         for entry in allCatalogAndCustomEntries {
             var yesVals: [Double] = []
             var noVals: [Double] = []
@@ -254,13 +274,14 @@ extension ImprovingStore {
                 totalExplicitDays += 1
 
                 guard let outcome = outcomesByIdx[idx] else { continue }
+                let adjustedOutcome = residualMap[iso] ?? detrendedByIdx[idx]
 
                 if state == .yes {
                     yesVals.append(outcome)
-                    if let dev = detrendedByIdx[idx] { yesDevs.append(dev) }
+                    if let dev = adjustedOutcome { yesDevs.append(dev) }
                 } else if state == .no {
                     noVals.append(outcome)
-                    if let dev = detrendedByIdx[idx] { noDevs.append(dev) }
+                    if let dev = adjustedOutcome { noDevs.append(dev) }
                 }
             }
 
@@ -274,9 +295,10 @@ extension ImprovingStore {
             let nCount = noVals.count
             let reachedThreshold = hasUserFilledForm && (spanDays >= Self.diarioRequiredTrackingDays || totalExplicitDays >= Self.diarioRequiredTrackingDays)
 
-            // Prefer rolling-baseline deviations when both groups have >= 4 detrended observations (removes seasonal trend bias!)
-            let activeYes = (useRollingDetrend && yesDevs.count >= 4 && noDevs.count >= 4) ? yesDevs : yesVals
-            let activeNo = (useRollingDetrend && yesDevs.count >= 4 && noDevs.count >= 4) ? noDevs : noVals
+            // Prefer confounder-adjusted rolling deviations when both groups have >= 4 observations
+            let useAdjusted = (useRollingDetrend || didAdjustConfounders) && yesDevs.count >= 4 && noDevs.count >= 4
+            let activeYes = useAdjusted ? yesDevs : yesVals
+            let activeNo = useAdjusted ? noDevs : noVals
             let welch = WhoopPhysiologyEngine.computeWelchTTest(yesValues: activeYes, noValues: activeNo)
 
             let tier: JournalReliabilityTier
@@ -292,6 +314,7 @@ extension ImprovingStore {
                 pVal = welch?.pValue
                 sig95 = welch?.isSignificant95 ?? false
                 statBadge = welch?.confidenceBadge
+                if let pv = pVal { fdrInput.append((id: entry.id, pValue: pv)) }
             } else if reachedThreshold && yCount >= 1 && nCount >= 1 {
                 tier = .low
                 let diffVal = welch?.meanDifference
@@ -319,8 +342,28 @@ extension ImprovingStore {
                 higherIsBetter: target.higherIsBetter,
                 pValue: pVal,
                 isStatisticallySignificant: sig95,
-                statisticalBadge: statBadge
+                statisticalBadge: statBadge,
+                fdrQValue: nil,
+                isConfounderAdjusted: useAdjusted && didAdjustConfounders
             ))
+        }
+
+        // Apply Benjamini-Hochberg FDR multiple-testing correction across all high-tier habits
+        if fdrInput.count >= 2 {
+            let qMap = WhoopPhysiologyEngine.applyBenjaminiHochbergFDR(pValues: fdrInput)
+            for idx in 0..<items.count where items[idx].reliability == .high {
+                if let q = qMap[items[idx].id] {
+                    items[idx].fdrQValue = q
+                    items[idx].isStatisticallySignificant = (q < 0.10)
+                    if q < 0.05 {
+                        items[idx].statisticalBadge = "Alta (FDR q<0.05)"
+                    } else if q < 0.10 {
+                        items[idx].statisticalBadge = "Significativo (q<0.10)"
+                    } else if (items[idx].pValue ?? 1.0) < 0.05 {
+                        items[idx].statisticalBadge = "Tendencia (no supera FDR)"
+                    }
+                }
+            }
         }
 
         let sortedItems = items.sorted { a, b in

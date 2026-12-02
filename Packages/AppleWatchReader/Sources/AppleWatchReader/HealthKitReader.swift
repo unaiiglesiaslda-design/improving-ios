@@ -58,6 +58,10 @@ public struct DetailedWorkoutTelemetry: Sendable {
     public let splits: [WorkoutKmSplit]
     public let sourceName: String?
     public let isIndoor: Bool?
+    public let avgPowerW: Double?
+    public let avgGroundContactTimeMs: Double?
+    public let avgVerticalOscillationCm: Double?
+    public let avgStrideLengthM: Double?
 }
 
 public struct WorkoutSummary: Sendable {
@@ -85,6 +89,10 @@ public struct WorkoutSummary: Sendable {
     public let hrRecovery1MinBpm: Double?
     public let routePoints: [WorkoutRouteCoordinate]
     public let splits: [WorkoutKmSplit]
+    public let avgPowerW: Double?
+    public let avgGroundContactTimeMs: Double?
+    public let avgVerticalOscillationCm: Double?
+    public let avgStrideLengthM: Double?
 
     public init(
         id: UUID,
@@ -110,7 +118,11 @@ public struct WorkoutSummary: Sendable {
         hrSamples: [TimedHealthSample] = [],
         hrRecovery1MinBpm: Double? = nil,
         routePoints: [WorkoutRouteCoordinate] = [],
-        splits: [WorkoutKmSplit] = []
+        splits: [WorkoutKmSplit] = [],
+        avgPowerW: Double? = nil,
+        avgGroundContactTimeMs: Double? = nil,
+        avgVerticalOscillationCm: Double? = nil,
+        avgStrideLengthM: Double? = nil
     ) {
         self.id = id
         self.activityType = activityType
@@ -137,6 +149,10 @@ public struct WorkoutSummary: Sendable {
         self.hrRecovery1MinBpm = hrRecovery1MinBpm
         self.routePoints = routePoints
         self.splits = splits
+        self.avgPowerW = avgPowerW
+        self.avgGroundContactTimeMs = avgGroundContactTimeMs
+        self.avgVerticalOscillationCm = avgVerticalOscillationCm
+        self.avgStrideLengthM = avgStrideLengthM
     }
 }
 
@@ -508,7 +524,11 @@ public final class HealthKitReader: ObservableObject {
             .cyclingPower,
             .cyclingCadence,
             .runningSpeed,
-            .runningPower
+            .runningPower,
+            .runningGroundContactTime,
+            .runningVerticalOscillation,
+            .runningStrideLength,
+            .walkingAsymmetryPercentage
         ]
         for id in qIds {
             if let t = HKQuantityType.quantityType(forIdentifier: id) {
@@ -1898,7 +1918,11 @@ public final class HealthKitReader: ObservableObject {
                 hrSamples: telemetry.hrSamples,
                 hrRecovery1MinBpm: telemetry.hrRecovery1MinBpm,
                 routePoints: telemetry.routePoints,
-                splits: telemetry.splits
+                splits: telemetry.splits,
+                avgPowerW: telemetry.avgPowerW,
+                avgGroundContactTimeMs: telemetry.avgGroundContactTimeMs,
+                avgVerticalOscillationCm: telemetry.avgVerticalOscillationCm,
+                avgStrideLengthM: telemetry.avgStrideLengthM
             ))
         }
 
@@ -2027,6 +2051,30 @@ public final class HealthKitReader: ObservableObject {
             return w.device?.name
         }()
 
+        // Extract real Apple Watch power (watts) and running biomechanics (GCT, vertical oscillation, stride length)
+        var avgPowerW: Double? = nil
+        var avgGctMs: Double? = nil
+        var avgOscCm: Double? = nil
+        var avgStrideM: Double? = nil
+        if w.workoutActivityType == .running {
+            if let p = await queryMeanQuantity(.runningPower, unit: .watt(), start: w.startDate, end: w.endDate), p > 30 {
+                avgPowerW = (p * 10.0).rounded() / 10.0
+            }
+            if let gct = await queryMeanQuantity(.runningGroundContactTime, unit: .secondUnit(with: .milli), start: w.startDate, end: w.endDate), (120.0...450.0).contains(gct) {
+                avgGctMs = (gct * 10.0).rounded() / 10.0
+            }
+            if let osc = await queryMeanQuantity(.runningVerticalOscillation, unit: .meterUnit(with: .centi), start: w.startDate, end: w.endDate), (2.0...22.0).contains(osc) {
+                avgOscCm = (osc * 10.0).rounded() / 10.0
+            }
+            if let str = await queryMeanQuantity(.runningStrideLength, unit: .meter(), start: w.startDate, end: w.endDate), (0.4...2.6).contains(str) {
+                avgStrideM = (str * 100.0).rounded() / 100.0
+            }
+        } else if w.workoutActivityType == .cycling {
+            if let p = await queryMeanQuantity(.cyclingPower, unit: .watt(), start: w.startDate, end: w.endDate), p > 25 {
+                avgPowerW = (p * 10.0).rounded() / 10.0
+            }
+        }
+
         return DetailedWorkoutTelemetry(
             workoutId: w.uuid,
             activeDurationSeconds: activeSec,
@@ -2044,7 +2092,11 @@ public final class HealthKitReader: ObservableObject {
             routePoints: routeCoords,
             splits: splits,
             sourceName: srcName,
-            isIndoor: isIndoor
+            isIndoor: isIndoor,
+            avgPowerW: avgPowerW,
+            avgGroundContactTimeMs: avgGctMs,
+            avgVerticalOscillationCm: avgOscCm,
+            avgStrideLengthM: avgStrideM
         )
     }
 

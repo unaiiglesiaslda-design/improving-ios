@@ -3832,5 +3832,335 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(pass2.hrZoneMinutes, pass1.hrZoneMinutes)
         XCTAssertEqual(pass2.stressSamples5m, pass1.stressSamples5m)
     }
+
+    // MARK: - 30. Precision Masterplan Golden Datasets (Phases 1–6)
+
+    @MainActor
+    func testPrecisionMasterplanAllSixPhasesGoldenDatasets() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let profile = UserPhysiologyProfile(ageYears: 30, sex: .male, weightKg: 75, heightCm: 178)
+        let wakeDay = try XCTUnwrap(AppFormatters.parseIsoDay("2026-12-01", calendar: cal))
+        let prevDay = try XCTUnwrap(AppFormatters.parseIsoDay("2026-11-30", calendar: cal))
+        let dayStart = Int(cal.startOfDay(for: wakeDay).timeIntervalSince1970)
+        let prevStart = Int(cal.startOfDay(for: prevDay).timeIntervalSince1970)
+
+        // Golden #1: Hardware R-R over-count rejection (2.1x), intra-second duplicate collapse & dead-battery 1970 RTC quarantine
+        var badClockCache: [String: WhoopBleDailySensorCache] = [:]
+        var overCountRRs: [RRInterval] = []
+        for s in 0..<120 {
+            // Emit 3 bogus 900 ms beats every second (rrCoverage = 2.7x -> cross-second over-count!)
+            overCountRRs.append(RRInterval(ts: dayStart + 3600 + s, rrMs: 900, srcChannel: .whoop4Historical))
+            overCountRRs.append(RRInterval(ts: dayStart + 3600 + s, rrMs: 950, srcChannel: .whoop4Historical))
+            overCountRRs.append(RRInterval(ts: dayStart + 3600 + s, rrMs: 1000, srcChannel: .whoop4Historical))
+        }
+        let badClockHr = [HRSample(ts: 100_000, bpm: 60), HRSample(ts: dayStart + 3600, bpm: 52)]
+        DualSensorFusionEngine.ingestStreamsIntoCache(
+            Streams(hr: badClockHr, rr: overCountRRs),
+            family: .whoop4,
+            cache: &badClockCache,
+            isHistoricalOffload: true,
+            calendar: cal
+        )
+        XCTAssertNil(badClockCache["1970-01-02"], "Dead-battery 1970 RTC samples must be quarantined")
+        let overBin = try XCTUnwrap(badClockCache["2026-12-01"]?.binsByMinute[60])
+        XCTAssertNil(overBin.rmssdMs, "Over-counted R-R stream (> 1.10x) must return nil instead of poisoning baseline")
+        XCTAssertEqual(overBin.rrOverCountRejected, true)
+
+        // Intra-second duplicate collapse (`|Δrr| <= 30 ms` at same ts) recovers clean RMSSD
+        var dupSamples: [(ts: Int, rrMs: Int)] = []
+        for i in 0..<120 {
+            let rr = (i % 2 == 0) ? 1040 : 960
+            dupSamples.append((ts: dayStart + i, rrMs: rr))
+            if i % 3 == 0 { dupSamples.append((ts: dayStart + i, rrMs: rr + 8)) }
+        }
+        let collapsedAudit = WhoopPhysiologyEngine.cleanAndAuditRRTachogram(samples: dupSamples)
+        XCTAssertEqual(collapsedAudit.verdict, .overCountCollapsed)
+        XCTAssertGreaterThan(collapsedAudit.rmssdMs ?? 0, 60.0)
+
+        // Golden #2: Lomb-Scargle Frequency-Domain HRV (HF & LF/HF) + Baevsky Stress Index (SI)
+        var calmT: [Double] = []
+        var calmRR: [Double] = []
+        var stressedRR: [Double] = []
+        var tCur = 0.0
+        for i in 0..<280 {
+            let rrCalm = 1050.0 + 55.0 * sin(2.0 * Double.pi * 0.25 * tCur)
+            calmT.append(tCur)
+            calmRR.append(rrCalm)
+            tCur += rrCalm / 1000.0
+            stressedRR.append(720.0 + (i % 2 == 0 ? 12.0 : -12.0))
+        }
+        let freqCalm = try XCTUnwrap(WhoopPhysiologyEngine.computeLombScargleHrv(timesSec: calmT, rrMs: calmRR))
+        XCTAssertGreaterThan(freqCalm.hfMs2, 100.0)
+        XCTAssertNotNil(freqCalm.lfHfRatio)
+        XCTAssertLessThan(freqCalm.lfHfRatio ?? 9.0, 0.8, "Pure 0.25 Hz parasympathetic wave should have low LF/HF")
+        let calmSi = try XCTUnwrap(WhoopPhysiologyEngine.computeBaevskyStressIndex(cleanRrMs: calmRR))
+        let stressedSi = try XCTUnwrap(WhoopPhysiologyEngine.computeBaevskyStressIndex(cleanRrMs: stressedRR))
+        XCTAssertGreaterThan(stressedSi, calmSi * 2.5, "Baevsky SI must separate high sympathetic tension from calm rest")
+
+        // Golden #3: Winsorized EWMA hard-outlier gate + Recovery marginal drivers + Parasympathetic saturation
+        var stableLnHrv = Array(repeating: log(70.0), count: 18)
+        stableLnHrv.append(log(12.0)) // single acute fever outlier (> 5σ)
+        let robustBase = WhoopPhysiologyEngine.computeRollingBaseline(
+            priorValues: stableLnHrv,
+            populationMean: log(65.0),
+            populationSigma: 0.24,
+            floorSigma: 0.14,
+            windowDays: 30,
+            useEwmaDecay: true,
+            ewmaHalfLifeDays: 11.0
+        )
+        XCTAssertEqual(exp(robustBase.mean), 70.0, accuracy: 2.5, "Mature hard-outlier gate must reject acute 5σ fever night")
+
+        let driversRes = WhoopPhysiologyEngine.computeRecoveryDrivers(
+            hrvMs: 46.0, // low HRV (z < -1.5)
+            rhrBpm: 46.0, // unusually low RHR (z > +1.5)
+            respRpm: 14.5,
+            spo2Pct: 98.0,
+            wristTempDeltaC: 0.0,
+            lnHrvBaseline: PersonalBaselineStats(mean: log(70.0), sigma: 0.15, count: 20),
+            rhrBaseline: PersonalBaselineStats(mean: 52.0, sigma: 2.0, count: 20),
+            respBaseline: PersonalBaselineStats(mean: 14.5, sigma: 0.6, count: 20),
+            profile: profile,
+            sleepPct: 84,
+            method: .whoop
+        )
+        XCTAssertFalse(driversRes.drivers.isEmpty)
+        XCTAssertTrue(driversRes.parasympatheticSaturationDetected, "Low HRV + unusually low RHR must trigger parasympathetic saturation flag")
+
+        // Golden #4: Correlated Mahalanobis Early Illness Radar + Luteal Phase calibration
+        var healthyTrail: [RealBiometricDaySummary] = []
+        for i in 1...14 {
+            healthyTrail.append(RealBiometricDaySummary(
+                dateIso: String(format: "2026-11-%02d", i),
+                restingHrBpm: 52.0 + Double(i % 2),
+                hrvMs: 72.0 + Double((i % 3) * 2),
+                respRateRpm: 14.5,
+                wristTempAbsoluteC: 36.2
+            ))
+        }
+        let viralOnsetDay = RealBiometricDaySummary(
+            dateIso: "2026-11-15",
+            restingHrBpm: 56.5,
+            hrvMs: 52.0,
+            respRateRpm: 16.0,
+            wristTempAbsoluteC: 36.65
+        )
+        let viralRadar = WhoopPhysiologyEngine.computeProactiveImmunityRadar(
+            todaySummary: viralOnsetDay,
+            trailing60Summaries: healthyTrail + [viralOnsetDay],
+            acwr: 1.0,
+            journalToday: [:],
+            moodToday: nil,
+            noteToday: "",
+            lutealPhaseActive: false
+        )
+        XCTAssertEqual(viralRadar.riskLevel, 2, "3+ moderate aligned viral shifts must trigger Mahalanobis early warning")
+
+        let lutealNormalDay = RealBiometricDaySummary(
+            dateIso: "2026-11-15",
+            restingHrBpm: 54.0,
+            hrvMs: 65.0,
+            respRateRpm: 14.6,
+            wristTempAbsoluteC: 36.50
+        )
+        let lutealRadar = WhoopPhysiologyEngine.computeProactiveImmunityRadar(
+            todaySummary: lutealNormalDay,
+            trailing60Summaries: healthyTrail + [lutealNormalDay],
+            acwr: 1.0,
+            journalToday: [:],
+            moodToday: nil,
+            noteToday: "",
+            lutealPhaseActive: true
+        )
+        XCTAssertEqual(lutealRadar.riskLevel, 0, "Expected luteal shift must NOT raise false illness alarms")
+
+        // Golden #5: Watch-off WHOOP 4.0 4-Stage Sleep Classifier (Deep/REM/Core) + Recovery Slope + Watch↔WHOOP Temp/RHR Calibration
+        var stagedHrs: [HRSample] = []
+        var stagedRrs: [RRInterval] = []
+        var stagedGrav: [GravitySample] = []
+        let slS = prevStart + 23 * 3600
+        let slE = dayStart + 6 * 3600 + 30 * 60
+        for bStart in stride(from: slS, to: slE, by: 300) {
+            let elapsedMin = (bStart - slS) / 60
+            let isEarlyDeep = (elapsedMin >= 20 && elapsedMin < 140)
+            let isLateRem = (elapsedMin >= 290 && elapsedMin < 390)
+            for s in 0..<25 {
+                let bpm: Int
+                if isEarlyDeep { bpm = 46 }
+                else if isLateRem { bpm = (s % 2 == 0) ? 59 : 51 }
+                else { bpm = 52 }
+                stagedHrs.append(HRSample(ts: bStart + s * 5, bpm: bpm))
+                stagedGrav.append(GravitySample(ts: bStart + s * 5, x: 0.01, y: 0.01, z: 0.999, dynAccel: 0.008))
+                stagedGrav.append(GravitySample(ts: bStart + s * 5 + 1, x: 0.011, y: 0.01, z: 0.999, dynAccel: 0.008))
+            }
+            let alt = isEarlyDeep ? 48.0 : (isLateRem ? 18.0 : 30.0)
+            for beat in 0..<80 {
+                let rr = Int((1150.0 + (beat % 2 == 0 ? alt : -alt)).rounded())
+                stagedRrs.append(RRInterval(ts: bStart + beat * 2, rrMs: rr, srcChannel: .whoop4Historical))
+            }
+        }
+        var stagedCache: [String: WhoopBleDailySensorCache] = [:]
+        DualSensorFusionEngine.ingestStreamsIntoCache(
+            Streams(hr: stagedHrs, rr: stagedRrs, gravity: stagedGrav),
+            family: .whoop4,
+            cache: &stagedCache,
+            isHistoricalOffload: true,
+            calendar: cal
+        )
+        let whoop4StagedSleep = try XCTUnwrap(DualSensorFusionEngine.detectStandaloneWhoopSleep(
+            wakeDateIso: "2026-12-01",
+            cache: stagedCache,
+            restingHrHint: 51.0,
+            daytimeHrRef: 68.0,
+            calendar: cal
+        ))
+        XCTAssertGreaterThan(whoop4StagedSleep.deepMinutes ?? 0, 0, "4-stage classifier should identify early SWS Deep blocks")
+        XCTAssertGreaterThan(whoop4StagedSleep.remMinutes ?? 0, 0, "4-stage classifier should identify late variable-HR REM blocks")
+        XCTAssertEqual((whoop4StagedSleep.deepMinutes ?? 0) + (whoop4StagedSleep.remMinutes ?? 0) + (whoop4StagedSleep.coreMinutes ?? 0), whoop4StagedSleep.asleepMinutes)
+        XCTAssertNotNil(whoop4StagedSleep.recoverySlopeBpmPerHour)
+
+        // Cross-device Watch ↔ WHOOP 4.0 Temp & RHR calibration (12 dual-wear nights)
+        var calHistory: [String: RealBiometricDaySummary] = [:]
+        var calCache: [String: WhoopBleDailySensorCache] = [:]
+        for idx in 1...12 {
+            let iso = String(format: "2026-11-%02d", idx)
+            let dt = try XCTUnwrap(AppFormatters.parseIsoDay(iso, calendar: cal))
+            let ds = Int64(cal.startOfDay(for: dt).timeIntervalSince1970)
+            let raw = 1240 + idx * 4 // 1244..1288 -> delta 44 raw units
+            let watchC = 33.0 + Double(raw - 1250) * 0.04 // true slope = 0.04 °C/raw
+            var binsMap: [Int: WhoopBleFiveMinBin] = [:]
+            for b in 0..<10 {
+                let mod = 60 + b * 5
+                binsMap[mod] = WhoopBleFiveMinBin(
+                    minuteOfDay: mod, epochSec: ds + Int64(mod * 60),
+                    avgHrBpm: 50.0, minHrBpm: 49.0, maxHrBpm: 51.0, hrSampleCount: 30,
+                    skinTempRawMedian: raw
+                )
+            }
+            calCache[iso] = WhoopBleDailySensorCache(dateIso: iso, deviceFamilyRaw: "whoop4", binsByMinute: binsMap, lastUpdatedEpoch: ds)
+            calHistory[iso] = RealBiometricDaySummary(
+                dateIso: iso,
+                restingHrBpm: 51.5,
+                wristTempAbsoluteC: watchC,
+                sleepSession: SleepSessionDetail(startEpochSec: ds + 3600, endEpochSec: ds + 7200, sourceName: "Apple Watch"),
+                watchBaselineRhrBpm: 51.5
+            )
+        }
+        let tempCal = try XCTUnwrap(WhoopPhysiologyEngine.calibrateWhoop4TempAgainstWatch(history: calHistory, cache: calCache))
+        XCTAssertEqual(tempCal.slopeCPerRaw, 0.04, accuracy: 0.005)
+        let rhrCal = try XCTUnwrap(WhoopPhysiologyEngine.calibrateWhoopRhrBiasAgainstWatch(history: calHistory, cache: calCache))
+        XCTAssertEqual(rhrCal.offsetBpm, 1.5, accuracy: 0.2)
+
+        // Golden #6: Power TSS / Aerobic Decoupling + 1 Hz WHOOP HRR 60s/120s + Raw Pre-Log CTL & real body weight
+        let runStart = Int64(dayStart + 8 * 3600)
+        let runEnd = runStart + 60 * 60
+        let decSplits: [WorkoutSplitItem] = [
+            WorkoutSplitItem(index: 1, segmentKm: 1, cumulativeKm: 1, durationSec: 300, avgSpeedKmh: 12.0, avgHrBpm: 144),
+            WorkoutSplitItem(index: 2, segmentKm: 1, cumulativeKm: 2, durationSec: 300, avgSpeedKmh: 12.0, avgHrBpm: 146),
+            WorkoutSplitItem(index: 3, segmentKm: 1, cumulativeKm: 3, durationSec: 300, avgSpeedKmh: 12.0, avgHrBpm: 156),
+            WorkoutSplitItem(index: 4, segmentKm: 1, cumulativeKm: 4, durationSec: 300, avgSpeedKmh: 12.0, avgHrBpm: 160)
+        ]
+        let powerRun = EffortEventItem(
+            id: "run_power_hrr",
+            title: "Carrera 10K",
+            timeRange: "08:00 - 09:00",
+            durationMin: 60,
+            avgHrBpm: 152,
+            strainScore: 14.0,
+            strainPct: 68,
+            categoryLabel: "Carrera",
+            kcal: 680,
+            distanceKm: 10.0,
+            dateIso: "2026-12-01",
+            startEpochSec: runStart,
+            avgPowerW: 275.0,
+            activeDurationSec: 3600,
+            totalDurationSec: 3600,
+            sourceName: "Apple Watch",
+            hrZoneSeconds6: [0, 300, 1200, 1500, 600, 0],
+            hrSamples: [
+                TimedBiometricPoint(minuteOfDay: 480, value: 146, epochSec: runStart),
+                TimedBiometricPoint(minuteOfDay: 510, value: 154, epochSec: runStart + 1800),
+                TimedBiometricPoint(minuteOfDay: 539, value: 164, epochSec: runEnd - 60)
+            ],
+            splits: decSplits
+        )
+        var hrrHrs: [HRSample] = []
+        for s in 0..<60 { hrrHrs.append(HRSample(ts: Int(runEnd) - 60 + s, bpm: 166)) }
+        for s in 0..<60 { hrrHrs.append(HRSample(ts: Int(runEnd) + 60 + s, bpm: 132)) } // +60s -> drop 34 bpm
+        for s in 0..<60 { hrrHrs.append(HRSample(ts: Int(runEnd) + 120 + s, bpm: 114)) } // +120s -> drop 52 bpm
+        var hrrCache: [String: WhoopBleDailySensorCache] = [:]
+        DualSensorFusionEngine.ingestStreamsIntoCache(Streams(hr: hrrHrs), family: .whoop4, cache: &hrrCache, isHistoricalOffload: true, calendar: cal)
+        let enrichedRun = DualSensorFusionEngine.enrichWorkoutWithWhoop(
+            workout: powerRun,
+            bins: hrrCache["2026-12-01"]?.sortedBins ?? [],
+            rhrRef: 52.0,
+            maxHr: 190.0,
+            profile: profile
+        )
+        XCTAssertEqual(enrichedRun.hrRecovery1MinBpm ?? 0, 34.0, accuracy: 3.0)
+        XCTAssertEqual(enrichedRun.hrRecovery2MinBpm ?? 0, 52.0, accuracy: 3.0)
+        XCTAssertGreaterThan(enrichedRun.powerTss ?? 0, 40.0)
+        XCTAssertGreaterThan(enrichedRun.aerobicDecouplingPct ?? 0, 4.0)
+
+        // Golden #7: Empirical Adaptive TDEE (MacroFactor) + Benjamini-Hochberg FDR multiple-testing protection
+        var weightHist: [String: RealBiometricDaySummary] = [:]
+        var intakeMap: [String: Int] = [:]
+        for back in stride(from: 20, through: 0, by: -1) {
+            let dt = cal.date(byAdding: .day, value: -back, to: wakeDay)!
+            let iso = AppFormatters.isoDayString(from: dt, calendar: cal)
+            // Steady -0.5 kg/week fat loss (-0.0714 kg/day) while eating 2500 kcal/day -> true TDEE ~3050 kcal!
+            let w = 78.0 - Double(20 - back) * 0.0714
+            weightHist[iso] = RealBiometricDaySummary(dateIso: iso, bodyWeightKg: w)
+            intakeMap[iso] = 2500
+        }
+        let empTdee = try XCTUnwrap(WhoopPhysiologyEngine.computeEmpiricalAdaptiveTdee(
+            profile: profile,
+            history: weightHist,
+            intakeKcalByDate: intakeMap,
+            anchorDate: wakeDay,
+            healthKitMaintenanceKcal: 2600,
+            calendar: cal
+        ))
+        XCTAssertGreaterThan(empTdee.empiricalTdeeKcal, 2800)
+        XCTAssertGreaterThan(empTdee.blendedMaintenanceKcal, 2680)
+
+        // Benjamini-Hochberg FDR: 19 random noise habits + 1 real habit (`p = 0.0005`) -> rejects `p = 0.04` false positive!
+        var pInputs: [(id: String, pValue: Double)] = [("real_habit", 0.0005), ("false_pos_004", 0.04)]
+        for i in 1...18 { pInputs.append(("noise_\(i)", 0.15 + Double(i) * 0.04)) }
+        let qMap = WhoopPhysiologyEngine.applyBenjaminiHochbergFDR(pValues: pInputs)
+        XCTAssertLessThan(qMap["real_habit"] ?? 1.0, 0.05)
+        XCTAssertGreaterThan(qMap["false_pos_004"] ?? 0.0, 0.15, "FDR must suppress nominal p=0.04 false positives across 20 habits")
+
+        // Golden #8: Store Coach precision grounding + 48h dual-sensor diagnostic JSON export
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_precision_golden_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+        store.hasImportedOrPairedRealData = true
+        store.realHistory[store.selectedDateIso] = RealBiometricDaySummary(
+            dateIso: store.selectedDateIso,
+            restingHrBpm: 50.0,
+            hrvMs: 74.0,
+            asleepMinutes: 460,
+            sleepPct: 88,
+            recoveryPct: 84,
+            dualSensorFusionLabel: "Fusión Dual · WHOOP 4.0 + Watch",
+            confidenceTierRaw: ScoreConfidenceTier.high.rawValue,
+            baevskySiMean: 92.0,
+            overnightLfHfRatio: 0.72
+        )
+        store.whoopSensorCacheByDate = stagedCache
+        store.dataRevision += 1
+        let coachJson = store.buildBiometricContextJson().json
+        XCTAssertTrue(coachJson.contains("precision_y_confianza"))
+        XCTAssertTrue(coachJson.contains("confianza_datos"))
+        XCTAssertTrue(coachJson.contains("lthr_estimado_ppm"))
+        let diagJson = store.exportDualSensorDiagnosticsJson()
+        XCTAssertTrue(diagJson.contains("dias_48h"))
+        XCTAssertTrue(diagJson.contains("modo_fusion"))
+    }
     #endif
 }
