@@ -4265,7 +4265,7 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
             energy5m.append(TimedBiometricPoint(minuteOfDay: m, value: eVal, epochSec: ep))
         }
 
-        store.realHistory[todayIso] = RealBiometricDaySummary(
+        var richDay = RealBiometricDaySummary(
             dateIso: todayIso,
             liveHrBpm: 73,
             restingHrBpm: 63.0,
@@ -4288,7 +4288,6 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
             energyBankPercent: 29,
             stepsCount: 6420,
             activeKcal: 390,
-            basalKcal: 1620,
             hrZoneMinutes: [44, 6, 4, 2, 0],
             hrZone0Minutes: 12,
             stressSamples5m: stress5m,
@@ -4299,6 +4298,8 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
                 SleepStageBlock(id: "nap_1", stage: .core, startEpochSec: dayEp + 16 * 3600 + 25 * 60, endEpochSec: dayEp + 16 * 3600 + 55 * 60)
             ]
         )
+        richDay.basalKcal = 1620
+        store.realHistory[todayIso] = richDay
         // Below 30% kcal unlock threshold initially -> nutrition score locked (nil)
         store.mealsByDate[todayIso] = []
         store.dataRevision += 1
