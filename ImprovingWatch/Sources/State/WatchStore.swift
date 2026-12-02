@@ -98,6 +98,10 @@ final class WatchStore: NSObject, ObservableObject {
                 set.remove(id)
             }
             snap.checkedHabitIds = Array(set).sorted()
+            if var habits = snap.journalHabits, let idx = habits.firstIndex(where: { $0.id == id }) {
+                habits[idx].isChecked = nextEnabled
+                snap.journalHabits = habits
+            }
             snap.updatedAt = Date()
             applySnapshot(snap)
         }
@@ -109,6 +113,26 @@ final class WatchStore: NSObject, ObservableObject {
         )
         sendEventToPhone(event)
         showToast(nextEnabled ? "\(label) ✓" : "\(label) quitado")
+    }
+
+    func updateWorkoutRpe(workoutId: String, newRpe: Int) {
+        let clamped = min(max(newRpe, 1), 10)
+        WKInterfaceDevice.current().play(.click)
+        let iso = snapshot?.dateIso ?? currentIsoDay()
+        if var snap = snapshot, var acts = snap.activities, let idx = acts.firstIndex(where: { $0.id == workoutId }) {
+            acts[idx].rpe = clamped
+            snap.activities = acts
+            snap.updatedAt = Date()
+            applySnapshot(snap)
+        }
+        let event = WatchInboundEvent(
+            kind: .updateWorkoutRpe,
+            dateIso: iso,
+            workoutId: workoutId,
+            rpe: clamped
+        )
+        sendEventToPhone(event)
+        showToast("RPE \(clamped)/10 guardado")
     }
 
     func submitCompletedStrengthSession(

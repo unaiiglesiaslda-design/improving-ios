@@ -149,6 +149,18 @@ final class WatchConnectivityBridge: NSObject {
         case .lightsOutCancelled:
             activeStore.cancelLightsOutSleep(forWakeDateIso: event.dateIso.isEmpty ? nil : event.dateIso)
             return true
+
+        case .updateWorkoutRpe:
+            guard let wid = event.workoutId, !wid.isEmpty, let newRpe = event.rpe else { return false }
+            let clamped = min(max(newRpe, 1), 10)
+            if let existingDay = activeStore.realHistory[iso],
+               var wk = existingDay.workouts.first(where: { $0.id == wid }) {
+                wk.rpe = clamped
+                activeStore.updateWorkout(wk, originalDateIso: iso)
+                activeStore.pushWatchSnapshotNow(force: true)
+                return true
+            }
+            return false
         }
     }
 

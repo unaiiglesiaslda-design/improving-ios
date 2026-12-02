@@ -4162,5 +4162,221 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertTrue(diagJson.contains("dias_48h"))
         XCTAssertTrue(diagJson.contains("modo_fusion"))
     }
+
+    @MainActor
+    func testWatchBevelOverhaulFullSnapshotAndBidirectionalSync() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_watch_overhaul_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+        store.hasImportedOrPairedRealData = true
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: Date())
+        let todayIso = store.isoFormatter.string(from: todayStart)
+        let dayEp = Int64(todayStart.timeIntervalSince1970)
+
+        // 1. Madrugada honesty rule: short 40-min fragment must keep recovery/sleep/sleepDetail strictly nil
+        store.realHistory[todayIso] = RealBiometricDaySummary(
+            dateIso: todayIso,
+            restingHrBpm: 54.0,
+            hrvMs: 62.0,
+            asleepMinutes: 40,
+            sleepPct: 80,
+            strainPct: 12,
+            recoveryPct: 75
+        )
+        store.dataRevision += 1
+        let madrugadaSnap = store.buildWatchSnapshot()
+        XCTAssertNil(madrugadaSnap.recoveryPct)
+        XCTAssertNil(madrugadaSnap.sleepPct)
+        XCTAssertNil(madrugadaSnap.sleepDetail)
+
+        // 2. Full rich day matching all Watch sections (Effort + Bike GPS/Splits + Sleep 4-stage + Stress/Energy + 6 Vitals + Cardio Load + Nutrition)
+        let sleepStart = dayEp - 30 * 60 // 23:30 prev night
+        let sleepEnd = dayEp + 7 * 3600 + 30 * 60 // 07:30
+        let sleepSess = SleepSessionDetail(
+            startEpochSec: sleepStart,
+            endEpochSec: sleepEnd,
+            startTimeLabel: "23:30",
+            endTimeLabel: "7:30",
+            awakeSeconds: 18 * 60,
+            remSeconds: 102 * 60,
+            coreSeconds: 255 * 60,
+            deepSeconds: 85 * 60,
+            efficiencyPct: 92,
+            hrDipPct: 11.4,
+            continuityPct: 90,
+            stages: [
+                SleepStageBlock(id: "st_1", stage: .core, startEpochSec: sleepStart, endEpochSec: sleepStart + 3600),
+                SleepStageBlock(id: "st_2", stage: .deep, startEpochSec: sleepStart + 3600, endEpochSec: sleepStart + 8700),
+                SleepStageBlock(id: "st_3", stage: .rem, startEpochSec: sleepStart + 8700, endEpochSec: sleepStart + 14820),
+                SleepStageBlock(id: "st_4", stage: .awake, startEpochSec: sleepStart + 14820, endEpochSec: sleepStart + 15900),
+                SleepStageBlock(id: "st_5", stage: .core, startEpochSec: sleepStart + 15900, endEpochSec: sleepEnd)
+            ]
+        )
+        let bikeStart = dayEp + 12 * 3600 + 30 * 60
+        let bikeWorkout = EffortEventItem(
+            id: "wk_bike_watch",
+            title: "Bici",
+            timeRange: "12:30 - 12:41",
+            durationMin: 11,
+            avgHrBpm: 109,
+            strainScore: 7.4,
+            strainPct: 14,
+            categoryLabel: "Ciclismo",
+            kcal: 94,
+            distanceKm: 2.38,
+            elevationM: 12.0,
+            dateIso: todayIso,
+            startEpochSec: bikeStart,
+            rpe: 6,
+            activeDurationSec: 665,
+            totalDurationSec: 688,
+            totalKcal: 111,
+            sourceName: "Apple Watch",
+            hrZoneSeconds6: [0, 320, 210, 135, 0, 0],
+            hrSamples: [
+                TimedBiometricPoint(minuteOfDay: 750, value: 98, epochSec: bikeStart),
+                TimedBiometricPoint(minuteOfDay: 755, value: 114, epochSec: bikeStart + 300),
+                TimedBiometricPoint(minuteOfDay: 761, value: 118, epochSec: bikeStart + 660)
+            ],
+            routePoints: [
+                WorkoutRoutePoint(latitude: 43.2630, longitude: -2.9350, epochSec: bikeStart),
+                WorkoutRoutePoint(latitude: 43.2680, longitude: -2.9290, epochSec: bikeStart + 300),
+                WorkoutRoutePoint(latitude: 43.2720, longitude: -2.9220, epochSec: bikeStart + 660)
+            ],
+            locationName: "Bilbao, España",
+            splits: [
+                WorkoutSplitItem(index: 1, segmentKm: 1.0, cumulativeKm: 1.0, durationSec: 218, avgSpeedKmh: 16.5, avgHrBpm: 106),
+                WorkoutSplitItem(index: 2, segmentKm: 1.0, cumulativeKm: 2.0, durationSec: 263, avgSpeedKmh: 13.7, avgHrBpm: 111),
+                WorkoutSplitItem(index: 3, segmentKm: 0.4, cumulativeKm: 2.4, durationSec: 184, avgSpeedKmh: 15.1, avgHrBpm: 114)
+            ]
+        )
+
+        var stress5m: [TimedBiometricPoint] = []
+        var energy5m: [TimedBiometricPoint] = []
+        for m in stride(from: 60, through: 1120, by: 20) {
+            let ep = dayEp + Int64(m * 60)
+            let sVal: Double = m < 450 ? 15.0 : (m >= 740 && m <= 780 ? 72.0 : 38.0)
+            let eVal: Double = m < 450 ? min(50.0 + Double(m) * 0.08, 86.0) : max(86.0 - Double(m - 450) * 0.07, 29.0)
+            stress5m.append(TimedBiometricPoint(minuteOfDay: m, value: sVal, epochSec: ep))
+            energy5m.append(TimedBiometricPoint(minuteOfDay: m, value: eVal, epochSec: ep))
+        }
+
+        store.realHistory[todayIso] = RealBiometricDaySummary(
+            dateIso: todayIso,
+            liveHrBpm: 73,
+            restingHrBpm: 63.0,
+            hrvMs: 49.0,
+            respRateRpm: 14.2,
+            wristTempAbsoluteC: 36.1,
+            spo2Percent: 98.0,
+            asleepMinutes: 442,
+            inBedMinutes: 500,
+            deepMinutes: 85,
+            remMinutes: 102,
+            coreMinutes: 255,
+            awakeMinutes: 18,
+            sleepPct: 96,
+            sleepSession: sleepSess,
+            strain21: 11.2,
+            strainPct: 51,
+            recoveryPct: 24,
+            stressScore: 43,
+            energyBankPercent: 29,
+            stepsCount: 6420,
+            activeKcal: 390,
+            basalKcal: 1620,
+            hrZoneMinutes: [44, 6, 4, 2, 0],
+            hrZone0Minutes: 12,
+            stressSamples5m: stress5m,
+            energySamples5m: energy5m,
+            workouts: [bikeWorkout],
+            detectedNapMinutes: 30,
+            detectedNapSpans: [
+                SleepStageBlock(id: "nap_1", stage: .core, startEpochSec: dayEp + 16 * 3600 + 25 * 60, endEpochSec: dayEp + 16 * 3600 + 55 * 60)
+            ]
+        )
+        // Below 30% kcal unlock threshold initially -> nutrition score locked (nil)
+        store.mealsByDate[todayIso] = []
+        store.dataRevision += 1
+
+        let fullSnap = store.buildWatchSnapshot()
+        XCTAssertEqual(fullSnap.strainPct, 51)
+        XCTAssertEqual(fullSnap.recoveryPct, 24)
+        XCTAssertEqual(fullSnap.sleepPct, 96)
+        XCTAssertEqual(fullSnap.energyPct, 29)
+        XCTAssertEqual(fullSnap.lastDaytimeHrBpm, 73)
+        XCTAssertFalse((fullSnap.fullDateLabel ?? "").isEmpty)
+        XCTAssertFalse((fullSnap.shortDateLabel ?? "").isEmpty)
+        XCTAssertEqual(fullSnap.hrZoneMinutes6?.count, 6)
+        XCTAssertEqual(fullSnap.activities?.count, 1)
+        let firstAct = try XCTUnwrap(fullSnap.activities?.first)
+        XCTAssertEqual(firstAct.title, "Bici")
+        XCTAssertEqual(firstAct.rpe, 6)
+        XCTAssertEqual(firstAct.routeCoords.count, 3)
+        XCTAssertEqual(firstAct.splits.count, 3)
+
+        let sleepDet = try XCTUnwrap(fullSnap.sleepDetail)
+        XCTAssertEqual(sleepDet.stages.count, 5)
+        XCTAssertEqual(sleepDet.ratings.count, 6)
+        XCTAssertEqual(sleepDet.naps.count, 1)
+
+        XCTAssertEqual(fullSnap.healthMetrics?.count, 6)
+        XCTAssertEqual(fullSnap.cardioLoad?.states.count, 7)
+        let nutLocked = try XCTUnwrap(fullSnap.nutrition)
+        XCTAssertNil(nutLocked.score)
+        XCTAssertEqual(nutLocked.weeklyKcal7d.count, 7)
+        XCTAssertEqual(nutLocked.factors.count, 9)
+        XCTAssertEqual(nutLocked.nutrientGoals.count, 5)
+        XCTAssertFalse((fullSnap.journalHabits ?? []).isEmpty)
+
+        // Add meals above unlock threshold -> score unlocks
+        store.mealsByDate[todayIso] = [
+            NutritionMealItem(id: "m1", title: "Salmón con quinoa y brócoli", timeLabel: "14:00", kcal: 850, proteinG: 52, carbsG: 68, fatG: 34, qualityScore: 88, fiberG: 9.0, emoji: "🐟")
+        ]
+        let unlockedSnap = store.buildWatchSnapshot()
+        XCTAssertNotNil(unlockedSnap.nutrition?.score)
+        XCTAssertEqual(unlockedSnap.nutrition?.meals.count, 1)
+
+        // 3. Compact JSON encoding (< 55 KB WatchConnectivity budget) + lossless round-trip
+        let encoded = try JSONEncoder().encode(unlockedSnap)
+        XCTAssertLessThan(encoded.count, 55_000, "Watch snapshot payload must stay compact for WCSession applicationContext")
+        let decoded = try JSONDecoder().decode(ImprovingWatchSnapshot.self, from: encoded)
+        XCTAssertTrue(decoded.visibleStateEquals(unlockedSnap))
+
+        // 4. Backward compatibility: legacy v1 snapshot JSON without extended fields decodes cleanly
+        let legacyJson = """
+        {"dateIso":"2026-12-02","dateLabel":"Hoy","strainPct":40,"recoveryPct":70,"sleepPct":85,"energyPct":60,"stressScore":30,"sleepDurationText":"7h 30m","sleepNeedText":"8h 00m","caloriesToday":0,"caloriesGoal":2200,"waterGlassesToday":2,"waterGoalGlasses":8,"checkedHabitIds":[],"routines":[],"maxHrBpm":190,"restingHrForZones":55.0,"updatedAt":0}
+        """.data(using: .utf8)!
+        let legacyDecoded = try JSONDecoder().decode(ImprovingWatchSnapshot.self, from: legacyJson)
+        XCTAssertEqual(legacyDecoded.strainPct, 40)
+        XCTAssertNil(legacyDecoded.nutrition)
+        XCTAssertNil(legacyDecoded.healthMetrics)
+
+        // 5. Bidirectional `.updateWorkoutRpe` sync + idempotency
+        let bridge = WatchConnectivityBridge.shared
+        bridge.resetForTests()
+        let rpeEv = WatchInboundEvent(
+            eventId: "watch_rpe_1",
+            kind: .updateWorkoutRpe,
+            dateIso: todayIso,
+            workoutId: "wk_bike_watch",
+            rpe: 8
+        )
+        let rpePayload = try XCTUnwrap(rpeEv.encodedUserInfo())
+        let rpeDecoded = try XCTUnwrap(WatchInboundEvent.decode(from: rpePayload))
+        XCTAssertTrue(bridge.handleInboundEvent(rpeDecoded, into: store))
+        XCTAssertFalse(bridge.handleInboundEvent(rpeDecoded, into: store)) // Duplicate rejected
+        XCTAssertEqual(store.realHistory[todayIso]?.workouts.first(where: { $0.id == "wk_bike_watch" })?.rpe, 8)
+
+        // 6. Soft haptic profile ramp step
+        let softStep = SmartWakeEngine.hapticRampStep(elapsedSeconds: 18.0, profile: .soft)
+        XCTAssertEqual(softStep.tier, 0)
+        XCTAssertEqual(softStep.intervalSeconds, 2.8, accuracy: 0.01)
+        XCTAssertEqual(WatchSmartAlarmHapticProfile.soft.title, "Suave")
+    }
     #endif
 }

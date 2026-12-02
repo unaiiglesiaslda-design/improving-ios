@@ -594,7 +594,568 @@ extension ImprovingStore {
         }
 
         let maxHr = observedMaxHeartRateBpm
-        let rhrZones = targetDay?.restingHrBpm ?? WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile).restingHrExpected
+        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile)
+        let rhrZones = targetDay?.restingHrBpm ?? norms.restingHrExpected
+
+        // Spanish formatted dates matching Watch screens ("2 de diciembre", "2 Dic 2026")
+        let fullDateFmt = DateFormatter()
+        fullDateFmt.locale = Locale(identifier: "es_ES")
+        fullDateFmt.dateFormat = "d 'de' MMMM"
+        let fullDateStr = fullDateFmt.string(from: todayStart)
+
+        let shortDateFmt = DateFormatter()
+        shortDateFmt.locale = Locale(identifier: "es_ES")
+        shortDateFmt.dateFormat = "d MMM yyyy"
+        let shortDateStr = shortDateFmt.string(from: todayStart).replacingOccurrences(of: ".", with: "").capitalized
+
+        // 1. Activities & HR zones for Effort + Activity Detail (photos 007..020)
+        let hrZoneMin6: [Int] = {
+            guard let d = targetDay else { return [0, 0, 0, 0, 0, 0] }
+            let z0 = d.hrZone0Minutes ?? 0
+            let z15 = d.hrZoneMinutes
+            let pad = (0..<5).map { idx in idx < z15.count ? z15[idx] : 0 }
+            return [z0] + pad
+        }()
+        let activitiesList: [WatchActivitySummary] = (targetDay?.workouts ?? []).prefix(8).map { w in
+            let hrPts: [WatchSeriesPoint] = {
+                let raw = w.hrSamples ?? []
+                guard !raw.isEmpty else { return [] }
+                let step = max(raw.count / 32, 1)
+                var out: [WatchSeriesPoint] = []
+                for idx in stride(from: 0, to: raw.count, by: step) {
+                    out.append(WatchSeriesPoint(minuteOfDay: raw[idx].minuteOfDay, value: raw[idx].value))
+                }
+                if let last = raw.last, out.last?.minuteOfDay != last.minuteOfDay {
+                    out.append(WatchSeriesPoint(minuteOfDay: last.minuteOfDay, value: last.value))
+                }
+                return out
+            }()
+            let coords: [WatchRouteCoord] = {
+                let raw = w.routePoints ?? []
+                guard raw.count >= 2 else { return [] }
+                let step = max(raw.count / 28, 1)
+                var out: [WatchRouteCoord] = []
+                for idx in stride(from: 0, to: raw.count, by: step) {
+                    out.append(WatchRouteCoord(lat: raw[idx].latitude, lon: raw[idx].longitude))
+                }
+                if let last = raw.last {
+                    out.append(WatchRouteCoord(lat: last.latitude, lon: last.longitude))
+                }
+                return out
+            }()
+            let splitRows: [WatchWorkoutSplitSummary] = (w.splits ?? []).prefix(18).map { sp in
+                let paceSecPerKm = sp.avgSpeedKmh > 0.5 ? Int((3600.0 / sp.avgSpeedKmh).rounded()) : sp.durationSec
+                let pMin = paceSecPerKm / 60
+                let pSec = paceSecPerKm % 60
+                let lbl = String(format: "%.1f", locale: Locale(identifier: "es_ES"), sp.cumulativeKm)
+                return WatchWorkoutSplitSummary(
+                    index: sp.index,
+                    label: lbl,
+                    paceText: String(format: "%d:%02d", pMin, pSec),
+                    durationSec: max(sp.durationSec, 1)
+                )
+            }
+            let avgSpd: Double? = {
+                if let km = w.distanceKm, km > 0.05 {
+                    let hrs = Double(max(w.activeDurationSec ?? (w.durationMin * 60), 30)) / 3600.0
+                    return hrs > 0 ? ((km / hrs) * 10.0).rounded() / 10.0 : nil
+                }
+                return nil
+            }()
+            let dateTimeStr: String = {
+                if let ep = w.startEpochSec {
+                    let dt = Date(timeIntervalSince1970: TimeInterval(ep))
+                    let df = DateFormatter()
+                    df.locale = Locale(identifier: "es_ES")
+                    df.dateFormat = "d/M/yy 'a las' HH:mm"
+                    return df.string(from: dt)
+                }
+                return w.timeRange
+            }()
+            return WatchActivitySummary(
+                id: w.id,
+                title: w.title,
+                timeRange: w.timeRange,
+                dateTimeLabel: dateTimeStr,
+                categoryLabel: w.categoryLabel,
+                durationMin: w.durationMin,
+                activeDurationSec: w.activeDurationSec,
+                totalDurationSec: w.totalDurationSec,
+                strainPct: w.strainPct,
+                kcal: w.totalKcal ?? w.kcal,
+                distanceKm: w.distanceKm,
+                avgSpeedKmh: avgSpd,
+                elevationM: w.elevationM,
+                avgHrBpm: w.avgHrBpm,
+                rpe: w.rpe,
+                hrRecovery1MinBpm: w.hrRecovery1MinBpm,
+                sourceName: w.sourceName,
+                locationName: w.locationName,
+                hrZoneSeconds6: w.hrZoneSeconds6,
+                hrCurvePoints: hrPts,
+                routeCoords: coords,
+                splits: splitRows
+            )
+        }
+        let totalActiveMin = activitiesList.reduce(0) { $0 + $1.durationMin }
+        let burnedKcalToday = hasReal ? burnedCalories(for: todayIso) : 0
+
+        // 2. Sleep & Primary Sleep Detail (photos 023..029)
+        let sleepDetailObj: WatchSleepDetail? = {
+            guard let d = targetDay, d.hasRecordedSleep, let asleepM = d.asleepMinutes, asleepM > 0 else { return nil }
+            let sess = d.sleepSession
+            let inBedM = d.inBedMinutes ?? max(asleepM + (d.awakeMinutes ?? 0), asleepM)
+            let awakeM = d.awakeMinutes ?? (sess?.awakeSeconds.map { $0 / 60 } ?? 0)
+            let remM = d.remMinutes ?? (sess?.remSeconds.map { $0 / 60 } ?? 0)
+            let deepM = d.deepMinutes ?? (sess?.deepSeconds.map { $0 / 60 } ?? 0)
+            let coreM = d.coreMinutes ?? (sess?.coreSeconds.map { $0 / 60 } ?? max(asleepM - remM - deepM, 0))
+            let timeRangeStr: String = {
+                if let s = sess?.startTimeLabel, let e = sess?.endTimeLabel, !s.isEmpty, !e.isEmpty {
+                    return "\(s) - \(e)"
+                }
+                return sleepDur
+            }()
+            let rangeLabelStr: String = {
+                let prevDt = cal.date(byAdding: .day, value: -1, to: todayStart) ?? todayStart
+                let d1 = cal.component(.day, from: prevDt)
+                let d2 = cal.component(.day, from: todayStart)
+                let mFmt = DateFormatter()
+                mFmt.locale = Locale(identifier: "es_ES")
+                mFmt.dateFormat = "MMM yyyy"
+                let mStr = mFmt.string(from: todayStart).replacingOccurrences(of: ".", with: "")
+                return "\(d1)–\(d2) \(mStr)"
+            }()
+            let stageSlices: [WatchSleepStageSlice] = {
+                guard let blocks = sess?.stages, !blocks.isEmpty else { return [] }
+                let sEp = sess?.startEpochSec ?? blocks.first!.startEpochSec
+                let eEp = sess?.endEpochSec ?? blocks.last!.endEpochSec
+                let span = Double(max(eEp - sEp, 60))
+                return blocks.prefix(80).map { blk in
+                    let f0 = min(max(Double(blk.startEpochSec - sEp) / span, 0.0), 1.0)
+                    let f1 = min(max(Double(blk.endEpochSec - sEp) / span, f0), 1.0)
+                    return WatchSleepStageSlice(stage: blk.stage.rawValue, startFrac: f0, endFrac: f1)
+                }
+            }()
+            func rate(_ pct: Double, exc: Double, good: Double, fair: Double) -> (String, String) {
+                if pct >= exc { return ("Excelente", "excellent") }
+                if pct >= good { return ("Bueno", "good") }
+                if pct >= fair { return ("Aceptable", "fair") }
+                return ("Bajo", "low")
+            }
+            let durPct = Double(asleepM) / Double(max(needMin, 300)) * 100.0
+            let durR = rate(durPct, exc: 92, good: 80, fair: 68)
+            let dipPct = sess?.hrDipPct ?? 8.0
+            let dipR = rate(dipPct, exc: 12.0, good: 8.5, fair: 5.0)
+            let remPct = Double(remM) / Double(max(asleepM, 1)) * 100.0
+            let remR = rate(remPct, exc: 20.0, good: 16.0, fair: 12.0)
+            let deepPct = Double(deepM) / Double(max(asleepM, 1)) * 100.0
+            let deepR = rate(deepPct, exc: 15.0, good: 12.0, fair: 8.0)
+            let effPct = Double(sess?.efficiencyPct ?? Int((Double(asleepM) / Double(max(inBedM, 1)) * 100.0).rounded()))
+            let effR = rate(effPct, exc: 90.0, good: 84.0, fair: 75.0)
+            let contPct = Double(sess?.continuityPct ?? max(100 - awakeM * 2, 50))
+            let contR = rate(contPct, exc: 88.0, good: 76.0, fair: 64.0)
+            let ratings: [WatchSleepRatingRow] = [
+                WatchSleepRatingRow(id: "dur", title: "Duración del sueño", valueLabel: durR.0, tone: durR.1),
+                WatchSleepRatingRow(id: "dip", title: "Disminución de la FC", valueLabel: dipR.0, tone: dipR.1),
+                WatchSleepRatingRow(id: "rem", title: "Sueño MOR", valueLabel: remR.0, tone: remR.1),
+                WatchSleepRatingRow(id: "deep", title: "Sueño profundo", valueLabel: deepR.0, tone: deepR.1),
+                WatchSleepRatingRow(id: "eff", title: "Eficiencia", valueLabel: effR.0, tone: effR.1),
+                WatchSleepRatingRow(id: "cont", title: "Continuidad", valueLabel: contR.0, tone: contR.1)
+            ]
+            var napItems: [WatchNapItem] = []
+            if let spans = d.detectedNapSpans, !spans.isEmpty {
+                for (i, sp) in spans.prefix(3).enumerated() {
+                    let sDt = Date(timeIntervalSince1970: TimeInterval(sp.startEpochSec))
+                    let eDt = Date(timeIntervalSince1970: TimeInterval(sp.endEpochSec))
+                    let mins = max(Int(sp.durationSec / 60), 1)
+                    napItems.append(WatchNapItem(
+                        id: "nap_\(i)",
+                        title: "Siesta",
+                        timeRange: "\(AppFormatters.hhmmString(from: sDt, calendar: cal)) - \(AppFormatters.hhmmString(from: eDt, calendar: cal))",
+                        durationMin: mins
+                    ))
+                }
+            } else {
+                let nMin = max(napMinutesByDate[todayIso] ?? 0, d.detectedNapMinutes ?? 0)
+                if nMin > 0 {
+                    napItems.append(WatchNapItem(id: "nap_0", title: "Siesta", timeRange: "\(nMin) min", durationMin: nMin))
+                }
+            }
+            return WatchSleepDetail(
+                dateRangeLabel: rangeLabelStr,
+                timeRangeLabel: timeRangeStr,
+                inBedMinutes: inBedM,
+                asleepMinutes: asleepM,
+                awakeMinutes: awakeM,
+                remMinutes: remM,
+                coreMinutes: coreM,
+                deepMinutes: deepM,
+                inBedAboveNormal: inBedM > needMin + 60,
+                stages: stageSlices,
+                ratings: ratings,
+                naps: napItems
+            )
+        }()
+
+        // 3. Stress & Energy 24h curves + timelines + events (photos 002, 030..037)
+        func decimateSeries(_ pts: [TimedBiometricPoint], maxCount: Int = 72) -> [WatchSeriesPoint] {
+            guard !pts.isEmpty else { return [] }
+            let sorted = pts.sorted { $0.minuteOfDay < $1.minuteOfDay }
+            let step = max(sorted.count / maxCount, 1)
+            var out: [WatchSeriesPoint] = []
+            for idx in stride(from: 0, to: sorted.count, by: step) {
+                out.append(WatchSeriesPoint(minuteOfDay: sorted[idx].minuteOfDay, value: AppleHealthExportImporter.round1(sorted[idx].value)))
+            }
+            if let last = sorted.last, out.last?.minuteOfDay != last.minuteOfDay {
+                out.append(WatchSeriesPoint(minuteOfDay: last.minuteOfDay, value: AppleHealthExportImporter.round1(last.value)))
+            }
+            return out
+        }
+
+        let stressPts5m = targetDay?.stressSamples5m ?? []
+        let stressCurve = decimateSeries(stressPts5m)
+        var sHigh = 0, sMed = 0, sLow = 0
+        for pt in stressPts5m {
+            if pt.value >= 55.0 { sHigh += 5 }
+            else if pt.value >= 26.0 { sMed += 5 }
+            else { sLow += 5 }
+        }
+
+        let energyPts5m = targetDay?.energySamples5m ?? []
+        let energyCurve = decimateSeries(energyPts5m)
+        var chargedTotal = 0.0
+        var drainedTotal = 0.0
+        var rechargeSpans: [WatchSleepStageSlice] = []
+        if energyPts5m.count >= 2 {
+            let sortedE = energyPts5m.sorted { $0.minuteOfDay < $1.minuteOfDay }
+            var curSpanStart: Int? = nil
+            var curSpanEnd: Int = 0
+            for i in 1..<sortedE.count {
+                let dVal = sortedE[i].value - sortedE[i - 1].value
+                if dVal > 0.15 {
+                    chargedTotal += dVal
+                    if curSpanStart == nil { curSpanStart = sortedE[i - 1].minuteOfDay }
+                    curSpanEnd = sortedE[i].minuteOfDay
+                } else {
+                    if dVal < -0.15 { drainedTotal += abs(dVal) }
+                    if let st = curSpanStart, curSpanEnd > st {
+                        rechargeSpans.append(WatchSleepStageSlice(
+                            stage: "charge",
+                            startFrac: Double(st) / 1440.0,
+                            endFrac: Double(curSpanEnd) / 1440.0
+                        ))
+                        curSpanStart = nil
+                    }
+                }
+            }
+            if let st = curSpanStart, curSpanEnd > st {
+                rechargeSpans.append(WatchSleepStageSlice(
+                    stage: "charge",
+                    startFrac: Double(st) / 1440.0,
+                    endFrac: Double(curSpanEnd) / 1440.0
+                ))
+            }
+        }
+
+        var timelineEvents: [WatchTimelineEventIcon] = []
+        var energyRows: [WatchEnergyEventRow] = []
+        if let sd = sleepDetailObj {
+            let sleepEndMod: Int = {
+                if let eEp = targetDay?.sleepSession?.endEpochSec {
+                    let c = cal.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(eEp)))
+                    return (c.hour ?? 7) * 60 + (c.minute ?? 30)
+                }
+                return 450
+            }()
+            let sleepStartMod = max(0, sleepEndMod - sd.asleepMinutes)
+            timelineEvents.append(WatchTimelineEventIcon(
+                id: "ev_sleep",
+                minuteOfDay: (sleepStartMod + sleepEndMod) / 2,
+                endMinuteOfDay: sleepEndMod,
+                kind: "sleep",
+                symbolName: "moon.stars.fill"
+            ))
+            let sleepCharge = max(Int(chargedTotal.rounded()) - (sd.naps.isEmpty ? 0 : 2), min(sd.asleepMinutes / 14, 55))
+            energyRows.append(WatchEnergyEventRow(
+                id: "en_sleep",
+                title: "Sueño principal",
+                timeRange: sd.timeRangeLabel,
+                deltaPct: max(sleepCharge, 1),
+                showFooter: true
+            ))
+            for (idx, nap) in sd.naps.enumerated() {
+                let napMod: Int = {
+                    if let spans = targetDay?.detectedNapSpans, idx < spans.count {
+                        let sp = spans[idx]
+                        let c = cal.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(sp.startEpochSec)))
+                        return (c.hour ?? 15) * 60 + (c.minute ?? 0)
+                    }
+                    return 960
+                }()
+                timelineEvents.append(WatchTimelineEventIcon(
+                    id: "ev_nap_\(idx)",
+                    minuteOfDay: napMod,
+                    endMinuteOfDay: min(napMod + nap.durationMin, 1435),
+                    kind: "nap",
+                    symbolName: "moon.fill"
+                ))
+                energyRows.insert(WatchEnergyEventRow(
+                    id: "en_nap_\(idx)",
+                    title: "Siesta",
+                    timeRange: nap.timeRange,
+                    deltaPct: max(nap.durationMin / 20, 1),
+                    showFooter: true
+                ), at: 0)
+            }
+        }
+        for wk in activitiesList {
+            let wkMod: Int = {
+                if let pt = wk.hrCurvePoints.first { return pt.minuteOfDay }
+                let parts = wk.timeRange.prefix(5).split(separator: ":")
+                if parts.count == 2, let h = Int(parts[0]), let m = Int(parts[1]) { return h * 60 + m }
+                return 720
+            }()
+            let sym: String = {
+                let low = (wk.title + " " + wk.categoryLabel).lowercased()
+                if low.contains("bici") || low.contains("cicl") { return "figure.outdoor.cycle" }
+                if low.contains("corr") || low.contains("run") { return "figure.run" }
+                if low.contains("fuerza") || low.contains("pesas") { return "dumbbell.fill" }
+                return "flame.fill"
+            }()
+            timelineEvents.append(WatchTimelineEventIcon(
+                id: "ev_wk_\(wk.id)",
+                minuteOfDay: wkMod,
+                endMinuteOfDay: min(wkMod + wk.durationMin, 1439),
+                kind: "workout",
+                symbolName: sym
+            ))
+            let drainEst = max(Int((Double(wk.strainPct) * 0.14).rounded()), 1)
+            energyRows.insert(WatchEnergyEventRow(
+                id: "en_wk_\(wk.id)",
+                title: wk.title,
+                timeRange: wk.timeRange,
+                deltaPct: -drainEst,
+                showFooter: true
+            ), at: 0)
+        }
+
+        // 4. Health Monitor 6 Vitals + 14-day sparklines + 3/7/14/30/90d trends (photos 003..004, 038..039)
+        let trailing14Days: [RealBiometricDaySummary?] = (0..<14).reversed().map { back in
+            guard let dt = cal.date(byAdding: .day, value: -back, to: todayStart) else { return nil }
+            return realHistory[isoFormatter.string(from: dt)]
+        }
+        func makeHealthMetric(
+            id: String,
+            kind: HealthMetricKind,
+            shortTitle: String,
+            sfSymbol: String,
+            unitText: String,
+            lowerIsBetter: Bool,
+            higherIsBetter: Bool,
+            isSleepDuration: Bool = false,
+            extractor: @escaping (RealBiometricDaySummary) -> Double?
+        ) -> WatchHealthMetricDetail {
+            let band = personalVitalNormalBand(for: kind)
+            let curVal = targetDay.flatMap(extractor)
+            let eval = WhoopPhysiologyEngine.evaluateVital(
+                value: curVal ?? 0,
+                bandLow: band.low,
+                bandHigh: band.high,
+                lowerIsBetter: lowerIsBetter,
+                higherIsBetter: higherIsBetter,
+                hasData: curVal != nil
+            )
+            let sevStr: String = {
+                switch eval.severity {
+                case .optimalExcellent, .normal: return "normal"
+                case .borderlineWarning: return "warning"
+                case .alertOutOfRange: return "alert"
+                case .noData: return "nodata"
+                }
+            }()
+            let valStr: String = {
+                guard let v = curVal else { return "—" }
+                if isSleepDuration {
+                    let mins = Int((v * 60.0).rounded())
+                    return "\(mins / 60) h \(mins % 60) min"
+                }
+                return String(format: "%.1f", locale: Locale(identifier: "es_ES"), v)
+            }()
+            let bandStr: String = {
+                if isSleepDuration {
+                    let loM = Int((band.low * 60.0).rounded())
+                    let hiM = Int((band.high * 60.0).rounded())
+                    return "\(loM / 60)h\(String(format: "%02d", loM % 60))-\(hiM / 60)h\(String(format: "%02d", hiM % 60))"
+                }
+                return String(format: "%.1f-%.1f", locale: Locale(identifier: "es_ES"), band.low, band.high)
+            }()
+            let pts14 = trailing14Days.compactMap { $0.flatMap(extractor) }
+            let trendRows = WhoopPhysiologyEngine.computeMultiPeriodTrendRows(
+                history: realHistory,
+                anchorDate: todayStart,
+                extractor: extractor
+            ).map { row -> WatchMetricTrendDelta in
+                guard let d = row.delta else {
+                    return WatchMetricTrendDelta(periodDays: row.periodDays, deltaText: "—", direction: "flat", tone: "neutral")
+                }
+                let sign = d >= 0 ? "+" : ""
+                let txt: String
+                if isSleepDuration {
+                    let dm = Int((d * 60.0).rounded())
+                    txt = "\(dm >= 0 ? "+" : "")\(dm) min"
+                } else {
+                    txt = String(format: "%@%.1f %@", locale: Locale(identifier: "es_ES"), sign, d, unitText).trimmingCharacters(in: .whitespaces)
+                }
+                let thresh = isSleepDuration ? 0.25 : 0.65
+                let dir: String = abs(d) < thresh ? "flat" : (d > 0 ? "up" : "down")
+                let tone: String
+                if dir == "flat" {
+                    tone = "neutral"
+                } else if (higherIsBetter && d > 0) || (lowerIsBetter && d < 0) {
+                    tone = "positive"
+                } else {
+                    tone = "negative"
+                }
+                return WatchMetricTrendDelta(periodDays: row.periodDays, deltaText: txt, direction: dir, tone: tone)
+            }
+            return WatchHealthMetricDetail(
+                id: id,
+                shortTitle: shortTitle,
+                sfSymbol: sfSymbol,
+                valueText: valStr,
+                unitText: isSleepDuration ? "" : unitText,
+                statusLabel: eval.statusLabel,
+                severity: sevStr,
+                bandLabel: bandStr,
+                bandLow: band.low,
+                bandHigh: band.high,
+                points: pts14,
+                trends: trendRows
+            )
+        }
+
+        let healthMetricsList: [WatchHealthMetricDetail] = [
+            makeHealthMetric(id: "resp", kind: .respiratoryRate, shortTitle: "FR", sfSymbol: "lungs.fill", unitText: "rpm", lowerIsBetter: true, higherIsBetter: false) { $0.respRateRpm },
+            makeHealthMetric(id: "rhr", kind: .restingHeartRate, shortTitle: "FCR", sfSymbol: "heart.fill", unitText: "ppm", lowerIsBetter: true, higherIsBetter: false) { $0.restingHrBpm },
+            makeHealthMetric(id: "hrv", kind: .hrv, shortTitle: "VFC", sfSymbol: "waveform.path.ecg", unitText: "ms", lowerIsBetter: false, higherIsBetter: true) { $0.hrvMs },
+            makeHealthMetric(id: "spo2", kind: .oxygenSaturation, shortTitle: "SpO₂", sfSymbol: "drop.fill", unitText: "%", lowerIsBetter: false, higherIsBetter: true) { $0.spo2Percent },
+            makeHealthMetric(id: "temp", kind: .wristTemperature, shortTitle: "Temp.", sfSymbol: "thermometer.medium", unitText: "°C", lowerIsBetter: false, higherIsBetter: false) { d in
+                d.wristTempAbsoluteC ?? d.wristTempDeltaC.map { AppleHealthExportImporter.round1(35.8 + $0) }
+            },
+            makeHealthMetric(id: "sleep", kind: .sleepDuration, shortTitle: "Sueño", sfSymbol: "bed.double.fill", unitText: "", lowerIsBetter: false, higherIsBetter: true, isSleepDuration: true) { d in
+                d.hasRecordedSleep ? d.asleepMinutes.map { Double($0) / 60.0 } : nil
+            }
+        ]
+        let rhrBandToday = personalVitalNormalBand(for: .restingHeartRate)
+        let rhrElevated: Bool? = targetDay?.restingHrBpm.map { $0 > rhrBandToday.high }
+        let hrvBandToday = personalVitalNormalBand(for: .hrv)
+        let hrvDirectionToday: String? = targetDay?.hrvMs.map { v in
+            if v > hrvBandToday.high { return "up" }
+            if v < hrvBandToday.low { return "down" }
+            return "flat"
+        }
+
+        // 5. Cardio Load (photos 005, 040..041)
+        let cardioAnalysis = WhoopPhysiologyEngine.computeTrainingLoadAnalysis(
+            tab: .cardio,
+            history: realHistory,
+            strengthLogs: strengthLogs,
+            anchorDate: todayStart,
+            spanDays: 14,
+            windowPageOffset: 0,
+            profile: userProfile
+        )
+        let cardioDetail = WatchCardioLoadDetail(
+            currentLoad: cardioAnalysis.currentLoad,
+            stateTitle: cardioAnalysis.currentState.rawValue,
+            optimalLow: cardioAnalysis.optimalLow,
+            optimalHigh: cardioAnalysis.optimalHigh,
+            points: cardioAnalysis.points.map(\.load),
+            optLowSeries: cardioAnalysis.points.map(\.optLow),
+            optHighSeries: cardioAnalysis.points.map(\.optHigh),
+            states: TrainingLoadState.cardioOrder.map { st in
+                let pct = cardioAnalysis.breakdown.first(where: { $0.state == st })?.percent ?? 0
+                let cKey: String = {
+                    switch st {
+                    case .calibrating: return "gray"
+                    case .detraining: return "orange"
+                    case .peaking: return "sky"
+                    case .maintaining: return "lavender"
+                    case .productive: return "green"
+                    case .fatigued: return "pink"
+                    case .overtraining: return "magenta"
+                    }
+                }()
+                return WatchCardioLoadStateRow(id: st.rawValue, title: st.rawValue, colorKey: cKey, percent: pct)
+            }
+        )
+
+        // 6. Full 5-Page Nutrition Detail (photos 006, 042..048)
+        let weekly7Kcal: [Int] = (0..<7).reversed().map { back in
+            guard let dt = cal.date(byAdding: .day, value: -back, to: todayStart) else { return 0 }
+            let iso = isoFormatter.string(from: dt)
+            return hasReal ? nutritionDayTotals(for: iso).kcal : 0
+        }
+        let todayMealsList: [WatchMealSummary] = (mealsByDate[todayIso] ?? []).prefix(12).map { m in
+            WatchMealSummary(
+                id: m.id,
+                title: m.title,
+                emoji: m.emoji ?? "🍽️",
+                timeLabel: m.timeLabel,
+                kcal: m.kcal,
+                qualityScore: m.qualityScore
+            )
+        }
+        let qf = dailyFoodQualityFactors(for: todayIso)
+        let foodFactorsList: [WatchFoodFactorRow] = [
+            WatchFoodFactorRow(id: "veg", emoji: "🥬", title: "Verdura", score: Int(qf.vegetables.rounded()), progress: min(max(qf.vegetables / 12.0, 0), 1), isNegative: false),
+            WatchFoodFactorRow(id: "grains", emoji: "🌾", title: "Cereales integrales", score: Int(qf.wholeGrains.rounded()), progress: min(max(qf.wholeGrains / 12.0, 0), 1), isNegative: false),
+            WatchFoodFactorRow(id: "fruit", emoji: "🍎", title: "Fruta", score: Int(qf.fruit.rounded()), progress: min(max(qf.fruit / 12.0, 0), 1), isNegative: false),
+            WatchFoodFactorRow(id: "fats", emoji: "🥑", title: "Grasas saludables", score: Int(qf.healthyFats.rounded()), progress: min(max(qf.healthyFats / 12.0, 0), 1), isNegative: false),
+            WatchFoodFactorRow(id: "nuts", emoji: "🥜", title: "Frutos secos y legumbres", score: Int(qf.nutsLegumes.rounded()), progress: min(max(qf.nutsLegumes / 12.0, 0), 1), isNegative: false),
+            WatchFoodFactorRow(id: "omega3", emoji: "🐟", title: "Omega-3", score: Int(qf.omega3.rounded()), progress: min(max(qf.omega3 / 12.0, 0), 1), isNegative: false),
+            WatchFoodFactorRow(id: "sugar", emoji: "🍬", title: "Azúcar añadido", score: Int(qf.excessSugar.rounded()), progress: min(max(abs(qf.excessSugar) / 14.0, 0), 1), isNegative: true),
+            WatchFoodFactorRow(id: "sodium", emoji: "🧂", title: "Sodio excesivo", score: Int(qf.excessSodium.rounded()), progress: min(max(abs(qf.excessSodium) / 14.0, 0), 1), isNegative: true),
+            WatchFoodFactorRow(id: "alcohol", emoji: "🍷", title: "Alcohol", score: Int(qf.alcohol.rounded()), progress: min(max(abs(qf.alcohol) / 14.0, 0), 1), isNegative: true)
+        ]
+        let fiberToday = Int(((mealsByDate[todayIso] ?? []).reduce(0.0) { $0 + ($1.fiberG ?? 0) } + manualNutrientAmount(for: "Fibra", dateIso: todayIso)).rounded())
+        let nutrientGoalsList: [WatchNutrientGoalRow] = [
+            WatchNutrientGoalRow(id: "prot", title: "Proteína", consumed: Int(nutTotals.proteinG.rounded()), goal: goals.proteinG, unit: "g"),
+            WatchNutrientGoalRow(id: "carbs", title: "Carbohidratos", consumed: Int(nutTotals.carbsG.rounded()), goal: goals.carbsG, unit: "g"),
+            WatchNutrientGoalRow(id: "fat", title: "Grasas", consumed: Int(nutTotals.fatG.rounded()), goal: goals.fatG, unit: "g"),
+            WatchNutrientGoalRow(id: "water", title: "Hidratación", consumed: waterToday * 250, goal: Int(effectiveHydrationGoalMl.rounded()), unit: "ml"),
+            WatchNutrientGoalRow(id: "fiber", title: "Fibra", consumed: fiberToday, goal: norms.fiberGoalG, unit: "g")
+        ]
+        let unlockKcal = max(Int((Double(goals.kcal) * 0.30).rounded()), 300)
+        let nutDetail = WatchNutritionDetail(
+            score: nutTotals.kcal >= unlockKcal ? nutTotals.score : nil,
+            unlockKcalThreshold: unlockKcal,
+            consumedKcal: nutTotals.kcal,
+            goalKcal: goals.kcal,
+            burnedKcal: burnedKcalToday,
+            weeklyKcal7d: weekly7Kcal,
+            fatG: Int(nutTotals.fatG.rounded()),
+            fatGoalG: goals.fatG,
+            carbsG: Int(nutTotals.carbsG.rounded()),
+            carbsGoalG: goals.carbsG,
+            proteinG: Int(nutTotals.proteinG.rounded()),
+            proteinGoalG: goals.proteinG,
+            meals: todayMealsList,
+            factors: foodFactorsList,
+            nutrientGoals: nutrientGoalsList
+        )
+
+        // 7. Quick Journal Habits synced bidirectionally
+        let checkedSet = Set(checkedToday)
+        let watchHabits: [WatchHabitSummary] = allCatalogAndCustomEntries
+            .filter { !$0.isAuto && !hiddenJournalHabitIds.contains($0.id) }
+            .prefix(12)
+            .map { e in
+                WatchHabitSummary(id: e.id, emoji: e.emoji, title: e.title, isChecked: checkedSet.contains(e.id))
+            }
+
+        let lastHrVal = targetDay?.liveHrBpm ?? targetDay?.restingHrBpm.map { Int($0.rounded()) }
+        let lastHrvVal = targetDay?.hrvMs
 
         return ImprovingWatchSnapshot(
             dateIso: todayIso,
@@ -625,7 +1186,33 @@ extension ImprovingStore {
                 sleepNeedMinutes: needMin
             ),
             activeLightsOutEpoch: activeLightsOutDate()?.timeIntervalSince1970,
-            updatedAt: Date()
+            updatedAt: Date(),
+            fullDateLabel: fullDateStr,
+            shortDateLabel: shortDateStr,
+            lastDaytimeHrvMs: lastHrvVal,
+            lastDaytimeHrBpm: lastHrVal,
+            totalActiveDurationMin: totalActiveMin,
+            totalBurnedKcal: burnedKcalToday,
+            hrZoneMinutes6: hrZoneMin6,
+            activities: activitiesList,
+            sleepDetail: sleepDetailObj,
+            stressCurve24h: stressCurve,
+            stressEvents24h: timelineEvents,
+            stressHighMin: sHigh,
+            stressMediumMin: sMed,
+            stressLowMin: sLow,
+            energyCurve24h: energyCurve,
+            energyRechargeSpans: rechargeSpans,
+            energyChargedPct: Int(chargedTotal.rounded()),
+            energyDrainedPct: Int(drainedTotal.rounded()),
+            energyEvents24h: energyRows,
+            healthMetrics: healthMetricsList,
+            cardioLoad: cardioDetail,
+            nutrition: nutDetail,
+            journalHabits: watchHabits,
+            rhrAboveNormal: rhrElevated,
+            hrvDeltaDirection: hrvDirectionToday,
+            syncSourceLabel: targetDay?.dualSensorFusionLabel ?? (whoopConnected ? "Apple Watch + WHOOP" : "Apple Watch")
         )
     }
 

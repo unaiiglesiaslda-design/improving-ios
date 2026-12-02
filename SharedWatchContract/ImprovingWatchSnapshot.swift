@@ -37,6 +37,14 @@ enum WatchSmartAlarmMode: String, Codable, CaseIterable, Equatable, Hashable, Se
         }
     }
 
+    var watchTitle: String {
+        switch self {
+        case .lightSleep: return "Alarma intel."
+        case .sleepGoal: return "Nec. de sueño"
+        case .exactTime: return "Normal"
+        }
+    }
+
     var sfSymbol: String {
         switch self {
         case .lightSleep: return "waveform.path.ecg"
@@ -48,22 +56,34 @@ enum WatchSmartAlarmMode: String, Codable, CaseIterable, Equatable, Hashable, Se
 
 enum WatchSmartAlarmHapticProfile: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
     case gentleRamp = "gentle_ramp"
+    case soft = "soft"
     case standard = "standard"
     case strong = "strong"
 
     var title: String {
         switch self {
-        case .gentleRamp: return "Suave progresiva"
-        case .standard: return "Estándar"
-        case .strong: return "Firme"
+        case .gentleRamp: return "Progresiva"
+        case .soft: return "Suave"
+        case .standard: return "Media"
+        case .strong: return "Intensa"
         }
     }
 
     var shortTitle: String {
         switch self {
-        case .gentleRamp: return "Suave"
+        case .gentleRamp: return "Progresiva"
+        case .soft: return "Suave"
         case .standard: return "Media"
-        case .strong: return "Firme"
+        case .strong: return "Intensa"
+        }
+    }
+
+    var detailFooter: String {
+        switch self {
+        case .gentleRamp: return "Comienza suave y aumenta cada 30 segundos."
+        case .soft: return "Vibración suave y constante en la muñeca."
+        case .standard: return "Vibración equilibrada de intensidad media."
+        case .strong: return "Vibración firme e intensa desde el inicio."
         }
     }
 }
@@ -348,6 +368,211 @@ struct WatchRoutineSummary: Codable, Equatable, Hashable, Identifiable, Sendable
     var exercises: [WatchRoutineExerciseSummary]
 }
 
+/// Compact time-series point (minute-of-day 0...1439 -> numeric value) for Watch charts.
+struct WatchSeriesPoint: Codable, Equatable, Hashable, Sendable {
+    var minuteOfDay: Int
+    var value: Double
+}
+
+/// Event badge plotted above 24-hour Stress & Energy charts (`sleep`, `nap`, `workout`, `mindfulness`).
+struct WatchTimelineEventIcon: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: String
+    var minuteOfDay: Int
+    var endMinuteOfDay: Int?
+    var kind: String
+    var symbolName: String
+}
+
+/// Compact per-km split row for Watch activity detail page 3.
+struct WatchWorkoutSplitSummary: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: Int { index }
+    var index: Int
+    var label: String
+    var paceText: String
+    var durationSec: Int
+}
+
+/// Compact GPS coordinate pair for Watch workout route preview.
+struct WatchRouteCoord: Codable, Equatable, Hashable, Sendable {
+    var lat: Double
+    var lon: Double
+}
+
+/// Full synced workout / activity item mirrored from iPhone -> Apple Watch.
+struct WatchActivitySummary: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: String
+    var title: String
+    var timeRange: String
+    var dateTimeLabel: String
+    var categoryLabel: String
+    var durationMin: Int
+    var activeDurationSec: Int?
+    var totalDurationSec: Int?
+    var strainPct: Int
+    var kcal: Int
+    var distanceKm: Double?
+    var avgSpeedKmh: Double?
+    var elevationM: Double?
+    var avgHrBpm: Int
+    var rpe: Int?
+    var hrRecovery1MinBpm: Double?
+    var sourceName: String?
+    var locationName: String?
+    var hrZoneSeconds6: [Int]?
+    var hrCurvePoints: [WatchSeriesPoint]
+    var routeCoords: [WatchRouteCoord]
+    var splits: [WatchWorkoutSplitSummary]
+}
+
+/// Normalized [0...1] stage segment for the Watch 4-stage sleep hypnogram and energy recharge bar.
+struct WatchSleepStageSlice: Codable, Equatable, Hashable, Sendable {
+    var stage: String // "awake", "rem", "core", "deep", or "charge"
+    var startFrac: Double
+    var endFrac: Double
+}
+
+/// Sleep quality rating row (e.g. "Duración del sueño" -> "Excelente").
+struct WatchSleepRatingRow: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: String
+    var title: String
+    var valueLabel: String
+    var tone: String // "excellent", "good", "fair", "low"
+}
+
+/// Compact daytime nap card inside Watch Sleep detail.
+struct WatchNapItem: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: String
+    var title: String
+    var timeRange: String
+    var durationMin: Int
+}
+
+/// Full overnight sleep & hypnogram summary for Watch Sleep & Primary Sleep screens.
+struct WatchSleepDetail: Codable, Equatable, Hashable, Sendable {
+    var dateRangeLabel: String
+    var timeRangeLabel: String
+    var inBedMinutes: Int
+    var asleepMinutes: Int
+    var awakeMinutes: Int
+    var remMinutes: Int
+    var coreMinutes: Int
+    var deepMinutes: Int
+    var inBedAboveNormal: Bool
+    var stages: [WatchSleepStageSlice]
+    var ratings: [WatchSleepRatingRow]
+    var naps: [WatchNapItem]
+}
+
+/// Trend delta row (3, 7, 14, 30, 90 days) for Watch Health Monitor detail screens.
+struct WatchMetricTrendDelta: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: Int { periodDays }
+    var periodDays: Int
+    var deltaText: String
+    var direction: String // "up", "down", "flat"
+    var tone: String // "positive", "negative", "neutral"
+}
+
+/// Full Health Monitor vital card + detail chart + 3/7/14/30/90d trend rows.
+struct WatchHealthMetricDetail: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: String // "resp", "rhr", "hrv", "spo2", "temp", "sleep"
+    var shortTitle: String // "FR", "FCR", "VFC", "SpO₂", "Temp.", "Sueño"
+    var sfSymbol: String
+    var valueText: String
+    var unitText: String
+    var statusLabel: String
+    var severity: String // "normal", "warning", "alert", "nodata"
+    var bandLabel: String
+    var bandLow: Double
+    var bandHigh: Double
+    var points: [Double]
+    var trends: [WatchMetricTrendDelta]
+}
+
+/// Cardio load state distribution row (7 Bevel training states).
+struct WatchCardioLoadStateRow: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: String
+    var title: String
+    var colorKey: String
+    var percent: Int
+}
+
+/// Cardio load hero + chart + 7-state breakdown synced from iPhone `computeTrainingLoadAnalysis`.
+struct WatchCardioLoadDetail: Codable, Equatable, Hashable, Sendable {
+    var currentLoad: Int
+    var stateTitle: String
+    var optimalLow: Int
+    var optimalHigh: Int
+    var points: [Double]
+    var optLowSeries: [Double]
+    var optHighSeries: [Double]
+    var states: [WatchCardioLoadStateRow]
+}
+
+/// Energy Bank 24h event card (e.g. Siesta +1%, Bici -3%, Sueño principal +33%).
+struct WatchEnergyEventRow: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: String
+    var title: String
+    var timeRange: String
+    var deltaPct: Int // positive = charged, negative = drained, 0 = neutral (e.g. mindfulness)
+    var showFooter: Bool
+}
+
+/// Logged food item for Watch Nutrition page 3.
+struct WatchMealSummary: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: String
+    var title: String
+    var emoji: String
+    var timeLabel: String
+    var kcal: Int
+    var qualityScore: Int
+}
+
+/// Food quality contributor factor row for Watch Nutrition page 4.
+struct WatchFoodFactorRow: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: String
+    var emoji: String
+    var title: String
+    var score: Int
+    var progress: Double // 0...1
+    var isNegative: Bool
+}
+
+/// Nutrient target progress card for Watch Nutrition page 5.
+struct WatchNutrientGoalRow: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: String
+    var title: String
+    var consumed: Int
+    var goal: Int
+    var unit: String
+}
+
+/// Full 5-page Nutrition snapshot synced from iPhone.
+struct WatchNutritionDetail: Codable, Equatable, Hashable, Sendable {
+    var score: Int?
+    var unlockKcalThreshold: Int
+    var consumedKcal: Int
+    var goalKcal: Int
+    var burnedKcal: Int
+    var weeklyKcal7d: [Int]
+    var fatG: Int
+    var fatGoalG: Int
+    var carbsG: Int
+    var carbsGoalG: Int
+    var proteinG: Int
+    var proteinGoalG: Int
+    var meals: [WatchMealSummary]
+    var factors: [WatchFoodFactorRow]
+    var nutrientGoals: [WatchNutrientGoalRow]
+}
+
+/// Daily journal habit item synced bidirectionally between iPhone & Watch.
+struct WatchHabitSummary: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: String
+    var emoji: String
+    var title: String
+    var isChecked: Bool
+}
+
 /// Compact physiological snapshot mirrored from iPhone (`ImprovingStore`) -> Apple Watch (`ImprovingWatch`)
 /// and watchOS complications (`ImprovingWatchWidgets`).
 /// Strictly enforces the midnight/madrugada honesty rule: when no real primary sleep (>= 120 min) exists yet,
@@ -382,6 +607,34 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
     var activeLightsOutEpoch: Double?
     var updatedAt: Date
 
+    // Full Bevel-grade Apple Watch extended telemetry (100% optional & backward-compatible)
+    var fullDateLabel: String? = nil
+    var shortDateLabel: String? = nil
+    var lastDaytimeHrvMs: Double? = nil
+    var lastDaytimeHrBpm: Int? = nil
+    var totalActiveDurationMin: Int? = nil
+    var totalBurnedKcal: Int? = nil
+    var hrZoneMinutes6: [Int]? = nil
+    var activities: [WatchActivitySummary]? = nil
+    var sleepDetail: WatchSleepDetail? = nil
+    var stressCurve24h: [WatchSeriesPoint]? = nil
+    var stressEvents24h: [WatchTimelineEventIcon]? = nil
+    var stressHighMin: Int? = nil
+    var stressMediumMin: Int? = nil
+    var stressLowMin: Int? = nil
+    var energyCurve24h: [WatchSeriesPoint]? = nil
+    var energyRechargeSpans: [WatchSleepStageSlice]? = nil
+    var energyChargedPct: Int? = nil
+    var energyDrainedPct: Int? = nil
+    var energyEvents24h: [WatchEnergyEventRow]? = nil
+    var healthMetrics: [WatchHealthMetricDetail]? = nil
+    var cardioLoad: WatchCardioLoadDetail? = nil
+    var nutrition: WatchNutritionDetail? = nil
+    var journalHabits: [WatchHabitSummary]? = nil
+    var rhrAboveNormal: Bool? = nil
+    var hrvDeltaDirection: String? = nil
+    var syncSourceLabel: String? = nil
+
     init(
         dateIso: String,
         dateLabel: String,
@@ -408,7 +661,33 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
         restingHrForZones: Double,
         smartAlarm: WatchSmartAlarmConfig? = nil,
         activeLightsOutEpoch: Double? = nil,
-        updatedAt: Date
+        updatedAt: Date,
+        fullDateLabel: String? = nil,
+        shortDateLabel: String? = nil,
+        lastDaytimeHrvMs: Double? = nil,
+        lastDaytimeHrBpm: Int? = nil,
+        totalActiveDurationMin: Int? = nil,
+        totalBurnedKcal: Int? = nil,
+        hrZoneMinutes6: [Int]? = nil,
+        activities: [WatchActivitySummary]? = nil,
+        sleepDetail: WatchSleepDetail? = nil,
+        stressCurve24h: [WatchSeriesPoint]? = nil,
+        stressEvents24h: [WatchTimelineEventIcon]? = nil,
+        stressHighMin: Int? = nil,
+        stressMediumMin: Int? = nil,
+        stressLowMin: Int? = nil,
+        energyCurve24h: [WatchSeriesPoint]? = nil,
+        energyRechargeSpans: [WatchSleepStageSlice]? = nil,
+        energyChargedPct: Int? = nil,
+        energyDrainedPct: Int? = nil,
+        energyEvents24h: [WatchEnergyEventRow]? = nil,
+        healthMetrics: [WatchHealthMetricDetail]? = nil,
+        cardioLoad: WatchCardioLoadDetail? = nil,
+        nutrition: WatchNutritionDetail? = nil,
+        journalHabits: [WatchHabitSummary]? = nil,
+        rhrAboveNormal: Bool? = nil,
+        hrvDeltaDirection: String? = nil,
+        syncSourceLabel: String? = nil
     ) {
         self.dateIso = dateIso
         self.dateLabel = dateLabel
@@ -436,6 +715,32 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
         self.smartAlarm = smartAlarm
         self.activeLightsOutEpoch = activeLightsOutEpoch
         self.updatedAt = updatedAt
+        self.fullDateLabel = fullDateLabel
+        self.shortDateLabel = shortDateLabel
+        self.lastDaytimeHrvMs = lastDaytimeHrvMs
+        self.lastDaytimeHrBpm = lastDaytimeHrBpm
+        self.totalActiveDurationMin = totalActiveDurationMin
+        self.totalBurnedKcal = totalBurnedKcal
+        self.hrZoneMinutes6 = hrZoneMinutes6
+        self.activities = activities
+        self.sleepDetail = sleepDetail
+        self.stressCurve24h = stressCurve24h
+        self.stressEvents24h = stressEvents24h
+        self.stressHighMin = stressHighMin
+        self.stressMediumMin = stressMediumMin
+        self.stressLowMin = stressLowMin
+        self.energyCurve24h = energyCurve24h
+        self.energyRechargeSpans = energyRechargeSpans
+        self.energyChargedPct = energyChargedPct
+        self.energyDrainedPct = energyDrainedPct
+        self.energyEvents24h = energyEvents24h
+        self.healthMetrics = healthMetrics
+        self.cardioLoad = cardioLoad
+        self.nutrition = nutrition
+        self.journalHabits = journalHabits
+        self.rhrAboveNormal = rhrAboveNormal
+        self.hrvDeltaDirection = hrvDeltaDirection
+        self.syncSourceLabel = syncSourceLabel
     }
 
     enum CodingKeys: String, CodingKey {
@@ -445,6 +750,12 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
         case caloriesToday, caloriesGoal, waterGlassesToday, waterGoalGlasses
         case stepsCount, checkedHabitIds, routines, maxHrBpm, restingHrForZones
         case smartAlarm, activeLightsOutEpoch, updatedAt
+        case fullDateLabel, shortDateLabel, lastDaytimeHrvMs, lastDaytimeHrBpm
+        case totalActiveDurationMin, totalBurnedKcal, hrZoneMinutes6, activities
+        case sleepDetail, stressCurve24h, stressEvents24h, stressHighMin, stressMediumMin, stressLowMin
+        case energyCurve24h, energyRechargeSpans, energyChargedPct, energyDrainedPct, energyEvents24h
+        case healthMetrics, cardioLoad, nutrition, journalHabits
+        case rhrAboveNormal, hrvDeltaDirection, syncSourceLabel
     }
 
     init(from decoder: Decoder) throws {
@@ -475,6 +786,32 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
         smartAlarm = try c.decodeIfPresent(WatchSmartAlarmConfig.self, forKey: .smartAlarm)
         activeLightsOutEpoch = try c.decodeIfPresent(Double.self, forKey: .activeLightsOutEpoch)
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        fullDateLabel = try c.decodeIfPresent(String.self, forKey: .fullDateLabel)
+        shortDateLabel = try c.decodeIfPresent(String.self, forKey: .shortDateLabel)
+        lastDaytimeHrvMs = try c.decodeIfPresent(Double.self, forKey: .lastDaytimeHrvMs)
+        lastDaytimeHrBpm = try c.decodeIfPresent(Int.self, forKey: .lastDaytimeHrBpm)
+        totalActiveDurationMin = try c.decodeIfPresent(Int.self, forKey: .totalActiveDurationMin)
+        totalBurnedKcal = try c.decodeIfPresent(Int.self, forKey: .totalBurnedKcal)
+        hrZoneMinutes6 = try c.decodeIfPresent([Int].self, forKey: .hrZoneMinutes6)
+        activities = try c.decodeIfPresent([WatchActivitySummary].self, forKey: .activities)
+        sleepDetail = try c.decodeIfPresent(WatchSleepDetail.self, forKey: .sleepDetail)
+        stressCurve24h = try c.decodeIfPresent([WatchSeriesPoint].self, forKey: .stressCurve24h)
+        stressEvents24h = try c.decodeIfPresent([WatchTimelineEventIcon].self, forKey: .stressEvents24h)
+        stressHighMin = try c.decodeIfPresent(Int.self, forKey: .stressHighMin)
+        stressMediumMin = try c.decodeIfPresent(Int.self, forKey: .stressMediumMin)
+        stressLowMin = try c.decodeIfPresent(Int.self, forKey: .stressLowMin)
+        energyCurve24h = try c.decodeIfPresent([WatchSeriesPoint].self, forKey: .energyCurve24h)
+        energyRechargeSpans = try c.decodeIfPresent([WatchSleepStageSlice].self, forKey: .energyRechargeSpans)
+        energyChargedPct = try c.decodeIfPresent(Int.self, forKey: .energyChargedPct)
+        energyDrainedPct = try c.decodeIfPresent(Int.self, forKey: .energyDrainedPct)
+        energyEvents24h = try c.decodeIfPresent([WatchEnergyEventRow].self, forKey: .energyEvents24h)
+        healthMetrics = try c.decodeIfPresent([WatchHealthMetricDetail].self, forKey: .healthMetrics)
+        cardioLoad = try c.decodeIfPresent(WatchCardioLoadDetail.self, forKey: .cardioLoad)
+        nutrition = try c.decodeIfPresent(WatchNutritionDetail.self, forKey: .nutrition)
+        journalHabits = try c.decodeIfPresent([WatchHabitSummary].self, forKey: .journalHabits)
+        rhrAboveNormal = try c.decodeIfPresent(Bool.self, forKey: .rhrAboveNormal)
+        hrvDeltaDirection = try c.decodeIfPresent(String.self, forKey: .hrvDeltaDirection)
+        syncSourceLabel = try c.decodeIfPresent(String.self, forKey: .syncSourceLabel)
     }
 
     var isEmpty: Bool {
@@ -488,31 +825,12 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
     /// Compares all visible Watch metrics ignoring `updatedAt` so `WatchConnectivity` never wastes
     /// daily transfer budget when nothing user-visible actually changed.
     func visibleStateEquals(_ other: ImprovingWatchSnapshot) -> Bool {
-        dateIso == other.dateIso &&
-            dateLabel == other.dateLabel &&
-            strainPct == other.strainPct &&
-            recoveryPct == other.recoveryPct &&
-            sleepPct == other.sleepPct &&
-            energyPct == other.energyPct &&
-            stressScore == other.stressScore &&
-            hrvMs == other.hrvMs &&
-            restingHrBpm == other.restingHrBpm &&
-            sleepDurationText == other.sleepDurationText &&
-            sleepNeedText == other.sleepNeedText &&
-            optimalStrainLowPct == other.optimalStrainLowPct &&
-            optimalStrainHighPct == other.optimalStrainHighPct &&
-            caffeineCutoffText == other.caffeineCutoffText &&
-            caloriesToday == other.caloriesToday &&
-            caloriesGoal == other.caloriesGoal &&
-            waterGlassesToday == other.waterGlassesToday &&
-            waterGoalGlasses == other.waterGoalGlasses &&
-            stepsCount == other.stepsCount &&
-            checkedHabitIds == other.checkedHabitIds &&
-            routines == other.routines &&
-            maxHrBpm == other.maxHrBpm &&
-            restingHrForZones == other.restingHrForZones &&
-            smartAlarm == other.smartAlarm &&
-            activeLightsOutEpoch == other.activeLightsOutEpoch
+        var lhs = self
+        var rhs = other
+        let epoch = Date(timeIntervalSince1970: 0)
+        lhs.updatedAt = epoch
+        rhs.updatedAt = epoch
+        return lhs == rhs
     }
 
     static let placeholder = ImprovingWatchSnapshot(

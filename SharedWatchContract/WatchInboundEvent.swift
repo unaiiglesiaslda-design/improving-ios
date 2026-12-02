@@ -22,6 +22,7 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
         case updateSmartAlarmConfig
         case lightsOutStarted
         case lightsOutCancelled
+        case updateWorkoutRpe
     }
 
     var eventId: String
@@ -31,6 +32,7 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
     var waterDelta: Int?
     var habitId: String?
     var habitEnabled: Bool?
+    var workoutId: String?
     var workoutTitle: String?
     var durationMin: Int?
     var kcal: Int?
@@ -50,6 +52,7 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
         waterDelta: Int? = nil,
         habitId: String? = nil,
         habitEnabled: Bool? = nil,
+        workoutId: String? = nil,
         workoutTitle: String? = nil,
         durationMin: Int? = nil,
         kcal: Int? = nil,
@@ -68,6 +71,7 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
         self.waterDelta = waterDelta
         self.habitId = habitId
         self.habitEnabled = habitEnabled
+        self.workoutId = workoutId
         self.workoutTitle = workoutTitle
         self.durationMin = durationMin
         self.kcal = kcal

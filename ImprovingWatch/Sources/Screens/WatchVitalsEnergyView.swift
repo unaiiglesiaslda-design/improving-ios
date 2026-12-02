@@ -1,120 +1,314 @@
 import SwiftUI
 
-struct WatchVitalsEnergyView: View {
+typealias WatchVitalsEnergyView = WatchEnergyDetailView
+
+// MARK: - 1. Stress Detail View (Photos 030..032)
+
+struct WatchStressDetailView: View {
     @EnvironmentObject var store: WatchStore
-    @StateObject private var liveHr = WatchLiveHRMonitor()
-    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
+    var liveBpm: Int? = nil
 
     var body: some View {
         let snap = store.snapshot
-        let stale = snap?.isStale() ?? true
-        let energy = stale ? nil : snap?.energyPct
-        let stress = stale ? nil : snap?.stressScore
-        let hrv = stale ? nil : snap?.hrvMs
-        let rhr = stale ? nil : snap?.restingHrBpm
+        let score = snap?.stressScore
+        let dateTxt = snap?.shortDateLabel ?? snap?.dateLabel ?? "Hoy"
+        let lastHrv = snap?.lastDaytimeHrvMs ?? snap?.hrvMs
+        let lastHr = liveBpm ?? snap?.lastDaytimeHrBpm ?? snap?.restingHrBpm.map { Int($0.rounded()) }
+        let highMin = snap?.stressHighMin ?? 0
+        let medMin = snap?.stressMediumMin ?? 0
+        let lowMin = snap?.stressLowMin ?? 0
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                // Energy Bank card
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Label("Energía", systemImage: "bolt.fill")
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .foregroundColor(WatchPalette.energyTeal)
-                        Spacer()
-                        Text(energy.map { "\($0)%" } ?? "—")
-                            .font(.system(size: 15, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                    }
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(WatchPalette.track)
-                            Capsule()
-                                .fill(WatchPalette.energyTeal.opacity(isLuminanceReduced ? 0.55 : 1.0))
-                                .frame(width: geo.size.width * CGFloat(min(max(Double(energy ?? 0) / 100.0, 0), 1)))
-                        }
-                    }
-                    .frame(height: 6)
-                }
-                .padding(9)
-                .background(RoundedRectangle(cornerRadius: 12).fill(WatchPalette.cardSurface))
-
-                // Stress & Live HR 2-column grid
-                HStack(spacing: 6) {
-                    metricTile(
-                        icon: "waveform.path.ecg",
-                        label: "Estrés",
-                        value: stress.map { "\($0)/100" } ?? "—",
-                        tint: WatchPalette.stressColor(for: stress)
-                    )
-                    metricTile(
-                        icon: "heart.fill",
-                        label: "FC vivo",
-                        value: liveHr.currentBpm.map { "\($0)" } ?? (rhr.map { "\(Int($0.rounded()))" } ?? "—"),
-                        tint: WatchPalette.recoveryRed
-                    )
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(score.map { "\($0)" } ?? "—")
+                        .font(.system(size: 32, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(.white)
+                    Text(dateTxt)
+                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                        .foregroundColor(.white.opacity(0.9))
                 }
 
-                // HRV & RHR 2-column grid
-                HStack(spacing: 6) {
-                    metricTile(
-                        icon: "sparkles",
-                        label: "VFC",
-                        value: hrv.map { "\(Int($0.rounded())) ms" } ?? "—",
-                        tint: WatchPalette.recoveryGreen
-                    )
-                    metricTile(
-                        icon: "bed.double.fill",
-                        label: "FCR",
-                        value: rhr.map { "\(Int($0.rounded())) ppm" } ?? "—",
-                        tint: WatchPalette.sleepIndigo
-                    )
+                WatchTimeline24hChartView(
+                    points: snap?.stressCurve24h ?? [],
+                    events: snap?.stressEvents24h ?? [],
+                    currentValue: score,
+                    isEnergyMode: false
+                )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(lastHrv.map { "\(Int($0.rounded())) ms" } ?? "— ms")
+                        .font(.system(size: 20, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(.white)
+                    Text("Última VFC")
+                        .font(.system(size: 13.5, weight: .medium, design: .rounded))
+                        .foregroundColor(WatchPalette.textSecondary)
+                }
+                .padding(.top, 4)
+
+                Divider().opacity(0.25)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(lastHr.map { "\($0) ppm" } ?? "— ppm")
+                        .font(.system(size: 20, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(.white)
+                    Text("Última FC")
+                        .font(.system(size: 13.5, weight: .medium, design: .rounded))
+                        .foregroundColor(WatchPalette.textSecondary)
                 }
 
-                // Caffeine cutoff & Sleep need strip
-                if let snap, !stale {
-                    HStack {
-                        if let cut = snap.caffeineCutoffText {
-                            Label(cut, systemImage: "cup.and.saucer.fill")
-                                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                .foregroundColor(WatchPalette.strainAmber)
-                        }
-                        Spacer()
-                        Label(snap.sleepNeedText, systemImage: "moon.stars.fill")
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .foregroundColor(WatchPalette.sleepIndigo)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(WatchPalette.cardSurface))
+                Divider().opacity(0.25)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Últimas 24 horas")
+                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                        .foregroundColor(WatchPalette.textSecondary)
+
+                    stressZoneRow(color: WatchPalette.strainCoral, label: "Alto", minutes: highMin)
+                    stressZoneRow(color: WatchPalette.recoveryAmber, label: "Medio", minutes: medMin)
+                    stressZoneRow(color: WatchPalette.energyTeal, label: "Bajo", minutes: lowMin)
                 }
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 6)
+            .padding(.bottom, 14)
         }
-        .containerBackground(WatchPalette.energyTeal.opacity(0.12).gradient, for: .tabView)
-        .onAppear { liveHr.start() }
-        .onDisappear { liveHr.stop() }
+        .navigationTitle("Estrés")
+        .containerBackground(
+            LinearGradient(
+                colors: [WatchPalette.stressBgTop, Color.black],
+                startPoint: .top,
+                endPoint: .bottom
+            ),
+            for: .navigation
+        )
     }
 
-    private func metricTile(icon: String, label: String, value: String, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(tint)
+    private func stressZoneRow(color: Color, label: String, minutes: Int) -> some View {
+        HStack {
+            HStack(spacing: 6) {
+                Circle().fill(color).frame(width: 7, height: 7)
                 Text(label)
-                    .font(.system(size: 10, weight: .medium, design: .rounded))
-                    .foregroundColor(WatchPalette.textSecondary)
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .foregroundColor(.white)
             }
-            Text(value)
-                .font(.system(size: 13.5, weight: .bold, design: .rounded))
+            Spacer()
+            Text(WatchPalette.formatHoursMinutes(minutes))
+                .font(.system(size: 14.5, weight: .semibold, design: .rounded))
                 .monospacedDigit()
-                .foregroundColor(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .foregroundColor(WatchPalette.textSecondary)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 12).fill(WatchPalette.cardSurface))
+    }
+}
+
+// MARK: - 2. Energy Detail View (Photos 033..037)
+
+struct WatchEnergyDetailView: View {
+    @EnvironmentObject var store: WatchStore
+
+    var body: some View {
+        let snap = store.snapshot
+        let energy = snap?.energyPct
+        let dateTxt = snap?.shortDateLabel ?? snap?.dateLabel ?? "Hoy"
+        let charged = snap?.energyChargedPct ?? 0
+        let drained = snap?.energyDrainedPct ?? 0
+        let events = snap?.energyEvents24h ?? []
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(energy.map { "\($0)%" } ?? "—%")
+                        .font(.system(size: 32, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(.white)
+                    Text(dateTxt)
+                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                        .foregroundColor(.white.opacity(0.9))
+                }
+
+                WatchTimeline24hChartView(
+                    points: snap?.energyCurve24h ?? [],
+                    events: snap?.stressEvents24h ?? [],
+                    currentValue: energy,
+                    isEnergyMode: true,
+                    rechargeSpans: snap?.energyRechargeSpans ?? []
+                )
+
+                // +Charged | -Drained split summary (Photo 034)
+                HStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("+\(charged)%")
+                            .font(.system(size: 21, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(WatchPalette.energyLime)
+                        Text("Cargado")
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundColor(WatchPalette.textSecondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Rectangle()
+                        .fill(Color.white.opacity(0.18))
+                        .frame(width: 0.8, height: 38)
+                        .padding(.horizontal, 8)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("-\(drained)%")
+                            .font(.system(size: 21, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(WatchPalette.strainCoral)
+                        Text("Gastado")
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundColor(WatchPalette.textSecondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.vertical, 4)
+
+                Divider().opacity(0.25)
+
+                Text("Últimas 24 horas")
+                    .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                    .foregroundColor(WatchPalette.textSecondary)
+
+                if events.isEmpty {
+                    Text("Sin eventos de energía registrados aún.")
+                        .font(.system(size: 12, design: .rounded))
+                        .foregroundColor(WatchPalette.textMuted)
+                } else {
+                    ForEach(events) { ev in
+                        VStack(alignment: .leading, spacing: 0) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(ev.title)
+                                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                                    .foregroundColor(.white)
+                                Text(ev.timeRange)
+                                    .font(.system(size: 13, weight: .medium, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(WatchPalette.textSecondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 9)
+                            .background(WatchPalette.cardSurfaceElevated)
+
+                            if ev.showFooter && ev.deltaPct != 0 {
+                                HStack {
+                                    Text(ev.deltaPct > 0 ? "Cargado" : "Gastado")
+                                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                        .foregroundColor(WatchPalette.textSecondary)
+                                    Spacer()
+                                    Text(ev.deltaPct > 0 ? "+\(ev.deltaPct)%" : "\(ev.deltaPct)%")
+                                        .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundColor(ev.deltaPct > 0 ? WatchPalette.energyLime : WatchPalette.strainCoral)
+                                }
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 7)
+                                .background(WatchPalette.cardSurface)
+                            }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.bottom, 14)
+        }
+        .navigationTitle("Energía")
+        .containerBackground(Color.black, for: .navigation)
+    }
+}
+
+// MARK: - 3. Health Monitor Metric Detail View (Photos 038..039)
+
+struct WatchHealthMetricDetailView: View {
+    let metric: WatchHealthMetricDetail
+
+    var body: some View {
+        let statusColor = WatchPalette.vitalSeverityColor(metric.severity)
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(metric.valueText)
+                        .font(.system(size: metric.id == "sleep" ? 23 : 30, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(.white)
+                    if !metric.unitText.isEmpty {
+                        Text(metric.unitText)
+                            .font(.system(size: 16, weight: .semibold, design: .rounded))
+                            .foregroundColor(WatchPalette.textSecondary)
+                    }
+                }
+
+                Text(metric.statusLabel)
+                    .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                    .foregroundColor(statusColor)
+
+                if !metric.points.isEmpty {
+                    WatchHealthBandChartView(
+                        points: metric.points,
+                        bandLow: metric.bandLow,
+                        bandHigh: metric.bandHigh
+                    )
+                }
+
+                WatchIntervalPill(
+                    rangeText: metric.bandLabel,
+                    bandColor: WatchPalette.recoveryGreen
+                )
+
+                if !metric.trends.isEmpty {
+                    Text("Análisis de tendencias")
+                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                        .foregroundColor(WatchPalette.textSecondary)
+                        .padding(.top, 6)
+
+                    VStack(spacing: 8) {
+                        ForEach(metric.trends) { row in
+                            HStack(spacing: 6) {
+                                Text("\(row.periodDays) día(s)")
+                                    .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                    .foregroundColor(.white)
+                                Spacer()
+                                Text(row.deltaText)
+                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(WatchPalette.textSecondary)
+                                trendArrowCircle(direction: row.direction, tone: row.tone)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.bottom, 14)
+        }
+        .navigationTitle(metric.shortTitle)
+        .containerBackground(
+            LinearGradient(
+                colors: [WatchPalette.healthBgTop, Color(red: 0.03, green: 0.08, blue: 0.05)],
+                startPoint: .top,
+                endPoint: .bottom
+            ),
+            for: .navigation
+        )
+    }
+
+    private func trendArrowCircle(direction: String, tone: String) -> some View {
+        let icon: String = direction == "up" ? "arrow.up" : (direction == "down" ? "arrow.down" : "arrow.right")
+        let bg: Color = {
+            if direction == "flat" { return Color.white.opacity(0.22) }
+            if tone == "positive" { return WatchPalette.hydrationBlue }
+            return WatchPalette.strainAmber
+        }()
+        return Image(systemName: icon)
+            .font(.system(size: 9.5, weight: .bold))
+            .foregroundColor(direction == "flat" ? Color.black.opacity(0.75) : .black)
+            .frame(width: 18, height: 18)
+            .background(Circle().fill(bg))
     }
 }

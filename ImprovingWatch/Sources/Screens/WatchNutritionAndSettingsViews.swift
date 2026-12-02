@@ -1,0 +1,547 @@
+import SwiftUI
+import WatchKit
+
+// MARK: - 1. 5-Page Nutrition Detail View (Photos 042..048)
+
+struct WatchNutritionDetailView: View {
+    @EnvironmentObject var store: WatchStore
+    @State private var pageIndex: Int = 0
+
+    var body: some View {
+        let snap = store.snapshot
+        let nut = resolvedNutrition(from: snap)
+
+        TabView(selection: $pageIndex) {
+            // Page 0: Score Gauge / Lock + Consumed kcal + 7d bar strip + Macros (Photos 042..044)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    let isLocked = (nut.score == nil)
+                    VStack(spacing: 6) {
+                        WatchSegmentedArcGauge(
+                            valuePct: nut.score,
+                            tickCount: 30,
+                            diameter: 120,
+                            isStressSpectrum: false,
+                            isLocked: isLocked,
+                            subtitle: isLocked ? nil : "Nutrición"
+                        )
+
+                        if isLocked {
+                            let needed = max(nut.unlockKcalThreshold - nut.consumedKcal, 1)
+                            (Text("Registra ")
+                                .foregroundColor(WatchPalette.textSecondary)
+                             + Text("\(needed) kcal")
+                                .foregroundColor(.white)
+                                .bold()
+                             + Text(" para ver la puntuación de Nutrición de hoy.")
+                                .foregroundColor(WatchPalette.textSecondary))
+                            .font(.system(size: 12.5, design: .rounded))
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 2)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(nut.consumedKcal)/\(nut.goalKcal) kcal")
+                            .font(.system(size: 20, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(.white)
+                        Text("Consumidas")
+                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(WatchPalette.textSecondary)
+                    }
+                    .padding(.top, 4)
+
+                    // 7-day kcal mini bar strip with dashed goal line (Photo 043)
+                    weeklyKcalBars(values: nut.weeklyKcal7d, goal: max(nut.goalKcal, 1000))
+
+                    Divider().opacity(0.25)
+
+                    // 3 Macros: Grasas, Carbos, Proteína (Photo 044)
+                    VStack(spacing: 11) {
+                        macroRow(
+                            symbol: "drop.fill",
+                            color: WatchPalette.fatBlue,
+                            label: "Grasas",
+                            valueText: "\(nut.fatG)/\(nut.fatGoalG)g"
+                        )
+                        Divider().opacity(0.18)
+                        macroRow(
+                            symbol: "leaf.fill",
+                            color: WatchPalette.carbsGold,
+                            label: "Carbos",
+                            valueText: "\(nut.carbsG)/\(nut.carbsGoalG)g"
+                        )
+                        Divider().opacity(0.18)
+                        macroRow(
+                            symbol: "fork.knife",
+                            color: WatchPalette.proteinPink,
+                            label: "Proteína",
+                            valueText: "\(nut.proteinG)/\(nut.proteinGoalG)g"
+                        )
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.bottom, 14)
+            }
+            .tag(0)
+
+            // Page 1: Net Energy Spectrum Bar (Photo 045)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    let netKcal = nut.consumedKcal - nut.burnedKcal
+                    let axisMax = max(max(nut.burnedKcal, nut.consumedKcal), 1600)
+                    let axisK = String(format: "%.1fK", locale: Locale(identifier: "es_ES"), Double(axisMax) / 1000.0)
+                    let normPos = min(max(0.5 + (Double(netKcal) / Double(max(axisMax, 1))) * 0.5, 0.04), 0.96)
+
+                    HStack(spacing: 12) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "flame.fill")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundColor(WatchPalette.strainCoral)
+                            Text("\(nut.burnedKcal)")
+                                .font(.system(size: 17, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(WatchPalette.strainCoral)
+                        }
+                        HStack(spacing: 4) {
+                            Image(systemName: "apple.logo")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundColor(WatchPalette.sleepIndigo)
+                            Text("\(nut.consumedKcal)")
+                                .font(.system(size: 17, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(WatchPalette.sleepIndigo)
+                        }
+                    }
+                    .padding(.top, 10)
+
+                    // Gradient spectrum bar (-1,6K .. 0 .. +1,6K)
+                    VStack(spacing: 6) {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [
+                                                WatchPalette.strainCoral,
+                                                WatchPalette.recoveryAmber,
+                                                Color.white.opacity(0.92),
+                                                WatchPalette.sleepPeriwinkle,
+                                                WatchPalette.sleepDeepPurple
+                                            ],
+                                            startPoint: .leading,
+                                            endPoint: .trailing
+                                        )
+                                    )
+                                    .frame(height: 18)
+
+                                Capsule()
+                                    .stroke(Color(red: 0.16, green: 0.17, blue: 0.20), lineWidth: 3.5)
+                                    .frame(width: 12, height: 22)
+                                    .offset(x: max(geo.size.width * CGFloat(normPos) - 6, 2))
+                            }
+                        }
+                        .frame(height: 22)
+
+                        // Tick ruler
+                        HStack(spacing: 0) {
+                            ForEach(0..<9, id: \.self) { idx in
+                                Rectangle()
+                                    .fill(Color.white.opacity(idx == 4 ? 0.45 : 0.20))
+                                    .frame(width: 1, height: idx == 4 ? 7 : 4)
+                                if idx < 8 { Spacer() }
+                            }
+                        }
+                        .padding(.horizontal, 6)
+
+                        HStack {
+                            Text("-\(axisK)")
+                            Spacer()
+                            Text("0")
+                            Spacer()
+                            Text(axisK)
+                        }
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(WatchPalette.textMuted)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(netKcal >= 0 ? "+" : "")\(netKcal) kcal")
+                            .font(.system(size: 24, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(.white)
+                        Text("Energía neta")
+                            .font(.system(size: 14, weight: .semibold, design: .rounded))
+                            .foregroundColor(WatchPalette.textSecondary)
+                    }
+                    .padding(.top, 4)
+                }
+                .padding(.horizontal, 6)
+            }
+            .tag(1)
+
+            // Page 2: Logged Foods / Empty State (Photo 046)
+            Group {
+                if nut.meals.isEmpty {
+                    VStack(spacing: 6) {
+                        Spacer()
+                        Text("Aún no hay alimentos")
+                            .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                            .foregroundColor(WatchPalette.textSecondary)
+                            .multilineTextAlignment(.center)
+                        Text("Cuando añadas un alimento, aparecerá aquí.")
+                            .font(.system(size: 13.5, weight: .medium, design: .rounded))
+                            .foregroundColor(WatchPalette.textMuted)
+                            .multilineTextAlignment(.center)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Alimentos de hoy")
+                                .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(WatchPalette.textSecondary)
+
+                            ForEach(nut.meals) { meal in
+                                HStack(spacing: 8) {
+                                    Text(meal.emoji)
+                                        .font(.system(size: 17))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(meal.title)
+                                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                            .foregroundColor(.white)
+                                            .lineLimit(2)
+                                        Text("\(meal.timeLabel) · \(meal.kcal) kcal")
+                                            .font(.system(size: 11.5, design: .rounded))
+                                            .monospacedDigit()
+                                            .foregroundColor(WatchPalette.textSecondary)
+                                    }
+                                    Spacer()
+                                    Text("\(meal.qualityScore)")
+                                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundColor(WatchPalette.nutritionLavender)
+                                }
+                                .padding(10)
+                                .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(WatchPalette.cardSurface))
+                            }
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.bottom, 14)
+                    }
+                }
+            }
+            .tag(2)
+
+            // Page 3: Food Quality Contributors (Photo 047)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Factores que contribuyen a los alimentos")
+                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                        .foregroundColor(WatchPalette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    ForEach(nut.factors) { fac in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(alignment: .top, spacing: 7) {
+                                Text(fac.emoji)
+                                    .font(.system(size: 16))
+                                Text(fac.title)
+                                    .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                    .foregroundColor(.white)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 4)
+                                Text(fac.score > 0 ? "+\(fac.score)" : (fac.score < 0 ? "\(fac.score)" : "+0"))
+                                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(fac.score > 0 ? WatchPalette.recoveryGreen : (fac.score < 0 ? WatchPalette.strainCoral : WatchPalette.textSecondary))
+                            }
+
+                            GeometryReader { geo in
+                                let w = geo.size.width
+                                let xPos = max(min(w * CGFloat(fac.progress), w - 6), 6)
+                                ZStack(alignment: .leading) {
+                                    Capsule()
+                                        .fill(Color.white.opacity(0.14))
+                                        .frame(height: 5)
+                                    Capsule()
+                                        .fill(fac.isNegative ? WatchPalette.strainCoral : WatchPalette.recoveryGreen)
+                                        .frame(width: xPos, height: 5)
+                                    Circle()
+                                        .fill(Color.white)
+                                        .frame(width: 11, height: 11)
+                                        .overlay(Circle().stroke(Color.gray.opacity(0.55), lineWidth: 2))
+                                        .offset(x: max(xPos - 5.5, 0))
+                                }
+                            }
+                            .frame(height: 12)
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(WatchPalette.cardSurface))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(WatchPalette.cardBorder, lineWidth: 0.6))
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.bottom, 14)
+            }
+            .tag(3)
+
+            // Page 4: Nutrient Goals (Photo 048)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Objetivo de nutrientes")
+                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                        .foregroundColor(WatchPalette.textSecondary)
+
+                    ForEach(nut.nutrientGoals) { row in
+                        let goalSafe = max(row.goal, 1)
+                        let pct = min(max(Int((Double(row.consumed) / Double(goalSafe) * 100.0).rounded()), 0), 100)
+                        let remaining = max(row.goal - row.consumed, 0)
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text(row.title)
+                                .font(.system(size: 15, weight: .bold, design: .rounded))
+                                .foregroundColor(.white)
+
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(Color.white.opacity(0.14))
+                                    Capsule()
+                                        .fill(pct >= 100 ? WatchPalette.recoveryGreen : WatchPalette.nutritionLavender)
+                                        .frame(width: geo.size.width * CGFloat(Double(pct) / 100.0))
+                                }
+                            }
+                            .frame(height: 6)
+
+                            HStack {
+                                Text(remaining > 0 ? "Faltan \(remaining) \(row.unit)" : "Objetivo cumplido")
+                                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(WatchPalette.textSecondary)
+                                Spacer()
+                                Text("\(pct)%")
+                                    .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(WatchPalette.textSecondary)
+                            }
+                        }
+                        .padding(11)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(WatchPalette.cardSurface))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(WatchPalette.cardBorder, lineWidth: 0.6))
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.bottom, 14)
+            }
+            .tag(4)
+        }
+        .tabViewStyle(.verticalPage)
+        .navigationTitle("Nutrición")
+        .containerBackground(
+            LinearGradient(
+                colors: [WatchPalette.nutritionBgTop, Color(red: 0.06, green: 0.06, blue: 0.11)],
+                startPoint: .top,
+                endPoint: .bottom
+            ),
+            for: .navigation
+        )
+    }
+
+    private func weeklyKcalBars(values: [Int], goal: Int) -> some View {
+        let vals: [Int] = values.count == 7
+            ? values
+            : (Array(repeating: 0, count: max(7 - values.count, 0)) + Array(values.suffix(7)))
+        let maxV = max(max(vals.max() ?? goal, goal), 1000)
+        let goalLabel = String(format: "%.0fk", Double(goal) / 1000.0)
+
+        return ZStack(alignment: .bottom) {
+            VStack {
+                HStack(spacing: 4) {
+                    WatchDashedHorizontalLine()
+                        .stroke(WatchPalette.nutritionLavender.opacity(0.55), style: StrokeStyle(lineWidth: 1.2, dash: [2.2, 3.2]))
+                        .frame(height: 1.5)
+                    Text(goalLabel)
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .foregroundColor(WatchPalette.nutritionLavender)
+                }
+                Spacer()
+            }
+
+            HStack(alignment: .bottom, spacing: 5) {
+                ForEach(0..<7, id: \.self) { i in
+                    let v = vals[i]
+                    let frac = min(max(Double(v) / Double(maxV), 0.0), 1.0)
+                    let isToday = (i == 6)
+                    Capsule()
+                        .fill(isToday ? WatchPalette.nutritionLavender : Color.white.opacity(v > 0 ? 0.36 : 0.16))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: max(CGFloat(frac) * 34.0, 4))
+                }
+            }
+            .padding(.trailing, 22)
+        }
+        .frame(height: 44)
+    }
+
+    private func macroRow(symbol: String, color: Color, label: String, valueText: String) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .bold))
+                .foregroundColor(color)
+                .frame(width: 16)
+            Text(label)
+                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                .foregroundColor(WatchPalette.textSecondary)
+            Spacer()
+            Text(valueText)
+                .font(.system(size: 15, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundColor(.white)
+        }
+    }
+
+    private func resolvedNutrition(from snap: ImprovingWatchSnapshot?) -> WatchNutritionDetail {
+        if let n = snap?.nutrition { return n }
+        let goal = snap?.caloriesGoal ?? 2044
+        let consumed = snap?.caloriesToday ?? 0
+        return WatchNutritionDetail(
+            score: nil,
+            unlockKcalThreshold: max(Int((Double(goal) * 0.30).rounded()), 300),
+            consumedKcal: consumed,
+            goalKcal: goal,
+            burnedKcal: snap?.totalBurnedKcal ?? 0,
+            weeklyKcal7d: [0, 0, 0, 0, 0, 0, consumed],
+            fatG: 0,
+            fatGoalG: 68,
+            carbsG: 0,
+            carbsGoalG: 204,
+            proteinG: 0,
+            proteinGoalG: 153,
+            meals: [],
+            factors: [
+                WatchFoodFactorRow(id: "veg", emoji: "🥬", title: "Verdura", score: 0, progress: 0, isNegative: false),
+                WatchFoodFactorRow(id: "grains", emoji: "🌾", title: "Cereales integrales", score: 0, progress: 0, isNegative: false)
+            ],
+            nutrientGoals: [
+                WatchNutrientGoalRow(id: "prot", title: "Proteína", consumed: 0, goal: 153, unit: "g"),
+                WatchNutrientGoalRow(id: "carbs", title: "Carbohidratos", consumed: 0, goal: 204, unit: "g")
+            ]
+        )
+    }
+}
+
+// MARK: - 2. Watch Settings View (Photo 006 -> Ajustes)
+
+struct WatchSettingsView: View {
+    @EnvironmentObject var store: WatchStore
+    @EnvironmentObject var alarmManager: WatchSmartAlarmManager
+    @State private var showAlarmModal = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                // Sync Status Card
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Circle()
+                            .fill(store.isPhoneReachable ? WatchPalette.recoveryGreen : WatchPalette.recoveryAmber)
+                            .frame(width: 7, height: 7)
+                        Text(store.isPhoneReachable ? "iPhone conectado" : "Sincronización en 2.º plano")
+                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                            .foregroundColor(.white)
+                    }
+
+                    if let src = store.snapshot?.syncSourceLabel {
+                        Text(src)
+                            .font(.system(size: 11, design: .rounded))
+                            .foregroundColor(WatchPalette.textSecondary)
+                    }
+
+                    if let updated = store.snapshot?.updatedAt {
+                        Text("Actualizado \(updated, style: .time)")
+                            .font(.system(size: 10.5, design: .rounded))
+                            .foregroundColor(WatchPalette.textMuted)
+                    }
+
+                    Button {
+                        store.requestLatestFromPhone()
+                    } label: {
+                        Label(store.isSyncing ? "Sincronizando..." : "Sincronizar con iPhone", systemImage: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(WatchPalette.sleepIndigo)
+                    .disabled(store.isSyncing)
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(WatchPalette.cardSurface))
+
+                // Quick Links
+                Button {
+                    showAlarmModal = true
+                } label: {
+                    settingsRow(icon: "alarm.fill", tint: WatchPalette.sleepPeriwinkle, title: "Alarma inteligente", detail: store.snapshot?.smartAlarm?.enabled == true ? (store.snapshot?.smartAlarm?.windowRangeText ?? "Activa") : "Off")
+                }
+                .buttonStyle(.plain)
+
+                NavigationLink {
+                    WatchWorkoutLauncherView()
+                } label: {
+                    settingsRow(icon: "figure.run", tint: WatchPalette.strainAmber, title: "Entrenamientos", detail: "\(store.snapshot?.routines.count ?? 0) rutinas")
+                }
+                .buttonStyle(.plain)
+
+                NavigationLink {
+                    WatchQuickLogView()
+                } label: {
+                    settingsRow(icon: "list.clipboard.fill", tint: WatchPalette.recoveryGreen, title: "Diario y agua", detail: "\(store.snapshot?.waterGlassesToday ?? 0)/\(store.snapshot?.waterGoalGlasses ?? 8)")
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 4)
+            .padding(.bottom, 12)
+        }
+        .navigationTitle("Ajustes")
+        .sheet(isPresented: $showAlarmModal) {
+            WatchSmartAlarmView()
+        }
+    }
+
+    private func settingsRow(icon: String, tint: Color, title: String, detail: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundColor(tint)
+                .frame(width: 18)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundColor(.white)
+                Text(detail)
+                    .font(.system(size: 10.5, design: .rounded))
+                    .foregroundColor(WatchPalette.textSecondary)
+            }
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(WatchPalette.textMuted)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(WatchPalette.cardSurface))
+    }
+}
+
+private struct WatchDashedHorizontalLine: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: 0, y: rect.midY))
+        p.addLine(to: CGPoint(x: rect.width, y: rect.midY))
+        return p
+    }
+}

@@ -86,7 +86,8 @@ struct WatchWorkoutLauncherView: View {
             }
             .padding(.horizontal, 4)
         }
-        .containerBackground(WatchPalette.strainAmber.opacity(0.12).gradient, for: .tabView)
+        .navigationTitle("Entrenar")
+        .containerBackground(WatchPalette.strainAmber.opacity(0.12).gradient, for: .navigation)
     }
 }
 

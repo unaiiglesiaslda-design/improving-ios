@@ -156,6 +156,8 @@ enum SmartWakeEngine {
             if t < 12.0 { return (0, 3.0) }
             if t < 28.0 { return (1, 2.0) }
             return (2, 1.2)
+        case .soft:
+            return (0, 2.8)
         case .standard:
             if t < 10.0 { return (1, 2.2) }
             return (2, 1.3)

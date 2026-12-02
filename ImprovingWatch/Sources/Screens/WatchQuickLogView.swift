@@ -1,30 +1,36 @@
 import SwiftUI
 import WatchKit
 
+/// Quick Journal & Daily Actions modal opened from the top-right clipboard button on Watch Home (Photo 001).
+/// Mirrors iPhone Diario habits bidirectionally + water glass logging + 2-min guided haptic breathing.
 struct WatchQuickLogView: View {
+    var isModal: Bool = false
+    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var store: WatchStore
     @State private var showBreatheSheet = false
 
-    private let quickHabits: [(id: String, icon: String, label: String)] = [
-        ("caffeine", "cup.and.saucer.fill", "Cafeína"),
-        ("creatine", "pills.fill", "Creatina"),
-        ("magnesium", "sparkles", "Magnesio"),
-        ("morning_sun", "sun.max.fill", "Sol mañana"),
-        ("alcohol", "wineglass.fill", "Alcohol")
+    private let fallbackHabits: [WatchHabitSummary] = [
+        WatchHabitSummary(id: "caffeine", emoji: "☕", title: "Cafeína", isChecked: false),
+        WatchHabitSummary(id: "creatine", emoji: "💊", title: "Creatina", isChecked: false),
+        WatchHabitSummary(id: "magnesium", emoji: "✨", title: "Magnesio", isChecked: false),
+        WatchHabitSummary(id: "morning_sun", emoji: "☀️", title: "Sol mañana", isChecked: false),
+        WatchHabitSummary(id: "alcohol", emoji: "🍷", title: "Alcohol", isChecked: false)
     ]
 
     var body: some View {
         let water = store.snapshot?.waterGlassesToday ?? 0
         let goal = store.snapshot?.waterGoalGlasses ?? 8
+        let habits: [WatchHabitSummary] = {
+            if let synced = store.snapshot?.journalHabits, !synced.isEmpty {
+                return synced
+            }
+            return fallbackHabits.map { item in
+                WatchHabitSummary(id: item.id, emoji: item.emoji, title: item.title, isChecked: store.isHabitChecked(item.id))
+            }
+        }()
 
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                Text("REGISTRO RÁPIDO")
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .tracking(1.0)
-                    .foregroundColor(WatchPalette.textSecondary)
-                    .padding(.horizontal, 4)
-
                 // +1 Water Glass quick button
                 Button {
                     store.logWaterGlass()
@@ -35,43 +41,50 @@ struct WatchQuickLogView: View {
                             .foregroundColor(WatchPalette.hydrationBlue)
                         VStack(alignment: .leading, spacing: 1) {
                             Text("+1 vaso de agua")
-                                .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                .font(.system(size: 13, weight: .bold, design: .rounded))
+                                .foregroundColor(.white)
                             Text("\(water) / \(goal) vasos hoy")
-                                .font(.system(size: 10, design: .rounded))
+                                .font(.system(size: 10.5, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundColor(WatchPalette.textSecondary)
                         }
                         Spacer()
                         Image(systemName: "plus.circle.fill")
-                            .font(.system(size: 16))
+                            .font(.system(size: 17))
                             .foregroundColor(WatchPalette.hydrationBlue)
                     }
-                    .padding(9)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(WatchPalette.cardSurface))
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(WatchPalette.cardSurface))
                 }
                 .buttonStyle(.plain)
 
-                // Quick Diario Habits
-                ForEach(quickHabits, id: \.id) { item in
-                    let active = store.isHabitChecked(item.id)
+                // Synced Diario Habits from iPhone
+                Text("Hábitos de hoy")
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundColor(WatchPalette.textSecondary)
+                    .padding(.top, 2)
+
+                ForEach(habits) { item in
+                    let active = store.isHabitChecked(item.id) || item.isChecked
                     Button {
-                        store.toggleQuickHabit(id: item.id, label: item.label)
+                        store.toggleQuickHabit(id: item.id, label: item.title)
                     } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: item.icon)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(active ? WatchPalette.recoveryGreen : WatchPalette.textSecondary)
+                            Text(item.emoji)
+                                .font(.system(size: 14))
                                 .frame(width: 20)
-                            Text(item.label)
-                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            Text(item.title)
+                                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                .foregroundColor(.white)
+                                .lineLimit(2)
                             Spacer()
                             Image(systemName: active ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 14))
+                                .font(.system(size: 15))
                                 .foregroundColor(active ? WatchPalette.recoveryGreen : WatchPalette.textMuted)
                         }
-                        .padding(.vertical, 7)
-                        .padding(.horizontal, 9)
-                        .background(RoundedRectangle(cornerRadius: 11).fill(WatchPalette.cardSurface))
+                        .padding(.vertical, 8)
+                        .padding(.horizontal, 10)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(WatchPalette.cardSurface))
                     }
                     .buttonStyle(.plain)
                 }
@@ -82,21 +95,37 @@ struct WatchQuickLogView: View {
                 } label: {
                     HStack {
                         Image(systemName: "wind")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: 13.5, weight: .semibold))
                             .foregroundColor(WatchPalette.energyTeal)
                         Text("Respirar · 2 min")
-                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundColor(.white)
                         Spacer()
                     }
-                    .padding(.vertical, 8)
-                    .padding(.horizontal, 9)
-                    .background(RoundedRectangle(cornerRadius: 11).fill(WatchPalette.energyTeal.opacity(0.16)))
+                    .padding(.vertical, 9)
+                    .padding(.horizontal, 10)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(WatchPalette.energyTeal.opacity(0.18)))
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 6)
+            .padding(.bottom, 12)
         }
-        .containerBackground(WatchPalette.hydrationBlue.opacity(0.12).gradient, for: .tabView)
+        .navigationTitle("Diario")
+        .toolbar {
+            if isModal {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(.white)
+                    }
+                }
+            }
+        }
+        .background(Color.black.ignoresSafeArea())
         .sheet(isPresented: $showBreatheSheet) {
             WatchBreatheSheet()
         }
