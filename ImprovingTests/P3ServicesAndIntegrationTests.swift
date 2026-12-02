@@ -3662,5 +3662,175 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertTrue(coachJson.contains("concordancia_sensores"))
         XCTAssertTrue(coachJson.contains("cobertura_nocturna_whoop_pct"))
     }
+
+    func testDualSensorMixedDayHardeningPausesMotionStressZonesAndIdempotency() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let profile = UserPhysiologyProfile(ageYears: 30, sex: .male, weightKg: 75, heightCm: 178)
+        let wakeDay = cal.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 0, minute: 0))!
+        let dayStart = Int(wakeDay.timeIntervalSince1970)
+
+        // 1. Pause-aware gap-healing: Watch workout with a 5-min intentional pause MUST NOT splice resting WHOOP HR!
+        let wkStart = Int64(dayStart + 9 * 3600)
+        var watchRunPts: [TimedBiometricPoint] = []
+        for m in 0...10 {
+            watchRunPts.append(TimedBiometricPoint(minuteOfDay: 9 * 60 + m, value: 158, epochSec: wkStart + Int64(m * 60)))
+        }
+        // 5-min pause at minutes 11..15 (Watch excludes pause HR)
+        for m in 16...30 {
+            watchRunPts.append(TimedBiometricPoint(minuteOfDay: 9 * 60 + m, value: 162, epochSec: wkStart + Int64(m * 60)))
+        }
+        let pausedWatchRun = EffortEventItem(
+            id: UUID().uuidString,
+            title: "Carrera",
+            timeRange: "09:00 - 09:30",
+            durationMin: 25,
+            avgHrBpm: 160,
+            strainScore: 11.0,
+            strainPct: 52,
+            categoryLabel: "Cardio",
+            kcal: 340,
+            dateIso: "2026-12-01",
+            startEpochSec: wkStart,
+            activeDurationSec: 25 * 60,
+            totalDurationSec: 30 * 60,
+            sourceName: "Apple Watch",
+            hrZoneSeconds6: [0, 0, 300, 900, 300, 0],
+            hrSamples: watchRunPts
+        )
+        var pauseWhoopHrs: [HRSample] = []
+        for s in stride(from: 0, to: 30 * 60, by: 5) {
+            let inPause = (s >= 11 * 60 && s <= 15 * 60)
+            pauseWhoopHrs.append(HRSample(ts: Int(wkStart) + s, bpm: inPause ? 84 : 160))
+        }
+        var pauseCache: [String: WhoopBleDailySensorCache] = [:]
+        DualSensorFusionEngine.ingestStreamsIntoCache(
+            Streams(hr: pauseWhoopHrs),
+            family: .whoop4,
+            cache: &pauseCache,
+            isHistoricalOffload: true,
+            calendar: cal
+        )
+        let afterPauseEnrich = DualSensorFusionEngine.enrichWorkoutWithWhoop(
+            workout: pausedWatchRun,
+            bins: pauseCache["2026-12-01"]?.sortedBins ?? [],
+            rhrRef: 54.0,
+            maxHr: 190.0,
+            profile: profile
+        )
+        XCTAssertEqual(afterPauseEnrich.hrSamples?.count, watchRunPts.count, "Resting HR during a Watch pause must NEVER be spliced into active workout samples")
+        XCTAssertEqual(afterPauseEnrich.avgHrBpm, 160)
+
+        // 2. Watch-off WHOOP accelerometer `motionDeltaG` dampens walking HR lift while preserving seated mental stress!
+        let deskStart = dayStart + 11 * 3600
+        let walkStart = dayStart + 15 * 3600
+        var motionHrs: [HRSample] = []
+        var motionGrav: [GravitySample] = []
+        for b in 0..<4 {
+            let dTs = deskStart + b * 300
+            let wTs = walkStart + b * 300
+            for s in 0..<40 {
+                // Identical 106 bpm HR in both stretches, but 0.03 g at desk vs 0.42 g brisk walking!
+                motionHrs.append(HRSample(ts: dTs + s * 5, bpm: 106))
+                motionGrav.append(GravitySample(ts: dTs + s * 5, x: 0.01, y: 0.01, z: 0.999))
+                motionGrav.append(GravitySample(ts: dTs + s * 5 + 1, x: 0.03, y: 0.02, z: 0.998))
+
+                motionHrs.append(HRSample(ts: wTs + s * 5, bpm: 106))
+                motionGrav.append(GravitySample(ts: wTs + s * 5, x: 0.0, y: 0.0, z: 1.0))
+                motionGrav.append(GravitySample(ts: wTs + s * 5 + 1, x: 0.30, y: 0.30, z: 0.90))
+            }
+        }
+        var motionCache: [String: WhoopBleDailySensorCache] = [:]
+        DualSensorFusionEngine.ingestStreamsIntoCache(
+            Streams(hr: motionHrs, gravity: motionGrav),
+            family: .whoop4,
+            cache: &motionCache,
+            isHistoricalOffload: true,
+            calendar: cal
+        )
+        let motionFused = DualSensorFusionEngine.fuseDayWithWhoopCache(
+            day: RealBiometricDaySummary(dateIso: "2026-12-01", restingHrBpm: 54.0, hrvMs: 65.0),
+            cache: motionCache,
+            fusionMode: .autoBestOfBoth,
+            hrvMethod: .bevel,
+            profile: profile,
+            observedPeakHrBpm: 190,
+            priorWhoopSkinTempRawBaseline: nil,
+            whoop4AnchorRaw: Whoop4SkinTemp.anchorRaw,
+            restingHrHint: 54.0,
+            lnHrvBaselineMean: log(65.0),
+            daytimeLnHrvBaselineMean: log(50.0),
+            calendar: cal
+        )
+        let deskStress = motionFused.stressSamples5m.filter { $0.minuteOfDay >= 660 && $0.minuteOfDay < 680 }.map(\.value)
+        let walkStress = motionFused.stressSamples5m.filter { $0.minuteOfDay >= 900 && $0.minuteOfDay < 920 }.map(\.value)
+        XCTAssertFalse(deskStress.isEmpty)
+        XCTAssertFalse(walkStress.isEmpty)
+        let avgDesk = deskStress.reduce(0, +) / Double(deskStress.count)
+        let avgWalk = walkStress.reduce(0, +) / Double(walkStress.count)
+        XCTAssertGreaterThan(avgDesk, avgWalk + 15.0, "WHOOP 4.0 motionDeltaG must dampen Watch-off walking HR lift without hiding seated mental stress")
+
+        // 3. Mixed-day disjoint zones (Watch morning Z1 + Watch-off WHOOP afternoon Z1) + 100% idempotent offline re-fusion!
+        let watchMorningDay = RealBiometricDaySummary(
+            dateIso: "2026-12-01",
+            restingHrBpm: 54.0,
+            hrvMs: 68.0,
+            hrZone0Minutes: 30,
+            hrZoneMinutes: [15, 0, 0, 0, 0],
+            stressSamples5m: [
+                TimedBiometricPoint(minuteOfDay: 540, value: 32.0, epochSec: Int64(dayStart + 540 * 60)),
+                TimedBiometricPoint(minuteOfDay: 545, value: 34.0, epochSec: Int64(dayStart + 545 * 60))
+            ],
+            stressSourceLabel: "Apple Watch"
+        )
+        var afternoonWhoopHrs: [HRSample] = []
+        // 10 min of afternoon Z1 (~130 bpm, < 15 min standalone workout gate so it's pure Watch-off residual Z1!)
+        for s in 0..<(10 * 60) {
+            afternoonWhoopHrs.append(HRSample(ts: dayStart + 16 * 3600 + s, bpm: 130))
+        }
+        var mixedCache: [String: WhoopBleDailySensorCache] = [:]
+        DualSensorFusionEngine.ingestStreamsIntoCache(
+            Streams(hr: afternoonWhoopHrs),
+            family: .whoop4,
+            cache: &mixedCache,
+            isHistoricalOffload: true,
+            calendar: cal
+        )
+        let pass1 = DualSensorFusionEngine.fuseDayWithWhoopCache(
+            day: watchMorningDay,
+            cache: mixedCache,
+            fusionMode: .autoBestOfBoth,
+            hrvMethod: .bevel,
+            profile: profile,
+            observedPeakHrBpm: 190,
+            priorWhoopSkinTempRawBaseline: nil,
+            whoop4AnchorRaw: Whoop4SkinTemp.anchorRaw,
+            restingHrHint: 54.0,
+            lnHrvBaselineMean: log(68.0),
+            daytimeLnHrvBaselineMean: log(52.0),
+            calendar: cal
+        )
+        XCTAssertGreaterThanOrEqual(pass1.hrZoneMinutes[0], 24, "Watch morning Z1 (15m) + Watch-off WHOOP afternoon residual Z1 (10m) must combine cleanly")
+        XCTAssertGreaterThan(pass1.stressSamples5m.count, watchMorningDay.stressSamples5m.count)
+        XCTAssertTrue(pass1.stressSourceLabel?.contains("WHOOP") == true)
+
+        // Running offline fusion a second & third time MUST stay 100% idempotent (zero double-counting or stress drift!)
+        let pass2 = DualSensorFusionEngine.fuseDayWithWhoopCache(
+            day: pass1,
+            cache: mixedCache,
+            fusionMode: .autoBestOfBoth,
+            hrvMethod: .bevel,
+            profile: profile,
+            observedPeakHrBpm: 190,
+            priorWhoopSkinTempRawBaseline: nil,
+            whoop4AnchorRaw: Whoop4SkinTemp.anchorRaw,
+            restingHrHint: 54.0,
+            lnHrvBaselineMean: log(68.0),
+            daytimeLnHrvBaselineMean: log(52.0),
+            calendar: cal
+        )
+        XCTAssertEqual(pass2.hrZoneMinutes, pass1.hrZoneMinutes)
+        XCTAssertEqual(pass2.stressSamples5m, pass1.stressSamples5m)
+    }
     #endif
 }

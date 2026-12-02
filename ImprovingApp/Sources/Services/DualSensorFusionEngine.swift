@@ -863,7 +863,8 @@ enum DualSensorFusionEngine {
             return copy
         }
 
-        // Partial optical dropout gap-healing (> 90s missing inside Watch workout timeline)
+        // Pause-aware partial optical dropout gap-healing (> 90s missing inside Watch workout timeline).
+        // Never splices resting/recovery WHOOP HR from intentional Apple Watch pauses back into active HR!
         guard let existingSamples = workout.hrSamples, existingSamples.count >= 3, !whoop1mPoints.isEmpty else {
             return workout
         }
@@ -888,9 +889,31 @@ enum DualSensorFusionEngine {
         }
         guard !gapSpans.isEmpty else { return workout }
 
-        let splicePoints = whoop1mPoints.filter { pt in
-            guard let ep = pt.epochSec else { return false }
-            return gapSpans.contains { $0.contains(ep) }
+        let activeDur = workout.activeDurationSec ?? (workout.durationMin * 60)
+        let pausedSeconds = max((workout.totalDurationSec ?? activeDur) - activeDur, 0)
+        let hasRecordedPauses = pausedSeconds >= 45
+        let hrr = max(maxHr - rhrRef, 45.0)
+        let pauseActiveMedianFloor = max(rhrRef + 0.40 * hrr, Double(workout.avgHrBpm) * 0.78)
+        let pauseActiveMinFloor = rhrRef + 0.28 * hrr
+
+        var splicePoints: [TimedBiometricPoint] = []
+        for span in gapSpans {
+            let gapPts = whoop1mPoints.filter { pt in
+                guard let ep = pt.epochSec else { return false }
+                return span.contains(ep)
+            }
+            guard !gapPts.isEmpty else { continue }
+            if hasRecordedPauses {
+                // Only heal a gap inside a paused workout when WHOOP confirms sustained active exertion
+                let gapHrs = gapPts.map(\.value)
+                let gapMed = WhoopPhysiologyEngine.robustMedian(gapHrs) ?? 0.0
+                let gapMin = gapHrs.min() ?? 0.0
+                guard gapMed >= pauseActiveMedianFloor && gapMin >= pauseActiveMinFloor else { continue }
+                splicePoints.append(contentsOf: gapPts)
+            } else {
+                // Even without recorded pauses, ignore resting/off-wrist cooldown points near RHR
+                splicePoints.append(contentsOf: gapPts.filter { $0.value >= rhrRef + 15.0 })
+            }
         }
         guard splicePoints.count >= 2 else { return workout }
 
@@ -1373,37 +1396,97 @@ enum DualSensorFusionEngine {
                 }
             }
 
-            // Reconcile daily HR zones Z0..Z5 using exact workout seconds + residual WHOOP histogram seconds!
-            let existingZoneTotal = d.hrZoneMinutes.reduce(0, +)
-            if existingZoneTotal == 0 || !whoopOnlyWorkouts.isEmpty {
-                var coveredSpans: [ClosedRange<Int64>] = []
-                var exactSec6 = [0, 0, 0, 0, 0, 0]
-                for wk in d.workouts {
-                    if let z6 = wk.hrZoneSeconds6, z6.count == 6, z6.reduce(0, +) > 0 {
-                        for i in 0..<6 { exactSec6[i] += max(z6[i], 0) }
-                        if let sEp = wk.startEpochSec {
-                            let spanSec = Int64(max(wk.totalDurationSec ?? (wk.durationMin * 60), 60))
-                            coveredSpans.append(sEp...(sEp + spanSec))
-                        }
+            // Reconcile daily HR zones Z0..Z5 idempotently across simultaneous & mixed days:
+            // exact workout seconds (Watch + WHOOP) + residual WHOOP 1 Hz histogram + Watch-only non-WHOOP residual bins!
+            var coveredSpans: [ClosedRange<Int64>] = []
+            var exactSec6 = [0, 0, 0, 0, 0, 0]
+            for wk in d.workouts {
+                if let z6 = wk.hrZoneSeconds6, z6.count == 6, z6.reduce(0, +) > 0 {
+                    for i in 0..<6 { exactSec6[i] += max(z6[i], 0) }
+                    if let sEp = wk.startEpochSec {
+                        let spanSec = Int64(max(wk.totalDurationSec ?? (wk.durationMin * 60), 60))
+                        coveredSpans.append(sEp...(sEp + spanSec))
                     }
                 }
-                let residualBins = dayBins.filter { b in
-                    b.avgHrBpm >= 35.0 && !coveredSpans.contains(where: { $0.contains(b.epochSec) })
+            }
+            let residualWhoopBins = dayBins.filter { b in
+                b.avgHrBpm >= 35.0 && !coveredSpans.contains(where: { $0.contains(b.epochSec) })
+            }
+            let residualWhoopSec6 = karvonenZoneSeconds6(from: residualWhoopBins, rhrRef: rhrRef, maxHr: maxHr)
+            let whoopDayBinSet = Set(dayBins.filter { $0.avgHrBpm >= 35.0 }.map { min(max($0.minuteOfDay / 5, 0), 287) })
+            let existingZoneTotal = d.hrZoneMinutes.reduce(0, +)
+
+            if !healthKitIntradayHr.isEmpty {
+                // Full-fidelity mixed-day union: workouts + WHOOP residual 1 Hz + Watch-only stretches where WHOOP was off
+                let watchOnlyResidualSamples: [(Int64, Double)] = healthKitIntradayHr.compactMap { item -> (Int64, Double)? in
+                    let (ep, mod, bpm) = item
+                    let binIdx = min(max(mod / 5, 0), 287)
+                    guard !whoopDayBinSet.contains(binIdx) else { return nil }
+                    guard !coveredSpans.contains(where: { $0.contains(ep) }) else { return nil }
+                    return (ep, bpm)
                 }
-                let residualSec6 = karvonenZoneSeconds6(from: residualBins, rhrRef: rhrRef, maxHr: maxHr)
+                let watchOnlyMin6: [Int] = watchOnlyResidualSamples.count >= 2
+                    ? AppleHealthExportImporter.computeHrZoneMinutes6(
+                        samples: watchOnlyResidualSamples,
+                        workoutSpans: [],
+                        maxHr: maxHr,
+                        rhr: rhrRef
+                    )
+                    : [0, 0, 0, 0, 0, 0]
                 var dailyZones6 = [0, 0, 0, 0, 0, 0]
                 for i in 0..<6 {
-                    dailyZones6[i] = Int((Double(exactSec6[i] + residualSec6[i]) / 60.0).rounded())
+                    dailyZones6[i] = Int((Double(exactSec6[i] + residualWhoopSec6[i]) / 60.0).rounded()) + watchOnlyMin6[i]
                 }
                 if dailyZones6.reduce(0, +) > 0 {
                     d.hrZone0Minutes = dailyZones6[0] > 0 ? dailyZones6[0] : d.hrZone0Minutes
                     d.hrZoneMinutes = Array(dailyZones6.dropFirst())
                     usedWhoopData = true
                 }
+            } else {
+                // Offline WHOOP-after-HealthKit pass: preserve Watch-only morning zones while merging Watch-off WHOOP activity & new WHOOP workouts idempotently!
+                var whoopCombined6 = [0, 0, 0, 0, 0, 0]
+                for i in 0..<6 {
+                    whoopCombined6[i] = Int((Double(exactSec6[i] + residualWhoopSec6[i]) / 60.0).rounded())
+                }
+                let alreadyFusedZones = (d.stressSourceLabel?.contains("WHOOP") == true)
+                if existingZoneTotal == 0 {
+                    if whoopCombined6.reduce(0, +) > 0 {
+                        d.hrZone0Minutes = whoopCombined6[0] > 0 ? whoopCombined6[0] : d.hrZone0Minutes
+                        d.hrZoneMinutes = Array(whoopCombined6.dropFirst())
+                        usedWhoopData = true
+                    }
+                } else {
+                    let existingActive = (0..<5).map { $0 < d.hrZoneMinutes.count ? d.hrZoneMinutes[$0] : 0 }
+                    var additiveExtra6 = [0, 0, 0, 0, 0, 0]
+                    if !alreadyFusedZones && !d.stressSamples5m.isEmpty {
+                        // First fusion onto a pure-Watch day: count strictly Watch-off WHOOP residual bins + newly added WHOOP-only workouts!
+                        let watchStressBins = Set(d.stressSamples5m.map { min(max($0.minuteOfDay / 5, 0), 287) })
+                        let watchOffResidualBins = residualWhoopBins.filter { !watchStressBins.contains(min(max($0.minuteOfDay / 5, 0), 287)) }
+                        let watchOffResidualSec6 = karvonenZoneSeconds6(from: watchOffResidualBins, rhrRef: rhrRef, maxHr: maxHr)
+                        var newWhoopWkSec6 = [0, 0, 0, 0, 0, 0]
+                        for wk in whoopOnlyWorkouts {
+                            if let z6 = wk.hrZoneSeconds6, z6.count == 6 {
+                                for i in 0..<6 { newWhoopWkSec6[i] += max(z6[i], 0) }
+                            }
+                        }
+                        for i in 0..<6 {
+                            additiveExtra6[i] = Int((Double(watchOffResidualSec6[i] + newWhoopWkSec6[i]) / 60.0).rounded())
+                        }
+                    }
+                    let mergedActive = (0..<5).map { idx in
+                        max(existingActive[idx] + additiveExtra6[idx + 1], whoopCombined6[idx + 1])
+                    }
+                    let mergedZ0 = max((d.hrZone0Minutes ?? 0) + additiveExtra6[0], whoopCombined6[0])
+                    if mergedActive != existingActive || mergedZ0 > (d.hrZone0Minutes ?? 0) {
+                        d.hrZone0Minutes = mergedZ0 > 0 ? mergedZ0 : d.hrZone0Minutes
+                        d.hrZoneMinutes = mergedActive
+                        usedWhoopData = true
+                    }
+                }
             }
         }
 
-        // ── E. 24/7 CONTINUOUS STRESS TIMELINE FUSION (WHOOP HR + Daytime RMSSD + Watch Motion Filters)
+        // ── E. 24/7 CONTINUOUS STRESS TIMELINE FUSION (WHOOP HR + Daytime RMSSD + Watch Steps / WHOOP Accelerometer Motion Filter)
         if !dayBins.isEmpty {
             let workoutLoadSpans: [(span: ClosedRange<Int64>, strainPct: Int)] = d.workouts.compactMap { w in
                 guard let sEp = w.startEpochSec else { return nil }
@@ -1417,8 +1500,30 @@ enum DualSensorFusionEngine {
                 method: hrvMethod
             )
 
-            var combinedHrTuples = healthKitIntradayHr
+            // Build locomotion filter for Watch-off 5-min bins using WHOOP 5.0 steps or WHOOP 4.0 3-axis wrist gravity delta (`motionDeltaG`).
+            // Seated desk/typing (<= 0.12 g) stays untouched so authentic mental stress is preserved; walking (>= 0.16 g) dampens locomotion HR lift.
+            var fusedStepBuckets5m = stepBuckets5m
+            for b in dayBins {
+                let binIdx = min(max(b.minuteOfDay / 5, 0), 287)
+                guard fusedStepBuckets5m[binIdx] == nil && activeKcalBuckets5m[binIdx] == nil else { continue }
+                if let whoopSteps = b.stepDelta, whoopSteps > 0 {
+                    fusedStepBuckets5m[binIdx] = whoopSteps
+                } else if let motion = b.motionDeltaG, motion >= 0.16 {
+                    let syntheticSteps = min(max(Int(((motion - 0.14) * 750.0).rounded()) + 80, 80), 360)
+                    fusedStepBuckets5m[binIdx] = syntheticSteps
+                }
+            }
+
             let hkBinsPresent = Set(healthKitIntradayHr.map { min(max($0.1 / 5, 0), 287) })
+            let whoopBinsPresent = Set(dayBins.filter { $0.avgHrBpm >= 35.0 }.map { min(max($0.minuteOfDay / 5, 0), 287) })
+
+            var combinedHrTuples: [(Int64, Int, Double)]
+            if fusionMode == .whoopPrimary {
+                // Keep Watch HR strictly for WHOOP-off gaps so `.whoopPrimary` behaves symmetrically regardless of sync order
+                combinedHrTuples = healthKitIntradayHr.filter { !whoopBinsPresent.contains(min(max($0.1 / 5, 0), 287)) }
+            } else {
+                combinedHrTuples = healthKitIntradayHr
+            }
             for b in dayBins where b.avgHrBpm >= 35.0 {
                 let binIdx = min(max(b.minuteOfDay / 5, 0), 287)
                 if fusionMode != .appleWatchPrimary || !hkBinsPresent.contains(binIdx) {
@@ -1440,7 +1545,7 @@ enum DualSensorFusionEngine {
                 sleepStartEpoch: sleepStartEp,
                 sleepEndEpoch: sleepEndEp,
                 workoutSpans: [],
-                stepBuckets5m: stepBuckets5m,
+                stepBuckets5m: fusedStepBuckets5m,
                 daytimeHrvSamples: combinedDayHrv,
                 daytimeLnHrvBaselineMean: daytimeLnHrvBaselineMean,
                 method: hrvMethod,
@@ -1451,19 +1556,43 @@ enum DualSensorFusionEngine {
 
             if !whoopBuiltStress.isEmpty {
                 if healthKitIntradayHr.isEmpty && !d.stressSamples5m.isEmpty {
+                    let alreadyFusedWithWhoop = (d.stressSourceLabel?.contains("WHOOP") == true)
                     var mergedByMin: [Int: TimedBiometricPoint] = [:]
-                    if fusionMode == .whoopPrimary {
+                    switch fusionMode {
+                    case .whoopPrimary:
                         for p in d.stressSamples5m { mergedByMin[p.minuteOfDay] = p }
                         for p in whoopBuiltStress { mergedByMin[p.minuteOfDay] = p }
-                    } else {
+                    case .appleWatchPrimary:
                         for p in whoopBuiltStress { mergedByMin[p.minuteOfDay] = p }
                         for p in d.stressSamples5m { mergedByMin[p.minuteOfDay] = p }
+                    case .autoBestOfBoth:
+                        for p in d.stressSamples5m { mergedByMin[p.minuteOfDay] = p }
+                        for p in whoopBuiltStress {
+                            if let watchPt = mergedByMin[p.minuteOfDay] {
+                                // Blend 50/50 ONCE when folding WHOOP onto a fresh pure-Watch timeline (matches HK-after-WHOOP order),
+                                // while staying 100% idempotent on repeated offline fusion passes!
+                                if !alreadyFusedWithWhoop {
+                                    let blended = AppleHealthExportImporter.round1((watchPt.value + p.value) * 0.5)
+                                    mergedByMin[p.minuteOfDay] = TimedBiometricPoint(
+                                        minuteOfDay: p.minuteOfDay,
+                                        value: blended,
+                                        epochSec: watchPt.epochSec ?? p.epochSec,
+                                        isWorkout: (watchPt.isWorkout == true || p.isWorkout == true) ? true : nil
+                                    )
+                                }
+                            } else {
+                                mergedByMin[p.minuteOfDay] = p
+                            }
+                        }
                     }
                     let merged = mergedByMin.keys.sorted().compactMap { mergedByMin[$0] }
                     let filledGaps = merged.count > d.stressSamples5m.count
+                    let blendedDual = (fusionMode == .autoBestOfBoth && !alreadyFusedWithWhoop && !whoopBuiltStress.isEmpty)
                     d.stressSamples5m = merged
-                    d.stressSourceLabel = (filledGaps || fusionMode == .whoopPrimary) ? "\(deviceLabel) + Watch" : "Apple Watch"
-                    if filledGaps || fusionMode == .whoopPrimary { usedWhoopData = true }
+                    d.stressSourceLabel = (filledGaps || blendedDual || fusionMode == .whoopPrimary || alreadyFusedWithWhoop)
+                        ? "\(deviceLabel) + Watch"
+                        : "Apple Watch"
+                    if filledGaps || blendedDual || fusionMode == .whoopPrimary { usedWhoopData = true }
                     if !d.stressSamples5m.isEmpty { usedWatchData = true }
                 } else {
                     d.stressSamples5m = whoopBuiltStress

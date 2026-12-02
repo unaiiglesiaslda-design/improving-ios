@@ -1031,6 +1031,9 @@ extension ImprovingStore {
             // Strictly requires a genuine primary sleep session (>= 120 min) so early-night / couch micro-sleeps
             // at ~01:00 AM NEVER unlock Sleep % or Recovery %!
             let hadStaleSleepOrRecovery = (d.asleepMinutes != nil || d.sleepPct != nil || d.sleepPerformancePct != nil || d.recoveryPct != nil || d.sleepSession != nil)
+            // Snapshot causal pre-sleep debt & yesterday's nap credit so a WHOOP-rescued Watch-off night never double-decays debt!
+            let preSleepDebtMin = runningSleepDebtMin
+            let preDayNapCredit = prevDayNapCredit
             var sleepStartEp: Int64? = nil
             var sleepEndEp: Int64? = nil
             if let sl = snap.sleep, sl.isPrimary, sl.totalAsleepMinutes >= Double(RealBiometricDaySummary.minimumPrimarySleepMinutes) {
@@ -1526,25 +1529,26 @@ extension ImprovingStore {
                 sleepStartEp = d.sleepSession?.startEpochSec
                 sleepEndEp = d.sleepSession?.endEpochSec
 
-                // If WHOOP 4.0 rescued a Watch-off night (>= 120 min), score sleep & sleep debt identically to Watch nights!
+                // If WHOOP 4.0 rescued a Watch-off night (>= 120 min), score sleep & sleep debt cleanly from pre-decay causal priors!
                 if !hadWatchSleepBeforeFusion, d.hasRecordedSleep, let asleepMin = d.asleepMinutes {
                     let todayNapMin = max(napMinutesByDate[iso] ?? 0, d.detectedNapMinutes ?? 0)
                     let sleepNeedToday = WhoopPhysiologyEngine.computeDynamicSleepNeed(
                         baseTargetMinutes: learnedBaseSleepMin,
-                        accumulatedDebtMinutes: Int(runningSleepDebtMin.rounded()),
+                        accumulatedDebtMinutes: Int(preSleepDebtMin.rounded()),
                         strain21: prevDayStrain21,
                         strainPct: prevDayStrainPct,
-                        napCreditMinutes: prevDayNapCredit,
+                        napCreditMinutes: preDayNapCredit,
                         method: activeMethod,
                         goalPct: 100
                     )
                     let updatedDebt = WhoopPhysiologyEngine.updateCumulativeSleepDebt(
-                        previousDebtMinutes: runningSleepDebtMin,
+                        previousDebtMinutes: preSleepDebtMin,
                         asleepMinutes: asleepMin,
                         targetMinutes: Double(learnedBaseSleepMin),
                         napMinutes: todayNapMin
                     )
                     runningSleepDebtMin = Double(updatedDebt)
+                    prevDayNapCredit = todayNapMin > 0 ? min(Int((Double(todayNapMin) * 0.85).rounded()), 90) : 0
                     d.sleepDebtMinutes = updatedDebt
                     d.sleepPerformancePct = WhoopPhysiologyEngine.computeWhoopSleepPerformancePercent(
                         asleepMinutes: asleepMin,
@@ -1570,6 +1574,9 @@ extension ImprovingStore {
                         remTargetPct: norms.remTargetPct,
                         consistencyPct: consistencyToday
                     )
+                } else if let whoopNap = d.detectedNapMinutes, whoopNap > 0 {
+                    let todayNapMin = max(napMinutesByDate[iso] ?? 0, whoopNap)
+                    prevDayNapCredit = min(Int((Double(todayNapMin) * 0.85).rounded()), 90)
                 }
             }
 
