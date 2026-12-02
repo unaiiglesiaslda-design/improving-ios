@@ -1361,7 +1361,7 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
 
     // MARK: - 15. Phases 1-5 WHOOP & Bevel Physiology Parity Upgrades
 
-    func testPhase1MotionFilteredStressDaytimeHrvAndWhoopScale() {
+    func testPhase1MotionFilteredStressDaytimeHrvAndWhoopScale() throws {
         let dayStart: Int64 = 1_764_547_200
         let wkStart: Int64 = dayStart + 36_000 // 10:00
         let wkEnd: Int64 = dayStart + 39_600   // 11:00
@@ -3449,7 +3449,7 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         // 2. 1 Hz HIIT interval preservation via hrBpm5HistogramSec (Zone 5 sprints inside 5-min bins!)
         var hiitHrs: [HRSample] = []
         let hiitStart = wakeStart + 17 * 3600
-        for binIdx in 0..<3 { // 15-min HIIT: each 5-min bin has 90s sprint @ 184 bpm (Z5) + 210s jog @ 122 bpm (Z1)
+        for binIdx in 0..<4 { // 20-min HIIT: each 5-min bin has 90s sprint @ 184 bpm (Z5, 360s total >= 300s) + 210s jog @ 122 bpm (Z1)
             let bStart = hiitStart + binIdx * 300
             for s in 0..<90 { hiitHrs.append(HRSample(ts: bStart + s, bpm: 184)) }
             for s in 90..<300 { hiitHrs.append(HRSample(ts: bStart + s, bpm: 122)) }
@@ -3775,8 +3775,8 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
             dateIso: "2026-12-01",
             restingHrBpm: 54.0,
             hrvMs: 68.0,
-            hrZone0Minutes: 30,
             hrZoneMinutes: [15, 0, 0, 0, 0],
+            hrZone0Minutes: 30,
             stressSamples5m: [
                 TimedBiometricPoint(minuteOfDay: 540, value: 32.0, epochSec: Int64(dayStart + 540 * 60)),
                 TimedBiometricPoint(minuteOfDay: 545, value: 34.0, epochSec: Int64(dayStart + 545 * 60))
