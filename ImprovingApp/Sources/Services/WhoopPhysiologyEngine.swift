@@ -326,10 +326,37 @@ enum WhoopPhysiologyEngine {
         return min(max(regularizedIncompleteBeta(x: x, a: df / 2.0, b: 0.5), 0.0), 1.0)
     }
 
+    private static func logGamma(_ z: Double) -> Double {
+        // Pure-Swift Lanczos approximation (g = 7, 9 terms; < 1e-12 error for all z > 0).
+        // Avoids Apple Darwin's `lgamma(_:) -> (Double, Int)` tuple overload ambiguity in Swift.
+        let coeffs: [Double] = [
+            0.99999999999980993,
+            676.5203681218851,
+            -1259.1392167224028,
+            771.32342877765313,
+            -176.61502916214059,
+            12.507343278686905,
+            -0.13857109526572012,
+            9.9843695780195716e-6,
+            1.5056327351493116e-7
+        ]
+        if z < 0.5 {
+            return log(Double.pi / sin(Double.pi * z)) - logGamma(1.0 - z)
+        }
+        let zm1 = z - 1.0
+        var acc = coeffs[0]
+        for idx in 1..<coeffs.count {
+            acc += coeffs[idx] / (zm1 + Double(idx))
+        }
+        let t = zm1 + 7.5
+        return 0.5 * log(2.0 * Double.pi) + (zm1 + 0.5) * log(t) - t + log(acc)
+    }
+
     private static func regularizedIncompleteBeta(x: Double, a: Double, b: Double) -> Double {
         if x <= 0.0 { return 0.0 }
         if x >= 1.0 { return 1.0 }
-        let bt = exp(lgamma(a + b) - lgamma(a) - lgamma(b) + a * log(x) + b * log(1.0 - x))
+        let logBt = logGamma(a + b) - logGamma(a) - logGamma(b) + a * log(x) + b * log(1.0 - x)
+        let bt = exp(logBt)
         if x < (a + 1.0) / (a + b + 2.0) {
             return bt * betaContinuedFraction(x: x, a: a, b: b) / a
         } else {

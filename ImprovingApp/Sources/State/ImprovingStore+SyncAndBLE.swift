@@ -1079,7 +1079,7 @@ extension ImprovingStore {
                     goalPct: 100
                 )
 
-                let realAsleepStartDate = sl.asleepIntervals.map(\.0).min() ?? sl.startDate
+                let realAsleepStartDate = sl.asleepIntervals.map { $0.0 }.min() ?? sl.startDate
                 let explicitLightsOutDate = notificationSettings.bedtimeLightsOutEpochByWakeDate[iso]
                     .map { Date(timeIntervalSince1970: $0) }
                 let resolvedLatency = SmartWakeEngine.resolveSleepLatency(
