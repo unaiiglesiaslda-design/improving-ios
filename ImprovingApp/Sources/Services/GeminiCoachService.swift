@@ -183,6 +183,55 @@ actor GeminiCoachService {
         return list.filter { !$0.isEmpty && $0 != "auto" && seen.insert($0).inserted }
     }
 
+    /// Ranks discovered Gemini models for maximum visual reasoning accuracy (prioritizing `pro` models first for Pro/Consensus mode).
+    nonisolated static func rankProVisionModels(_ rawEntries: [(name: String, methods: [String])]) -> [String] {
+        let base = rankVisionModels(rawEntries)
+        func proScore(_ m: String) -> Int {
+            let low = m.lowercased()
+            let isLite = low.contains("lite")
+            if low.hasPrefix("gemini-4") && low.contains("pro") { return 120 }
+            if low.hasPrefix("gemini-3.5") && low.contains("pro") { return 116 }
+            if low.hasPrefix("gemini-3.1") && low.contains("pro") { return 114 }
+            if low.hasPrefix("gemini-3") && low.contains("pro") { return 112 }
+            if low.hasPrefix("gemini-2.5-pro") { return 108 }
+            if low.hasPrefix("gemini-4") && low.contains("flash") && !isLite { return 102 }
+            if low.hasPrefix("gemini-3.5") && low.contains("flash") && !isLite { return 99 }
+            if low.hasPrefix("gemini-3.1") && low.contains("flash") && !isLite { return 96 }
+            if low.hasPrefix("gemini-3") && low.contains("flash") && !isLite { return 94 }
+            if low.hasPrefix("gemini-2.5-flash") && !isLite { return 88 }
+            return 70
+        }
+        return base.sorted { a, b in
+            let pa = proScore(a)
+            let pb = proScore(b)
+            if pa != pb { return pa > pb }
+            let aPrev = a.contains("preview") || a.contains("exp")
+            let bPrev = b.contains("preview") || b.contains("exp")
+            if aPrev != bPrev { return !aPrev }
+            return a > b
+        }
+    }
+
+    func resolveProVisionCandidateModels(apiKey: String, selectedModel: String, forceDiscovery: Bool = false) async -> [String] {
+        let staticProFallbacks = [
+            "gemini-2.5-pro",
+            "gemini-3-flash",
+            "gemini-2.5-flash",
+            "gemini-flash-latest"
+        ]
+        var list: [String] = []
+        let discovered = await discoverAvailableModels(apiKey: apiKey, forceRefresh: forceDiscovery)
+        let proRanked = Self.rankProVisionModels(discovered.map { ($0, ["generateContent"]) })
+        list.append(contentsOf: proRanked.prefix(4))
+        list.append(contentsOf: staticProFallbacks)
+        let trimmed = selectedModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && trimmed != "auto" {
+            list.append(trimmed)
+        }
+        var seen = Set<String>()
+        return list.filter { !$0.isEmpty && $0 != "auto" && seen.insert($0).inserted }
+    }
+
     func discoverAvailableModels(apiKey: String, forceRefresh: Bool = false) async -> [String] {
         let keyHash = apiKey.hashValue
         if !forceRefresh, let cached = discoveredModelsByKeyHash[keyHash], !cached.isEmpty {

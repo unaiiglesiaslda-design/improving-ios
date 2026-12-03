@@ -4553,4 +4553,93 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(autoEanEst.kcal, 222)
         XCTAssertEqual(autoEanEst.ingredients.count, 1)
     }
+
+    // MARK: - Photo-Only Depth / Spatial box_2d / Dishware / 14d Implicit Context / Pro Consensus Engine
+
+    func testPhotoOnlyDepthSpatialGeometryConsensusAndImplicitContext() async throws {
+        // 1. Pro Vision model ranking puts Pro models ahead of Flash for Pro Consensus mode
+        let proRanked = GeminiCoachService.rankProVisionModels([
+            ("models/gemini-3.5-flash-lite", ["generateContent"]),
+            ("models/gemini-3-flash", ["generateContent"]),
+            ("models/gemini-2.5-pro", ["generateContent"]),
+            ("models/gemini-3-pro", ["generateContent"])
+        ])
+        XCTAssertEqual(proRanked.first, "gemini-3-pro")
+        XCTAssertEqual(proRanked.dropFirst().first, "gemini-2.5-pro")
+
+        // 2. Optical mm-per-1000-unit scale math at 36 cm with 26mm iPhone main camera
+        let mmPer1000 = MealDepthExtractor.computeOpticalMmPerUnit1000(distanceCm: 36.0, focalLength35mm: 26.0)
+        // Full frame width ≈ (36/26) * 360mm ≈ 498.5mm -> 0.4985 mm per 1/1000 unit
+        XCTAssertEqual(mmPer1000, 0.4985, accuracy: 0.01)
+
+        // 3. Spatial box_2d area (cm²) + volume (cm³) + density physics anchor with LiDAR depth
+        let depth = MealDepthMetrics(
+            source: "LiDAR",
+            hasTrueDepth: true,
+            cameraToFoodDistanceCm: 35.0,
+            cameraToTableDistanceCm: 38.0,
+            estimatedFoodHeightCm: 2.8,
+            plateDiameterCm: 25.0,
+            estimatedVolumeMl: 390.0,
+            mmPerUnit1000X: 0.48,
+            mmPerUnit1000Y: 0.48,
+            tiltAngleDeg: 6.0,
+            focalLength35mm: 26.0
+        )
+        let boxesJson = """
+        {
+          "container_type": "plato_llano",
+          "plate_box_2d": [180, 180, 700, 700],
+          "items": [
+            {"name": "Pechuga de pollo a la plancha", "preparation": "plancha", "is_hidden_calorie": false, "box_2d": [240, 220, 560, 460], "height_cm": 1.8, "density_g_cm3": 0.96},
+            {"name": "Arroz blanco cocido", "preparation": "cocido", "is_hidden_calorie": false, "box_2d": [260, 460, 620, 660], "height_cm": 3.0, "density_g_cm3": 0.78}
+          ]
+        }
+        """
+        let spatial = try XCTUnwrap(MealSpatialGeometryEngine.parseAndMeasure(rawJson: boxesJson, depth: depth, dishware: nil))
+        XCTAssertEqual(spatial.plateDiameterCm, 25.0, accuracy: 1.0)
+        XCTAssertEqual(spatial.measuredItems.count, 2)
+        XCTAssertGreaterThan(spatial.measuredItems[0].areaCm2, 60.0)
+        XCTAssertGreaterThan(spatial.measuredItems[0].physicsGrams, 80.0)
+        XCTAssertTrue(spatial.promptSummary.contains("GEOMETRÍA ESPACIAL"))
+
+        // Personal dishware overrides plate diameter deterministically
+        let dish = SavedDishwareProfile(id: "dw_1", label: "Bol azul desayuno", containerType: "bol", diameterCm: 15.0, volumeMl: 450, featurePrintData: Data())
+        let spatialWithDish = try XCTUnwrap(MealSpatialGeometryEngine.parseAndMeasure(rawJson: boxesJson, depth: nil, dishware: dish))
+        XCTAssertEqual(spatialWithDish.plateDiameterCm, 15.0, accuracy: 0.1)
+        XCTAssertTrue(spatialWithDish.promptSummary.contains("Bol azul desayuno"))
+
+        // 4. Dual-Pass Self-Consistency Consensus Reconciler (tight agreement -> .high; wide divergence -> .low)
+        let chickenA = MealIngredientItem.fromAbsoluteTotals(name: "Pechuga de pollo a la plancha", grams: 170, dbSource: "BD ES", kcal: 280, proteinG: 52.7, carbsG: 0, fatG: 6.1)
+        let riceA = MealIngredientItem.fromAbsoluteTotals(name: "Arroz blanco cocido", grams: 150, dbSource: "BD ES", kcal: 195, proteinG: 4.1, carbsG: 42.3, fatG: 0.5)
+        let estA = SpanishNutritionDatabase.aggregateIngredients([chickenA, riceA], baseTitle: "Pollo con arroz", summary: "Base.", usedLiveAI: true, modelUsed: "gemini-2.5-pro", confidence: .medium, groundedCount: 2)
+
+        let chickenB = MealIngredientItem.fromAbsoluteTotals(name: "Pechuga de pollo", grams: 150, dbSource: "BD ES", kcal: 248, proteinG: 46.5, carbsG: 0, fatG: 5.4)
+        let riceB = MealIngredientItem.fromAbsoluteTotals(name: "Arroz blanco", grams: 140, dbSource: "BD ES", kcal: 182, proteinG: 3.8, carbsG: 39.5, fatG: 0.4)
+        let estB = SpanishNutritionDatabase.aggregateIngredients([chickenB, riceB], baseTitle: "Pollo con arroz", summary: "Ref.", usedLiveAI: true, modelUsed: "gemini-2.5-pro", confidence: .medium, groundedCount: 2)
+
+        let fusedTight = MealConsensusReconciler.fuse(volumetric: estA, portionRef: estB, hasDepthOrDishware: true)
+        XCTAssertGreaterThanOrEqual(fusedTight.agreementPct, 88)
+        XCTAssertEqual(fusedTight.estimate.confidence, .high)
+        XCTAssertEqual(fusedTight.estimate.ingredients.count, 2)
+        // Weighted median between 170g (0.58) and 150g (0.42) = 161.6 -> 162g
+        XCTAssertEqual(fusedTight.estimate.ingredients[0].grams, 162, accuracy: 2.0)
+
+        let hugeChicken = MealIngredientItem.fromAbsoluteTotals(name: "Pechuga de pollo", grams: 320, dbSource: "BD ES", kcal: 528, proteinG: 99, carbsG: 0, fatG: 11.5)
+        let estDivergent = SpanishNutritionDatabase.aggregateIngredients([hugeChicken, riceB], baseTitle: "Pollo con arroz", summary: "Ref.", usedLiveAI: true, modelUsed: "gemini-2.5-pro", confidence: .medium, groundedCount: 2)
+        let fusedWide = MealConsensusReconciler.fuse(volumetric: estA, portionRef: estDivergent, hasDepthOrDishware: false)
+        XCTAssertLessThan(fusedWide.agreementPct, 75)
+        XCTAssertEqual(fusedWide.estimate.confidence, .low)
+
+        // 5. Implicit 14-day meal context builder captures recurring habits with zero user typing
+        let isoFmt = DateFormatter()
+        isoFmt.dateFormat = "yyyy-MM-dd"
+        let todayIso = isoFmt.string(from: Date())
+        let m1 = NutritionMealItem(id: "m1", title: "Yogur proteico 0% con avena", timeLabel: "08:30", kcal: 320, proteinG: 24, carbsG: 42, fatG: 5, qualityScore: 92)
+        let m2 = NutritionMealItem(id: "m2", title: "Yogur proteico 0% con avena", timeLabel: "08:40", kcal: 320, proteinG: 24, carbsG: 42, fatG: 5, qualityScore: 92)
+        let ctx = ImplicitMealContextBuilder.buildContext(mealsByDate: [todayIso: [m1, m2]])
+        XCTAssertTrue(ctx.contains("Yogur proteico 0% con avena"))
+        XCTAssertTrue(ctx.contains("0%"))
+        XCTAssertTrue(ctx.contains("España"))
+    }
 }

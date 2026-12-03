@@ -1555,6 +1555,9 @@ struct AnalyzedMealEstimate: Equatable {
     var detectedMode: String = "plate"
     var atwaterAdjusted: Bool = false
     var groundedCount: Int = 0
+    var depthSummary: String? = nil
+    var consensusAgreementPct: Int? = nil
+    var dishwareMatchedLabel: String? = nil
 }
 
 struct CustomJournalHabit: Identifiable, Codable, Equatable, Hashable {

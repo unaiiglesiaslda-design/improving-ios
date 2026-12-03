@@ -33,6 +33,10 @@ extension GeminiCoachService {
         savedFoodsContext: [SavedFoodLibraryItem] = [],
         refinementPrevious: AnalyzedMealEstimate? = nil,
         refinementInstruction: String? = nil,
+        depthMetrics: MealDepthMetrics? = nil,
+        matchedDishware: SavedDishwareProfile? = nil,
+        implicitContext: String? = nil,
+        maxPrecisionPro: Bool = false,
         apiKey: String,
         selectedModel: String,
         allowCloudAI: Bool = true,
@@ -56,6 +60,7 @@ extension GeminiCoachService {
         }
 
         let isLabelMode = !isRefinement && (visionPreprocess?.isNutritionLabel == true)
+        let isPlatePhoto = !validImages.isEmpty && !isLabelMode && !isRefinement
         let detectedModeTag: String = {
             if isLabelMode { return "label_ocr" }
             if !validImages.isEmpty { return "plate" }
@@ -68,6 +73,50 @@ extension GeminiCoachService {
                 "- \(item.title): \(item.kcal) kcal, P \(item.proteinG)g, C \(item.carbsG)g, G \(item.fatG)g"
             }
             return "\nALIMENTOS HABITUALES DEL USUARIO (úsalos si reconoces su plato, taza o marca habitual):\n" + lines.joined(separator: "\n")
+        }()
+
+        let implicitBlock: String = {
+            guard let ctx = implicitContext?.trimmingCharacters(in: .whitespacesAndNewlines), !ctx.isEmpty else { return "" }
+            return "\n\(ctx)"
+        }()
+
+        let depthBlock: String = {
+            guard let d = depthMetrics else { return "" }
+            return "\n\(d.promptBlock)"
+        }()
+
+        let dishwareBlock: String = {
+            guard let dw = matchedDishware else { return "" }
+            let volStr = dw.volumeMl.map { ", capacidad \(Int($0.rounded())) ml" } ?? ""
+            return "\nVAJILLA DEL USUARIO RECONOCIDA AUTOMÁTICAMENTE POR APPLE VISION: «\(dw.label)» (\(dw.containerType), diámetro exacto \(String(format: "%.1f", dw.diameterCm)) cm\(volStr)). Usa esta medida real como escala prioritaria."
+        }()
+
+        // Pass 1 (Photo-Only / Plate Photo): Fast Spatial Bounding-Box Detection (`box_2d`) -> Swift cm²/cm³ Physics + Zoom Crop!
+        var spatialPass: MealSpatialPassResult? = nil
+        var pass2Images: [Data] = Array(validImages.prefix(2))
+        if isPlatePhoto && allowCloudAI && !cleanKey.isEmpty {
+            let fastVisionModels = await resolveVisionCandidateModels(apiKey: cleanKey, selectedModel: "auto", forceDiscovery: false)
+            if let fastModel = fastVisionModels.first, let primaryImg = validImages.first {
+                let boxRes = await callGeminiSpatialBoxesJson(
+                    jpegImageData: primaryImg,
+                    apiKey: cleanKey,
+                    model: fastModel
+                )
+                if let boxText = boxRes.text,
+                   let measured = MealSpatialGeometryEngine.parseAndMeasure(rawJson: boxText, depth: depthMetrics, dishware: matchedDishware) {
+                    spatialPass = measured
+                    if let pb = measured.plateBox,
+                       pass2Images.count < 3,
+                       let zoomed = MealSpatialGeometryEngine.cropPlateZoom(from: primaryImg, plateBox: pb) {
+                        pass2Images.append(zoomed)
+                    }
+                }
+            }
+        }
+
+        let spatialBlock: String = {
+            guard let sp = spatialPass else { return "" }
+            return "\n\(sp.promptSummary)"
         }()
 
         let sysPrompt: String = {
@@ -86,19 +135,19 @@ extension GeminiCoachService {
             }
 
             return """
-            Eres un nutricionista deportivo clínico y especialista en estimación visual de porciones (estándar Nutrition5k / BEDCA España) dentro de Improving.
+            Eres un nutricionista deportivo clínico y especialista en estimación visual volumétrica de porciones (estándar Nutrition5k / BEDCA España) dentro de Improving.
             METODOLOGÍA OBLIGATORIA EN 4 PASOS ANTES DE RESPONDER:
-            1. REFERENCIA DE ESCALA: Si hay foto(s), estima el tamaño real usando objetos de referencia (plato llano estándar ≈ 25 cm, bol ≈ 14–16 cm, tenedor ≈ 19 cm, vaso ≈ 220 ml, cuchara ≈ 15 ml). Si hay 2 fotos, usa el ángulo lateral para estimar altura y profundidad.
-            2. DESCOMPOSICIÓN OBLIGATORIA: Separa CADA alimento visible o descrito en `ingredients[]` con su nombre en español estándar (ej. «Pechuga de pollo a la plancha», «Arroz blanco cocido»), su método de cocción (`preparation`), su peso realista en gramos (`grams`, siempre en estado cocinado si está cocinado salvo que el usuario diga «en crudo/seco») y sus macros individuales coherentes.
-            3. CALORÍAS OCULTAS: Evalúa explícitamente aceites de cocinado/aliño, mantequilla, salsas, rebozados, queso fundido o azúcar en bebidas. Si hay brillo de aceite, salteado, fritura o aliño, inclúyelo como ingrediente aparte con `"is_hidden_calorie": true` (ej. 8–12 g de aceite de oliva en plancha/salteado o aliño).
-            4. COHERENCIA Y ACLARACIONES: Comprueba que la suma de ingredientes coincide con `kcal ≈ 4×P + 4×C + 9×G + 98×alcohol_drinks`. Si existe alguna ambigüedad real que pueda cambiar > 70 kcal (aceite oculto, tipo de leche, refresco normal vs zero, carne/pescado exacto o cantidad consumida), incluye 1 o 2 objetos en `clarifications[]` con 2–3 opciones cortas en español. Si todo está claro (ej. usuario dio gramos exactos), deja `clarifications` vacío `[]`.
+            1. REFERENCIA DE ESCALA FÍSICA: Prioriza siempre las mediciones reales del iPhone (LiDAR/profundidad, vajilla reconocida y áreas medidas en cm² en Swift) si aparecen abajo; si no, usa objetos de referencia (plato llano ≈ 25 cm, bol ≈ 15 cm, tenedor ≈ 19 cm, vaso ≈ 220 ml). Si se adjunta un recorte ampliado o una 2ª foto a 45°, úsalos para verificar grosor, altura y texturas/brillo de aceite.
+            2. DESCOMPOSICIÓN OBLIGATORIA POR DENSIDAD Y VOLUMEN: Separa CADA alimento visible o descrito en `ingredients[]` con nombre estándar en español (ej. «Pechuga de pollo a la plancha», «Arroz blanco cocido»), método de cocción (`preparation`), peso realista en gramos (`grams`, siempre en estado cocinado si está cocinado salvo que el usuario diga «en crudo/seco») y macros individuales coherentes.
+            3. CALORÍAS OCULTAS: Evalúa explícitamente aceites de cocinado/aliño, mantequilla, salsas, rebozados, queso fundido o azúcar en bebidas. Si hay brillo de aceite, salteado, fritura o aliño, inclúyelo como ingrediente aparte con `"is_hidden_calorie": true` (ej. 8–12 g de AOVE en plancha/salteado o aliño).
+            4. COHERENCIA Y ACLARACIONES: Comprueba que la suma de ingredientes coincide con `kcal ≈ 4×P + 4×C + 9×G + 98×alcohol_drinks`. Si existe alguna ambigüedad real que pueda cambiar > 70 kcal, incluye 1–2 objetos en `clarifications[]` con opciones cortas; si todo está claro, deja `clarifications` vacío `[]`.
 
             CRITERIOS DE PUNTUACIÓN DE CALIDAD (10 a 100):
             - 85 a 98: Comida real mínimamente procesada, alta densidad proteica, grasas saludables, fibra y micronutrientes.
             - 65 a 84: Comida equilibrada estándar con algún refinado moderado.
             - 35 a 64: Ultraprocesados moderados, frituras, exceso de azúcar o bollería.
             - 10 a 34: Alcohol, refrescos azucarados o comida rápida muy densa en grasas/azúcares.
-            Nota sobre `factors`: positivos (`whole_grains`, `vegetables`, `healthy_fats`, `fruit`, `nuts_legumes`, `omega3`) de 0 a +10; negativos (`excess_sugar`, `excess_sodium`, `red_meat`, `processed_meat`, `alcohol`) de 0 a -12 (negativos o 0).\(savedContextBlock)
+            Nota sobre `factors`: positivos (`whole_grains`, `vegetables`, `healthy_fats`, `fruit`, `nuts_legumes`, `omega3`) de 0 a +10; negativos (`excess_sugar`, `excess_sodium`, `red_meat`, `processed_meat`, `alcohol`) de 0 a -12 (negativos o 0).\(savedContextBlock)\(implicitBlock)\(depthBlock)\(dishwareBlock)\(spatialBlock)
             """
         }()
 
@@ -124,10 +173,14 @@ extension GeminiCoachService {
                     parts.append("TEXTO OCR DETECTADO EN EL DISPOSITIVO:\n\(String(ocr.prefix(1800)))")
                 }
             } else if !validImages.isEmpty {
-                let angleNote = validImages.count >= 2
-                    ? "Se adjuntan \(validImages.count) fotos del mismo plato (usa ambas perspectivas para calcular volumen y altura reales)."
-                    : "Analiza visualmente cada ingrediente, su escala real en gramos y posibles aceites/salsas ocultas en la fotografía."
-                parts.append(angleNote)
+                let hasCrop = pass2Images.count > validImages.prefix(2).count
+                if validImages.count >= 2 {
+                    parts.append("Se adjuntan \(validImages.count) perspectivas del mismo plato\(hasCrop ? " más un recorte ampliado del plato" : ""). Calcula volumen 3D, gramos reales por área×altura×densidad y calorías ocultas.")
+                } else if hasCrop {
+                    parts.append("Se adjunta la foto completa (para escala) y un recorte ampliado del plato (para ver texturas, salsas y brillo de aceite). Calcula gramos exactos apoyándote en las anclas físicas medidas.")
+                } else {
+                    parts.append("Analiza visualmente cada ingrediente, su escala real en gramos y posibles aceites/salsas ocultas en la fotografía.")
+                }
                 if let hint = visionPreprocess?.packageTextHint, !hint.isEmpty {
                     parts.append("TEXTO VISIBLE EN EL ENVASE (Vision OCR): «\(hint)»")
                 }
@@ -141,55 +194,102 @@ extension GeminiCoachService {
             return parts.joined(separator: "\n\n")
         }()
 
-        // Tier 1: Live Multimodal Gemini Vision (full `flash` / `pro` prioritized over `-lite`, with visual thinking + strict schema!)
+        // Tier 1: Live Multimodal Gemini Vision (Pass 2A Volumetric + optional parallel Pass 2B Culinary Reference Consensus!)
         if allowCloudAI && !cleanKey.isEmpty {
-            let candidates = await resolveVisionCandidateModels(apiKey: cleanKey, selectedModel: model, forceDiscovery: model == "auto")
+            let candidates = maxPrecisionPro && isPlatePhoto
+                ? await resolveProVisionCandidateModels(apiKey: cleanKey, selectedModel: model, forceDiscovery: model == "auto")
+                : await resolveVisionCandidateModels(apiKey: cleanKey, selectedModel: model, forceDiscovery: model == "auto")
+
             for m in candidates.prefix(3) {
-                let res = await callGeminiMealVisionJson(
-                    prompt: userPrompt,
-                    sysPrompt: sysPrompt,
-                    jpegImagesData: Array(validImages.prefix(2)),
-                    apiKey: cleanKey,
-                    model: m
-                )
-                if let raw = res.text, var parsed = Self.parseMealEstimateJson(raw, usedLiveAI: true, modelUsed: m) {
-                    parsed.detectedMode = detectedModeTag
-                    // Ground AI-decomposed ingredients against Mis alimentos -> BEDCA Spanish DB -> USDA FDC
-                    if !parsed.ingredients.isEmpty && !isLabelMode {
-                        let grounded = await SpanishNutritionDatabase.groundIngredients(
-                            parsed.ingredients,
-                            savedFoods: savedFoodsContext,
-                            allowNetwork: true,
-                            session: session
+                let runConsensus = maxPrecisionPro && isPlatePhoto
+                let thinking = maxPrecisionPro ? 1280 : 512
+
+                if runConsensus {
+                    let portionCrossPrompt = userPrompt + "\n\nENFOQUE DE VERIFICACIÓN INDEPENDIENTE: Estima las raciones comparándolas con raciones culinarias reales de restaurante/hogar en España (ej. 1 filete estándar, 1 vaso de arroz, 1 cucharada de AOVE) para contrastar el cálculo volumétrico."
+                    async let resA = callGeminiMealVisionJson(
+                        prompt: userPrompt,
+                        sysPrompt: sysPrompt,
+                        jpegImagesData: pass2Images,
+                        apiKey: cleanKey,
+                        model: m,
+                        temperature: 0.12,
+                        thinkingBudget: thinking
+                    )
+                    async let resB = callGeminiMealVisionJson(
+                        prompt: portionCrossPrompt,
+                        sysPrompt: sysPrompt,
+                        jpegImagesData: Array(validImages.prefix(2)),
+                        apiKey: cleanKey,
+                        model: m,
+                        temperature: 0.25,
+                        thinkingBudget: 512
+                    )
+                    let (aOut, bOut) = await (resA, resB)
+                    if let rawA = aOut.text, let parsedA = Self.parseMealEstimateJson(rawA, usedLiveAI: true, modelUsed: m) {
+                        let groundedA = await finalizeGroundedEstimate(
+                            parsedA,
+                            isLabelMode: false,
+                            isPlatePhoto: true,
+                            isRefinement: false,
+                            hasDescription: !trimmedDesc.isEmpty,
+                            photoCount: validImages.count,
+                            detectedModeTag: detectedModeTag,
+                            savedFoodsContext: savedFoodsContext,
+                            depthMetrics: depthMetrics,
+                            matchedDishware: matchedDishware,
+                            spatialPass: spatialPass
                         )
-                        parsed = SpanishNutritionDatabase.aggregateIngredients(
-                            grounded.items,
-                            baseTitle: parsed.title,
-                            baseEmoji: parsed.emoji,
-                            aiQualityScore: parsed.qualityScore,
-                            aiFactors: parsed.qualityFactors,
-                            summary: parsed.aiSummary,
-                            usedLiveAI: true,
-                            modelUsed: m,
-                            confidence: Self.calibratedConfidence(
-                                aiConfidence: parsed.confidence,
+                        if let rawB = bOut.text, let parsedB = Self.parseMealEstimateJson(rawB, usedLiveAI: true, modelUsed: m), !parsedB.ingredients.isEmpty {
+                            let groundedB = await finalizeGroundedEstimate(
+                                parsedB,
+                                isLabelMode: false,
+                                isPlatePhoto: true,
+                                isRefinement: false,
                                 hasDescription: !trimmedDesc.isEmpty,
                                 photoCount: validImages.count,
-                                groundedRatio: Double(grounded.groundedCount) / Double(max(grounded.items.count, 1)),
-                                isLabelMode: isLabelMode
-                            ),
-                            scaleReference: parsed.scaleReference,
-                            clarifications: Self.enrichClarifications(parsed.clarifications, items: grounded.items, isPlatePhoto: !validImages.isEmpty && !isLabelMode && !isRefinement),
-                            detectedMode: detectedModeTag,
-                            groundedCount: grounded.groundedCount
-                        )
-                    } else if isLabelMode {
-                        parsed.confidence = .high
-                        parsed.groundedCount = max(parsed.ingredients.count, 1)
+                                detectedModeTag: detectedModeTag,
+                                savedFoodsContext: savedFoodsContext,
+                                depthMetrics: depthMetrics,
+                                matchedDishware: matchedDishware,
+                                spatialPass: spatialPass
+                            )
+                            let fused = MealConsensusReconciler.fuse(
+                                volumetric: groundedA,
+                                portionRef: groundedB,
+                                hasDepthOrDishware: (depthMetrics?.hasTrueDepth == true) || (matchedDishware != nil)
+                            )
+                            return fused.estimate
+                        }
+                        return groundedA
                     }
-                    return parsed
+                    if aOut.statusCode == 401 || aOut.statusCode == 403 { break }
+                } else {
+                    let res = await callGeminiMealVisionJson(
+                        prompt: userPrompt,
+                        sysPrompt: sysPrompt,
+                        jpegImagesData: pass2Images,
+                        apiKey: cleanKey,
+                        model: m,
+                        temperature: 0.15,
+                        thinkingBudget: thinking
+                    )
+                    if let raw = res.text, let parsed = Self.parseMealEstimateJson(raw, usedLiveAI: true, modelUsed: m) {
+                        return await finalizeGroundedEstimate(
+                            parsed,
+                            isLabelMode: isLabelMode,
+                            isPlatePhoto: isPlatePhoto,
+                            isRefinement: isRefinement,
+                            hasDescription: !trimmedDesc.isEmpty,
+                            photoCount: validImages.count,
+                            detectedModeTag: detectedModeTag,
+                            savedFoodsContext: savedFoodsContext,
+                            depthMetrics: depthMetrics,
+                            matchedDishware: matchedDishware,
+                            spatialPass: spatialPass
+                        )
+                    }
+                    if res.statusCode == 401 || res.statusCode == 403 { break }
                 }
-                if res.statusCode == 401 || res.statusCode == 403 { break }
             }
         }
 
@@ -230,17 +330,78 @@ extension GeminiCoachService {
         )
     }
 
+    private func finalizeGroundedEstimate(
+        _ rawParsed: AnalyzedMealEstimate,
+        isLabelMode: Bool,
+        isPlatePhoto: Bool,
+        isRefinement: Bool,
+        hasDescription: Bool,
+        photoCount: Int,
+        detectedModeTag: String,
+        savedFoodsContext: [SavedFoodLibraryItem],
+        depthMetrics: MealDepthMetrics?,
+        matchedDishware: SavedDishwareProfile?,
+        spatialPass: MealSpatialPassResult?
+    ) async -> AnalyzedMealEstimate {
+        var parsed = rawParsed
+        parsed.detectedMode = detectedModeTag
+        if !parsed.ingredients.isEmpty && !isLabelMode {
+            let grounded = await SpanishNutritionDatabase.groundIngredients(
+                parsed.ingredients,
+                savedFoods: savedFoodsContext,
+                allowNetwork: true,
+                session: session
+            )
+            let scaleText: String? = {
+                if let dw = matchedDishware { return "Vajilla «\(dw.label)» (\(Int(dw.diameterCm.rounded())) cm)" }
+                if let d = depthMetrics, d.hasTrueDepth { return d.summaryBadge }
+                if let sp = spatialPass { return "\(sp.containerType.replacingOccurrences(of: "_", with: " ")) ~\(Int(sp.plateDiameterCm.rounded())) cm" }
+                return parsed.scaleReference
+            }()
+            parsed = SpanishNutritionDatabase.aggregateIngredients(
+                grounded.items,
+                baseTitle: parsed.title,
+                baseEmoji: parsed.emoji,
+                aiQualityScore: parsed.qualityScore,
+                aiFactors: parsed.qualityFactors,
+                summary: parsed.aiSummary,
+                usedLiveAI: true,
+                modelUsed: parsed.modelUsed,
+                confidence: Self.calibratedConfidence(
+                    aiConfidence: parsed.confidence,
+                    hasDescription: hasDescription,
+                    photoCount: photoCount,
+                    groundedRatio: Double(grounded.groundedCount) / Double(max(grounded.items.count, 1)),
+                    isLabelMode: isLabelMode,
+                    hasDepthOrDishware: (depthMetrics?.hasTrueDepth == true) || (matchedDishware != nil)
+                ),
+                scaleReference: scaleText,
+                clarifications: Self.enrichClarifications(parsed.clarifications, items: grounded.items, isPlatePhoto: isPlatePhoto && !isRefinement),
+                detectedMode: detectedModeTag,
+                groundedCount: grounded.groundedCount
+            )
+        } else if isLabelMode {
+            parsed.confidence = .high
+            parsed.groundedCount = max(parsed.ingredients.count, 1)
+        }
+        parsed.depthSummary = depthMetrics?.hasTrueDepth == true ? depthMetrics?.summaryBadge : nil
+        parsed.dishwareMatchedLabel = matchedDishware?.label
+        return parsed
+    }
+
     private nonisolated static func calibratedConfidence(
         aiConfidence: MealConfidenceLevel,
         hasDescription: Bool,
         photoCount: Int,
         groundedRatio: Double,
-        isLabelMode: Bool
+        isLabelMode: Bool,
+        hasDepthOrDishware: Bool = false
     ) -> MealConfidenceLevel {
         if isLabelMode { return .high }
         var score = aiConfidence == .high ? 2 : (aiConfidence == .medium ? 1 : 0)
         if hasDescription { score += 1 }
         if photoCount >= 2 { score += 1 }
+        if hasDepthOrDishware { score += 1 }
         if groundedRatio >= 0.65 { score += 1 }
         if score >= 3 { return .high }
         if score >= 1 { return .medium }
@@ -381,12 +542,89 @@ extension GeminiCoachService {
         ]
     }
 
+    private static var spatialBoxesResponseSchema: [String: Any] {
+        [
+            "type": "OBJECT",
+            "properties": [
+                "container_type": ["type": "STRING"],
+                "plate_box_2d": [
+                    "type": "ARRAY",
+                    "items": ["type": "NUMBER"]
+                ],
+                "items": [
+                    "type": "ARRAY",
+                    "items": [
+                        "type": "OBJECT",
+                        "properties": [
+                            "name": ["type": "STRING"],
+                            "preparation": ["type": "STRING"],
+                            "is_hidden_calorie": ["type": "BOOLEAN"],
+                            "box_2d": [
+                                "type": "ARRAY",
+                                "items": ["type": "NUMBER"]
+                            ],
+                            "height_cm": ["type": "NUMBER"],
+                            "density_g_cm3": ["type": "NUMBER"]
+                        ],
+                        "required": ["name", "box_2d", "height_cm", "density_g_cm3"]
+                    ]
+                ]
+            ],
+            "required": ["container_type", "plate_box_2d", "items"]
+        ]
+    }
+
+    /// Pass-1 fast spatial detector returning `[ymin, xmin, ymax, xmax]` (0...1000) for the container and each visible food item.
+    func callGeminiSpatialBoxesJson(
+        jpegImageData: Data,
+        apiKey: String,
+        model: String
+    ) async -> (text: String?, statusCode: Int) {
+        guard !jpegImageData.isEmpty,
+              let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent") else {
+            return (nil, 0)
+        }
+        let sys = """
+        Localiza geométricamente el plato/recipiente principal y cada alimento visible en la foto.
+        Usa coordenadas normalizadas de 0 a 1000 en formato [ymin, xmin, ymax, xmax].
+        Para cada alimento indica además altura media realista en cm (`height_cm`) y densidad alimentaria típica en g/cm³ (`density_g_cm3`: ensalada 0.25, verdura 0.52, arroz/pasta cocida 0.78, carne/pescado 0.96, legumbres/crema 1.02, aceite/salsa 0.92).
+        Devuelve únicamente JSON válido.
+        """
+        let userParts: [[String: Any]] = [
+            ["inline_data": ["mime_type": "image/jpeg", "data": jpegImageData.base64EncodedString()]],
+            ["text": "Detecta container_type (plato_llano, plato_hondo, bol, vaso, tabla o envase), plate_box_2d y los box_2d de cada alimento visible."]
+        ]
+        var genConfig: [String: Any] = [
+            "temperature": 0.1,
+            "maxOutputTokens": 900,
+            "responseMimeType": "application/json",
+            "responseSchema": Self.spatialBoxesResponseSchema
+        ]
+        if model.hasPrefix("gemini-2.5-flash") {
+            genConfig["thinkingConfig"] = ["thinkingBudget": 0]
+        }
+        let body: [String: Any] = [
+            "system_instruction": ["parts": [["text": sys]]],
+            "contents": [["role": "user", "parts": userParts]],
+            "generationConfig": genConfig
+        ]
+        let resp = await sendSingleGeminiGenerateRequest(url: url, apiKey: apiKey, body: body, timeout: 14)
+        guard let parts = resp.parts else { return (nil, resp.statusCode) }
+        let joined = parts.compactMap { part -> String? in
+            if (part["thought"] as? Bool) == true { return nil }
+            return part["text"] as? String
+        }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        return (joined.isEmpty ? nil : joined, resp.statusCode)
+    }
+
     func callGeminiMealVisionJson(
         prompt: String,
         sysPrompt: String,
         jpegImagesData: [Data],
         apiKey: String,
-        model: String
+        model: String,
+        temperature: Double = 0.15,
+        thinkingBudget: Int = 512
     ) async -> (text: String?, statusCode: Int) {
         guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent") else { return (nil, 0) }
         var userParts: [[String: Any]] = []
@@ -401,14 +639,14 @@ extension GeminiCoachService {
         userParts.append(["text": prompt])
 
         var genConfig: [String: Any] = [
-            "temperature": 0.15,
-            "maxOutputTokens": 2400,
+            "temperature": temperature,
+            "maxOutputTokens": 2600,
             "responseMimeType": "application/json",
             "responseSchema": Self.mealAnalysisResponseSchema
         ]
-        // Enable moderate visual reasoning on 2.5 Flash/Pro models so portion math & hidden calories are reasoned before JSON output!
-        if model.hasPrefix("gemini-2.5-flash") && !model.contains("lite") {
-            genConfig["thinkingConfig"] = ["thinkingBudget": 512]
+        // Enable visual reasoning on 2.5 Flash & 2.5 Pro models so geometry/volume math is computed before JSON output!
+        if (model.hasPrefix("gemini-2.5-flash") && !model.contains("lite")) || model.hasPrefix("gemini-2.5-pro") {
+            genConfig["thinkingConfig"] = ["thinkingBudget": max(thinkingBudget, 256)]
         }
 
         let body: [String: Any] = [
@@ -416,23 +654,20 @@ extension GeminiCoachService {
             "contents": [["role": "user", "parts": userParts]],
             "generationConfig": genConfig
         ]
-        let resp = await sendSingleGeminiGenerateRequest(url: url, apiKey: apiKey, body: body, timeout: 34)
+        let resp = await sendSingleGeminiGenerateRequest(url: url, apiKey: apiKey, body: body, timeout: 42)
         if resp.statusCode == 400 {
             // Graceful fallback if a specific Gemini model version rejects responseSchema or thinkingConfig
-            var plainConfig: [String: Any] = [
+            let plainConfig: [String: Any] = [
                 "temperature": 0.2,
                 "maxOutputTokens": 2400,
                 "responseMimeType": "application/json"
             ]
-            if model.hasPrefix("gemini-2.5-flash") {
-                plainConfig["thinkingConfig"] = ["thinkingBudget": 0]
-            }
             let retryBody: [String: Any] = [
                 "system_instruction": ["parts": [["text": sysPrompt]]],
                 "contents": [["role": "user", "parts": userParts]],
                 "generationConfig": plainConfig
             ]
-            let retry = await sendSingleGeminiGenerateRequest(url: url, apiKey: apiKey, body: retryBody, timeout: 30)
+            let retry = await sendSingleGeminiGenerateRequest(url: url, apiKey: apiKey, body: retryBody, timeout: 34)
             guard let parts = retry.parts else { return (nil, retry.statusCode) }
             let joined = parts.compactMap { part -> String? in
                 if (part["thought"] as? Bool) == true { return nil }

@@ -553,9 +553,17 @@ struct MealComposerSheet: View {
     @State private var didApplyInitialMode: Bool = false
     @State private var capturedImages: [UIImage] = []
     @State private var capturedJpegs: [Data] = []
+    @State private var capturedDepths: [MealDepthMetrics?] = []
     @State private var addingSecondaryPhoto: Bool = false
     @State private var visionPreprocess: MealVisionPreprocessResult? = nil
+    @State private var matchedDishware: SavedDishwareProfile? = nil
     @State private var isPreprocessingVision: Bool = false
+    @State private var maxPrecisionPro: Bool = true
+    @State private var consensusAgreementDraft: Int? = nil
+    @State private var showSaveDishwareSheet: Bool = false
+    @State private var dishwareLabelDraft: String = ""
+    @State private var dishwareDiameterDraft: Double = 25.0
+    @State private var dishwareContainerDraft: String = "plato_llano"
     @State private var removedExistingPhoto: Bool = false
     @State private var showDeleteMealConfirm: Bool = false
 
@@ -694,34 +702,80 @@ struct MealComposerSheet: View {
                                 if isPreprocessingVision {
                                     HStack(spacing: 6) {
                                         ProgressView().scaleEffect(0.75)
-                                        Text("Analizando etiqueta / código de barras en el iPhone…")
+                                        Text("Analizando profundidad, etiqueta y vajilla en el iPhone…")
                                             .font(ImprovingFont.caption(11))
                                             .foregroundColor(BevelColors.textSecondary)
                                     }
-                                } else if let vBadge = visionPreprocess?.summaryBadge {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: visionPreprocess?.isNutritionLabel == true ? "doc.text.viewfinder" : "barcode.viewfinder")
-                                            .font(.system(size: 11.5, weight: .bold))
-                                            .foregroundColor(BevelColors.greenPrimary)
-                                        Text("Vision: \(vBadge)")
-                                            .font(ImprovingFont.caption(11.5))
-                                            .fontWeight(.semibold)
-                                            .foregroundColor(BevelColors.greenPrimary)
-                                        Spacer()
-                                        if capturedImages.count == 1 {
-                                            Text("Puedes añadir 2ª foto (45°)")
-                                                .font(ImprovingFont.caption(10.5))
-                                                .foregroundColor(BevelColors.textMuted)
+                                } else {
+                                    // Live LiDAR / Optical Depth + Vision + Personal Dishware Telemetry Chips
+                                    let bestDepth = resolvedBestDepthMetrics
+                                    if bestDepth != nil || visionPreprocess?.summaryBadge != nil || matchedDishware != nil {
+                                        ScrollView(.horizontal, showsIndicators: false) {
+                                            HStack(spacing: 6) {
+                                                if let d = bestDepth {
+                                                    Label(d.summaryBadge, systemImage: d.hasTrueDepth ? "cube.transparent.fill" : "camera.metering.spot")
+                                                        .font(ImprovingFont.caption(10.5))
+                                                        .fontWeight(.semibold)
+                                                        .foregroundColor(d.hasTrueDepth ? BevelColors.skyBlue : BevelColors.textSecondary)
+                                                        .padding(.horizontal, 9)
+                                                        .padding(.vertical, 5)
+                                                        .background(Capsule().fill(d.hasTrueDepth ? BevelColors.skyBlue.opacity(0.14) : BevelColors.cardSubtle))
+                                                }
+                                                if let dw = matchedDishware {
+                                                    Label("Vajilla: \(dw.label) (\(Int(dw.diameterCm.rounded())) cm)", systemImage: "circle.dashed")
+                                                        .font(ImprovingFont.caption(10.5))
+                                                        .fontWeight(.semibold)
+                                                        .foregroundColor(BevelColors.greenPrimary)
+                                                        .padding(.horizontal, 9)
+                                                        .padding(.vertical, 5)
+                                                        .background(Capsule().fill(BevelColors.greenSoftBg))
+                                                } else if capturedImages.first != nil && visionPreprocess?.isNutritionLabel != true {
+                                                    Button {
+                                                        dishwareDiameterDraft = bestDepth?.plateDiameterCm ?? 25.0
+                                                        dishwareLabelDraft = ""
+                                                        showSaveDishwareSheet = true
+                                                    } label: {
+                                                        Label("Recordar plato", systemImage: "plus.circle")
+                                                            .font(ImprovingFont.caption(10.5))
+                                                            .fontWeight(.semibold)
+                                                            .foregroundColor(BevelColors.textSecondary)
+                                                            .padding(.horizontal, 9)
+                                                            .padding(.vertical, 5)
+                                                            .background(Capsule().fill(BevelColors.cardSubtle))
+                                                    }
+                                                }
+                                                if let vBadge = visionPreprocess?.summaryBadge {
+                                                    Label(vBadge, systemImage: visionPreprocess?.isNutritionLabel == true ? "doc.text.viewfinder" : "barcode.viewfinder")
+                                                        .font(ImprovingFont.caption(10.5))
+                                                        .fontWeight(.semibold)
+                                                        .foregroundColor(BevelColors.greenPrimary)
+                                                        .padding(.horizontal, 9)
+                                                        .padding(.vertical, 5)
+                                                        .background(Capsule().fill(BevelColors.greenSoftBg))
+                                                }
+                                            }
                                         }
                                     }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.greenSoftBg))
-                                } else if capturedImages.count == 1 {
-                                    Text("Consejo: añadir una 2ª foto a 45° o escribir gramos/aceites sube la precisión al 90 %.")
-                                        .font(ImprovingFont.caption(11))
-                                        .foregroundColor(BevelColors.textMuted)
                                 }
+
+                                // Photo-Only Precision Mode Selector (Rápido vs Pro Consenso 2-Pasadas)
+                                HStack(spacing: 8) {
+                                    Image(systemName: maxPrecisionPro ? "scope" : "bolt.fill")
+                                        .font(.system(size: 11.5, weight: .bold))
+                                        .foregroundColor(maxPrecisionPro ? BevelColors.greenPrimary : BevelColors.amberStart)
+                                    Text(maxPrecisionPro ? "Modo Solo Foto: Pro Consenso (área cm² + doble verificación)" : "Modo Rápido (1 pasada)")
+                                        .font(ImprovingFont.caption(11))
+                                        .foregroundColor(BevelColors.textSecondary)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    Toggle("", isOn: $maxPrecisionPro)
+                                        .labelsHidden()
+                                        .tint(BevelColors.emeraldEnd)
+                                        .scaleEffect(0.8)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(RoundedRectangle(cornerRadius: 11).fill(BevelColors.cardSubtle.opacity(0.85)))
                             }
 
                             TextField(
@@ -780,6 +834,16 @@ struct MealComposerSheet: View {
                                                 .padding(.horizontal, 8)
                                                 .padding(.vertical, 4)
                                                 .background(Capsule().fill(BevelColors.skyBlue.opacity(0.14)))
+                                        }
+
+                                        if let agree = consensusAgreementDraft {
+                                            Text("Consenso \(agree)%")
+                                                .font(ImprovingFont.caption(10.5))
+                                                .fontWeight(.semibold)
+                                                .foregroundColor(BevelColors.greenPrimary)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 4)
+                                                .background(Capsule().fill(BevelColors.greenSoftBg))
                                         }
 
                                         if atwaterAdjustedDraft {
@@ -1092,17 +1156,27 @@ struct MealComposerSheet: View {
                 Task {
                     if let rawData = try? await newItem.loadTransferable(type: Data.self),
                        let uiImg = UIImage(data: rawData) {
+                        let extractedDepth = MealDepthExtractor.extractFromPhotoData(rawData)
                         await MainActor.run {
                             selectedPhotoItem = nil
-                            attachCapturedImage(uiImg, asSecondary: !capturedImages.isEmpty && capturedImages.count < 2)
+                            attachCapturedImage(uiImg, depth: extractedDepth, asSecondary: !capturedImages.isEmpty && capturedImages.count < 2)
                         }
                     }
                 }
             }
             .fullScreenCover(isPresented: $showCameraSheet) {
-                CameraCaptureSheet(
-                    onCapture: { img in
-                        attachCapturedImage(img, asSecondary: addingSecondaryPhoto)
+                MealDepthCameraSheet(
+                    startInDualAngleMode: false,
+                    onFinish: { shots in
+                        if shots.count >= 2 {
+                            capturedImages = shots.prefix(2).map(\.image)
+                            capturedDepths = shots.prefix(2).map(\.depth)
+                            capturedJpegs = shots.prefix(2).compactMap { MealPhotoStorage.prepareJpegData(from: $0.image, maxDimension: 1280, quality: 0.82) }
+                            removedExistingPhoto = false
+                            runVisionPreprocess()
+                        } else if let first = shots.first {
+                            attachCapturedImage(first.image, depth: first.depth, asSecondary: addingSecondaryPhoto)
+                        }
                         addingSecondaryPhoto = false
                         showCameraSheet = false
                     },
@@ -1112,6 +1186,88 @@ struct MealComposerSheet: View {
                     }
                 )
                 .ignoresSafeArea()
+            }
+            .sheet(isPresented: $showSaveDishwareSheet) {
+                NavigationStack {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("Guarda este plato o bol una sola vez para que Apple Vision lo reconozca automáticamente en futuras fotos y conozca su tamaño real.")
+                            .font(ImprovingFont.body(13.5))
+                            .foregroundColor(BevelColors.textSecondary)
+
+                        TextField("Ej: Plato blanco grande, Bol azul desayuno…", text: $dishwareLabelDraft)
+                            .font(ImprovingFont.body(14))
+                            .foregroundColor(BevelColors.textPrimary)
+                            .padding(11)
+                            .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+
+                        Picker("Tipo", selection: $dishwareContainerDraft) {
+                            Text("Plato llano").tag("plato_llano")
+                            Text("Plato hondo").tag("plato_hondo")
+                            Text("Bol / Cuenco").tag("bol")
+                            Text("Taza").tag("taza")
+                        }
+                        .pickerStyle(.segmented)
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("Diámetro real")
+                                    .font(ImprovingFont.caption(12.5))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                Spacer()
+                                Text("\(Int(dishwareDiameterDraft.rounded())) cm")
+                                    .font(ImprovingFont.cardTitle(16))
+                                    .monospacedDigit()
+                                    .foregroundColor(BevelColors.greenPrimary)
+                            }
+                            Slider(value: $dishwareDiameterDraft, in: 8...34, step: 1)
+                                .tint(BevelColors.emeraldEnd)
+                        }
+
+                        Button {
+                            guard let img = capturedImages.first else {
+                                showSaveDishwareSheet = false
+                                return
+                            }
+                            let lbl = dishwareLabelDraft
+                            let diam = dishwareDiameterDraft
+                            let kind = dishwareContainerDraft
+                            Task {
+                                let saved = await DishwareCalibrationStore.registerDishware(
+                                    from: img,
+                                    label: lbl,
+                                    diameterCm: diam,
+                                    volumeMl: kind == "bol" ? (diam * diam * 2.0) : nil,
+                                    containerType: kind
+                                )
+                                await MainActor.run {
+                                    if let saved {
+                                        matchedDishware = saved
+                                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                                    }
+                                    showSaveDishwareSheet = false
+                                }
+                            }
+                        } label: {
+                            Text("Guardar en Mi vajilla")
+                                .font(ImprovingFont.cardTitle(15))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 13)
+                                .background(Capsule().fill(BevelColors.emeraldEnd))
+                        }
+                        Spacer()
+                    }
+                    .padding(18)
+                    .background(BevelColors.canvas)
+                    .navigationTitle("Calibrar vajilla")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Cerrar") { showSaveDishwareSheet = false }
+                        }
+                    }
+                }
+                .presentationDetents([.medium])
             }
             .sheet(isPresented: $showBarcodeScannerSheet) {
                 BarcodeScannerSheet(
@@ -1134,17 +1290,25 @@ struct MealComposerSheet: View {
         }
     }
 
-    private func attachCapturedImage(_ image: UIImage, asSecondary: Bool) {
+    private var resolvedBestDepthMetrics: MealDepthMetrics? {
+        let nonNil = capturedDepths.compactMap { $0 }
+        return nonNil.first(where: { $0.hasTrueDepth }) ?? nonNil.first
+    }
+
+    private func attachCapturedImage(_ image: UIImage, depth: MealDepthMetrics? = nil, asSecondary: Bool) {
         let initialJpg = MealPhotoStorage.prepareJpegData(from: image, maxDimension: 1280, quality: 0.82) ?? Data()
         if asSecondary && capturedImages.count == 1 {
             capturedImages.append(image)
             capturedJpegs.append(initialJpg)
+            capturedDepths.append(depth)
         } else if capturedImages.count >= 2 {
             capturedImages[1] = image
             capturedJpegs[1] = initialJpg
+            if capturedDepths.count >= 2 { capturedDepths[1] = depth } else { capturedDepths.append(depth) }
         } else {
             capturedImages = [image]
             capturedJpegs = [initialJpg]
+            capturedDepths = [depth]
         }
         removedExistingPhoto = false
         runVisionPreprocess()
@@ -1156,8 +1320,12 @@ struct MealComposerSheet: View {
         if capturedJpegs.indices.contains(index) {
             capturedJpegs.remove(at: index)
         }
+        if capturedDepths.indices.contains(index) {
+            capturedDepths.remove(at: index)
+        }
         if capturedImages.isEmpty {
             visionPreprocess = nil
+            matchedDishware = nil
             removedExistingPhoto = true
         } else {
             runVisionPreprocess()
@@ -1168,17 +1336,21 @@ struct MealComposerSheet: View {
         let imgs = capturedImages
         guard !imgs.isEmpty else {
             visionPreprocess = nil
+            matchedDishware = nil
             return
         }
         isPreprocessingVision = true
         Task {
-            let res = await MealVisionPreprocessor.analyze(images: imgs)
+            async let visionTask = MealVisionPreprocessor.analyze(images: imgs)
+            async let dishwareTask = DishwareCalibrationStore.matchDishware(in: imgs)
+            let (res, dishMatch) = await (visionTask, dishwareTask)
             // Use sharper 1536px JPEG when Vision detects a nutrition label table so small digits stay crystal clear!
             let maxDim: CGFloat = res.isNutritionLabel ? 1536 : 1280
             let quality: CGFloat = res.isNutritionLabel ? 0.86 : 0.82
             let sharpJpegs = imgs.compactMap { MealPhotoStorage.prepareJpegData(from: $0, maxDimension: maxDim, quality: quality) }
             await MainActor.run {
                 visionPreprocess = res
+                matchedDishware = dishMatch?.profile
                 if sharpJpegs.count == imgs.count {
                     capturedJpegs = sharpJpegs
                 }
@@ -1388,6 +1560,7 @@ struct MealComposerSheet: View {
         scaleReferenceDraft = est.scaleReference
         groundedCountDraft = est.groundedCount
         atwaterAdjustedDraft = est.atwaterAdjusted
+        consensusAgreementDraft = est.consensusAgreementPct
     }
 
     private func numericField(_ label: String, text: Binding<String>, accent: Color, decimal: Bool = false) -> some View {
@@ -1436,6 +1609,7 @@ struct MealComposerSheet: View {
             if let img = MealPhotoStorage.loadImage(filename: m.photoFilename) {
                 capturedImages = [img]
                 capturedJpegs = [MealPhotoStorage.prepareJpegData(from: img, maxDimension: 1280, quality: 0.82) ?? Data()]
+                capturedDepths = [nil]
             }
         } else {
             timeDraft = nowFmt.string(from: Date())
@@ -1447,25 +1621,34 @@ struct MealComposerSheet: View {
         let desc = naturalDescription
         let imgs = capturedImages
         let existingVision = visionPreprocess
+        let existingDishware = matchedDishware
         let existingJpegs = capturedJpegs
+        let bestDepth = resolvedBestDepthMetrics
+        let useProConsensus = maxPrecisionPro
         let savedFoods = store.savedFoodsLibrary
+        let implicitCtx = ImplicitMealContextBuilder.buildContext(mealsByDate: store.mealsByDate)
         let key = store.geminiApiKey
         let model = store.selectedGeminiModel
         let allowCloud = store.cloudAIEnabled
         let allowKeyless = store.allowKeylessAIFallback
 
         Task {
-            // Guarantee on-device Vision preprocess finished before hitting Gemini
+            // Guarantee on-device Vision preprocess + personal dishware match finished before hitting Gemini
             let vision: MealVisionPreprocessResult?
+            let dishware: SavedDishwareProfile?
             let finalJpegs: [Data]
             if !imgs.isEmpty && existingVision == nil {
-                let v = await MealVisionPreprocessor.analyze(images: imgs)
+                async let vTask = MealVisionPreprocessor.analyze(images: imgs)
+                async let dwTask = DishwareCalibrationStore.matchDishware(in: imgs)
+                let (v, dw) = await (vTask, dwTask)
                 vision = v
+                dishware = existingDishware ?? dw?.profile
                 let maxDim: CGFloat = v.isNutritionLabel ? 1536 : 1280
                 let quality: CGFloat = v.isNutritionLabel ? 0.86 : 0.82
                 finalJpegs = imgs.compactMap { MealPhotoStorage.prepareJpegData(from: $0, maxDimension: maxDim, quality: quality) }
             } else {
                 vision = existingVision
+                dishware = existingDishware
                 finalJpegs = existingJpegs
             }
 
@@ -1476,6 +1659,10 @@ struct MealComposerSheet: View {
                 savedFoodsContext: savedFoods,
                 refinementPrevious: nil,
                 refinementInstruction: nil,
+                depthMetrics: bestDepth,
+                matchedDishware: dishware,
+                implicitContext: implicitCtx,
+                maxPrecisionPro: useProConsensus,
                 apiKey: key,
                 selectedModel: model,
                 allowCloudAI: allowCloud,
@@ -1483,6 +1670,7 @@ struct MealComposerSheet: View {
             )
             await MainActor.run {
                 if let v = vision { visionPreprocess = v }
+                if let dw = dishware { matchedDishware = dw }
                 isAnalyzingAI = false
                 applyAnalyzedEstimate(est)
             }
@@ -1516,7 +1704,10 @@ struct MealComposerSheet: View {
         isAnalyzingAI = true
         let jpegs = capturedJpegs
         let vision = visionPreprocess
+        let bestDepth = resolvedBestDepthMetrics
+        let dishware = matchedDishware
         let savedFoods = store.savedFoodsLibrary
+        let implicitCtx = ImplicitMealContextBuilder.buildContext(mealsByDate: store.mealsByDate)
         let key = store.geminiApiKey
         let model = store.selectedGeminiModel
         let allowCloud = store.cloudAIEnabled
@@ -1530,6 +1721,10 @@ struct MealComposerSheet: View {
                 savedFoodsContext: savedFoods,
                 refinementPrevious: snapshot,
                 refinementInstruction: instruction,
+                depthMetrics: bestDepth,
+                matchedDishware: dishware,
+                implicitContext: implicitCtx,
+                maxPrecisionPro: false,
                 apiKey: key,
                 selectedModel: model,
                 allowCloudAI: allowCloud,
