@@ -3,7 +3,7 @@ import SwiftUI
 // MARK: - N2A. Editar Inicio Sheet (Reorder & Toggle Home Sections + Health Monitor Metrics)
 
 struct HomeLayoutEditorSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     var initialFocusHealthMonitor: Bool = false
     let onClose: () -> Void
 
@@ -186,7 +186,7 @@ struct HomeLayoutEditorSheet: View {
 // MARK: - N2B. Ver Todas las Categorías Screen (Searchable Full App Directory)
 
 struct AllCategoriesDirectoryScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onBack: () -> Void
     let onNavigate: (OverlayRoute) -> Void
     let onSelectHealthMetric: (HealthMetricKind) -> Void

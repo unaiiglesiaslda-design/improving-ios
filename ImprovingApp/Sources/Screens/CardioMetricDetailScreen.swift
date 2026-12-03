@@ -3,7 +3,7 @@ import SwiftUI
 // MARK: - 3. Cardio & Strength Metric Detail Sheet (All 9 Fitness Subscreens Matching Screenshots 7-33!)
 
 struct CardioMetricDetailScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let route: CardioMetricRoute
     let onBack: () -> Void
     var onOpenWorkout: ((EffortEventItem) -> Void)? = nil

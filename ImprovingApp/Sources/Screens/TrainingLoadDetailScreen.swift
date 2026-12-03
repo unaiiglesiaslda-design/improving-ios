@@ -3,7 +3,7 @@ import SwiftUI
 // MARK: - 2. Training Load Detail Sheet (Exact Match to Screenshots 3-6 & 12: EWMA Ribbon + 7-State Breakdown + Resources + AI Pill)
 
 struct TrainingLoadDetailScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let initialTab: TrainingLoadTab
     let onBack: () -> Void
 

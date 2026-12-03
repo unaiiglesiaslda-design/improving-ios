@@ -468,7 +468,7 @@ struct ShareableSummaryCardView: View {
 // MARK: - Share Card Preview & Export Sheet (ImageRenderer + ShareLink)
 
 struct ShareSummaryCardSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let kind: ShareSummaryKind
     let onClose: () -> Void
 

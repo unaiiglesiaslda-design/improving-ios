@@ -7,7 +7,7 @@ import AVFoundation
 // MARK: - Ask Improving AI Screen (P6 + Apartado 1.4: Long-Term Memory + Voice Dictation + Threads + Photo Attachments!)
 
 struct AskBevelScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onClose: () -> Void
     let onOpenSettings: () -> Void
 
@@ -938,7 +938,7 @@ struct AskBevelScreen: View {
 }
 
 private struct CoachChatHistorySheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onSelect: (String) -> Void
     let onNewChat: () -> Void
     let onClose: () -> Void
@@ -1042,7 +1042,7 @@ private struct CoachChatHistorySheet: View {
 // MARK: - Long-Term Coach Memory Sheet & Native iOS Speech Dictation Controller (Apartado 1.4)
 
 struct CoachLongTermMemorySheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onClose: () -> Void
     @State private var draftNote: String = ""
 

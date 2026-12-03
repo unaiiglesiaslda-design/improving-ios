@@ -496,7 +496,7 @@ struct FoodQualityFactorRow: View {
 // MARK: - 6. HoyScreen (Inicio) "Alimentos de hoy" Card (Exact Match to Screenshot 1!)
 
 struct NutritionHomeSummaryCard: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onTap: () -> Void
 
     var body: some View {

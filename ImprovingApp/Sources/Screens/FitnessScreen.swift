@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct FitnessScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onNavigate: (OverlayRoute) -> Void
     let onOpenTrainingLoad: (TrainingLoadTab) -> Void
     let onOpenCardioMetric: (CardioMetricRoute) -> Void
@@ -858,7 +858,7 @@ struct FitnessActivityHistoryRow: View {
 // MARK: - Interactive Strength & Routine Logger Sheet
 
 struct StrengthSessionLoggerSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let routine: WorkoutRoutineTemplate?
     let onClose: () -> Void
 
@@ -1283,7 +1283,7 @@ struct StrengthSessionLoggerSheet: View {
 }
 
 private struct LiveBleHrChipView: View {
-    @ObservedObject var telemetry: LiveBleTelemetryState
+    var telemetry: LiveBleTelemetryState
 
     var body: some View {
         if let liveHr = telemetry.liveHrBpm, liveHr > 35 {
@@ -1305,7 +1305,7 @@ private struct LiveBleHrChipView: View {
 }
 
 private struct RestTimerCardView: View {
-    @ObservedObject var timer: RestTimerState
+    var timer: RestTimerState
     let onToggle: () -> Void
 
     var body: some View {
@@ -1335,7 +1335,7 @@ private struct RestTimerCardView: View {
 }
 
 private struct LiveRpeStrainSection: View {
-    @ObservedObject var telemetry: LiveBleTelemetryState
+    var telemetry: LiveBleTelemetryState
     @Binding var rpeDraft: Int
     let durationMin: Int
     let kcalEstimate: Int
@@ -1394,7 +1394,7 @@ private struct LiveRpeStrainSection: View {
 // MARK: - Searchable Strength Catalog & Predictive Overtraining / Auto-Deload Views
 
 struct OvertrainingAutoDeloadCard: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     @State private var manuallyExpanded: Bool = false
 
     var body: some View {
@@ -1505,7 +1505,7 @@ struct OvertrainingAutoDeloadCard: View {
 }
 
 private struct StrengthCatalogPickerSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onSelect: (StrengthCatalogExercise) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var searchText: String = ""
@@ -1602,7 +1602,7 @@ private struct StrengthCatalogPickerSheet: View {
 // MARK: - Routines Library, Multi-Exercise Routine Builder & Pin Manager Sheets (P5!)
 
 private struct RoutinesLibrarySheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onStartRoutine: (WorkoutRoutineTemplate) -> Void
     let onClose: () -> Void
 
@@ -1799,7 +1799,7 @@ private struct RoutinesLibrarySheet: View {
 }
 
 private struct RoutineEditorSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let existingRoutine: WorkoutRoutineTemplate?
     let onClose: () -> Void
 
@@ -2075,7 +2075,7 @@ private struct RoutineEditorSheet: View {
 }
 
 private struct RoutinePinsEditorSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onClose: () -> Void
 
     var body: some View {

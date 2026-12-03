@@ -1,4 +1,6 @@
 import XCTest
+import Observation
+import CryptoKit
 import Combine
 import AppleWatchReader
 import WhoopProtocol
@@ -1949,23 +1951,37 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tmpDir) }
 
         let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
-        var storeChanges: Int = 0
-        var timerChanges: Int = 0
-        var bleChanges: Int = 0
-        var bag: Set<AnyCancellable> = []
+        let storeChanges = AtomicObservationFlag()
+        let timerChanges = AtomicObservationFlag()
+        let bleChanges = AtomicObservationFlag()
 
-        store.objectWillChange.sink { _ in storeChanges += 1 }.store(in: &bag)
-        store.restTimer.objectWillChange.sink { _ in timerChanges += 1 }.store(in: &bag)
-        store.liveBleTelemetry.objectWillChange.sink { _ in bleChanges += 1 }.store(in: &bag)
+        withObservationTracking {
+            _ = store.recoveryPercent
+            _ = store.dayOffset
+        } onChange: {
+            storeChanges.increment()
+        }
+        withObservationTracking {
+            _ = store.restTimer.isRunning
+            _ = store.restTimer.secondsRemaining
+        } onChange: {
+            timerChanges.increment()
+        }
+        withObservationTracking {
+            _ = store.liveBleTelemetry.liveHrBpm
+            _ = store.liveBleTelemetry.packetsReceived
+        } onChange: {
+            bleChanges.increment()
+        }
 
         store.restTimerRunning = true
         store.restTimerSeconds = 75
         store.whoopLiveHrBpm = 128
         store.whoopPacketsReceived = 42
 
-        XCTAssertEqual(storeChanges, 0)
-        XCTAssertGreaterThanOrEqual(timerChanges, 2)
-        XCTAssertGreaterThanOrEqual(bleChanges, 2)
+        XCTAssertEqual(storeChanges.value, 0)
+        XCTAssertGreaterThanOrEqual(timerChanges.value, 1)
+        XCTAssertGreaterThanOrEqual(bleChanges.value, 1)
         XCTAssertTrue(store.restTimerRunning)
         XCTAssertEqual(store.restTimerSeconds, 75)
         XCTAssertEqual(store.whoopLiveHrBpm, 128)
@@ -1980,7 +1996,7 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tmpDir) }
 
         let storeUrl = tmpDir.appendingPathComponent("store.json")
-        let bioUrl = ImprovingStore.companionURL(for: storeUrl, suffix: "biometrics")
+        let dbUrl = ImprovingSQLiteStore.sqliteURL(for: storeUrl)
         let store = ImprovingStore(persistenceURL: storeUrl)
         let todayIso: String = store.isoFormatter.string(from: Date())
 
@@ -1991,30 +2007,36 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
             activeKcal: 310
         )
         store.flushPersistenceNow()
-        XCTAssertTrue(FileManager.default.fileExists(atPath: bioUrl.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dbUrl.path))
+        XCTAssertTrue(store.sqliteStats.isWALModeActive)
+        let bioUpdatedBefore = try XCTUnwrap(
+            store.sqliteStore.rowUpdatedAt(table: "biometric_days", keyCol: "date_iso", key: todayIso)
+        )
 
-        // Backdate biometrics file mtime so we can detect if a core-only edit rewrites it
-        let pastDate = Date(timeIntervalSince1970: 1_700_000_000)
-        try FileManager.default.setAttributes([.modificationDate: pastDate], ofItemAtPath: bioUrl.path)
+        // Small delay so any accidental rewrite would produce a strictly newer timestamp
+        Thread.sleep(forTimeInterval: 0.025)
 
-        // Core-only mutation (hydration) MUST NOT rewrite the biometrics partition
+        // Journal/hydration-only mutation MUST NOT rewrite the untouched biometrics SQLite row
         store.hydrationGlassesByDate[todayIso] = 7
         store.flushPersistenceNow()
-        let attrsAfterCore = try FileManager.default.attributesOfItem(atPath: bioUrl.path)
-        let mtimeAfterCore = attrsAfterCore[.modificationDate] as? Date
-        XCTAssertEqual(mtimeAfterCore, pastDate)
+        let bioUpdatedAfterCore = try XCTUnwrap(
+            store.sqliteStore.rowUpdatedAt(table: "biometric_days", keyCol: "date_iso", key: todayIso)
+        )
+        XCTAssertEqual(bioUpdatedAfterCore, bioUpdatedBefore)
 
-        // Reloading from disk MUST preserve BOTH core hydration AND untouched biometrics
+        // Reloading from SQLite WAL MUST preserve BOTH hydration AND untouched biometrics
         let reloadedCore = ImprovingStore(persistenceURL: storeUrl)
         XCTAssertEqual(reloadedCore.hydrationGlassesByDate[todayIso], 7)
         XCTAssertEqual(reloadedCore.realHistory[todayIso]?.stepsCount, 4200)
 
-        // Mutating biometrics MUST rewrite biometrics partition cleanly
+        // Mutating biometrics MUST update ONLY the modified biometrics row in SQLite WAL
+        Thread.sleep(forTimeInterval: 0.025)
         reloadedCore.realHistory[todayIso]?.stepsCount = 8900
         reloadedCore.flushPersistenceNow()
-        let attrsAfterBio = try FileManager.default.attributesOfItem(atPath: bioUrl.path)
-        let mtimeAfterBio = try XCTUnwrap(attrsAfterBio[.modificationDate] as? Date)
-        XCTAssertGreaterThan(mtimeAfterBio, pastDate)
+        let bioUpdatedAfterBio = try XCTUnwrap(
+            reloadedCore.sqliteStore.rowUpdatedAt(table: "biometric_days", keyCol: "date_iso", key: todayIso)
+        )
+        XCTAssertGreaterThan(bioUpdatedAfterBio, bioUpdatedBefore)
 
         let reloadedBio = ImprovingStore(persistenceURL: storeUrl)
         XCTAssertEqual(reloadedBio.realHistory[todayIso]?.stepsCount, 8900)
@@ -4788,6 +4810,21 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
 
     // MARK: - Persistent WHOOP BLE Telemetry Isolation, Off-Main Coalesced Fusion & Memoization
 
+    private final class AtomicObservationFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count: Int = 0
+        func increment() {
+            lock.lock()
+            count += 1
+            lock.unlock()
+        }
+        var value: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return count
+        }
+    }
+
     @MainActor
     func testWhoopBleTelemetryIsolationPersistentCacheAndMemoization() throws {
         let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("improving_ble_perf_\(UUID().uuidString)", isDirectory: true)
@@ -4798,12 +4835,23 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         let store = ImprovingStore(persistenceURL: storeUrl)
         store.hasImportedOrPairedRealData = true
 
-        // 1. High-frequency BLE telemetry & sensor cache mutations MUST trigger ZERO ImprovingStore.objectWillChange redraw storms!
-        var storeRedraws = 0
-        var telemetryUpdates = 0
-        var bag = Set<AnyCancellable>()
-        store.objectWillChange.sink { storeRedraws += 1 }.store(in: &bag)
-        store.liveBleTelemetry.objectWillChange.sink { telemetryUpdates += 1 }.store(in: &bag)
+        // 1. Native @Observable domain isolation: high-frequency BLE telemetry, WHOOP cache, meals & coach mutations
+        // MUST trigger ZERO Observation invalidations on Biología / Hoy biometric readers!
+        let bioObserverCount = AtomicObservationFlag()
+        let telemetryObserverCount = AtomicObservationFlag()
+
+        withObservationTracking {
+            _ = store.recoveryPercent
+            _ = store.biologicalAgeSnapshot()
+        } onChange: {
+            bioObserverCount.increment()
+        }
+        withObservationTracking {
+            _ = store.liveBleTelemetry.liveHrBpm
+            _ = store.liveBleTelemetry.packetsReceived
+        } onChange: {
+            telemetryObserverCount.increment()
+        }
 
         let nowSec = Int(Date().timeIntervalSince1970)
         let todayIso = store.isoFormatter.string(from: Date())
@@ -4826,14 +4874,36 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
             isHistoricalOffload: false
         )
 
-        XCTAssertEqual(storeRedraws, 0, "Live BLE telemetry & sensor cache mutations must NEVER fire whole-app ImprovingStore.objectWillChange!")
-        XCTAssertGreaterThan(telemetryUpdates, 0)
+        // Cross-tab mutations (meals & Coach chat) must ALSO leave Biología's Observation subscription untouched!
+        store.addQuickMeal(title: "Yogur griego", kcal: 180, protein: 18, carbs: 10, fat: 6)
+        store.coachMessages.append(
+            CoachChatMessage(
+                id: "c_iso",
+                isUser: true,
+                text: "Test aislamiento",
+                timestampLabel: "10:00",
+                isSuggestionChip: false
+            )
+        )
+
+        XCTAssertEqual(bioObserverCount.value, 0, "BLE telemetry, WHOOP cache, meals & coach updates must NEVER invalidate Biología/biometric @Observable readers!")
+        XCTAssertGreaterThan(telemetryObserverCount.value, 0)
         XCTAssertEqual(store.liveBleTelemetry.liveHrBpm, 65)
         XCTAssertEqual(store.liveBleTelemetry.cachedDaysCount, 1)
         XCTAssertEqual(store.liveBleTelemetry.backlogPagesBehind, 4)
         XCTAssertEqual(store.liveBleTelemetry.clockDriftSeconds, -12)
 
-        // 2. Historical chunk ingestion queues coalesced fusion & persists whoopcache without blocking; background flush completes fusion & disk write!
+        // Verify cache-hit domain tracking STILL notifies Biología when realHistory genuinely changes!
+        let cachedBioHitFlag = AtomicObservationFlag()
+        withObservationTracking {
+            _ = store.biologicalAgeSnapshot()
+        } onChange: {
+            cachedBioHitFlag.increment()
+        }
+        store.realHistory[todayIso] = RealBiometricDaySummary(dateIso: todayIso, restingHrBpm: 51, hrvMs: 74, stepsCount: 6500)
+        XCTAssertGreaterThan(cachedBioHitFlag.value, 0, "Cached domain metrics must still notify @Observable views when their own domain updates!")
+
+        // 2. Historical chunk ingestion queues coalesced fusion & persists whoopcache incrementally into SQLite WAL without blocking
         let chunkStreams = Streams(
             hr: (0..<12).map { HRSample(ts: nowSec - $0 * 60, bpm: 58 + ($0 % 5)) },
             rr: (0..<12).map { RRInterval(ts: nowSec - $0 * 60, rrMs: 960 + ($0 % 4) * 18, srcChannel: .whoop4Historical) }
@@ -4876,5 +4946,101 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertNil(store.cachedMorningBriefing)
         XCTAssertNil(store.cachedOvertrainingAssessment)
         XCTAssertNil(store.cachedDynamicLthr)
+    }
+
+    @MainActor
+    func testSQLiteLegacyV3MigrationAndEncryptedICloudVaultMerge() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_sqlite_icloud_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        // 1. Seed a legacy v3 partitioned JSON store WITHOUT any SQLite database yet
+        let legacyUrl = tmpDir.appendingPathComponent("legacy_v3.json")
+        let seedStore = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("builder.json"))
+        seedStore.hasImportedOrPairedRealData = true
+        seedStore.coachAIEngine = .appleIntelligence
+        seedStore.realHistory["2026-11-28"] = RealBiometricDaySummary(
+            dateIso: "2026-11-28",
+            restingHrBpm: 49,
+            hrvMs: 82,
+            stepsCount: 9100
+        )
+        seedStore.mealsByDate["2026-11-28"] = [
+            NutritionMealItem(id: "m_v3", title: "Bowl salmón", timeLabel: "14:00", kcal: 640, proteinG: 44, carbsG: 56, fatG: 22, qualityScore: 89)
+        ]
+        seedStore.journalCheckinsByDate["2026-11-28"] = ["magnesium": .yes]
+        seedStore.journalMoodByDate["2026-11-28"] = 5
+        seedStore.geminiApiKey = "AIzaSecretKeyShouldNotLeakToCloud"
+        let legacySnap = seedStore.buildPersistedSnapshot()
+        ImprovingStore.writeProtectedSnapshot(legacySnap, to: legacyUrl)
+
+        let migratedDbUrl = ImprovingSQLiteStore.sqliteURL(for: legacyUrl)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: migratedDbUrl.path))
+
+        // First load MUST auto-migrate v3 JSON -> native SQLite3 WAL with zero data loss!
+        let migratedStore = ImprovingStore(persistenceURL: legacyUrl)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: migratedDbUrl.path))
+        XCTAssertEqual(migratedStore.realHistory["2026-11-28"]?.hrvMs, 82)
+        XCTAssertEqual(migratedStore.mealsByDate["2026-11-28"]?.first?.title, "Bowl salmón")
+        XCTAssertEqual(migratedStore.journalCheckinsByDate["2026-11-28"]?["magnesium"], .yes)
+        XCTAssertEqual(migratedStore.journalMoodByDate["2026-11-28"], 5)
+        XCTAssertEqual(migratedStore.coachAIEngine, .appleIntelligence)
+        XCTAssertNotNil(migratedStore.sqliteStore.getSyncMetadata(key: "migrated_from_v3_json"))
+
+        // Remove legacy JSON files completely and reload: 100% of state must come cleanly from SQLite WAL!
+        try? FileManager.default.removeItem(at: legacyUrl)
+        try? FileManager.default.removeItem(at: ImprovingStore.companionURL(for: legacyUrl, suffix: "biometrics"))
+        try? FileManager.default.removeItem(at: ImprovingStore.companionURL(for: legacyUrl, suffix: "coach"))
+        try? FileManager.default.removeItem(at: ImprovingStore.companionURL(for: legacyUrl, suffix: "whoopcache"))
+        let sqliteOnlyReload = ImprovingStore(persistenceURL: legacyUrl)
+        XCTAssertEqual(sqliteOnlyReload.realHistory["2026-11-28"]?.stepsCount, 9100)
+        XCTAssertEqual(sqliteOnlyReload.mealsByDate["2026-11-28"]?.count, 1)
+        XCTAssertEqual(sqliteOnlyReload.journalMoodByDate["2026-11-28"], 5)
+
+        // 2. AES-256-GCM + LZFSE cloud vault encryption, API-key sanitization & tamper rejection
+        let key = SymmetricKey(size: .bits256)
+        let encrypted = try ImprovingCloudBackupService.encryptSnapshot(legacySnap, using: key)
+        let decrypted = try ImprovingCloudBackupService.decryptSnapshot(from: encrypted, using: key)
+        XCTAssertEqual(decrypted.realHistory["2026-11-28"]?.hrvMs, 82)
+        XCTAssertEqual(decrypted.mealsByDate["2026-11-28"]?.first?.id, "m_v3")
+        XCTAssertEqual(decrypted.geminiApiKey, "", "Encrypted iCloud vault must NEVER contain plaintext Gemini API keys!")
+
+        var tampered = encrypted
+        tampered[tampered.count - 1] ^= 0xFF
+        XCTAssertThrowsError(try ImprovingCloudBackupService.decryptSnapshot(from: tampered, using: key))
+        XCTAssertThrowsError(try ImprovingCloudBackupService.decryptSnapshot(from: encrypted, using: SymmetricKey(size: .bits256)))
+
+        // 3. Conflict-free multi-device merge preserves ALL local & remote days, workouts, meals & habits!
+        var localSnap = legacySnap
+        localSnap.realHistory["2026-11-29"] = RealBiometricDaySummary(dateIso: "2026-11-29", stepsCount: 5100)
+        localSnap.mealsByDate["2026-11-29"] = [
+            NutritionMealItem(id: "m_local", title: "Tortilla", timeLabel: "09:00", kcal: 380, proteinG: 28, carbsG: 12, fatG: 22, qualityScore: 84)
+        ]
+
+        var remoteSnap = legacySnap
+        remoteSnap.realHistory["2026-11-29"] = RealBiometricDaySummary(
+            dateIso: "2026-11-29",
+            restingHrBpm: 50,
+            hrvMs: 77,
+            asleepMinutes: 460,
+            sleepPct: 86,
+            recoveryPct: 81,
+            stepsCount: 8400
+        )
+        remoteSnap.realHistory["2026-11-30"] = RealBiometricDaySummary(dateIso: "2026-11-30", hrvMs: 79, stepsCount: 10200)
+        remoteSnap.mealsByDate["2026-11-29"] = [
+            NutritionMealItem(id: "m_remote", title: "Pollo y arroz", timeLabel: "14:30", kcal: 590, proteinG: 48, carbsG: 62, fatG: 14, qualityScore: 88)
+        ]
+        remoteSnap.journalCheckins["2026-11-30"] = ["creatine": .yes]
+
+        let merged = ImprovingCloudBackupService.mergeSnapshots(local: localSnap, remote: remoteSnap)
+        XCTAssertEqual(merged.realHistory.count, 3)
+        XCTAssertEqual(merged.realHistory["2026-11-29"]?.stepsCount, 8400)
+        XCTAssertEqual(merged.realHistory["2026-11-29"]?.hrvMs, 77)
+        XCTAssertEqual(merged.realHistory["2026-11-30"]?.stepsCount, 10200)
+        XCTAssertEqual(Set((merged.mealsByDate["2026-11-29"] ?? []).map(\.id)), Set(["m_local", "m_remote"]))
+        XCTAssertEqual(merged.journalCheckins["2026-11-28"]?["magnesium"], .yes)
+        XCTAssertEqual(merged.journalCheckins["2026-11-30"]?["creatine"], .yes)
     }
 }

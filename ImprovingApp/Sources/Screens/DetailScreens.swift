@@ -211,7 +211,7 @@ struct MetricMethodologyInfoSheet: View {
 // MARK: - 1. Esfuerzo Detail Screen
 
 struct EsfuerzoScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onBack: () -> Void
     let onOpenTrend: (EffortTrendItem) -> Void
     var onOpenWorkout: ((EffortEventItem) -> Void)? = nil
@@ -373,7 +373,7 @@ struct EsfuerzoScreen: View {
 // MARK: - 2. Recuperación Detail Screen
 
 struct RecuperacionScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onBack: () -> Void
     let onSelectHealthMetric: (HealthMetricKind) -> Void
     let onOpenSleepSession: () -> Void
@@ -548,7 +548,7 @@ struct RecuperacionScreen: View {
 // MARK: - 3. Sueño Detail Screen
 
 struct SuenoDetailScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onBack: () -> Void
     let onOpenSleepNeed: () -> Void
     let onOpenSleepSession: () -> Void
@@ -715,7 +715,7 @@ struct SuenoDetailScreen: View {
 // MARK: - 3B. Sueño Principal Detail Screen (Literal Match to Screenshots 3–8, ZERO Fabricated Variables!)
 
 struct SleepSessionDetailScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onBack: () -> Void
     let onOpenSleepNeed: () -> Void
 
@@ -1374,7 +1374,7 @@ struct SleepSessionDetailScreen: View {
 }
 
 struct SleepNeedDetailScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onBack: () -> Void
 
     private var wakeTimeBinding: Binding<Date> {
@@ -2062,7 +2062,7 @@ struct SleepNeedDetailScreen: View {
 // MARK: - 4. Estrés Detail Screen (5-Minute High-Res + Real Computed Zone Durations)
 
 struct EstresScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onBack: () -> Void
     var onOpenTrend: ((EffortTrendItem) -> Void)? = nil
     var onOpenWorkout: ((EffortEventItem) -> Void)? = nil
@@ -2335,7 +2335,7 @@ struct EstresScreen: View {
 // MARK: - 5. Reservas de Energía Detail Screen (5-Minute High-Res + Real Charge/Drain)
 
 struct EnergiaScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onBack: () -> Void
     let onOpenSleepSession: () -> Void
     var onOpenWorkout: ((EffortEventItem) -> Void)? = nil
@@ -2667,7 +2667,7 @@ struct EnergiaScreen: View {
 // MARK: - Sleep Onset Latency & Circadian Midpoint Alignment Card (Apartado 1.7)
 
 struct CircadianAndSleepLatencyCard: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
 
     var body: some View {
         let snap = store.circadianAndLatencySnapshot

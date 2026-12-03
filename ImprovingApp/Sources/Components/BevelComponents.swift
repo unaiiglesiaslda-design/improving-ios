@@ -1510,7 +1510,7 @@ extension View {
 
 struct LiveAiCoachingCard: View {
     let section: CoachingSection
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     var backgroundColor: Color? = nil
     var embedded: Bool = false
     var onAskMore: (() -> Void)? = nil

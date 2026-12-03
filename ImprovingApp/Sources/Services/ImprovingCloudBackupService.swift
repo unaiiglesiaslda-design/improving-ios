@@ -1,0 +1,379 @@
+import Foundation
+import CryptoKit
+
+// MARK: - AES-256-GCM Encrypted iCloud Sync & Conflict-Free Merge Service
+
+enum CloudBackupTransportMode: Equatable, Sendable {
+    case nativeICloudContainer
+    case linkedICloudDriveFolder(String)
+    case unconfigured
+
+    var isConfigured: Bool {
+        switch self {
+        case .nativeICloudContainer, .linkedICloudDriveFolder: return true
+        case .unconfigured: return false
+        }
+    }
+
+    var badgeText: String {
+        switch self {
+        case .nativeICloudContainer: return "iCloud nativo cifrado"
+        case .linkedICloudDriveFolder(let name): return "iCloud Drive · \(name)"
+        case .unconfigured: return "Sin carpeta iCloud vinculada"
+        }
+    }
+}
+
+struct CloudSyncStatusSnapshot: Equatable, Sendable {
+    var mode: CloudBackupTransportMode = .unconfigured
+    var lastSyncedAt: Date? = nil
+    var lastVaultSizeBytes: Int64 = 0
+    var statusMessage: String = "Vincula tu carpeta de iCloud Drive para activar la copia automática cifrada AES-256."
+    var isSyncing: Bool = false
+}
+
+enum ImprovingCloudBackupError: LocalizedError {
+    case invalidEnvelopeHeader
+    case decompressionFailed
+    case cloudUnavailable
+    case remoteVaultNotFound
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidEnvelopeHeader:
+            return "El archivo cifrado de iCloud no tiene una cabecera válida de Improving."
+        case .decompressionFailed:
+            return "No se pudo descomprimir la copia cifrada de iCloud."
+        case .cloudUnavailable:
+            return "No hay ningún destino de iCloud configurado todavía."
+        case .remoteVaultNotFound:
+            return "Todavía no existe ninguna copia cifrada en tu carpeta de iCloud."
+        }
+    }
+}
+
+/// End-to-end encrypted (`AES-256-GCM` + `LZFSE`) iCloud automatic backup & cross-device merge engine.
+/// - Encryption key is stored in Apple iCloud Keychain (`kSecAttrSynchronizable = true`), requiring zero
+///   extra provisioning entitlements while syncing securely across the user's own iPhones.
+/// - Automatically prefers native iCloud ubiquity container when provisioned, or uses a user-selected
+///   iCloud Drive folder bookmark (works out-of-the-box on TestFlight with zero signing changes).
+enum ImprovingCloudBackupService {
+    private static let vaultMagic = Data("IMPV4ENC".utf8)
+    private static let vaultFileName = "Improving_CloudVault_v4.enc"
+    private static let vaultKeyAccount = "improving_icloud_vault_aes256_v1"
+    private static let folderBookmarkKey = "improving_icloud_folder_bookmark_v1"
+    private static let folderNameKey = "improving_icloud_folder_name_v1"
+    private static let lastSyncEpochKey = "improving_icloud_last_sync_epoch_v1"
+
+    // MARK: - 1. AES-256-GCM + LZFSE Envelope Encryption (Pure & Testable)
+
+    static func loadOrCreateVaultKey() -> SymmetricKey {
+        if let raw = KeychainSecretStore.loadSynchronizableData(account: vaultKeyAccount),
+           raw.count == 32 {
+            return SymmetricKey(data: raw)
+        }
+        let fresh = SymmetricKey(size: .bits256)
+        let raw = fresh.withUnsafeBytes { Data($0) }
+        _ = KeychainSecretStore.saveSynchronizableData(raw, account: vaultKeyAccount)
+        return fresh
+    }
+
+    static func encryptSnapshot(_ snapshot: ImprovingStore.PersistedSnapshot, using key: SymmetricKey) throws -> Data {
+        var sanitized = snapshot
+        // Never leak user's Gemini API key into cloud vault files (stored separately in Keychain)
+        sanitized.geminiApiKey = ""
+        let jsonData = try JSONEncoder().encode(sanitized)
+        let compressed = try (jsonData as NSData).compressed(using: .lzfse) as Data
+        let sealed = try AES.GCM.seal(compressed, using: key)
+        guard let combined = sealed.combined else {
+            throw ImprovingCloudBackupError.invalidEnvelopeHeader
+        }
+        var envelope = Data(capacity: vaultMagic.count + combined.count)
+        envelope.append(vaultMagic)
+        envelope.append(combined)
+        return envelope
+    }
+
+    static func decryptSnapshot(from encryptedData: Data, using key: SymmetricKey) throws -> ImprovingStore.PersistedSnapshot {
+        guard encryptedData.count > vaultMagic.count + 28,
+              encryptedData.prefix(vaultMagic.count) == vaultMagic else {
+            throw ImprovingCloudBackupError.invalidEnvelopeHeader
+        }
+        let payload = encryptedData.dropFirst(vaultMagic.count)
+        let box = try AES.GCM.SealedBox(combined: payload)
+        let compressed = try AES.GCM.open(box, using: key)
+        guard let jsonData = try? (compressed as NSData).decompressed(using: .lzfse) as Data else {
+            throw ImprovingCloudBackupError.decompressionFailed
+        }
+        return try JSONDecoder().decode(ImprovingStore.PersistedSnapshot.self, from: jsonData)
+    }
+
+    // MARK: - 2. Transport Detection & iCloud Drive Folder Bookmark
+
+    static func currentTransportMode() -> CloudBackupTransportMode {
+        if FileManager.default.url(forUbiquityContainerIdentifier: nil) != nil {
+            return .nativeICloudContainer
+        }
+        if UserDefaults.standard.data(forKey: folderBookmarkKey) != nil {
+            let name = UserDefaults.standard.string(forKey: folderNameKey) ?? "iCloud Drive"
+            return .linkedICloudDriveFolder(name)
+        }
+        return .unconfigured
+    }
+
+    static func lastSyncedDate() -> Date? {
+        let ep = UserDefaults.standard.double(forKey: lastSyncEpochKey)
+        return ep > 1_600_000_000 ? Date(timeIntervalSince1970: ep) : nil
+    }
+
+    @discardableResult
+    static func saveLinkedFolderBookmark(for folderURL: URL) -> Result<String, Error> {
+        let accessed = folderURL.startAccessingSecurityScopedResource()
+        defer { if accessed { folderURL.stopAccessingSecurityScopedResource() } }
+        do {
+            #if os(iOS)
+            let bookmark = try folderURL.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+            #else
+            let bookmark = try folderURL.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+            #endif
+            let name = folderURL.lastPathComponent.isEmpty ? "iCloud Drive" : folderURL.lastPathComponent
+            UserDefaults.standard.set(bookmark, forKey: folderBookmarkKey)
+            UserDefaults.standard.set(name, forKey: folderNameKey)
+            return .success(name)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    static func clearLinkedFolderBookmark() {
+        UserDefaults.standard.removeObject(forKey: folderBookmarkKey)
+        UserDefaults.standard.removeObject(forKey: folderNameKey)
+    }
+
+    private static func resolveActiveVaultURL() -> (url: URL, stopScope: () -> Void)? {
+        if let ubiquity = FileManager.default.url(forUbiquityContainerIdentifier: nil) {
+            let docs = ubiquity.appendingPathComponent("Documents", isDirectory: true)
+            try? FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+            return (docs.appendingPathComponent(vaultFileName), {})
+        }
+        guard let bookmarkData = UserDefaults.standard.data(forKey: folderBookmarkKey) else {
+            return nil
+        }
+        var isStale = false
+        guard let folderURL = try? URL(
+            resolvingBookmarkData: bookmarkData,
+            options: [],
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        ) else {
+            return nil
+        }
+        let accessed = folderURL.startAccessingSecurityScopedResource()
+        if isStale {
+            _ = saveLinkedFolderBookmark(for: folderURL)
+        }
+        let vaultURL = folderURL.appendingPathComponent(vaultFileName)
+        return (vaultURL, {
+            if accessed { folderURL.stopAccessingSecurityScopedResource() }
+        })
+    }
+
+    // MARK: - 3. Coordinated Upload & Download
+
+    static func uploadEncryptedSnapshot(_ snapshot: ImprovingStore.PersistedSnapshot) -> Result<Int64, Error> {
+        guard let resolved = resolveActiveVaultURL() else {
+            return .failure(ImprovingCloudBackupError.cloudUnavailable)
+        }
+        defer { resolved.stopScope() }
+
+        do {
+            let key = loadOrCreateVaultKey()
+            let encrypted = try encryptSnapshot(snapshot, using: key)
+            let coordinator = NSFileCoordinator(filePresenter: nil)
+            var coordError: NSError?
+            var writeError: Error?
+            coordinator.coordinate(writingItemAt: resolved.url, options: .forReplacing, error: &coordError) { destURL in
+                do {
+                    try encrypted.write(to: destURL, options: [.atomic])
+                } catch {
+                    writeError = error
+                }
+            }
+            if let err = coordError ?? writeError {
+                return .failure(err)
+            }
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastSyncEpochKey)
+            return .success(Int64(encrypted.count))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    static func downloadEncryptedSnapshot() -> Result<ImprovingStore.PersistedSnapshot, Error> {
+        guard let resolved = resolveActiveVaultURL() else {
+            return .failure(ImprovingCloudBackupError.cloudUnavailable)
+        }
+        defer { resolved.stopScope() }
+
+        guard FileManager.default.fileExists(atPath: resolved.url.path) else {
+            return .failure(ImprovingCloudBackupError.remoteVaultNotFound)
+        }
+
+        do {
+            let coordinator = NSFileCoordinator(filePresenter: nil)
+            var coordError: NSError?
+            var readData: Data?
+            var readError: Error?
+            coordinator.coordinate(readingItemAt: resolved.url, options: [], error: &coordError) { srcURL in
+                do {
+                    readData = try Data(contentsOf: srcURL)
+                } catch {
+                    readError = error
+                }
+            }
+            if let err = coordError ?? readError {
+                return .failure(err)
+            }
+            guard let data = readData else {
+                return .failure(ImprovingCloudBackupError.remoteVaultNotFound)
+            }
+            let key = loadOrCreateVaultKey()
+            let snap = try decryptSnapshot(from: data, using: key)
+            return .success(snap)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    // MARK: - 4. Non-Destructive Conflict-Free Snapshot Merge (Multi-Device Safe!)
+
+    static func mergeSnapshots(
+        local: ImprovingStore.PersistedSnapshot,
+        remote: ImprovingStore.PersistedSnapshot
+    ) -> ImprovingStore.PersistedSnapshot {
+        var merged = local
+        merged.hasImportedOrPairedRealData = local.hasImportedOrPairedRealData || remote.hasImportedOrPairedRealData
+
+        // 1. Merge biometric days (keep richer day per dateIso + union workouts by id)
+        var bio = local.realHistory
+        for (iso, rDay) in remote.realHistory {
+            if let lDay = bio[iso] {
+                bio[iso] = mergeBiometricDay(local: lDay, remote: rDay)
+            } else {
+                bio[iso] = rDay
+            }
+        }
+        merged.realHistory = bio
+
+        // 2. Merge WHOOP 5-min sensor caches (keep day with more bins)
+        var wCache = local.whoopSensorCacheByDate ?? [:]
+        for (iso, rCache) in (remote.whoopSensorCacheByDate ?? [:]) {
+            if let lCache = wCache[iso] {
+                if rCache.binsByMinute.count > lCache.binsByMinute.count {
+                    wCache[iso] = rCache
+                }
+            } else {
+                wCache[iso] = rCache
+            }
+        }
+        merged.whoopSensorCacheByDate = wCache
+
+        // 3. Merge meals per day deduplicated by id
+        var meals = local.mealsByDate
+        for (iso, rMeals) in remote.mealsByDate {
+            var cur = meals[iso] ?? []
+            let existingIds = Set(cur.map(\.id))
+            for m in rMeals where !existingIds.contains(m.id) {
+                cur.append(m)
+            }
+            meals[iso] = cur
+        }
+        merged.mealsByDate = meals
+
+        // 4. Merge journal checkins, moods, notes, quantities & naps
+        var jCheck = local.journalCheckins
+        for (iso, rMap) in remote.journalCheckins {
+            var cur = jCheck[iso] ?? [:]
+            for (k, v) in rMap where cur[k] == nil { cur[k] = v }
+            jCheck[iso] = cur
+        }
+        merged.journalCheckins = jCheck
+
+        var jMood = local.journalMoodByDate
+        for (iso, m) in remote.journalMoodByDate where jMood[iso] == nil { jMood[iso] = m }
+        merged.journalMoodByDate = jMood
+
+        var jNotes = local.journalNotesByDate ?? [:]
+        for (iso, n) in (remote.journalNotesByDate ?? [:]) where (jNotes[iso]?.isEmpty ?? true) && !n.isEmpty {
+            jNotes[iso] = n
+        }
+        merged.journalNotesByDate = jNotes
+
+        var naps = local.napMinutesByDate ?? [:]
+        for (iso, m) in (remote.napMinutesByDate ?? [:]) {
+            naps[iso] = max(naps[iso] ?? 0, m)
+        }
+        merged.napMinutesByDate = naps
+
+        // 5. Merge strength logs, routines, lab reports, saved foods, recipes & memories deduplicated by id
+        merged.strengthLogs = unionById(local.strengthLogs ?? [], remote.strengthLogs ?? [], id: \.id)
+        merged.workoutRoutines = unionById(local.workoutRoutines ?? [], remote.workoutRoutines ?? [], id: \.id)
+        merged.labReports = unionById(local.labReports ?? [], remote.labReports ?? [], id: \.id)
+        merged.savedFoodsLibrary = unionById(local.savedFoodsLibrary ?? [], remote.savedFoodsLibrary ?? [], id: \.id)
+        merged.nutritionRecipes = unionById(local.nutritionRecipes ?? [], remote.nutritionRecipes ?? [], id: \.id)
+        merged.coachThreads = Array(unionById(local.coachThreads ?? [], remote.coachThreads ?? [], id: \.id).prefix(30))
+
+        var memSet = Set(local.coachMemoryNotes ?? [])
+        var mems = local.coachMemoryNotes ?? []
+        for note in (remote.coachMemoryNotes ?? []) where !memSet.contains(note) {
+            memSet.insert(note)
+            mems.append(note)
+        }
+        merged.coachMemoryNotes = mems
+
+        // If local profile never completed onboarding, inherit remote profile cleanly
+        if !local.userProfile.onboardingCompleted && remote.userProfile.onboardingCompleted {
+            merged.userProfile = remote.userProfile
+        }
+        return merged
+    }
+
+    private static func unionById<T>(_ primary: [T], _ secondary: [T], id: KeyPath<T, String>) -> [T] {
+        var out = primary
+        var seen = Set(primary.map { $0[keyPath: id] })
+        for item in secondary {
+            let key = item[keyPath: id]
+            if !seen.contains(key) {
+                seen.insert(key)
+                out.append(item)
+            }
+        }
+        return out
+    }
+
+    private static func mergeBiometricDay(local: RealBiometricDaySummary, remote: RealBiometricDaySummary) -> RealBiometricDaySummary {
+        var out = local
+        if out.hrvMs == nil { out.hrvMs = remote.hrvMs }
+        if out.restingHrBpm == nil { out.restingHrBpm = remote.restingHrBpm }
+        if out.respRateRpm == nil { out.respRateRpm = remote.respRateRpm }
+        if out.spo2Percent == nil { out.spo2Percent = remote.spo2Percent }
+        if out.wristTempAbsoluteC == nil { out.wristTempAbsoluteC = remote.wristTempAbsoluteC }
+        if out.wristTempDeltaC == nil { out.wristTempDeltaC = remote.wristTempDeltaC }
+        if out.asleepMinutes == nil { out.asleepMinutes = remote.asleepMinutes }
+        if out.sleepPct == nil { out.sleepPct = remote.sleepPct }
+        if out.sleepSession == nil { out.sleepSession = remote.sleepSession }
+        if out.recoveryPct == nil { out.recoveryPct = remote.recoveryPct }
+        if out.strainPct == nil { out.strainPct = remote.strainPct }
+        if out.strain21 == nil { out.strain21 = remote.strain21 }
+        if let rSteps = remote.stepsCount {
+            out.stepsCount = max(out.stepsCount ?? 0, rSteps)
+        }
+        if let rKcal = remote.activeKcal {
+            out.activeKcal = max(out.activeKcal ?? 0, rKcal)
+        }
+        if out.stressSamples5m.count < remote.stressSamples5m.count { out.stressSamples5m = remote.stressSamples5m }
+        if out.energySamples5m.count < remote.energySamples5m.count { out.energySamples5m = remote.energySamples5m }
+        out.workouts = unionById(out.workouts, remote.workouts, id: \.id)
+        return out
+    }
+}

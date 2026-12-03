@@ -2,7 +2,7 @@ import SwiftUI
 import MapKit
 
 struct WorkoutDetailScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let workout: EffortEventItem
     let onBack: () -> Void
 
@@ -1727,7 +1727,7 @@ private struct WorkoutScrollOffsetKey: PreferenceKey {
 // MARK: - Edit Workout Sheet (Preserves ALL Telemetry, Exercises, Reflection & RPE!)
 
 private struct WorkoutEditSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let workout: EffortEventItem
     let onClose: () -> Void
 

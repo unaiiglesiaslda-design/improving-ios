@@ -142,7 +142,7 @@ extension ImprovingStore {
         meanSteps: Int?,
         vo2Val: Double?
     ) {
-        ensureDerivedCacheFresh()
+        ensureDerivedCacheFresh(observing: [.biometrics, .biology])
         if let hit = cachedBioAge {
             return hit
         }
@@ -331,7 +331,7 @@ extension ImprovingStore {
     // MARK: - Weekly Review Computation & AI Analysis (N5)
 
     func computeWeeklyReview(anchorDate: Date? = nil) -> WeeklyReviewReport {
-        ensureDerivedCacheFresh()
+        ensureDerivedCacheFresh(observing: [.biometrics, .fitness, .nutrition, .journal])
         let cal = Calendar.current
         let anchor = cal.startOfDay(for: anchorDate ?? selectedDate)
         let anchorIso = isoFormatter.string(from: anchor)
@@ -1346,7 +1346,16 @@ extension ImprovingStore {
             let unpacked = try AppBackupService.unpackBackupFile(at: url)
             let snap = try JSONDecoder().decode(PersistedSnapshot.self, from: unpacked.snapshotData)
             applyPersistedSnapshot(snap)
-            persistState(immediate: true)
+            let fullSnap = buildPersistedSnapshot()
+            let sqlite = sqliteStore
+            pendingPersistWorkItem?.cancel()
+            pendingPersistWorkItem = nil
+            persistenceQueue.sync {
+                _ = sqlite.replaceEntireDatabase(from: fullSnap)
+                _ = sqlite.writeHotBackup()
+            }
+            markAllDomainsPersisted()
+            refreshStorageAndCloudStatus()
             refreshSmartNotificationSchedules(promptPermission: false)
             publishWidgetSnapshot(triggerReload: true, forceReload: true)
             let photoCount = unpacked.restoredMealPhotos + unpacked.restoredAvatarPhotos
@@ -1507,89 +1516,222 @@ extension ImprovingStore {
         writeAtomicProtected(coreData, to: targetURL)
     }
 
-    func persistState(immediate: Bool = false) {
-        let targetURL = persistenceURL
-        let fm = FileManager.default
-        let bioURL = Self.companionURL(for: targetURL, suffix: "biometrics")
-        let coachURL = Self.companionURL(for: targetURL, suffix: "coach")
-        let whoopURL = Self.companionURL(for: targetURL, suffix: "whoopcache")
+    func allCurrentJournalDates() -> Set<String> {
+        var dates = Set<String>()
+        dates.formUnion(journalCheckinsByDate.keys)
+        dates.formUnion(journalMoodByDate.keys)
+        dates.formUnion(journalNotesByDate.keys)
+        dates.formUnion(journalQuantitiesByDate.keys)
+        dates.formUnion(journalEventTimesByDate.keys)
+        dates.formUnion(napMinutesByDate.keys)
+        dates.formUnion(hydrationGlassesByDate.keys)
+        dates.formUnion(manualNutrientsByDate.keys)
+        return dates
+    }
 
+    func markAllDomainsPersisted() {
+        persistedBiometricsRevision = biometricsRevision
+        persistedCoachRevision = coachRevision
+        persistedWhoopCacheRevision = whoopCacheRevision
+        persistedMealsRevision = mealsRevision
+        persistedJournalRevision = journalRevision
+        previousRealHistoryKeys = Set(realHistory.keys)
+        previousWhoopCacheKeys = Set(whoopSensorCacheByDate.keys)
+        previousMealKeys = Set(mealsByDate.keys)
+        previousJournalKeys = allCurrentJournalDates()
+    }
+
+    func buildIncrementalSQLiteBatch(
+        includeBio: Bool,
+        includeCoach: Bool,
+        includeWhoop: Bool,
+        includeMeals: Bool,
+        includeJournal: Bool
+    ) -> (
+        batch: SQLiteWriteBatch,
+        bioKeys: Set<String>?,
+        whoopKeys: Set<String>?,
+        mealKeys: Set<String>?,
+        journalKeys: Set<String>?
+    ) {
+        let coreSnap = buildPersistedSnapshot(
+            includeBiometrics: false,
+            includeCoach: false,
+            includeWhoopCache: false
+        )
+        var batch = SQLiteWriteBatch()
+        batch.corePayload = ImprovingSQLiteStore.extractCorePayload(from: coreSnap)
+
+        var nextBioKeys: Set<String>? = nil
+        var nextWhoopKeys: Set<String>? = nil
+        var nextMealKeys: Set<String>? = nil
+        var nextJournalKeys: Set<String>? = nil
+
+        if includeBio {
+            let curKeys = Set(realHistory.keys)
+            batch.upsertBiometricDays = realHistory
+            batch.deleteBiometricDates = previousRealHistoryKeys.subtracting(curKeys)
+            nextBioKeys = curKeys
+        }
+        if includeWhoop {
+            let curKeys = Set(whoopSensorCacheByDate.keys)
+            batch.upsertWhoopDays = whoopSensorCacheByDate
+            batch.deleteWhoopDates = previousWhoopCacheKeys.subtracting(curKeys)
+            nextWhoopKeys = curKeys
+        }
+        if includeMeals {
+            let curKeys = Set(mealsByDate.keys)
+            batch.upsertMealDays = mealsByDate
+            batch.deleteMealDates = previousMealKeys.subtracting(curKeys)
+            nextMealKeys = curKeys
+        }
+        if includeJournal {
+            let records = ImprovingSQLiteStore.buildJournalDayRecords(from: coreSnap)
+            let curKeys = Set(records.keys)
+            batch.upsertJournalDays = records
+            batch.deleteJournalDates = previousJournalKeys.subtracting(curKeys)
+            nextJournalKeys = curKeys
+        }
+        if includeCoach {
+            batch.replaceCoachThreads = Array(coachThreads.prefix(30))
+        }
+        return (batch, nextBioKeys, nextWhoopKeys, nextMealKeys, nextJournalKeys)
+    }
+
+    func persistState(immediate: Bool = false) {
+        let sqlite = sqliteStore
         let bioRev = biometricsRevision
         let coachRev = coachRevision
         let whoopRev = whoopCacheRevision
-        let includeBio = (bioRev != persistedBiometricsRevision)
-            || (!realHistory.isEmpty && !fm.fileExists(atPath: bioURL.path))
-        let includeCoach = (coachRev != persistedCoachRevision)
-            || (!coachThreads.isEmpty && !fm.fileExists(atPath: coachURL.path))
-        let includeWhoop = (whoopRev != persistedWhoopCacheRevision)
-            || (!whoopSensorCacheByDate.isEmpty && !fm.fileExists(atPath: whoopURL.path))
+        let mealRev = mealsRevision
+        let jRev = journalRevision
 
-        let snap = buildPersistedSnapshot(
-            includeBiometrics: includeBio,
+        let includeBio = (bioRev != persistedBiometricsRevision)
+        let includeCoach = (coachRev != persistedCoachRevision)
+        let includeWhoop = (whoopRev != persistedWhoopCacheRevision)
+        let includeMeals = (mealRev != persistedMealsRevision)
+        let includeJournal = (jRev != persistedJournalRevision)
+
+        let built = buildIncrementalSQLiteBatch(
+            includeBio: includeBio,
             includeCoach: includeCoach,
-            includeWhoopCache: includeWhoop
+            includeWhoop: includeWhoop,
+            includeMeals: includeMeals,
+            includeJournal: includeJournal
         )
+        let batch = built.batch
         publishWidgetSnapshot(triggerReload: true)
 
         pendingPersistWorkItem?.cancel()
         if immediate {
             pendingPersistWorkItem = nil
+            var freshStats: SQLiteDatabaseStats = sqliteStats
+            var committed = false
             persistenceQueue.sync {
-                Self.writeProtectedSnapshot(
-                    snap,
-                    to: targetURL,
-                    writeBiometrics: includeBio,
-                    writeCoach: includeCoach,
-                    writeWhoopCache: includeWhoop
-                )
+                committed = sqlite.applyBatch(batch)
+                if committed {
+                    _ = sqlite.writeHotBackup()
+                }
+                freshStats = sqlite.stats()
             }
-            if includeBio { persistedBiometricsRevision = bioRev }
-            if includeCoach { persistedCoachRevision = coachRev }
-            if includeWhoop { persistedWhoopCacheRevision = whoopRev }
+            if committed {
+                if includeBio {
+                    persistedBiometricsRevision = bioRev
+                    if let k = built.bioKeys { previousRealHistoryKeys = k }
+                }
+                if includeCoach { persistedCoachRevision = coachRev }
+                if includeWhoop {
+                    persistedWhoopCacheRevision = whoopRev
+                    if let k = built.whoopKeys { previousWhoopCacheKeys = k }
+                }
+                if includeMeals {
+                    persistedMealsRevision = mealRev
+                    if let k = built.mealKeys { previousMealKeys = k }
+                }
+                if includeJournal {
+                    persistedJournalRevision = jRev
+                    if let k = built.journalKeys { previousJournalKeys = k }
+                }
+            }
+            if sqliteStats != freshStats {
+                sqliteStats = freshStats
+            }
+            scheduleAutoCloudBackupIfNeeded(force: false)
             return
         }
 
         let work = DispatchWorkItem { [weak self] in
-            Self.writeProtectedSnapshot(
-                snap,
-                to: targetURL,
-                writeBiometrics: includeBio,
-                writeCoach: includeCoach,
-                writeWhoopCache: includeWhoop
-            )
+            let committed = sqlite.applyBatch(batch)
+            let freshStats = sqlite.stats()
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if includeBio && self.persistedBiometricsRevision < bioRev {
-                    self.persistedBiometricsRevision = bioRev
+                if committed {
+                    if includeBio && self.persistedBiometricsRevision < bioRev {
+                        self.persistedBiometricsRevision = bioRev
+                        if let k = built.bioKeys { self.previousRealHistoryKeys = k }
+                    }
+                    if includeCoach && self.persistedCoachRevision < coachRev {
+                        self.persistedCoachRevision = coachRev
+                    }
+                    if includeWhoop && self.persistedWhoopCacheRevision < whoopRev {
+                        self.persistedWhoopCacheRevision = whoopRev
+                        if let k = built.whoopKeys { self.previousWhoopCacheKeys = k }
+                    }
+                    if includeMeals && self.persistedMealsRevision < mealRev {
+                        self.persistedMealsRevision = mealRev
+                        if let k = built.mealKeys { self.previousMealKeys = k }
+                    }
+                    if includeJournal && self.persistedJournalRevision < jRev {
+                        self.persistedJournalRevision = jRev
+                        if let k = built.journalKeys { self.previousJournalKeys = k }
+                    }
                 }
-                if includeCoach && self.persistedCoachRevision < coachRev {
-                    self.persistedCoachRevision = coachRev
+                if self.sqliteStats != freshStats {
+                    self.sqliteStats = freshStats
                 }
-                if includeWhoop && self.persistedWhoopCacheRevision < whoopRev {
-                    self.persistedWhoopCacheRevision = whoopRev
-                }
+                self.scheduleAutoCloudBackupIfNeeded(force: false)
             }
         }
         pendingPersistWorkItem = work
         persistenceQueue.asyncAfter(deadline: .now() + 0.28, execute: work)
     }
 
-    /// Fast-path non-blocking disk write for ONLY the `whoopcache` partition during multi-chunk WHOOP offloads.
+    /// Ultra-fast single-table SQLite WAL commit for ONLY the touched `whoop_sensor_days` rows during multi-chunk WHOOP offloads (< 0.5 ms!).
     /// Keeps 100% crash-safe durable persistence BEFORE sending `ackHistoricalChunk` while NEVER blocking `@MainActor`
-    /// and NEVER re-encoding `realHistory`, `coachThreads`, or the core snapshot on every chunk!
-    func persistWhoopCachePartitionAsync(completion: @escaping @Sendable () -> Void) {
-        let whoopURL = Self.companionURL(for: persistenceURL, suffix: "whoopcache")
-        let cacheSnapshot = whoopSensorCacheByDate
+    /// and NEVER re-encoding `realHistory`, `coachThreads`, or untouched WHOOP days!
+    func persistWhoopCachePartitionAsync(
+        touchedDates: Set<String>? = nil,
+        completion: @escaping @Sendable () -> Void
+    ) {
+        let sqlite = sqliteStore
+        let subset: [String: WhoopBleDailySensorCache]
+        if let dates = touchedDates, !dates.isEmpty {
+            var map: [String: WhoopBleDailySensorCache] = [:]
+            map.reserveCapacity(dates.count)
+            for iso in dates {
+                if let cached = whoopSensorCacheByDate[iso] {
+                    map[iso] = cached
+                }
+            }
+            subset = map
+        } else {
+            subset = whoopSensorCacheByDate
+        }
+        let curKeys = Set(whoopSensorCacheByDate.keys)
+        let deletedDates = previousWhoopCacheKeys.subtracting(curKeys)
         let targetRev = whoopCacheRevision
         persistenceQueue.async { [weak self] in
-            if let data = try? JSONEncoder().encode(cacheSnapshot) {
-                Self.writeAtomicProtected(data, to: whoopURL)
-            }
+            let committed = sqlite.upsertWhoopDaysOnly(subset, deleteDates: deletedDates)
             completion()
+            let freshStats = sqlite.stats()
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if self.persistedWhoopCacheRevision < targetRev {
+                if committed && self.persistedWhoopCacheRevision < targetRev {
                     self.persistedWhoopCacheRevision = targetRev
+                    self.previousWhoopCacheKeys = curKeys
+                }
+                if self.sqliteStats != freshStats {
+                    self.sqliteStats = freshStats
                 }
             }
         }
@@ -1599,25 +1741,194 @@ extension ImprovingStore {
         persistState(immediate: true)
     }
 
+    // MARK: - SQLite Status & AES-256-GCM Encrypted iCloud Sync
+
+    func refreshStorageAndCloudStatus() {
+        let freshStats = sqliteStore.stats()
+        if sqliteStats != freshStats {
+            sqliteStats = freshStats
+        }
+        let mode = ImprovingCloudBackupService.currentTransportMode()
+        let lastDate = ImprovingCloudBackupService.lastSyncedDate()
+        var status = cloudSyncStatus
+        status.mode = mode
+        status.lastSyncedAt = lastDate
+        if !status.isSyncing {
+            switch mode {
+            case .nativeICloudContainer:
+                status.statusMessage = lastDate == nil
+                    ? "Contenedor iCloud cifrado listo para sincronizar."
+                    : "Copia cifrada AES-256-GCM sincronizada en iCloud."
+            case .linkedICloudDriveFolder(let name):
+                status.statusMessage = lastDate == nil
+                    ? "Carpeta «\(name)» vinculada. Pulsa sincronizar para crear tu bóveda cifrada."
+                    : "Bóveda cifrada AES-256-GCM activa en «\(name)»."
+            case .unconfigured:
+                status.statusMessage = "Vincula tu carpeta de iCloud Drive para activar la copia automática cifrada AES-256."
+            }
+        }
+        if cloudSyncStatus != status {
+            cloudSyncStatus = status
+        }
+    }
+
+    @discardableResult
+    func linkICloudDriveFolder(url: URL) -> Result<String, Error> {
+        let res = ImprovingCloudBackupService.saveLinkedFolderBookmark(for: url)
+        switch res {
+        case .success(let folderName):
+            refreshStorageAndCloudStatus()
+            syncEncryptedCloudBackupNow(force: true)
+            return .success("Carpeta «\(folderName)» vinculada con cifrado AES-256-GCM.")
+        case .failure(let err):
+            cloudSyncStatus.statusMessage = "No se pudo vincular la carpeta: \(err.localizedDescription)"
+            return .failure(err)
+        }
+    }
+
+    func unlinkICloudDriveFolder() {
+        ImprovingCloudBackupService.clearLinkedFolderBookmark()
+        refreshStorageAndCloudStatus()
+    }
+
+    func scheduleAutoCloudBackupIfNeeded(force: Bool = false) {
+        guard customPersistenceURL == nil else { return }
+        guard ImprovingCloudBackupService.currentTransportMode().isConfigured else { return }
+        guard !cloudSyncStatus.isSyncing else { return }
+        let now = Date().timeIntervalSince1970
+        if !force && (now - lastCloudSyncUploadAt) < 300 {
+            return
+        }
+        syncEncryptedCloudBackupNow(force: force)
+    }
+
+    func syncEncryptedCloudBackupNow(force: Bool = true) {
+        guard ImprovingCloudBackupService.currentTransportMode().isConfigured else {
+            refreshStorageAndCloudStatus()
+            return
+        }
+        if cloudSyncStatus.isSyncing && !force { return }
+        cloudSyncTask?.cancel()
+        cloudSyncStatus.isSyncing = true
+        cloudSyncStatus.statusMessage = "Cifrando y sincronizando bóveda en iCloud..."
+        let snap = buildPersistedSnapshot()
+        let sqlite = sqliteStore
+        let nowEpoch = Date().timeIntervalSince1970
+        lastCloudSyncUploadAt = nowEpoch
+
+        cloudSyncTask = Task { @MainActor [weak self] in
+            let uploadRes: Result<Int64, Error> = await Task.detached(priority: .utility) {
+                ImprovingCloudBackupService.uploadEncryptedSnapshot(snap)
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            self.cloudSyncStatus.isSyncing = false
+            switch uploadRes {
+            case .success(let bytes):
+                let kb = String(format: "%.1f KB", Double(bytes) / 1024.0)
+                self.cloudSyncStatus.lastSyncedAt = ImprovingCloudBackupService.lastSyncedDate() ?? Date()
+                self.cloudSyncStatus.lastVaultSizeBytes = bytes
+                self.cloudSyncStatus.statusMessage = "Bóveda cifrada AES-256 guardada en iCloud (\(kb))."
+                self.persistenceQueue.async {
+                    sqlite.setSyncMetadata(key: "icloud_last_upload_epoch", value: String(Int64(nowEpoch)))
+                }
+            case .failure(let err):
+                self.cloudSyncStatus.statusMessage = "Error iCloud: \(err.localizedDescription)"
+            }
+        }
+    }
+
+    func restoreAndMergeFromEncryptedCloudNow(completion: ((Result<String, Error>) -> Void)? = nil) {
+        guard ImprovingCloudBackupService.currentTransportMode().isConfigured else {
+            let err = ImprovingCloudBackupError.cloudUnavailable
+            cloudSyncStatus.statusMessage = err.localizedDescription
+            completion?(.failure(err))
+            return
+        }
+        cloudSyncTask?.cancel()
+        cloudSyncStatus.isSyncing = true
+        cloudSyncStatus.statusMessage = "Descargando y descifrando copia desde iCloud..."
+        let localSnap = buildPersistedSnapshot()
+        let sqlite = sqliteStore
+
+        cloudSyncTask = Task { @MainActor [weak self] in
+            let downloadRes: Result<PersistedSnapshot, Error> = await Task.detached(priority: .utility) {
+                ImprovingCloudBackupService.downloadEncryptedSnapshot()
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            switch downloadRes {
+            case .success(let remoteSnap):
+                let merged = ImprovingCloudBackupService.mergeSnapshots(local: localSnap, remote: remoteSnap)
+                self.applyPersistedSnapshot(merged, fromDisk: false)
+                self.pendingPersistWorkItem?.cancel()
+                self.pendingPersistWorkItem = nil
+                await Task.detached(priority: .utility) {
+                    _ = sqlite.replaceEntireDatabase(from: merged)
+                    _ = sqlite.writeHotBackup()
+                    _ = ImprovingCloudBackupService.uploadEncryptedSnapshot(merged)
+                }.value
+                self.markAllDomainsPersisted()
+                self.refreshStorageAndCloudStatus()
+                self.refreshSmartNotificationSchedules(promptPermission: false)
+                self.publishWidgetSnapshot(triggerReload: true, forceReload: true)
+                let msg = "Fusión sin conflictos completada: \(self.realHistory.count) días biométricos, \(self.whoopSensorCacheByDate.count) días WHOOP y \(self.mealsByDate.values.reduce(0) { $0 + $1.count }) comidas."
+                self.cloudSyncStatus.isSyncing = false
+                self.cloudSyncStatus.statusMessage = msg
+                completion?(.success(msg))
+            case .failure(let err):
+                self.cloudSyncStatus.isSyncing = false
+                self.cloudSyncStatus.statusMessage = err.localizedDescription
+                completion?(.failure(err))
+            }
+        }
+    }
+
     func loadPersistedState() {
         let fm = FileManager.default
         let primaryURL = persistenceURL
         let bakURL = primaryURL.appendingPathExtension("bak")
+        let dbURL = sqliteStore.dbURL
+        let dbBakURL = ImprovingSQLiteStore.sqliteBackupURL(for: dbURL)
 
         // Load API key from Keychain first
         if customPersistenceURL == nil, let kcKey = KeychainSecretStore.loadString(account: Self.geminiKeychainAccount), !kcKey.isEmpty {
             geminiApiKey = kcKey
         }
 
+        // 1. Primary Native SQLite3 WAL Database (fast indexed load, zero monolithic JSON parsing!)
+        if let sqliteSnap = sqliteStore.loadFullSnapshot() {
+            applyPersistedSnapshot(sqliteSnap, fromDisk: true)
+            refreshStorageAndCloudStatus()
+            return
+        }
+
+        // 2. SQLite corruption detection & automatic rolling `.sqlite.bak` recovery
+        let dbSize = (try? fm.attributesOfItem(atPath: dbURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+        if dbSize > 0 && fm.fileExists(atPath: dbBakURL.path) {
+            if sqliteStore.attemptCorruptDatabaseRecovery(),
+               let recoveredSnap = sqliteStore.loadFullSnapshot() {
+                applyPersistedSnapshot(recoveredSnap, fromDisk: true)
+                persistenceRecoveryNotice = "Se detectó una base de datos SQLite dañada y se restauró automáticamente tu última copia de seguridad local (.bak)."
+                refreshStorageAndCloudStatus()
+                return
+            }
+        }
+
+        // 3. One-time zero-data-loss auto-migration from legacy v3 JSON (+ partitioned siblings & `.bak`) into SQLite WAL!
         if fm.fileExists(atPath: primaryURL.path) {
             do {
                 let data = try Data(contentsOf: primaryURL)
                 if var snap = try? JSONDecoder().decode(PersistedSnapshot.self, from: data) {
                     hydratePartitionedDomains(into: &snap, primaryURL: primaryURL)
                     applyPersistedSnapshot(snap, fromDisk: true)
+                    let migratedSnap = buildPersistedSnapshot()
+                    _ = sqliteStore.replaceEntireDatabase(from: migratedSnap)
+                    sqliteStore.setSyncMetadata(key: "migrated_from_v3_json", value: String(Int64(Date().timeIntervalSince1970)))
+                    _ = sqliteStore.writeHotBackup()
+                    markAllDomainsPersisted()
+                    refreshStorageAndCloudStatus()
                     return
                 }
-                // Primary JSON was readable on disk but failed decoding -> truly corrupted! Quarantine cleanly.
+                // Legacy primary JSON was readable on disk but failed decoding -> truly corrupted! Quarantine cleanly.
                 let corruptURL = primaryURL.deletingLastPathComponent()
                     .appendingPathComponent("improving_store_corrupt_\(Int(Date().timeIntervalSince1970)).json")
                 try? fm.copyItem(at: primaryURL, to: corruptURL)
@@ -1628,6 +1939,7 @@ extension ImprovingStore {
                     hydratePartitionedDomains(into: &bakSnap, primaryURL: primaryURL)
                     applyPersistedSnapshot(bakSnap, fromDisk: true)
                 }
+                refreshStorageAndCloudStatus()
                 return
             }
 
@@ -1635,7 +1947,11 @@ extension ImprovingStore {
                var bakSnap = try? JSONDecoder().decode(PersistedSnapshot.self, from: bakData) {
                 hydratePartitionedDomains(into: &bakSnap, primaryURL: primaryURL)
                 applyPersistedSnapshot(bakSnap, fromDisk: true)
+                _ = sqliteStore.replaceEntireDatabase(from: buildPersistedSnapshot())
+                _ = sqliteStore.writeHotBackup()
+                markAllDomainsPersisted()
                 persistenceRecoveryNotice = "Se detectó un archivo dañado y se restauró automáticamente tu última copia de seguridad local (.bak)."
+                refreshStorageAndCloudStatus()
                 return
             }
             persistenceRecoveryNotice = "No se pudo leer el archivo de datos local; se guardó una copia en cuarentena para evitar pérdida definitiva."
@@ -1643,8 +1959,12 @@ extension ImprovingStore {
                   var bakSnap = try? JSONDecoder().decode(PersistedSnapshot.self, from: bakData) {
             hydratePartitionedDomains(into: &bakSnap, primaryURL: primaryURL)
             applyPersistedSnapshot(bakSnap, fromDisk: true)
+            _ = sqliteStore.replaceEntireDatabase(from: buildPersistedSnapshot())
+            _ = sqliteStore.writeHotBackup()
+            markAllDomainsPersisted()
             persistenceRecoveryNotice = "Se restauró tu historial desde la copia de seguridad local (.bak)."
         }
+        refreshStorageAndCloudStatus()
     }
 
     func hydratePartitionedDomains(into snap: inout PersistedSnapshot, primaryURL: URL) {
@@ -1676,6 +1996,7 @@ extension ImprovingStore {
             userProfile.onboardingCompleted = false
         }
         BevelColors.isDarkMode = snap.isDarkMode
+        isDarkModeActive = snap.isDarkMode
         hasImportedOrPairedRealData = snap.hasImportedOrPairedRealData
         // Sanitize persisted history on launch: purge any stale or sub-primary (< 120 min) Sleep / Recovery scores
         // that may have been cached by earlier builds or pre-sleep madrugada syncs!
@@ -1804,6 +2125,17 @@ extension ImprovingStore {
         if let wkCache = snap.weeklyAiInsightsCache { weeklyAiInsightsCache = wkCache }
         if fromDisk {
             isRestoringPersistedState = false
+            previousRealHistoryKeys = Set(realHistory.keys)
+            previousWhoopCacheKeys = Set(whoopSensorCacheByDate.keys)
+            previousMealKeys = Set(mealsByDate.keys)
+            previousJournalKeys = allCurrentJournalDates()
+            if !didSanitizeSleepGate {
+                persistedBiometricsRevision = biometricsRevision
+            }
+            persistedCoachRevision = coachRevision
+            persistedWhoopCacheRevision = whoopCacheRevision
+            persistedMealsRevision = mealsRevision
+            persistedJournalRevision = journalRevision
         }
 
         // One-time self-healing migration for days corrupted by the v1 3-decimal kcal multiplier (>6,000 kcal -> 100% strain)

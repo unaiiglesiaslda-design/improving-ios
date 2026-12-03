@@ -167,7 +167,7 @@ extension ImprovingStore {
     /// - If the user has NOT filled out the Diario form (0 manual entries logged), ZERO metrics are computed or unlocked!
     /// - Each habit requires at least 30 days of elapsed tracking (daysSpanCount >= 30 || loggedDaysCount >= 30) AND both ✓ and ✕ occurrences before computing impact %.
     func computeJournalImpacts(for target: JournalImpactTarget, windowDays: Int = 90) -> [JournalHabitImpactItem] {
-        ensureDerivedCacheFresh()
+        ensureDerivedCacheFresh(observing: [.biometrics, .journal])
         let cacheKey = "\(target.rawValue)#\(windowDays)"
         if let hit = cachedJournalImpacts[cacheKey] {
             return hit
@@ -844,7 +844,7 @@ extension ImprovingStore {
 
     func setDarkMode(_ dark: Bool) {
         BevelColors.isDarkMode = dark
-        objectWillChange.send()
+        isDarkModeActive = dark
         persistState()
     }
 

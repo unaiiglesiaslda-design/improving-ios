@@ -68,4 +68,66 @@ enum KeychainSecretStore {
         let status = SecItemDelete(query as CFDictionary)
         return status == errSecSuccess || status == errSecItemNotFound
     }
+
+    /// Saves binary secret (e.g. 256-bit AES vault key) with iCloud Keychain synchronization (`kSecAttrSynchronizable`),
+    /// falling back cleanly to device-local Keychain on simulators or accounts without iCloud Keychain enabled.
+    @discardableResult
+    static func saveSynchronizableData(_ data: Data, account: String, service: String = defaultService) -> Bool {
+        let syncBase: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: kCFBooleanTrue as Any
+        ]
+        let syncUpdate: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
+        ]
+        let updStatus = SecItemUpdate(syncBase as CFDictionary, syncUpdate as CFDictionary)
+        if updStatus == errSecSuccess { return true }
+        if updStatus == errSecItemNotFound {
+            var addQuery = syncBase
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            if SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess {
+                return true
+            }
+        }
+        // Graceful local fallback (e.g. unit tests / simulator without iCloud Keychain)
+        let localBase: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        let localUpdate: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        let localUpd = SecItemUpdate(localBase as CFDictionary, localUpdate as CFDictionary)
+        if localUpd == errSecSuccess { return true }
+        if localUpd == errSecItemNotFound {
+            var addLocal = localBase
+            addLocal[kSecValueData as String] = data
+            addLocal[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            return SecItemAdd(addLocal as CFDictionary, nil) == errSecSuccess
+        }
+        return false
+    }
+
+    static func loadSynchronizableData(account: String, service: String = defaultService) -> Data? {
+        let syncQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        if SecItemCopyMatching(syncQuery as CFDictionary, &result) == errSecSuccess,
+           let data = result as? Data {
+            return data
+        }
+        return nil
+    }
 }

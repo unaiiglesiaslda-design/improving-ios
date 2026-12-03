@@ -4,7 +4,7 @@ import UIKit
 // MARK: - Persisted Nutrient Detail Screen (Proteína, Carbos, Grasas, Cafeína, Hidratación, Alcohol, Calcio)
 
 struct NutrientDetailScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onBack: () -> Void
     var onAskCoach: (() -> Void)? = nil
 

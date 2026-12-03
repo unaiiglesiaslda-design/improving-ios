@@ -118,7 +118,7 @@ private enum NutritionActiveSheet: Identifiable {
 }
 
 struct NutricionScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onBack: () -> Void
     let onOpenNutrient: (String) -> Void
     var onOpenTrends: ((NutritionTrendTab) -> Void)? = nil
@@ -1129,7 +1129,7 @@ struct NutricionScreen: View {
 // MARK: - Fasting Window, Meal-to-Bedtime Gap, Quantified Micronutrients & Multi-Ingredient Recipe Builder (Apartado 1.5)
 
 struct FastingAndMicronutrientsSection: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     @State private var showAllMicros: Bool = false
 
     var body: some View {
@@ -1257,7 +1257,7 @@ struct FastingAndMicronutrientsSection: View {
 }
 
 struct MultiIngredientRecipeBuilderSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onClose: () -> Void
 
     @State private var recipeTitle: String = "Bowl proteico post-entreno"

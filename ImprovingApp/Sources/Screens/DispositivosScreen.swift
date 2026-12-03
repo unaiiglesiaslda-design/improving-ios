@@ -6,7 +6,7 @@ import AppleWatchReader
 import WhoopBLE
 
 struct DispositivosScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onBack: () -> Void
 
     @State private var showingImporter = false
@@ -32,6 +32,7 @@ struct DispositivosScreen: View {
     @State private var savingAvatarPhoto: Bool = false
     @State private var showDeleteAvatarConfirm: Bool = false
     @State private var showingBackupImporter: Bool = false
+    @State private var showingICloudFolderPicker: Bool = false
     @State private var exportedBackupURL: URL? = nil
     @State private var backupStatusToast: (ok: Bool, text: String)? = nil
 
@@ -1141,6 +1142,13 @@ struct DispositivosScreen: View {
                 }
                 .padding(.horizontal, 16)
 
+                // Native SQLite3 WAL Incremental Engine + AES-256-GCM Encrypted iCloud Sync Card
+                SQLiteAndICloudSyncCard(
+                    store: store,
+                    onPickICloudFolder: { showingICloudFolderPicker = true }
+                )
+                .padding(.horizontal, 16)
+
                 // Full Backup & Restore Card (.improvingbak — essential for AltStore / SideStore / device migration!)
                 BevelCard {
                     VStack(alignment: .leading, spacing: 12) {
@@ -1238,6 +1246,7 @@ struct DispositivosScreen: View {
             savedBanner = false
             profileSavedBanner = false
             widgetDiag = WidgetSnapshotStore.diagnosticStatus()
+            store.refreshStorageAndCloudStatus()
         }
         .onChange(of: birthDateDraft) { _, newDate in
             profileDraft.setBirthDate(newDate)
@@ -1279,6 +1288,26 @@ struct DispositivosScreen: View {
             case .success(let urls):
                 if let first = urls.first {
                     switch store.restoreFullBackup(from: first) {
+                    case .success(let msg):
+                        backupStatusToast = (true, "✓ \(msg)")
+                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    case .failure(let err):
+                        backupStatusToast = (false, err.localizedDescription)
+                    }
+                }
+            case .failure(let err):
+                backupStatusToast = (false, err.localizedDescription)
+            }
+        }
+        .fileImporter(
+            isPresented: $showingICloudFolderPicker,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let folderURL = urls.first {
+                    switch store.linkICloudDriveFolder(url: folderURL) {
                     case .success(let msg):
                         backupStatusToast = (true, "✓ \(msg)")
                         UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -1490,7 +1519,7 @@ private struct ShortcutsAutomationGuideSheet: View {
 }
 
 private struct WhoopDualSensorHubCard: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     @State private var diagnosticCopied = false
 
     private struct FusionMatrixRow: Identifiable {
@@ -1775,8 +1804,8 @@ private struct WhoopDualSensorHubCard: View {
 /// Isolated header observing `LiveBleTelemetryState` so backlog page ticks & reconnecting transitions
 /// ONLY redraw this compact header instead of the full Settings screen!
 private struct WhoopBleStatusHeaderRow: View {
-    @ObservedObject var store: ImprovingStore
-    @ObservedObject var telemetry: LiveBleTelemetryState
+    var store: ImprovingStore
+    var telemetry: LiveBleTelemetryState
 
     private var isReconnecting: Bool {
         !store.whoopConnected && (telemetry.connectionState == .connecting || telemetry.connectionState == .discovering)
@@ -1868,7 +1897,7 @@ private struct WhoopBleStatusHeaderRow: View {
 }
 
 private struct WhoopBleClockDriftBanner: View {
-    @ObservedObject var telemetry: LiveBleTelemetryState
+    var telemetry: LiveBleTelemetryState
 
     var body: some View {
         if let drift = telemetry.clockDriftSeconds, abs(drift) > 60 {
@@ -1889,7 +1918,7 @@ private struct WhoopBleClockDriftBanner: View {
 }
 
 private struct WhoopBleLogsIsolatedBox: View {
-    @ObservedObject var telemetry: LiveBleTelemetryState
+    var telemetry: LiveBleTelemetryState
 
     var body: some View {
         if !telemetry.bleLogs.isEmpty {
@@ -1909,7 +1938,7 @@ private struct WhoopBleLogsIsolatedBox: View {
 }
 
 private struct WhoopBleConnectedRowView: View {
-    @ObservedObject var telemetry: LiveBleTelemetryState
+    var telemetry: LiveBleTelemetryState
     let onBuzz: () -> Void
     let onDisconnect: () -> Void
 
@@ -1943,5 +1972,203 @@ private struct WhoopBleConnectedRowView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+    }
+}
+
+/// Isolated `@Observable` card displaying native SQLite3 WAL database telemetry and AES-256-GCM encrypted iCloud sync controls.
+private struct SQLiteAndICloudSyncCard: View {
+    var store: ImprovingStore
+    let onPickICloudFolder: () -> Void
+
+    @State private var cloudActionToast: (ok: Bool, text: String)? = nil
+
+    private static let lastSyncFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "es_ES")
+        df.dateStyle = .short
+        df.timeStyle = .short
+        return df
+    }()
+
+    var body: some View {
+        let stats = store.sqliteStats
+        let cloud = store.cloudSyncStatus
+
+        BevelCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "cylinder.split.1x2.fill")
+                        .font(.system(size: 16))
+                        .foregroundColor(BevelColors.emeraldEnd)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("SQLITE WAL Y COPIA CIFRADA EN ICLOUD")
+                            .font(ImprovingFont.microLabel(11))
+                            .foregroundColor(BevelColors.emeraldEnd)
+                        Text("Almacenamiento incremental por día en SQLite3 WAL + bóveda cifrada AES-256-GCM en iCloud (clave en tu Llavero de iCloud).")
+                            .font(ImprovingFont.caption(11.5))
+                            .foregroundColor(BevelColors.textSecondary)
+                    }
+                }
+
+                // Native SQLite3 WAL Telemetry Strip
+                HStack(spacing: 8) {
+                    sqliteStatChip(
+                        title: "MOTOR",
+                        value: stats.isWALModeActive ? "SQLite WAL" : "SQLite3",
+                        accent: BevelColors.emeraldEnd
+                    )
+                    sqliteStatChip(
+                        title: "DÍAS",
+                        value: "\(stats.biometricDaysCount)",
+                        accent: BevelColors.skyBlue
+                    )
+                    sqliteStatChip(
+                        title: "WHOOP",
+                        value: "\(stats.whoopCachedDaysCount)d",
+                        accent: BevelColors.indigoEnd
+                    )
+                    sqliteStatChip(
+                        title: "DISCO",
+                        value: stats.formattedSize,
+                        accent: BevelColors.textPrimary
+                    )
+                }
+
+                // Encrypted iCloud Sync Status Row
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: cloud.mode.isConfigured ? "icloud.and.arrow.up.fill" : "icloud.slash")
+                            .font(.system(size: 13))
+                            .foregroundColor(cloud.mode.isConfigured ? BevelColors.skyBlue : BevelColors.textMuted)
+                        Text(cloud.mode.badgeText)
+                            .font(ImprovingFont.caption(12))
+                            .fontWeight(.semibold)
+                            .foregroundColor(BevelColors.textPrimary)
+                        Spacer()
+                        if cloud.isSyncing {
+                            ProgressView()
+                                .scaleEffect(0.75)
+                        } else if let syncedAt = cloud.lastSyncedAt {
+                            Text(Self.lastSyncFormatter.string(from: syncedAt))
+                                .font(ImprovingFont.caption(10.5))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textMuted)
+                        }
+                    }
+
+                    Text(cloud.statusMessage)
+                        .font(ImprovingFont.caption(11))
+                        .foregroundColor(BevelColors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+
+                if cloud.mode.isConfigured {
+                    HStack(spacing: 10) {
+                        Button {
+                            cloudActionToast = nil
+                            store.syncEncryptedCloudBackupNow(force: true)
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        } label: {
+                            Label("Sincronizar ahora", systemImage: "arrow.triangle.2.circlepath.icloud")
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.bold)
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(Capsule().fill(BevelColors.skyBlue))
+                        }
+                        .disabled(cloud.isSyncing)
+
+                        Button {
+                            cloudActionToast = nil
+                            store.restoreAndMergeFromEncryptedCloudNow { res in
+                                switch res {
+                                case .success(let msg):
+                                    cloudActionToast = (true, "✓ \(msg)")
+                                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                                case .failure(let err):
+                                    cloudActionToast = (false, err.localizedDescription)
+                                }
+                            }
+                        } label: {
+                            Label("Restaurar / Fusionar", systemImage: "icloud.and.arrow.down")
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.bold)
+                                .foregroundColor(BevelColors.textPrimary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(Capsule().fill(BevelColors.cardSubtle))
+                                .overlay(Capsule().strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
+                        }
+                        .disabled(cloud.isSyncing)
+                    }
+
+                    if case .linkedICloudDriveFolder = cloud.mode {
+                        HStack(spacing: 12) {
+                            Button {
+                                onPickICloudFolder()
+                            } label: {
+                                Text("Cambiar carpeta iCloud Drive")
+                                    .font(ImprovingFont.caption(11.5))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(BevelColors.skyBlue)
+                            }
+                            Spacer()
+                            Button(role: .destructive) {
+                                store.unlinkICloudDriveFolder()
+                                cloudActionToast = nil
+                            } label: {
+                                Text("Desvincular")
+                                    .font(ImprovingFont.caption(11.5))
+                                    .fontWeight(.semibold)
+                            }
+                        }
+                    }
+                } else {
+                    Button {
+                        onPickICloudFolder()
+                    } label: {
+                        Label("Vincular carpeta de iCloud Drive", systemImage: "folder.badge.gearshape")
+                            .font(ImprovingFont.caption(12.5))
+                            .fontWeight(.bold)
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .background(Capsule().fill(BevelColors.skyBlue))
+                    }
+                }
+
+                if let toast = cloudActionToast {
+                    Text(toast.text)
+                        .font(ImprovingFont.caption(11.5))
+                        .fontWeight(.semibold)
+                        .foregroundColor(toast.ok ? BevelColors.greenPrimary : BevelColors.coralHigh)
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    @ViewBuilder
+    private func sqliteStatChip(title: String, value: String, accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(ImprovingFont.microLabel(9))
+                .foregroundColor(BevelColors.textMuted)
+            Text(value)
+                .font(ImprovingFont.caption(11.5))
+                .fontWeight(.bold)
+                .monospacedDigit()
+                .foregroundColor(accent)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 9).fill(BevelColors.cardSubtle))
     }
 }

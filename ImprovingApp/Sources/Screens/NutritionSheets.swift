@@ -41,7 +41,7 @@ struct CameraCaptureSheet: UIViewControllerRepresentable {
 // MARK: - Supporting Sheets (Mis Alimentos, Objetivos, Factor Breakdown, Full Timeline, Info)
 
 struct MisAlimentosSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onClose: () -> Void
 
     @State private var selectedKind: SavedFoodLibraryItem.Kind = .favorite
@@ -218,7 +218,7 @@ struct MisAlimentosSheet: View {
 }
 
 struct NutritionGoalsSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onClose: () -> Void
 
     @State private var kcalText: String = ""
@@ -336,7 +336,7 @@ struct NutritionGoalsSheet: View {
 }
 
 struct FactorBreakdownSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let factor: FoodQualityFactorKind
     let dailyValue: Double
     let onClose: () -> Void
@@ -421,7 +421,7 @@ struct FactorBreakdownSheet: View {
 }
 
 struct FullNutritionTimelineSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onEditMeal: (NutritionMealItem) -> Void
     let onAddMeal: () -> Void
     let onClose: () -> Void
@@ -541,7 +541,7 @@ struct NutritionInfoSheet: View {
 // MARK: - Multimodal AI & Barcode Meal Composer Sheet (Camera + Gallery + OpenFoodFacts Barcode + Natural Text!)
 
 struct MealComposerSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let existingMeal: NutritionMealItem?
     var initialMode: NutritionComposerInitialMode = .standard
     let onClose: () -> Void

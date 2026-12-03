@@ -7,7 +7,7 @@ import UIKit
 // MARK: - P2. Dedicated Body Composition & Blood Pressure History Detail Screen
 
 struct BodyCompositionDetailScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let kind: BodyCompositionMetricKind
     let onBack: () -> Void
 
@@ -247,7 +247,7 @@ struct BodyCompositionDetailScreen: View {
 // MARK: - N6A. Manual Scale & Blood Pressure Logger Sheet
 
 struct ManualScaleLoggerSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onClose: () -> Void
 
     @State private var date: Date = Date()
@@ -359,7 +359,7 @@ struct ManualScaleLoggerSheet: View {
 // MARK: - N6B. Blood Test / Lab Report AI Scanner Sheet (Photo or PDF via PDFKit + Gemini Vision!)
 
 struct LabReportScannerSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onClose: () -> Void
 
     @State private var selectedPhotoItem: PhotosPickerItem? = nil

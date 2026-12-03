@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Combine
 import SwiftUI
 import UIKit
@@ -22,30 +23,45 @@ enum SyncBannerState: Equatable {
     case notice(String)
 }
 
+/// Bitmask of physiological/UI domains observed by a memoized derived metric so SwiftUI views
+/// register Observation ONLY on their own domain (zero cross-tab redraws!).
+struct DerivedObservationDomains: OptionSet {
+    let rawValue: UInt8
+    static let biometrics = DerivedObservationDomains(rawValue: 1 << 0)
+    static let fitness    = DerivedObservationDomains(rawValue: 1 << 1)
+    static let nutrition  = DerivedObservationDomains(rawValue: 1 << 2)
+    static let journal    = DerivedObservationDomains(rawValue: 1 << 3)
+    static let biology    = DerivedObservationDomains(rawValue: 1 << 4)
+    static let weather    = DerivedObservationDomains(rawValue: 1 << 5)
+}
+
 /// High-frequency (1 Hz) rest timer observable isolated from `ImprovingStore` so ticks never redraw the whole app.
 @MainActor
-final class RestTimerState: ObservableObject {
-    @Published var isRunning: Bool = false
-    @Published var secondsRemaining: Int = 90
+@Observable
+final class RestTimerState {
+    var isRunning: Bool = false
+    var secondsRemaining: Int = 90
 }
 
 /// High-frequency live BLE heart-rate, packet counter, connection detail & logs isolated from `ImprovingStore`
 /// so 1 Hz–150 Hz WHOOP notifications NEVER trigger full-app SwiftUI redraws across Hoy, Diario, Fitness & Biología!
 @MainActor
-final class LiveBleTelemetryState: ObservableObject {
-    @Published var liveHrBpm: Int? = nil
-    @Published var packetsReceived: Int = 0
-    @Published var cachedDaysCount: Int = 0
-    @Published var connectionState: WhoopBLEReader.ConnectionState = .idle
-    @Published var backlogPagesBehind: Int? = nil
-    @Published var clockDriftSeconds: Int? = nil
-    @Published var bleLogs: [String] = [
+@Observable
+final class LiveBleTelemetryState {
+    var liveHrBpm: Int? = nil
+    var packetsReceived: Int = 0
+    var cachedDaysCount: Int = 0
+    var connectionState: WhoopBLEReader.ConnectionState = .idle
+    var backlogPagesBehind: Int? = nil
+    var clockDriftSeconds: Int? = nil
+    var bleLogs: [String] = [
         "Conecta tu WHOOP por Bluetooth para fusionarla automáticamente con Apple Watch (sin suscripción)."
     ]
 }
 
 @MainActor
-final class ImprovingStore: ObservableObject {
+@Observable
+final class ImprovingStore {
 
     static let currentSchemaVersion = 4
     static let geminiKeychainAccount = "gemini_api_key_v1"
@@ -118,9 +134,32 @@ final class ImprovingStore: ObservableObject {
     /// Shared app-wide store instance booted synchronously from `ImprovingAppDelegate` for background BLE state restoration.
     static let shared = ImprovingStore()
     static weak var activeSharedStore: ImprovingStore?
-    @Published var pendingDeepLinkRoute: DeepLinkRequest? = nil
+    var pendingDeepLinkRoute: DeepLinkRequest? = nil
+    var isDarkModeActive: Bool = BevelColors.isDarkMode
 
-    // Isolated high-frequency observables (1 Hz timer / BLE stream) — non-@Published forwarding properties avoid whole-app SwiftUI redraw storms!
+    // Native SQLite WAL & AES-256-GCM Encrypted iCloud status (tracked ONLY by DispositivosScreen!)
+    var sqliteStats: SQLiteDatabaseStats = .empty
+    var cloudSyncStatus: CloudSyncStatusSnapshot = CloudSyncStatusSnapshot()
+
+    // Domain-scoped tracked revision tokens so memoized derived calls subscribe ONLY to their own domain!
+    var biometricsDomainRevision: UInt64 = 0
+    var fitnessDomainRevision: UInt64 = 0
+    var nutritionDomainRevision: UInt64 = 0
+    var journalDomainRevision: UInt64 = 0
+    var biologyDomainRevision: UInt64 = 0
+    var weatherDomainRevision: UInt64 = 0
+
+    // Non-observed mirror generations used inside `ensureDerivedCacheFresh` (ZERO cross-domain Observation leaks!)
+    @ObservationIgnored var _biometricsGen: UInt64 = 0
+    @ObservationIgnored var _fitnessGen: UInt64 = 0
+    @ObservationIgnored var _nutritionGen: UInt64 = 0
+    @ObservationIgnored var _journalGen: UInt64 = 0
+    @ObservationIgnored var _biologyGen: UInt64 = 0
+    @ObservationIgnored var _weatherGen: UInt64 = 0
+    @ObservationIgnored var _dayOffsetMirror: Int = 0
+    @ObservationIgnored var _dataRevMirror: Int = 0
+
+    // Isolated high-frequency observables (1 Hz timer / BLE stream) — forwarding properties never trigger unrelated view redraws!
     let restTimer = RestTimerState()
     let liveBleTelemetry = LiveBleTelemetryState()
 
@@ -169,82 +208,225 @@ final class ImprovingStore: ObservableObject {
         set { restTimer.secondsRemaining = newValue }
     }
 
-    @Published var userProfile: UserPhysiologyProfile = {
+    private static func makeDefaultUserProfile() -> UserPhysiologyProfile {
         var p = UserPhysiologyProfile()
         p.onboardingCompleted = false
         return p
-    }()
-    @Published var dayOffset: Int = 0
-    @Published var hasImportedOrPairedRealData: Bool = false
-    @Published var realHistory: [String: RealBiometricDaySummary] = [:] {
+    }
+
+    var userProfile: UserPhysiologyProfile = ImprovingStore.makeDefaultUserProfile() {
         didSet {
+            _biometricsGen &+= 1
+            if !isRestoringPersistedState { biometricsDomainRevision &+= 1 }
+        }
+    }
+    var dayOffset: Int = 0 {
+        didSet { _dayOffsetMirror = dayOffset }
+    }
+    var hasImportedOrPairedRealData: Bool = false {
+        didSet {
+            _biometricsGen &+= 1
+            if !isRestoringPersistedState { biometricsDomainRevision &+= 1 }
+        }
+    }
+    var realHistory: [String: RealBiometricDaySummary] = [:] {
+        didSet {
+            _biometricsGen &+= 1
             if !isRestoringPersistedState {
                 biometricsRevision &+= 1
+                biometricsDomainRevision &+= 1
             }
         }
     }
-    @Published var simulatedHistory: [String: RealBiometricDaySummary] = [:]
-    @Published var journalCheckinsByDate: [String: [String: JournalCheckState]] = [:]
-    @Published var journalMoodByDate: [String: Int] = [:]
-    @Published var mealsByDate: [String: [NutritionMealItem]] = [:]
-    @Published var hydrationGlassesByDate: [String: Int] = [:]
-    @Published var manualNutrientsByDate: [String: [String: Double]] = [:]
-    @Published var hiddenJournalHabitIds: Set<String> = []
-    @Published var customJournalHabits: [CustomJournalHabit] = []
-    @Published var journalNotesByDate: [String: String] = [:]
-    @Published var journalEventTimesByDate: [String: [String: String]] = [:]
-    @Published var notificationSettings: SmartNotificationSettings = SmartNotificationSettings()
-    @Published var notificationStatusText: String = "Avisos listos para configurar"
-    @Published var savedFoodsLibrary: [SavedFoodLibraryItem] = []
-    @Published var customNutritionGoals: CustomNutritionGoals = CustomNutritionGoals()
-    @Published var selectedNutritionTrendTab: NutritionTrendTab = .score
-    @Published var selectedHealthMetric: HealthMetricKind = .hrv
-    @Published var selectedHealthRange: String = "30 d"
-    @Published var selectedNutrientKey: String = "Proteína"
-    @Published var selectedTrendItem: EffortTrendItem? = nil
-    @Published var selectedWorkoutItem: EffortEventItem? = nil
-    @Published var selectedBodyMetric: BodyCompositionMetricKind = .weight
-    @Published var homeLayout: HomeLayoutPreferences = HomeLayoutPreferences()
-    @Published var pendingNutritionLaunchMode: NutritionComposerInitialMode? = nil
-    @Published var labReports: [LabReportRecord] = []
-    @Published var weeklyAiInsightsCache: [String: WeeklyAiReviewInsight] = [:]
-    @Published var isGeneratingWeeklyReviewAI: Bool = false
+    var simulatedHistory: [String: RealBiometricDaySummary] = [:]
+    var journalCheckinsByDate: [String: [String: JournalCheckState]] = [:] {
+        didSet {
+            _journalGen &+= 1
+            if !isRestoringPersistedState {
+                journalRevision &+= 1
+                journalDomainRevision &+= 1
+            }
+        }
+    }
+    var journalMoodByDate: [String: Int] = [:] {
+        didSet {
+            _journalGen &+= 1
+            if !isRestoringPersistedState {
+                journalRevision &+= 1
+                journalDomainRevision &+= 1
+            }
+        }
+    }
+    var mealsByDate: [String: [NutritionMealItem]] = [:] {
+        didSet {
+            _nutritionGen &+= 1
+            if !isRestoringPersistedState {
+                mealsRevision &+= 1
+                nutritionDomainRevision &+= 1
+            }
+        }
+    }
+    var hydrationGlassesByDate: [String: Int] = [:] {
+        didSet {
+            _nutritionGen &+= 1
+            if !isRestoringPersistedState {
+                journalRevision &+= 1
+                nutritionDomainRevision &+= 1
+            }
+        }
+    }
+    var manualNutrientsByDate: [String: [String: Double]] = [:] {
+        didSet {
+            _nutritionGen &+= 1
+            if !isRestoringPersistedState {
+                journalRevision &+= 1
+                nutritionDomainRevision &+= 1
+            }
+        }
+    }
+    var hiddenJournalHabitIds: Set<String> = []
+    var customJournalHabits: [CustomJournalHabit] = []
+    var journalNotesByDate: [String: String] = [:] {
+        didSet {
+            _journalGen &+= 1
+            if !isRestoringPersistedState {
+                journalRevision &+= 1
+                journalDomainRevision &+= 1
+            }
+        }
+    }
+    var journalEventTimesByDate: [String: [String: String]] = [:] {
+        didSet {
+            _journalGen &+= 1
+            if !isRestoringPersistedState {
+                journalRevision &+= 1
+                journalDomainRevision &+= 1
+            }
+        }
+    }
+    var notificationSettings: SmartNotificationSettings = SmartNotificationSettings()
+    var notificationStatusText: String = "Avisos listos para configurar"
+    var savedFoodsLibrary: [SavedFoodLibraryItem] = []
+    var customNutritionGoals: CustomNutritionGoals = CustomNutritionGoals() {
+        didSet {
+            _nutritionGen &+= 1
+            if !isRestoringPersistedState { nutritionDomainRevision &+= 1 }
+        }
+    }
+    var selectedNutritionTrendTab: NutritionTrendTab = .score
+    var selectedHealthMetric: HealthMetricKind = .hrv
+    var selectedHealthRange: String = "30 d"
+    var selectedNutrientKey: String = "Proteína"
+    var selectedTrendItem: EffortTrendItem? = nil
+    var selectedWorkoutItem: EffortEventItem? = nil
+    var selectedBodyMetric: BodyCompositionMetricKind = .weight
+    var homeLayout: HomeLayoutPreferences = HomeLayoutPreferences()
+    var pendingNutritionLaunchMode: NutritionComposerInitialMode? = nil
+    var labReports: [LabReportRecord] = [] {
+        didSet {
+            _biologyGen &+= 1
+            if !isRestoringPersistedState { biologyDomainRevision &+= 1 }
+        }
+    }
+    var weeklyAiInsightsCache: [String: WeeklyAiReviewInsight] = [:]
+    var isGeneratingWeeklyReviewAI: Bool = false
 
-    @Published var smartAlarmEnabled: Bool = true
-    @Published var wakeOffsetMinutes: Int = 0
-    @Published var sleepGoalPct: Int = 100
-    @Published var napMinutesByDate: [String: Int] = [:]
-    @Published var journalQuantitiesByDate: [String: [String: Double]] = [:]
-    @Published var coachMemoryNotes: [String] = []
-    @Published var globalGoalMode: GlobalGoalMode = .longevidad
-    @Published var nutritionRecipes: [NutritionRecipeTemplate] = []
-    @Published var cycleTrackingSettings: CycleTrackingSettings = CycleTrackingSettings()
-    @Published var autoDeloadModeActive: Bool = false
-    @Published var weatherCityName: String = ""
-    @Published var weatherSnapshot: WeatherPhysiologySnapshot? = nil
-    @Published var isRefreshingWeather: Bool = false
-    @Published var coachPersonalityTone: CoachPersonalityTone = .directo
-    @Published var coachDetailLevel: CoachDetailLevel = .equilibrado
-    @Published var archivedAiInsights: [ArchivedAiInsight] = []
-    @Published var dynamicStrainNutritionEnabled: Bool = true
-    @Published var activeGoalEventPlan: GoalEventPlan? = nil
-    @Published var voiceReadoutAutoEnabled: Bool = false
-    @Published var pendingLaunchRoutine: WorkoutRoutineTemplate? = nil
-    @Published var visibleTabs: Set<MainTab> = Set(MainTab.allCases)
+    var smartAlarmEnabled: Bool = true
+    var wakeOffsetMinutes: Int = 0
+    var sleepGoalPct: Int = 100 {
+        didSet {
+            _biometricsGen &+= 1
+            if !isRestoringPersistedState { biometricsDomainRevision &+= 1 }
+        }
+    }
+    var napMinutesByDate: [String: Int] = [:] {
+        didSet {
+            _biometricsGen &+= 1
+            _journalGen &+= 1
+            if !isRestoringPersistedState {
+                journalRevision &+= 1
+                biometricsDomainRevision &+= 1
+                journalDomainRevision &+= 1
+            }
+        }
+    }
+    var journalQuantitiesByDate: [String: [String: Double]] = [:] {
+        didSet {
+            _journalGen &+= 1
+            if !isRestoringPersistedState {
+                journalRevision &+= 1
+                journalDomainRevision &+= 1
+            }
+        }
+    }
+    var coachMemoryNotes: [String] = []
+    var globalGoalMode: GlobalGoalMode = .longevidad {
+        didSet {
+            _fitnessGen &+= 1
+            _nutritionGen &+= 1
+            if !isRestoringPersistedState {
+                fitnessDomainRevision &+= 1
+                nutritionDomainRevision &+= 1
+            }
+        }
+    }
+    var nutritionRecipes: [NutritionRecipeTemplate] = []
+    var cycleTrackingSettings: CycleTrackingSettings = CycleTrackingSettings() {
+        didSet {
+            _biometricsGen &+= 1
+            _journalGen &+= 1
+            if !isRestoringPersistedState {
+                biometricsDomainRevision &+= 1
+                journalDomainRevision &+= 1
+            }
+        }
+    }
+    var autoDeloadModeActive: Bool = false {
+        didSet {
+            _fitnessGen &+= 1
+            if !isRestoringPersistedState { fitnessDomainRevision &+= 1 }
+        }
+    }
+    var weatherCityName: String = ""
+    var weatherSnapshot: WeatherPhysiologySnapshot? = nil {
+        didSet {
+            _weatherGen &+= 1
+            if !isRestoringPersistedState { weatherDomainRevision &+= 1 }
+        }
+    }
+    var isRefreshingWeather: Bool = false
+    var coachPersonalityTone: CoachPersonalityTone = .directo
+    var coachDetailLevel: CoachDetailLevel = .equilibrado
+    var archivedAiInsights: [ArchivedAiInsight] = []
+    var dynamicStrainNutritionEnabled: Bool = true {
+        didSet {
+            _nutritionGen &+= 1
+            if !isRestoringPersistedState { nutritionDomainRevision &+= 1 }
+        }
+    }
+    var activeGoalEventPlan: GoalEventPlan? = nil
+    var voiceReadoutAutoEnabled: Bool = false
+    var pendingLaunchRoutine: WorkoutRoutineTemplate? = nil
+    var visibleTabs: Set<MainTab> = Set(MainTab.allCases)
 
-    @Published var whoopConnected: Bool = false
-    @Published var whoopScanning: Bool = false
-    @Published var whoopOffloadingHistory: Bool = false
-    @Published var whoopDeviceName: String = "WHOOP 4.0"
-    @Published var whoopFirmwareVersion: String? = nil
-    @Published var whoopHasSavedStrap: Bool = false
-    @Published var whoopBatteryPct: Int? = nil
-    @Published var preferredWhoopModel: WhoopModel = .whoop4
-    @Published var dualSensorFusionMode: DualSensorFusionMode = .autoBestOfBoth
-    @Published var whoopBroadcastHrEnabled: Bool = false
-    @Published var whoopFirmwareAlarmSyncEnabled: Bool = true
-    // NON-@Published: mutating WHOOP sensor buckets on 1 Hz live packets or historical bursts NEVER triggers full-app SwiftUI redraws!
-    var whoopSensorCacheByDate: [String: WhoopBleDailySensorCache] = [:] {
+    var whoopConnected: Bool = false
+    var whoopScanning: Bool = false
+    var whoopOffloadingHistory: Bool = false
+    var whoopDeviceName: String = "WHOOP 4.0"
+    var whoopFirmwareVersion: String? = nil
+    var whoopHasSavedStrap: Bool = false
+    var whoopBatteryPct: Int? = nil
+    var preferredWhoopModel: WhoopModel = .whoop4
+    var dualSensorFusionMode: DualSensorFusionMode = .autoBestOfBoth {
+        didSet {
+            _biometricsGen &+= 1
+            if !isRestoringPersistedState { biometricsDomainRevision &+= 1 }
+        }
+    }
+    var whoopBroadcastHrEnabled: Bool = false
+    var whoopFirmwareAlarmSyncEnabled: Bool = true
+    // @ObservationIgnored: mutating WHOOP sensor buckets on 1 Hz live packets or historical bursts NEVER triggers SwiftUI redraws!
+    @ObservationIgnored var whoopSensorCacheByDate: [String: WhoopBleDailySensorCache] = [:] {
         didSet {
             if !isRestoringPersistedState {
                 whoopCacheRevision &+= 1
@@ -255,27 +437,37 @@ final class ImprovingStore: ObservableObject {
         }
     }
 
-    @Published var healthKitAuthorized: Bool = false
-    @Published var healthKitSyncing: Bool = false
-    @Published var healthKitLastSyncText: String = "Listo"
-    @Published var hrvCalculationMethod: HRVCalculationMethod = .bevel
-    @Published var useMindfulMorningHrv: Bool = false
-    var healthKitPreviouslyAuthorized: Bool = false
-    var lastForegroundHealthKitSyncAt: Date = .distantPast
-    var lastWhoopHistoryCommitAt: Date? = nil
-    var lastWhoopLiveHrRealHistoryCommitAt: Date? = nil
-    var lastCommittedLiveHrBpm: Int? = nil
-    var whoopPendingRrBuffer: [Double] = []
-    var pendingWhoopFusionDates: Set<String> = []
-    var pendingWhoopFusionTask: Task<Void, Never>? = nil
-    var rawBlePacketCount: Int = 0
-    var lastBlePacketUiSyncAt: TimeInterval = 0
-    var inboxDebounceTask: Task<Void, Never>? = nil
+    var healthKitAuthorized: Bool = false
+    var healthKitSyncing: Bool = false
+    var healthKitLastSyncText: String = "Listo"
+    var hrvCalculationMethod: HRVCalculationMethod = .bevel {
+        didSet {
+            _biometricsGen &+= 1
+            if !isRestoringPersistedState { biometricsDomainRevision &+= 1 }
+        }
+    }
+    var useMindfulMorningHrv: Bool = false {
+        didSet {
+            _biometricsGen &+= 1
+            if !isRestoringPersistedState { biometricsDomainRevision &+= 1 }
+        }
+    }
+    @ObservationIgnored var healthKitPreviouslyAuthorized: Bool = false
+    @ObservationIgnored var lastForegroundHealthKitSyncAt: Date = .distantPast
+    @ObservationIgnored var lastWhoopHistoryCommitAt: Date? = nil
+    @ObservationIgnored var lastWhoopLiveHrRealHistoryCommitAt: Date? = nil
+    @ObservationIgnored var lastCommittedLiveHrBpm: Int? = nil
+    @ObservationIgnored var whoopPendingRrBuffer: [Double] = []
+    @ObservationIgnored var pendingWhoopFusionDates: Set<String> = []
+    @ObservationIgnored var pendingWhoopFusionTask: Task<Void, Never>? = nil
+    @ObservationIgnored var rawBlePacketCount: Int = 0
+    @ObservationIgnored var lastBlePacketUiSyncAt: TimeInterval = 0
+    @ObservationIgnored var inboxDebounceTask: Task<Void, Never>? = nil
 
-    // Revision-keyed derived metrics memoization cache (non-@Published: zero SwiftUI invalidation loops!)
-    var derivedCacheFingerprint: String = ""
-    var cachedTrainingLoad: [String: TrainingLoadAnalysis] = [:]
-    var cachedEffortTargets: [String: (
+    // Revision-keyed derived metrics memoization cache (@ObservationIgnored: zero SwiftUI invalidation loops!)
+    @ObservationIgnored var derivedCacheFingerprint: String = ""
+    @ObservationIgnored var cachedTrainingLoad: [String: TrainingLoadAnalysis] = [:]
+    @ObservationIgnored var cachedEffortTargets: [String: (
         range: ClosedRange<Double>,
         baselineStrainPct: Double?,
         sampleCount: Int,
@@ -283,7 +475,7 @@ final class ImprovingStore: ObservableObject {
         sleepDebtMin: Int?,
         recBasis: Int
     )] = [:]
-    var cachedBioAge: (
+    @ObservationIgnored var cachedBioAge: (
         eval: BiologicalAgeEvaluation,
         hasData: Bool,
         meanRhr: Double?,
@@ -292,22 +484,31 @@ final class ImprovingStore: ObservableObject {
         meanSteps: Int?,
         vo2Val: Double?
     )? = nil
-    var cachedWeeklyReviews: [String: WeeklyReviewReport] = [:]
-    var cachedJournalImpacts: [String: [JournalHabitImpactItem]] = [:]
-    var cachedVitalBands: [HealthMetricKind: (low: Double, high: Double, isPersonal: Bool)] = [:]
-    var cachedHealthMonitorAlerts: [String: HealthMonitorPhysiologicalAlert] = [:]
-    var cachedOvertrainingAssessment: OvertrainingDeloadAssessment? = nil
-    var cachedMorningBriefing: MorningBriefingSnapshot? = nil
-    var cachedPersonalSensitivityTwin: PersonalSensitivityTwinSnapshot? = nil
-    var cachedProactiveImmunityRadar: ProactiveImmunityRadarSnapshot? = nil
-    var cachedTodayConfidence: DayConfidenceEvaluation? = nil
-    var cachedRecoveryDrivers: RecoveryDriversBreakdown? = nil
-    var cachedDynamicLthr: LactateThresholdEstimate? = nil
-    var cachedRunningBiomechanics: NeuromuscularFatigueSnapshot?? = nil
+    @ObservationIgnored var cachedWeeklyReviews: [String: WeeklyReviewReport] = [:]
+    @ObservationIgnored var cachedJournalImpacts: [String: [JournalHabitImpactItem]] = [:]
+    @ObservationIgnored var cachedVitalBands: [HealthMetricKind: (low: Double, high: Double, isPersonal: Bool)] = [:]
+    @ObservationIgnored var cachedHealthMonitorAlerts: [String: HealthMonitorPhysiologicalAlert] = [:]
+    @ObservationIgnored var cachedOvertrainingAssessment: OvertrainingDeloadAssessment? = nil
+    @ObservationIgnored var cachedMorningBriefing: MorningBriefingSnapshot? = nil
+    @ObservationIgnored var cachedPersonalSensitivityTwin: PersonalSensitivityTwinSnapshot? = nil
+    @ObservationIgnored var cachedProactiveImmunityRadar: ProactiveImmunityRadarSnapshot? = nil
+    @ObservationIgnored var cachedTodayConfidence: DayConfidenceEvaluation? = nil
+    @ObservationIgnored var cachedRecoveryDrivers: RecoveryDriversBreakdown? = nil
+    @ObservationIgnored var cachedDynamicLthr: LactateThresholdEstimate? = nil
+    @ObservationIgnored var cachedRunningBiomechanics: NeuromuscularFatigueSnapshot?? = nil
 
-    func ensureDerivedCacheFresh() {
-        let weatherKey = weatherSnapshot.map { "\($0.strainAdjustmentPct)#\($0.extraHydrationMl)" } ?? "none"
-        let fp = "\(dataRevision)#\(selectedDateIso)#\(hrvCalculationMethod.rawValue)#\(useMindfulMorningHrv)#\(dualSensorFusionMode.rawValue)#\(whoopSensorCacheByDate.count)#\(hasImportedOrPairedRealData)#\(realHistory.count)#\(strengthLogs.count)#\(labReports.count)#\(journalCheckinsByDate.count)#\(mealsByDate.count)#\(napMinutesByDate.count)#\(sleepGoalPct)#\(globalGoalMode.rawValue)#\(autoDeloadModeActive)#\(cycleTrackingSettings.isEnabled)#\(dynamicStrainNutritionEnabled)#\(weatherKey)"
+    func ensureDerivedCacheFresh(observing domains: DerivedObservationDomains = .biometrics) {
+        // Register Observation dependencies ONLY for the specific domains this metric actually depends on!
+        _ = dayOffset
+        if domains.contains(.biometrics) { _ = biometricsDomainRevision }
+        if domains.contains(.fitness) { _ = fitnessDomainRevision }
+        if domains.contains(.nutrition) { _ = nutritionDomainRevision }
+        if domains.contains(.journal) { _ = journalDomainRevision }
+        if domains.contains(.biology) { _ = biologyDomainRevision }
+        if domains.contains(.weather) { _ = weatherDomainRevision }
+
+        // Build freshness fingerprint strictly from @ObservationIgnored mirrors (ZERO accidental cross-domain subscriptions!)
+        let fp = "\(_dataRevMirror)#\(_dayOffsetMirror)#\(_biometricsGen)#\(_fitnessGen)#\(_nutritionGen)#\(_journalGen)#\(_biologyGen)#\(_weatherGen)#\(whoopCacheRevision)#\(lastActiveCalendarDayIso)"
         if derivedCacheFingerprint != fp {
             derivedCacheFingerprint = fp
             cachedTrainingLoad.removeAll(keepingCapacity: true)
@@ -329,34 +530,34 @@ final class ImprovingStore: ObservableObject {
     }
 
     // Automatic Apple Shortcuts / Files Folder Bridge (Zero Paid Entitlements!)
-    @Published var isAutoSyncing: Bool = false
-    @Published var autoSyncStatusText: String = "Listo · Esperando Atajos o carpeta Improving"
-    @Published var syncBannerState: SyncBannerState = .hidden
-    @Published var shortcutSyncName: String = "Sync Improving"
-    @Published var autoRunShortcutOnOpen: Bool = false
-    var processedAutoSyncSignatures: Set<String> = []
-    var processedAutoSyncSignaturesOrder: [String] = []
-    var lastShortcutTriggerAt: Date? = nil
-    var awaitingShortcutCallback: Bool = false
-    var lastIngestedPayloadHash: Int? = nil
-    var lastIngestedPayloadAt: Date? = nil
-    var syncBannerDismissTask: Task<Void, Never>? = nil
-    var shortcutTimeoutTask: Task<Void, Never>? = nil
-    var backgroundRecheckTask: Task<Void, Never>? = nil
-    var inboxDirectorySource: DispatchSourceFileSystemObject? = nil
-    var autoSyncSubdirSource: DispatchSourceFileSystemObject? = nil
-    var healthSyncFileSource: DispatchSourceFileSystemObject? = nil
-    var shortcutsLatestFileSource: DispatchSourceFileSystemObject? = nil
-    var pendingInboxRescan: (force: Bool, showBanner: Bool)? = nil
-    var lastActiveCalendarDayIso: String = ""
+    var isAutoSyncing: Bool = false
+    var autoSyncStatusText: String = "Listo · Esperando Atajos o carpeta Improving"
+    var syncBannerState: SyncBannerState = .hidden
+    var shortcutSyncName: String = "Sync Improving"
+    var autoRunShortcutOnOpen: Bool = false
+    @ObservationIgnored var processedAutoSyncSignatures: Set<String> = []
+    @ObservationIgnored var processedAutoSyncSignaturesOrder: [String] = []
+    @ObservationIgnored var lastShortcutTriggerAt: Date? = nil
+    @ObservationIgnored var awaitingShortcutCallback: Bool = false
+    @ObservationIgnored var lastIngestedPayloadHash: Int? = nil
+    @ObservationIgnored var lastIngestedPayloadAt: Date? = nil
+    @ObservationIgnored var syncBannerDismissTask: Task<Void, Never>? = nil
+    @ObservationIgnored var shortcutTimeoutTask: Task<Void, Never>? = nil
+    @ObservationIgnored var backgroundRecheckTask: Task<Void, Never>? = nil
+    @ObservationIgnored var inboxDirectorySource: DispatchSourceFileSystemObject? = nil
+    @ObservationIgnored var autoSyncSubdirSource: DispatchSourceFileSystemObject? = nil
+    @ObservationIgnored var healthSyncFileSource: DispatchSourceFileSystemObject? = nil
+    @ObservationIgnored var shortcutsLatestFileSource: DispatchSourceFileSystemObject? = nil
+    @ObservationIgnored var pendingInboxRescan: (force: Bool, showBanner: Bool)? = nil
+    @ObservationIgnored var lastActiveCalendarDayIso: String = ""
 
-    @Published var importStatus: ExportImportStatus = ExportImportStatus()
-    @Published var geminiApiKey: String = ""
-    @Published var selectedGeminiModel: String = "auto"
-    @Published var coachAIEngine: CoachAIEngine = .gemini
-    @Published var cloudAIEnabled: Bool = true
-    @Published var allowKeylessAIFallback: Bool = false
-    @Published var redactPIIFromAI: Bool = false
+    var importStatus: ExportImportStatus = ExportImportStatus()
+    var geminiApiKey: String = ""
+    var selectedGeminiModel: String = "auto"
+    var coachAIEngine: CoachAIEngine = .gemini
+    var cloudAIEnabled: Bool = true
+    var allowKeylessAIFallback: Bool = false
+    var redactPIIFromAI: Bool = false
 
     var isAIEnabled: Bool {
         coachAIEngine != .disabled
@@ -365,56 +566,79 @@ final class ImprovingStore: ObservableObject {
     var effectiveCloudAIAllowed: Bool {
         cloudAIEnabled && coachAIEngine.allowsCloudGemini
     }
-    @Published var persistenceRecoveryNotice: String? = nil
-    @Published var coachMessages: [CoachChatMessage] = []
-    @Published var coachThreads: [CoachChatThread] = [] {
+    var persistenceRecoveryNotice: String? = nil
+    var coachMessages: [CoachChatMessage] = []
+    var coachThreads: [CoachChatThread] = [] {
         didSet {
             if !isRestoringPersistedState {
                 coachRevision &+= 1
             }
         }
     }
-    @Published var activeCoachThreadId: String? = nil
-    @Published var isCoachThinking: Bool = false
-    @Published var lastCoachErrorMessage: String? = nil
-    var activeCoachInteractionId: String? = nil
-    var coachReplyTask: Task<Void, Never>? = nil
-    var sectionCoachingTimestamps: [String: TimeInterval] = [:]
+    var activeCoachThreadId: String? = nil
+    var isCoachThinking: Bool = false
+    var lastCoachErrorMessage: String? = nil
+    @ObservationIgnored var activeCoachInteractionId: String? = nil
+    @ObservationIgnored var coachReplyTask: Task<Void, Never>? = nil
+    @ObservationIgnored var sectionCoachingTimestamps: [String: TimeInterval] = [:]
 
-    // Background debounced persistence queue + monotonic dirty-domain revisions (zero main-thread serialization jank!)
+    // Background debounced SQLite WAL persistence queue + monotonic dirty-domain revisions (zero main-thread serialization jank!)
     let persistenceQueue = DispatchQueue(label: "com.improving.persist.queue", qos: .utility)
-    var pendingPersistWorkItem: DispatchWorkItem? = nil
-    var isRestoringPersistedState: Bool = false
-    var biometricsRevision: UInt64 = 0
-    var persistedBiometricsRevision: UInt64 = 0
-    var coachRevision: UInt64 = 0
-    var persistedCoachRevision: UInt64 = 0
-    var whoopCacheRevision: UInt64 = 0
-    var persistedWhoopCacheRevision: UInt64 = 0
+    let sqliteStore: ImprovingSQLiteStore
+    @ObservationIgnored var pendingPersistWorkItem: DispatchWorkItem? = nil
+    @ObservationIgnored var isRestoringPersistedState: Bool = false
+    @ObservationIgnored var biometricsRevision: UInt64 = 0
+    @ObservationIgnored var persistedBiometricsRevision: UInt64 = 0
+    @ObservationIgnored var coachRevision: UInt64 = 0
+    @ObservationIgnored var persistedCoachRevision: UInt64 = 0
+    @ObservationIgnored var whoopCacheRevision: UInt64 = 0
+    @ObservationIgnored var persistedWhoopCacheRevision: UInt64 = 0
+    @ObservationIgnored var mealsRevision: UInt64 = 0
+    @ObservationIgnored var persistedMealsRevision: UInt64 = 0
+    @ObservationIgnored var journalRevision: UInt64 = 0
+    @ObservationIgnored var persistedJournalRevision: UInt64 = 0
+    @ObservationIgnored var previousRealHistoryKeys: Set<String> = []
+    @ObservationIgnored var previousWhoopCacheKeys: Set<String> = []
+    @ObservationIgnored var previousMealKeys: Set<String> = []
+    @ObservationIgnored var previousJournalKeys: Set<String> = []
+    @ObservationIgnored var lastCloudSyncUploadAt: TimeInterval = 0
+    @ObservationIgnored var cloudSyncTask: Task<Void, Never>? = nil
 
     // 4-Hour Time-Aware Section Coaching Cache
-    @Published var sectionCoachingCache: [String: SectionCoachingCard] = [:]
-    @Published var loadingCoachingSections: Set<CoachingSection> = []
-    @Published var dataRevision: Int = 0
-    var coachingTasks: [CoachingSection: Task<Void, Never>] = [:]
-    var lastHeadlineBySection: [CoachingSection: String] = [:]
+    var sectionCoachingCache: [String: SectionCoachingCard] = [:]
+    var loadingCoachingSections: Set<CoachingSection> = []
+    var dataRevision: Int = 0 {
+        didSet { _dataRevMirror = dataRevision }
+    }
+    @ObservationIgnored var coachingTasks: [CoachingSection: Task<Void, Never>] = [:]
+    @ObservationIgnored var lastHeadlineBySection: [CoachingSection: String] = [:]
 
-    @Published var strengthSets: [(id: String, exercise: String, reps: Int, weightKg: Double, completed: Bool)] = []
-    @Published var workoutRoutines: [WorkoutRoutineTemplate] = []
-    @Published var strengthLogs: [StrengthLoggedSet] = []
-    var restTimerEndDate: Date? = nil
+    var strengthSets: [(id: String, exercise: String, reps: Int, weightKg: Double, completed: Bool)] = []
+    var workoutRoutines: [WorkoutRoutineTemplate] = [] {
+        didSet {
+            _fitnessGen &+= 1
+            if !isRestoringPersistedState { fitnessDomainRevision &+= 1 }
+        }
+    }
+    var strengthLogs: [StrengthLoggedSet] = [] {
+        didSet {
+            _fitnessGen &+= 1
+            if !isRestoringPersistedState { fitnessDomainRevision &+= 1 }
+        }
+    }
+    @ObservationIgnored var restTimerEndDate: Date? = nil
 
     let whoopBleReader: WhoopBLEReader
-    var cancellables: Set<AnyCancellable> = []
-    var bleStreamTask: Task<Void, Never>?
-    var timerTask: Task<Void, Never>?
+    @ObservationIgnored var cancellables: Set<AnyCancellable> = []
+    @ObservationIgnored var bleStreamTask: Task<Void, Never>?
+    @ObservationIgnored var timerTask: Task<Void, Never>?
 
     let isoFormatter: DateFormatter = AppFormatters.isoDay
 
     let customPersistenceURL: URL?
 
-    var persistenceURL: URL {
-        if let custom = customPersistenceURL {
+    static func resolvePersistenceURL(custom: URL?) -> URL {
+        if let custom {
             try? FileManager.default.createDirectory(at: custom.deletingLastPathComponent(), withIntermediateDirectories: true)
             return custom
         }
@@ -424,8 +648,14 @@ final class ImprovingStore: ObservableObject {
         return dir.appendingPathComponent("improving_store_v3.json")
     }
 
+    var persistenceURL: URL {
+        Self.resolvePersistenceURL(custom: customPersistenceURL)
+    }
+
     init(persistenceURL: URL? = nil, headlessBackground: Bool = false) {
+        let resolvedURL = Self.resolvePersistenceURL(custom: persistenceURL)
         self.customPersistenceURL = persistenceURL
+        self.sqliteStore = ImprovingSQLiteStore(dbURL: ImprovingSQLiteStore.sqliteURL(for: resolvedURL))
         self.whoopBleReader = (persistenceURL == nil && !headlessBackground)
             ? WhoopBLEReader.shared
             : WhoopBLEReader(startCentralManager: false)
@@ -474,6 +704,7 @@ final class ImprovingStore: ObservableObject {
     deinit {
         pendingPersistWorkItem?.cancel()
         pendingWhoopFusionTask?.cancel()
+        cloudSyncTask?.cancel()
         bleStreamTask?.cancel()
         timerTask?.cancel()
         syncBannerDismissTask?.cancel()
@@ -784,7 +1015,7 @@ final class ImprovingStore: ObservableObject {
     }
 
     func trainingLoadAnalysis(tab: TrainingLoadTab, spanDays: Int = 30, windowPageOffset: Int = 0) -> TrainingLoadAnalysis {
-        ensureDerivedCacheFresh()
+        ensureDerivedCacheFresh(observing: [.biometrics, .fitness])
         let key = "\(tab.rawValue)#\(spanDays)#\(windowPageOffset)"
         if let hit = cachedTrainingLoad[key] {
             return hit
@@ -1674,7 +1905,7 @@ final class ImprovingStore: ObservableObject {
         sleepDebtMin: Int?,
         recBasis: Int
     ) {
-        ensureDerivedCacheFresh()
+        ensureDerivedCacheFresh(observing: [.biometrics, .fitness, .journal, .weather])
         let targetIso = dateIso ?? selectedDateIso
         let cacheKey = "\(targetIso)#\(includeCardioLoad ? 1 : 0)"
         if let hit = cachedEffortTargets[cacheKey] {
@@ -1755,7 +1986,7 @@ final class ImprovingStore: ObservableObject {
 
     /// WHOOP-style Health Monitor multi-vital alert (fires protective warning + automatic strain cap when 2+ overnight vitals deviate negatively).
     func healthMonitorAlert(for dateIso: String? = nil) -> HealthMonitorPhysiologicalAlert {
-        ensureDerivedCacheFresh()
+        ensureDerivedCacheFresh(observing: [.biometrics, .journal])
         let iso = dateIso ?? selectedDateIso
         if let hit = cachedHealthMonitorAlerts[iso] {
             return hit
@@ -1913,7 +2144,7 @@ final class ImprovingStore: ObservableObject {
     }
 
     var overtrainingAssessment: OvertrainingDeloadAssessment {
-        ensureDerivedCacheFresh()
+        ensureDerivedCacheFresh(observing: [.biometrics, .fitness])
         if let hit = cachedOvertrainingAssessment { return hit }
         let recent = trailingCalendarSummaries(days: 10).compactMap(\.summary)
         let cardioAnalysis = trainingLoadAnalysis(tab: .cardio, spanDays: 30, windowPageOffset: 0)
@@ -1940,7 +2171,7 @@ final class ImprovingStore: ObservableObject {
     }
 
     var morningBriefingSnapshot: MorningBriefingSnapshot {
-        ensureDerivedCacheFresh()
+        ensureDerivedCacheFresh(observing: [.biometrics, .fitness, .nutrition, .journal, .weather])
         if let hit = cachedMorningBriefing { return hit }
         let av = dataAvailability
         let name = userProfile.displayFirstName.isEmpty ? "Atleta" : userProfile.displayFirstName
@@ -1972,7 +2203,7 @@ final class ImprovingStore: ObservableObject {
     // MARK: - Hyper-Personalized Twin, Immunity Radar, Evening Check-In, Post-Workout Audit & Adaptive Periodization
 
     var personalSensitivityTwinSnapshot: PersonalSensitivityTwinSnapshot {
-        ensureDerivedCacheFresh()
+        ensureDerivedCacheFresh(observing: [.biometrics, .nutrition])
         if let hit = cachedPersonalSensitivityTwin { return hit }
         let plan = computedSleepPlan
         let result = WhoopPhysiologyEngine.computePersonalSensitivityTwin(
@@ -1986,7 +2217,7 @@ final class ImprovingStore: ObservableObject {
     }
 
     var proactiveImmunityRadarSnapshot: ProactiveImmunityRadarSnapshot {
-        ensureDerivedCacheFresh()
+        ensureDerivedCacheFresh(observing: [.biometrics, .fitness, .journal])
         if let hit = cachedProactiveImmunityRadar { return hit }
         let trailing60 = trailingCalendarSummaries(days: 60).compactMap(\.summary)
         let jMap = journalCheckinsByDate[selectedDateIso] ?? [:]
@@ -2012,7 +2243,7 @@ final class ImprovingStore: ObservableObject {
     // MARK: - Precision Diagnostics, Recovery Drivers, Dynamic LTHR & Dual-Sensor 48h Export (Phases 1–6)
 
     var todayConfidenceEvaluation: DayConfidenceEvaluation {
-        ensureDerivedCacheFresh()
+        ensureDerivedCacheFresh(observing: [.biometrics])
         if let hit = cachedTodayConfidence { return hit }
         let priorNights = activeHistory.values.filter { $0.dateIso < selectedDateIso && $0.hrvMs != nil }.count
         let day = currentDaySummary ?? RealBiometricDaySummary(dateIso: selectedDateIso)
@@ -2022,7 +2253,7 @@ final class ImprovingStore: ObservableObject {
     }
 
     var todayRecoveryDriversBreakdown: RecoveryDriversBreakdown {
-        ensureDerivedCacheFresh()
+        ensureDerivedCacheFresh(observing: [.biometrics, .journal])
         if let hit = cachedRecoveryDrivers { return hit }
         guard let d = currentDaySummary, d.hasRecordedSleep else {
             let empty = RecoveryDriversBreakdown(drivers: [], parasympatheticSaturationDetected: false, parasympatheticNote: nil)
@@ -2086,7 +2317,7 @@ final class ImprovingStore: ObservableObject {
     }
 
     var dynamicLthrEstimate: LactateThresholdEstimate {
-        ensureDerivedCacheFresh()
+        ensureDerivedCacheFresh(observing: [.biometrics])
         if let hit = cachedDynamicLthr { return hit }
         let hist = activeHistory.values.sorted { $0.dateIso < $1.dateIso }
         let peak = WhoopPhysiologyEngine.computeObservedPeakHrBpm(history: hist, profile: userProfile)
@@ -2096,7 +2327,7 @@ final class ImprovingStore: ObservableObject {
     }
 
     var runningBiomechanicsSnapshot: NeuromuscularFatigueSnapshot? {
-        ensureDerivedCacheFresh()
+        ensureDerivedCacheFresh(observing: [.biometrics])
         if let hit = cachedRunningBiomechanics { return hit }
         let recentWks = trailingCalendarSummaries(days: 28)
             .compactMap { $0.summary }

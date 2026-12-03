@@ -27,7 +27,7 @@ final class ImprovingAppDelegate: NSObject, UIApplicationDelegate {
 @main
 struct ImprovingApp: App {
     @UIApplicationDelegateAdaptor(ImprovingAppDelegate.self) private var appDelegate
-    @ObservedObject private var store = ImprovingStore.shared
+    private let store = ImprovingStore.shared
     @Environment(\.scenePhase) private var scenePhase
 
     private static let bgRefreshId = "com.improving.health.ios.refresh"
@@ -93,7 +93,7 @@ struct ImprovingApp: App {
     var body: some Scene {
         WindowGroup {
             ImprovingRootView()
-                .environmentObject(store)
+                .environment(store)
                 .onOpenURL { url in
                     store.handleIncomingURL(url)
                 }

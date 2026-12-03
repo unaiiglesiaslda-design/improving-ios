@@ -4,7 +4,7 @@ import UIKit
 // MARK: - N5 + Apartado 1.6. Evaluación Semanal (7d), Mensual MPA (30d) y Trimestral (90d) + Exportación PDF Clínico y CSV
 
 struct WeeklyReviewScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onBack: () -> Void
     let onAskCoach: () -> Void
 
@@ -489,7 +489,7 @@ struct WeeklyReviewScreen: View {
 // MARK: - Clinical PDF & CSV Exporter for Doctors, Nutritionists & Coaches (Apartado 1.6)
 
 struct ClinicalReportExportCard: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let periodDays: Int
 
     @State private var cachedPdfURL: URL? = nil

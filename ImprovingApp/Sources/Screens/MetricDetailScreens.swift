@@ -3,7 +3,7 @@ import SwiftUI
 // MARK: - 0. Specific Trend Metric Detail Screen (Esfuerzo / Recuperación / Sueño / Estrés Trends — Never Forces HRV!)
 
 struct TrendMetricDetailScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let trend: EffortTrendItem
     let onBack: () -> Void
 
@@ -304,7 +304,7 @@ struct TrendMetricDetailScreen: View {
 // MARK: - 1. Health Monitor Metric Detail Sheet (7 d | 30 d | 3 M | 6 M | 1 A + Working < > Time Navigation + Zero Fake Data)
 
 struct HealthMetricDetailScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onBack: () -> Void
 
     @State private var inspectedFloat: Double? = nil

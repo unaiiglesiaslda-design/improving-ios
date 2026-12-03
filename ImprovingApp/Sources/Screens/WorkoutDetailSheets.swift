@@ -23,7 +23,7 @@ enum WorkoutRPEDescriptor {
 // MARK: - AI-Powered Strength Exercise Logger Sheet (Name + AI Muscles + Weight & Sets in Reps or Time)
 
 struct WorkoutAIExerciseLoggerSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let workout: EffortEventItem
     let initialExerciseToEdit: WorkoutExerciseEntry?
     let onClose: () -> Void
@@ -788,7 +788,7 @@ struct WorkoutAIExerciseLoggerSheet: View {
 // MARK: - Reflection Editor Sheet
 
 struct WorkoutReflectionEditorSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let workout: EffortEventItem
     let onClose: () -> Void
 
@@ -846,7 +846,7 @@ struct WorkoutReflectionEditorSheet: View {
 // MARK: - RPE (Esfuerzo percibido) 1–10 Selector Sheet
 
 struct WorkoutRPEPickerSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let workout: EffortEventItem
     let onClose: () -> Void
 

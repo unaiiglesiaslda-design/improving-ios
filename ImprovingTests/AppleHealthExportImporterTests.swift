@@ -2027,11 +2027,14 @@ final class AppleHealthExportImporterTests: XCTestCase {
         }
         XCTAssertEqual(restoredStore.mealsToday.count, 2)
 
-        // Corrupt primary JSON -> reloading MUST quarantine & recover from `.bak` (never wipe!)
-        try Data("{not valid json!!!".utf8).write(to: storeUrl, options: .atomic)
+        // Corrupt primary SQLite DB -> reloading MUST quarantine & recover from `.sqlite.bak` (never wipe!)
+        let dbUrl = ImprovingSQLiteStore.sqliteURL(for: storeUrl)
+        try? FileManager.default.removeItem(atPath: dbUrl.path + "-wal")
+        try? FileManager.default.removeItem(atPath: dbUrl.path + "-shm")
+        try Data("not a valid sqlite database!!!".utf8).write(to: dbUrl, options: .atomic)
         let recoveredStore = ImprovingStore(persistenceURL: storeUrl)
         XCTAssertNotNil(recoveredStore.persistenceRecoveryNotice)
-        XCTAssertGreaterThanOrEqual(recoveredStore.mealsToday.count, 1)
+        XCTAssertGreaterThanOrEqual(recoveredStore.mealsToday.count, 2)
 
         // 2. Biological Age U-shaped oversleeping penalty & word-boundary lab matching ("colesterol alto" != "alt")
         var prof = UserPhysiologyProfile()

@@ -22,7 +22,7 @@ private struct InteractivePopGestureEnabler: UIViewControllerRepresentable {
 }
 
 struct ImprovingRootView: View {
-    @EnvironmentObject var store: ImprovingStore
+    @Environment(ImprovingStore.self) var store
     @ObservedObject private var themeSettings = ThemeSettings.shared
 
     @State private var selectedTab: MainTab = .hoy
@@ -344,7 +344,10 @@ struct ImprovingRootView: View {
         .sheet(isPresented: $showQuickScaleSheet) {
             ManualScaleLoggerSheet(store: store, onClose: { showQuickScaleSheet = false })
         }
-        .sheet(item: $store.pendingLaunchRoutine) { routine in
+        .sheet(item: Binding(
+            get: { store.pendingLaunchRoutine },
+            set: { store.pendingLaunchRoutine = $0 }
+        )) { routine in
             StrengthSessionLoggerSheet(store: store, routine: routine, onClose: { store.pendingLaunchRoutine = nil })
         }
         .sheet(isPresented: $showQuickWorkoutSheet) {

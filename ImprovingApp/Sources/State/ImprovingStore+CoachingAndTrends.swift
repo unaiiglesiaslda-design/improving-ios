@@ -549,7 +549,7 @@ extension ImprovingStore {
     /// Returns Bevel-style 60-day personal normal range for a Health Monitor vital (falling back to clinical
     /// age/sex/height/weight norms when fewer than 5 real readings exist in the trailing 60-day window).
     func personalVitalNormalBand(for kind: HealthMetricKind) -> (low: Double, high: Double, isPersonal: Bool) {
-        ensureDerivedCacheFresh()
+        ensureDerivedCacheFresh(observing: [.biometrics])
         if let hit = cachedVitalBands[kind] {
             return hit
         }

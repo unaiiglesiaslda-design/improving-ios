@@ -59,7 +59,7 @@ private struct DiarioTimeEditTarget: Identifiable {
 }
 
 struct DiarioScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onNavigate: (OverlayRoute) -> Void
 
     @State private var showMoodSheet: Bool = false
@@ -734,7 +734,7 @@ struct DiarioScreen: View {
 // MARK: - Diario ✨ Información Screen (Literal Match to Screenshots 1 & 2: Puntuación del Sueño & Recuperación)
 
 struct JournalInsightsScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onBack: () -> Void
 
     @State private var target: JournalImpactTarget = .sleep
@@ -1158,7 +1158,7 @@ struct JournalInsightsScreen: View {
 // MARK: - Personalizar Diario Sheet (Create Custom Habits + Hide Unused Habits + Nightly Reminder)
 
 private struct JournalCustomizeSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onClose: () -> Void
 
     @State private var newEmoji: String = "⚡"
@@ -1580,7 +1580,7 @@ private struct JournalHabitTimePickerSheet: View {
 // MARK: - Caffeine 5h Half-Life Curve, Meal-to-Bedtime Window & Auto-Sync Card (Apartado 1.2)
 
 struct CaffeineHalfLifeAndAutoSyncCard: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
 
     var body: some View {
         let timing = store.caffeineAndMealTimingToday
@@ -1647,7 +1647,7 @@ struct CaffeineHalfLifeAndAutoSyncCard: View {
 // MARK: - Unified Cross-Domain Causal Engine Section (Apartado 2.1: Nutrition × Strength × Blood × Sleep D -> D+1)
 
 struct UnifiedCausalInsightsSection: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
 
     var body: some View {
         let insights = store.unifiedCausalInsights

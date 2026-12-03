@@ -4,7 +4,7 @@ import AVFoundation
 // MARK: - Open-Meteo Environmental & Thermal Physiology Card (Effort & Recovery)
 
 struct WeatherPhysiologyCard: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     var compactForRecovery: Bool = false
 
     @State private var showCitySheet: Bool = false
@@ -135,7 +135,7 @@ struct WeatherPhysiologyCard: View {
 }
 
 struct WeatherCitySetupSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onClose: () -> Void
 
     @State private var cityDraft: String = ""
@@ -230,7 +230,7 @@ struct WeatherCitySetupSheet: View {
 // MARK: - Dynamic Strain-Based Carb Cycling Card (Nutrition)
 
 struct DynamicCarbCyclingCard: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
 
     var body: some View {
         let dyn = store.dynamicStrainNutritionSnapshot
@@ -308,7 +308,7 @@ struct DynamicCarbCyclingCard: View {
 // MARK: - Coach Personality Selector & Searchable Insights Archive Sheet (Bevel Intelligence + WHOOP)
 
 struct CoachPersonalityAndArchiveSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onOpenSettings: (() -> Void)?
     let onClose: () -> Void
 
@@ -658,7 +658,7 @@ final class CoachVoiceSynthesizer: NSObject, ObservableObject, AVSpeechSynthesiz
 // MARK: - Proactive 24-48h Immunity, Overreaching & Subjective Sensation Radar Card
 
 struct ProactiveImmunityRadarCard: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
 
     var body: some View {
         let radar = store.proactiveImmunityRadarSnapshot
@@ -746,7 +746,7 @@ struct ProactiveImmunityRadarCard: View {
 // MARK: - Proactive Evening Check-In Card (20:00+ Night Optimization)
 
 struct EveningCheckInProactiveCard: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onAskDinnerCoach: () -> Void
 
     var body: some View {
@@ -800,7 +800,7 @@ struct EveningCheckInProactiveCard: View {
 // MARK: - Hyper-Personalized Physiological Twin & Interactive What-If Simulator
 
 struct PersonalTwinAndSimulatorCard: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     @State private var showSimulatorSheet: Bool = false
 
     var body: some View {
@@ -889,7 +889,7 @@ struct PersonalTwinAndSimulatorCard: View {
 }
 
 struct WhatIfPhysiologySimulatorSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onClose: () -> Void
 
     @State private var input = WhatIfScenarioInput()
@@ -1056,7 +1056,7 @@ struct WhatIfPhysiologySimulatorSheet: View {
 // MARK: - Adaptive Event Periodization Microcycle Card (Fitness) & Setup Sheet
 
 struct AdaptiveMicrocycleCard: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     @State private var showSetupSheet: Bool = false
 
     var body: some View {
@@ -1178,7 +1178,7 @@ struct AdaptiveMicrocycleCard: View {
 }
 
 struct GoalEventSetupSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onClose: () -> Void
 
     @State private var titleDraft: String = ""

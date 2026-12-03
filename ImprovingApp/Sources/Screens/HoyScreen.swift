@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct HoyScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onNavigate: (OverlayRoute) -> Void
     let onSelectHealthMetric: (HealthMetricKind) -> Void
     var onOpenWorkout: ((EffortEventItem) -> Void)? = nil
@@ -1014,7 +1014,7 @@ struct DatePickerSheetView: View {
 // MARK: - Morning Briefing Check-In & Global Goal Mode Dropdown Card (Triggered by Circular Emoji Button)
 
 struct MorningBriefingAndGoalModeCard: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onNavigate: (OverlayRoute) -> Void
     var onClose: (() -> Void)? = nil
 

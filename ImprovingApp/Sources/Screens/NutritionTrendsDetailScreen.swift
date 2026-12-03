@@ -4,7 +4,7 @@ import SwiftUI
 // Supports all 3 tabs: Puntuación de nutrición | Equilibrio macro | Energía neta
 
 struct NutritionTrendsDetailScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let initialTab: NutritionTrendTab
     let onBack: () -> Void
 

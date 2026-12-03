@@ -144,6 +144,7 @@ extension ImprovingStore {
         }
         if flushDisk {
             flushPersistenceNow()
+            scheduleAutoCloudBackupIfNeeded(force: true)
         }
     }
 
@@ -2187,7 +2188,7 @@ extension ImprovingStore {
             appendBleLog("✓ Bloque \(label) guardado (\(touchedDates.count)d · \(streams.hr.count) FC · \(streams.rr.count) R-R)")
             let reader = whoopBleReader
             let ackBytes = endData
-            persistWhoopCachePartitionAsync {
+            persistWhoopCachePartitionAsync(touchedDates: touchedDates) {
                 Task { @MainActor in
                     reader.ackHistoricalChunk(endData: ackBytes)
                 }

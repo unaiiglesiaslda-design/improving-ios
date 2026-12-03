@@ -3,7 +3,7 @@ import SwiftUI
 // MARK: - Ventana de Cafeína (Compact Card + Full Pharmacokinetic Sheet — Improving Style)
 
 struct CaffeineWindowCard: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     var onAskCoach: (() -> Void)? = nil
 
     @State private var showDetailSheet: Bool = false
@@ -345,7 +345,7 @@ private struct CaffeineDecayCurveChart: View {
 // MARK: - Full Caffeine Window Detail Sheet (Exact Match to Reference Screenshots 2–8, Improving Style)
 
 struct CaffeineWindowDetailSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     var onAskCoach: (() -> Void)? = nil
     let onClose: () -> Void
 
@@ -844,7 +844,7 @@ struct CaffeineWindowDetailSheet: View {
 // MARK: - Quick Custom Caffeine Logger Sheet
 
 struct CaffeineQuickLoggerSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onClose: () -> Void
 
     @State private var selectedTitle: String = "Espresso (30 ml)"

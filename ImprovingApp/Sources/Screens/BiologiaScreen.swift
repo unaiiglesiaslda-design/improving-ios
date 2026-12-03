@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct BiologiaScreen: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onSelectHealthMetric: (HealthMetricKind) -> Void
     let onOpenBodyMetric: (BodyCompositionMetricKind) -> Void
     let onOpenVo2Max: () -> Void
@@ -839,7 +839,7 @@ struct BiologiaScreen: View {
 // MARK: - Menstrual Cycle Tracking & Luteal Phase Physiological Calibration Card (Apartado 1.8)
 
 struct CycleTrackingBiologyCard: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     @State private var showCycleSheet: Bool = false
 
     var body: some View {
@@ -924,7 +924,7 @@ struct CycleTrackingBiologyCard: View {
 }
 
 private struct CycleTrackingSettingsSheet: View {
-    @ObservedObject var store: ImprovingStore
+    var store: ImprovingStore
     let onClose: () -> Void
 
     @State private var isEnabled: Bool = false
