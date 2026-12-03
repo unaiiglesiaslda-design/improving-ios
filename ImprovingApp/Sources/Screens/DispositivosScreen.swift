@@ -391,9 +391,9 @@ struct DispositivosScreen: View {
         }
     }
 
-    @ViewBuilder
     private func settingsSectionGroup<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let builtContent = content()
+        return VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(ImprovingFont.microLabel(10.5))
                 .foregroundColor(BevelColors.textMuted)
@@ -401,7 +401,7 @@ struct DispositivosScreen: View {
 
             BevelCard {
                 VStack(spacing: 0) {
-                    content()
+                    builtContent
                 }
             }
             .padding(.horizontal, 16)
