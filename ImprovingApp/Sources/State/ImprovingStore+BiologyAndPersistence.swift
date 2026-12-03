@@ -617,15 +617,8 @@ extension ImprovingStore {
         let rhrZones = targetDay?.restingHrBpm ?? norms.restingHrExpected
 
         // Spanish formatted dates matching Watch screens ("2 de diciembre", "2 Dic 2026")
-        let fullDateFmt = DateFormatter()
-        fullDateFmt.locale = Locale(identifier: "es_ES")
-        fullDateFmt.dateFormat = "d 'de' MMMM"
-        let fullDateStr = fullDateFmt.string(from: todayStart)
-
-        let shortDateFmt = DateFormatter()
-        shortDateFmt.locale = Locale(identifier: "es_ES")
-        shortDateFmt.dateFormat = "d MMM yyyy"
-        let shortDateStr = shortDateFmt.string(from: todayStart).replacingOccurrences(of: ".", with: "").capitalized
+        let fullDateStr = AppFormatters.dayDeMonthEs.string(from: todayStart)
+        let shortDateStr = AppFormatters.dMMMyyyy.string(from: todayStart).replacingOccurrences(of: ".", with: "").capitalized
 
         // 1. Activities & HR zones for Effort + Activity Detail (photos 007..020)
         let activitiesList: [WatchActivitySummary] = (targetDay?.workouts ?? []).prefix(8).map { w in
@@ -677,10 +670,7 @@ extension ImprovingStore {
             let dateTimeStr: String = {
                 if let ep = w.startEpochSec {
                     let dt = Date(timeIntervalSince1970: TimeInterval(ep))
-                    let df = DateFormatter()
-                    df.locale = Locale(identifier: "es_ES")
-                    df.dateFormat = "d/M/yy 'a las' HH:mm"
-                    return df.string(from: dt)
+                    return AppFormatters.dayMonthYearAtTimeEs.string(from: dt)
                 }
                 return w.timeRange
             }()
@@ -1584,6 +1574,27 @@ extension ImprovingStore {
         persistenceQueue.asyncAfter(deadline: .now() + 0.28, execute: work)
     }
 
+    /// Fast-path non-blocking disk write for ONLY the `whoopcache` partition during multi-chunk WHOOP offloads.
+    /// Keeps 100% crash-safe durable persistence BEFORE sending `ackHistoricalChunk` while NEVER blocking `@MainActor`
+    /// and NEVER re-encoding `realHistory`, `coachThreads`, or the core snapshot on every chunk!
+    func persistWhoopCachePartitionAsync(completion: @escaping @Sendable () -> Void) {
+        let whoopURL = Self.companionURL(for: persistenceURL, suffix: "whoopcache")
+        let cacheSnapshot = whoopSensorCacheByDate
+        let targetRev = whoopCacheRevision
+        persistenceQueue.async { [weak self] in
+            if let data = try? JSONEncoder().encode(cacheSnapshot) {
+                Self.writeAtomicProtected(data, to: whoopURL)
+            }
+            completion()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.persistedWhoopCacheRevision < targetRev {
+                    self.persistedWhoopCacheRevision = targetRev
+                }
+            }
+        }
+    }
+
     func flushPersistenceNow() {
         persistState(immediate: true)
     }
@@ -1737,6 +1748,7 @@ extension ImprovingStore {
         if var wCache = snap.whoopSensorCacheByDate {
             _ = DualSensorFusionEngine.pruneOldCache(&wCache, keepDays: 90)
             whoopSensorCacheByDate = wCache
+            liveBleTelemetry.cachedDaysCount = wCache.count
         }
 
         // Automatically migrate retired Gemini 2.0 / 2.5-flash-lite defaults to live Auto-Discovery ("auto")

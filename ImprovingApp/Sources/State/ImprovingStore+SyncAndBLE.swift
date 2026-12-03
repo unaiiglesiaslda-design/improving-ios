@@ -130,8 +130,25 @@ extension ImprovingStore {
         try? await Task.sleep(nanoseconds: 450_000_000)
     }
 
+    /// Called whenever the app enters `.background` (or wakes silently in background for BLE).
+    /// Pauses 1 Hz live HR custom flood (saving battery & avoiding iOS jetsam) while keeping the BLE link
+    /// 100% connected, flushes any pending coalesced WHOOP fusion, and commits dirty state to disk.
+    func handleAppEnteredBackground(flushDisk: Bool = true) {
+        whoopBleReader.setAppInBackground(true)
+        if !pendingWhoopFusionDates.isEmpty {
+            pendingWhoopFusionTask?.cancel()
+            pendingWhoopFusionTask = nil
+            let datesToFuse = pendingWhoopFusionDates
+            pendingWhoopFusionDates.removeAll()
+            fuseWhoopCacheIntoHistory(forDates: datesToFuse)
+        }
+        if flushDisk {
+            flushPersistenceNow()
+        }
+    }
+
     /// Called whenever the app becomes `.active`.
-    /// Handles midnight calendar rollover, silent inbox check, and throttled silent HealthKit refresh (every 15 min).
+    /// Handles midnight calendar rollover, silent inbox check, foreground WHOOP resume + catch-up, and throttled HealthKit refresh.
     func handleAppBecameActive() {
         refreshBackgroundRestTimer()
         let dayChanged = handleCalendarDayRolloverIfNeeded()
@@ -141,6 +158,7 @@ extension ImprovingStore {
             shortcutTimeoutTask?.cancel()
         }
         scanAutoSyncInboxIfNeeded(force: false, showBanner: false)
+        whoopBleReader.setAppInBackground(false)
         if !whoopConnected && !whoopScanning {
             _ = whoopBleReader.reconnectLastStrapIfKnown(model: preferredWhoopModel)
         }
@@ -1927,48 +1945,72 @@ extension ImprovingStore {
 
     func bindWhoopBle() {
         whoopHasSavedStrap = (whoopBleReader.lastKnownStrapUUID != nil)
+        liveBleTelemetry.connectionState = whoopBleReader.connectionState
+        liveBleTelemetry.cachedDaysCount = whoopSensorCacheByDate.count
 
         whoopBleReader.$connectionState
+            .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] st in
                 guard let self else { return }
-                self.whoopConnected = (st == .ready)
-                self.whoopScanning = (st == .scanning)
+                self.liveBleTelemetry.connectionState = st
+                let nowConnected = (st == .ready)
+                let nowScanning = (st == .scanning)
+                if self.whoopConnected != nowConnected {
+                    self.whoopConnected = nowConnected
+                }
+                if self.whoopScanning != nowScanning {
+                    self.whoopScanning = nowScanning
+                }
                 if st == .ready {
                     let resolvedModel = self.whoopBleReader.connectedModel ?? self.preferredWhoopModel
-                    self.preferredWhoopModel = resolvedModel
-                    self.whoopDeviceName = self.whoopBleReader.strapName ?? resolvedModel.displayName
+                    if self.preferredWhoopModel != resolvedModel {
+                        self.preferredWhoopModel = resolvedModel
+                    }
+                    let resolvedName = self.whoopBleReader.strapName ?? resolvedModel.displayName
+                    if self.whoopDeviceName != resolvedName {
+                        self.whoopDeviceName = resolvedName
+                    }
                     if self.whoopBroadcastHrEnabled {
                         self.whoopBleReader.setBroadcastHR(enabled: true)
                     }
                     self.syncWhoopFirmwareAlarmIfConnected()
-                    // Historical offload is now RTC/DataRange-gated inside WhoopBLEReader so chunks decode with exact clock!
                 }
             }
             .store(in: &cancellables)
 
         whoopBleReader.$latestBatteryPercent
+            .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] pct in
-                if let pct { self?.whoopBatteryPct = pct }
+                if let pct, self?.whoopBatteryPct != pct {
+                    self?.whoopBatteryPct = pct
+                }
             }
             .store(in: &cancellables)
 
         whoopBleReader.$isOffloadingHistory
+            .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] active in
-                self?.whoopOffloadingHistory = active
+                if self?.whoopOffloadingHistory != active {
+                    self?.whoopOffloadingHistory = active
+                }
             }
             .store(in: &cancellables)
 
         whoopBleReader.$firmwareVersion
+            .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] fw in
-                self?.whoopFirmwareVersion = fw
+                if self?.whoopFirmwareVersion != fw {
+                    self?.whoopFirmwareVersion = fw
+                }
             }
             .store(in: &cancellables)
 
         whoopBleReader.$backlogPagesBehind
+            .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] pages in
                 self?.whoopBacklogPagesBehind = pages
@@ -1976,6 +2018,7 @@ extension ImprovingStore {
             .store(in: &cancellables)
 
         whoopBleReader.$strapClockDriftSeconds
+            .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] drift in
                 self?.whoopClockDriftSeconds = drift
@@ -1983,9 +2026,13 @@ extension ImprovingStore {
             .store(in: &cancellables)
 
         whoopBleReader.$lastKnownStrapUUID
+            .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] uuid in
-                self?.whoopHasSavedStrap = (uuid != nil)
+                let saved = (uuid != nil)
+                if self?.whoopHasSavedStrap != saved {
+                    self?.whoopHasSavedStrap = saved
+                }
             }
             .store(in: &cancellables)
 
@@ -1994,7 +2041,12 @@ extension ImprovingStore {
             for await reading in reader.readings {
                 if Task.isCancelled { break }
                 guard let self else { break }
-                self.whoopPacketsReceived += 1
+                self.rawBlePacketCount += 1
+                let nowTs = Date().timeIntervalSince1970
+                if (nowTs - self.lastBlePacketUiSyncAt) >= 0.5 || self.rawBlePacketCount <= 3 {
+                    self.lastBlePacketUiSyncAt = nowTs
+                    self.whoopPacketsReceived = self.rawBlePacketCount
+                }
                 switch reading {
                 case .standardHeartRate(let bpm, let rrMs, let contact, let ts):
                     // Reject off-wrist optical noise cleanly when the strap explicitly flags no skin contact!
@@ -2011,14 +2063,11 @@ extension ImprovingStore {
                             self.whoopPendingRrBuffer.removeFirst(self.whoopPendingRrBuffer.count - 120)
                         }
                     }
-                    // Throttle full `realHistory` dictionary mutations to once per 10 seconds to prevent 1 Hz UI redraw storms!
+                    // Fold into NON-@Published WHOOP sensor cache at most every 10s (ZERO SwiftUI redraws!)
                     let now = Date()
-                    let shouldCommit = self.lastWhoopHistoryCommitAt == nil || now.timeIntervalSince(self.lastWhoopHistoryCommitAt!) >= 10.0
-                    if shouldCommit {
+                    let shouldCache = self.lastWhoopHistoryCommitAt == nil || now.timeIntervalSince(self.lastWhoopHistoryCommitAt!) >= 10.0
+                    if shouldCache {
                         self.lastWhoopHistoryCommitAt = now
-                        let iso = self.isoFormatter.string(from: ts)
-                        var d = self.realHistory[iso] ?? RealBiometricDaySummary(dateIso: iso)
-                        d.liveHrBpm = bpm
                         let family = (self.whoopBleReader.connectedModel ?? self.preferredWhoopModel).deviceFamily
                         let tsSec = Int(ts.timeIntervalSince1970)
                         let liveStream = Streams(
@@ -2033,10 +2082,23 @@ extension ImprovingStore {
                             cache: &self.whoopSensorCacheByDate,
                             isHistoricalOffload: false
                         )
-                        self.realHistory[iso] = d
                         if !self.hasImportedOrPairedRealData {
                             self.hasImportedOrPairedRealData = true
                             self.clearPreviewSeededArtifactsOnRealData()
+                        }
+                    }
+                    // Commit liveHrBpm into `@Published realHistory` only when meaningfully changed (>= 2 bpm) AND >= 30s elapsed
+                    // so connecting WHOOP NEVER triggers 1 Hz or 10 s whole-app redraw storms across all 4 tabs!
+                    let hrChangedEnough = self.lastCommittedLiveHrBpm.map { abs($0 - bpm) >= 2 } ?? true
+                    let timeElapsed = self.lastWhoopLiveHrRealHistoryCommitAt == nil || now.timeIntervalSince(self.lastWhoopLiveHrRealHistoryCommitAt!) >= 30.0
+                    if hrChangedEnough && timeElapsed {
+                        self.lastWhoopLiveHrRealHistoryCommitAt = now
+                        self.lastCommittedLiveHrBpm = bpm
+                        let iso = self.isoFormatter.string(from: ts)
+                        var d = self.realHistory[iso] ?? RealBiometricDaySummary(dateIso: iso)
+                        if d.liveHrBpm != bpm {
+                            d.liveHrBpm = bpm
+                            self.realHistory[iso] = d
                         }
                     }
                 case .liveFrame(_, let streams):
@@ -2044,6 +2106,7 @@ extension ImprovingStore {
                         self.whoopLiveHrBpm = lastHr.bpm
                     }
                     if !streams.hr.isEmpty || !streams.rr.isEmpty {
+                        // NON-@Published cache update -> ZERO main-thread SwiftUI redraws!
                         let family = (self.whoopBleReader.connectedModel ?? self.preferredWhoopModel).deviceFamily
                         _ = DualSensorFusionEngine.ingestStreamsIntoCache(
                             streams,
@@ -2055,18 +2118,25 @@ extension ImprovingStore {
                 case .historicalChunk(_, _, let endData, let streams):
                     self.ingestWhoopHistoricalChunk(streams: streams, endData: endData)
                 case .historicalComplete:
+                    self.whoopPacketsReceived = self.rawBlePacketCount
                     self.whoopOffloadingHistory = false
+                    self.pendingWhoopFusionTask?.cancel()
+                    self.pendingWhoopFusionTask = nil
+                    let pending = self.pendingWhoopFusionDates
+                    self.pendingWhoopFusionDates.removeAll()
                     if !self.whoopSensorCacheByDate.isEmpty {
                         _ = DualSensorFusionEngine.pruneOldCache(&self.whoopSensorCacheByDate, keepDays: 90)
-                        self.fuseWhoopCacheIntoHistory(forDates: nil)
-                        self.persistState(immediate: true)
+                        let datesToFuse: Set<String>? = pending.isEmpty ? nil : pending
+                        self.runOffMainWhoopFusionAndPersist(forDates: datesToFuse, announceCompletion: true)
+                    } else {
+                        self.appendBleLog("✓ Historial WHOOP al día")
                     }
-                    self.bleLogs = (["✓ Descarga histórica WHOOP completada y fusionada con Apple Watch"] + self.bleLogs).prefix(20).map { $0 }
-                    self.presentSyncBanner(.synced("WHOOP sincronizada"), autoDismissAfter: 2.0)
                 case .battery(let pct, _, _, _):
-                    self.whoopBatteryPct = pct
+                    if self.whoopBatteryPct != pct {
+                        self.whoopBatteryPct = pct
+                    }
                 case .log(let msg):
-                    self.bleLogs = ([msg] + self.bleLogs).prefix(20).map { $0 }
+                    self.appendBleLog(msg)
                 default:
                     break
                 }
@@ -2074,9 +2144,20 @@ extension ImprovingStore {
         }
     }
 
+    func appendBleLog(_ message: String) {
+        var next = liveBleTelemetry.bleLogs
+        if next.first == message { return }
+        next.insert(message, at: 0)
+        if next.count > 20 {
+            next.removeLast(next.count - 20)
+        }
+        liveBleTelemetry.bleLogs = next
+    }
+
     /// Folds decoded WHOOP 4.0 / 5.0 historical chunk into durable `whoopSensorCacheByDate`,
-    /// fuses non-destructively with Apple Watch / HealthKit in `realHistory`, persists durably,
-    /// and ONLY THEN sends `ackHistoricalChunk(endData:)` so zero strap flash records are ever lost!
+    /// writes ONLY the dirty `whoopcache` partition asynchronously on `persistenceQueue` (zero main-thread stall!),
+    /// sends `ackHistoricalChunk(endData:)` STRICTLY AFTER the atomic disk write completes (100% safe-trim!),
+    /// and coalesces heavy physiological fusion off the main thread so the UI stays 120 FPS smooth during offload!
     func ingestWhoopHistoricalChunk(streams: Streams, endData: [UInt8]) {
         guard !streams.hr.isEmpty || !streams.rr.isEmpty || !streams.skinTemp.isEmpty || !streams.gravity.isEmpty || !streams.steps.isEmpty else {
             whoopBleReader.ackHistoricalChunk(endData: endData)
@@ -2094,66 +2175,144 @@ extension ImprovingStore {
             enforceStrictWallClockCeiling: true
         )
         if badClockHrCount > 0 {
-            bleLogs = (["⚠ Cuarentena reloj WHOOP: \(badClockHrCount) lecturas con fecha corrupta descartadas"] + bleLogs).prefix(20).map { $0 }
+            appendBleLog("⚠ Cuarentena reloj WHOOP: \(badClockHrCount) lecturas con fecha corrupta descartadas")
         }
         if !touchedDates.isEmpty {
-            hasImportedOrPairedRealData = true
-            clearPreviewSeededArtifactsOnRealData()
-            fuseWhoopCacheIntoHistory(forDates: touchedDates)
-            persistState(immediate: true)
+            if !hasImportedOrPairedRealData {
+                hasImportedOrPairedRealData = true
+                clearPreviewSeededArtifactsOnRealData()
+            }
+            pendingWhoopFusionDates.formUnion(touchedDates)
             let label = (family == .whoop5) ? "WHOOP 5.0" : "WHOOP 4.0"
-            bleLogs = (["✓ Bloque \(label) guardado y fusionado (\(touchedDates.count)d · \(streams.hr.count) FC · \(streams.rr.count) R-R)"] + bleLogs).prefix(20).map { $0 }
+            appendBleLog("✓ Bloque \(label) guardado (\(touchedDates.count)d · \(streams.hr.count) FC · \(streams.rr.count) R-R)")
+            let reader = whoopBleReader
+            let ackBytes = endData
+            persistWhoopCachePartitionAsync {
+                Task { @MainActor in
+                    reader.ackHistoricalChunk(endData: ackBytes)
+                }
+            }
+            scheduleCoalescedWhoopFusion()
+        } else {
+            whoopBleReader.ackHistoricalChunk(endData: endData)
         }
-        // Safe-trim ACK strictly after durable persistence!
-        whoopBleReader.ackHistoricalChunk(endData: endData)
     }
 
-    /// Order-independent, non-destructive Dual-Sensor Fusion pass over `whoopSensorCacheByDate` -> `realHistory`.
-    /// Safe to invoke after WHOOP BLE offload, after HealthKit sync, or when toggling `dualSensorFusionMode`.
-    func fuseWhoopCacheIntoHistory(forDates subset: Set<String>? = nil) {
+    private func scheduleCoalescedWhoopFusion() {
+        // Coalesce multi-chunk bursts: run off-main fusion once every 2.5s while offload streams, never per-chunk!
+        guard pendingWhoopFusionTask == nil else { return }
+        pendingWhoopFusionTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.pendingWhoopFusionTask = nil
+            let dates = self.pendingWhoopFusionDates
+            self.pendingWhoopFusionDates.removeAll()
+            guard !dates.isEmpty else { return }
+            self.runOffMainWhoopFusionAndPersist(forDates: dates, announceCompletion: false)
+        }
+    }
+
+    /// Runs the heavy DualSensorFusionEngine calibration & fusion completely OFF `@MainActor`,
+    /// then swaps the fused `realHistory` cleanly in one single UI update!
+    private func runOffMainWhoopFusionAndPersist(forDates subset: Set<String>?, announceCompletion: Bool) {
+        let historySnap = realHistory
+        let cacheSnap = whoopSensorCacheByDate
+        let profileSnap = userProfile
+        let fusionModeSnap = dualSensorFusionMode
+        let hrvMethodSnap = hrvCalculationMethod
+        let lightsOutSnap = notificationSettings.bedtimeLightsOutEpochByWakeDate
         let cal = Calendar.current
+
+        Task.detached(priority: .utility) { [weak self] in
+            let fusedMap = Self.computeFusedHistorySnapshot(
+                baseHistory: historySnap,
+                cache: cacheSnap,
+                subset: subset,
+                profile: profileSnap,
+                fusionMode: fusionModeSnap,
+                hrvMethod: hrvMethodSnap,
+                lightsOutByWakeDate: lightsOutSnap,
+                calendar: cal
+            )
+            await MainActor.run {
+                guard let self else { return }
+                if let fusedMap {
+                    // Merge only fused days so any concurrent live edits on other keys are preserved
+                    var merged = self.realHistory
+                    for (iso, day) in fusedMap {
+                        merged[iso] = day
+                    }
+                    self.realHistory = merged
+                    self.recomputeMetricsForCurrentProfile()
+                    self.persistState(immediate: false)
+                    self.publishWidgetSnapshot(triggerReload: true, forceReload: false)
+                }
+                if announceCompletion {
+                    self.appendBleLog("✓ Descarga histórica WHOOP completada y fusionada con Apple Watch")
+                    self.presentSyncBanner(.synced("WHOOP sincronizada"), autoDismissAfter: 2.0)
+                }
+            }
+        }
+    }
+
+    nonisolated static func computeFusedHistorySnapshot(
+        baseHistory: [String: RealBiometricDaySummary],
+        cache: [String: WhoopBleDailySensorCache],
+        subset: Set<String>?,
+        profile: UserPhysiologyProfile,
+        fusionMode: DualSensorFusionMode,
+        hrvMethod: HRVCalculationMethod,
+        lightsOutByWakeDate: [String: TimeInterval],
+        calendar cal: Calendar
+    ) -> [String: RealBiometricDaySummary]? {
         let targetIsos: [String] = {
-            var all = Set(whoopSensorCacheByDate.keys)
-            // Include the next wake morning for any cached evening (>= 19:00)
-            for iso in whoopSensorCacheByDate.keys {
+            var all = Set(cache.keys)
+            for iso in cache.keys {
                 if let dt = AppFormatters.parseIsoDay(iso, calendar: cal),
                    let nextDt = cal.date(byAdding: .day, value: 1, to: dt),
-                   whoopSensorCacheByDate[iso]?.binsByMinute.keys.contains(where: { $0 >= 19 * 60 }) == true {
+                   cache[iso]?.binsByMinute.keys.contains(where: { $0 >= 19 * 60 }) == true {
                     all.insert(AppFormatters.isoDayString(from: nextDt, calendar: cal))
                 }
             }
             if let sub = subset {
-                all = all.intersection(sub)
+                var expandedSub = sub
+                for iso in sub {
+                    if let dt = AppFormatters.parseIsoDay(iso, calendar: cal),
+                       let nextDt = cal.date(byAdding: .day, value: 1, to: dt),
+                       cache[iso]?.binsByMinute.keys.contains(where: { $0 >= 19 * 60 }) == true {
+                        expandedSub.insert(AppFormatters.isoDayString(from: nextDt, calendar: cal))
+                    }
+                }
+                all = all.intersection(expandedSub)
             }
             return all.sorted()
         }()
-        guard !targetIsos.isEmpty else { return }
+        guard !targetIsos.isEmpty else { return nil }
 
         let observedPeak = WhoopPhysiologyEngine.computeObservedPeakHrBpm(
-            history: Array(realHistory.values),
-            profile: userProfile
+            history: Array(baseHistory.values),
+            profile: profile
         )
         let norms = WhoopPhysiologyEngine.computePersonalizedNorms(
-            profile: userProfile,
+            profile: profile,
             observedPeakHrBpm: observedPeak
         )
-        let whoop4Anchor = DualSensorFusionEngine.computePerDeviceWhoop4SkinTempAnchor(cache: whoopSensorCacheByDate)
-        let whoop4TempCal = WhoopPhysiologyEngine.calibrateWhoop4TempAgainstWatch(history: realHistory, cache: whoopSensorCacheByDate)
-        let whoopRhrBiasCal = WhoopPhysiologyEngine.calibrateWhoopRhrBiasAgainstWatch(history: realHistory, cache: whoopSensorCacheByDate)
+        let whoop4Anchor = DualSensorFusionEngine.computePerDeviceWhoop4SkinTempAnchor(cache: cache)
+        let whoop4TempCal = WhoopPhysiologyEngine.calibrateWhoop4TempAgainstWatch(history: baseHistory, cache: cache)
+        let whoopRhrBiasCal = WhoopPhysiologyEngine.calibrateWhoopRhrBiasAgainstWatch(history: baseHistory, cache: cache)
 
-        // Seed causal priors for WHOOP skin temp raw baseline, resting HR, HRV & daytime HR
         var priorWhoopRaws: [Double] = []
         var priorRhrs: [Double] = []
         var priorLnHrvs: [Double] = []
         var priorDayHrs: [Double] = []
         let firstIso = targetIsos[0]
-        for iso in realHistory.keys.sorted() where iso < firstIso {
-            if let old = realHistory[iso] {
+        for iso in baseHistory.keys.sorted() where iso < firstIso {
+            if let old = baseHistory[iso] {
                 if let r = old.restingHrBpm { priorRhrs.append(r) }
                 if let h = old.hrvMs, h > 2.0 { priorLnHrvs.append(log(h)) }
                 if let l = old.liveHrBpm, l > 35 { priorDayHrs.append(Double(l)) }
             }
-            if let c = whoopSensorCacheByDate[iso] {
+            if let c = cache[iso] {
                 let raws = c.sortedBins.compactMap(\.skinTempRawMedian)
                 if raws.count >= 3 {
                     let s = raws.sorted()
@@ -2162,21 +2321,22 @@ extension ImprovingStore {
             }
         }
 
-        var updatedHistory = realHistory
+        var fusedDays: [String: RealBiometricDaySummary] = [:]
+        fusedDays.reserveCapacity(targetIsos.count)
         for iso in targetIsos {
-            let baseDay = updatedHistory[iso] ?? RealBiometricDaySummary(dateIso: iso)
+            let baseDay = baseHistory[iso] ?? RealBiometricDaySummary(dateIso: iso)
             let rhrHint = WhoopPhysiologyEngine.robustMedian(Array(priorRhrs.suffix(30))) ?? norms.restingHrExpected
             let lnHrvMean = WhoopPhysiologyEngine.robustMedian(Array(priorLnHrvs.suffix(30))) ?? log(max(norms.hrvExpectedMs, 15.0))
             let tempBaseRaw = WhoopPhysiologyEngine.robustMedian(Array(priorWhoopRaws.suffix(30)))
             let dayHrRef7d = WhoopPhysiologyEngine.robustMedian(Array(priorDayHrs.suffix(7)))
-            let lightsOutForIso = notificationSettings.bedtimeLightsOutEpochByWakeDate[iso].map { Date(timeIntervalSince1970: $0) }
+            let lightsOutForIso = lightsOutByWakeDate[iso].map { Date(timeIntervalSince1970: $0) }
 
             let fused = DualSensorFusionEngine.fuseDayWithWhoopCache(
                 day: baseDay,
-                cache: whoopSensorCacheByDate,
-                fusionMode: dualSensorFusionMode,
-                hrvMethod: hrvCalculationMethod,
-                profile: userProfile,
+                cache: cache,
+                fusionMode: fusionMode,
+                hrvMethod: hrvMethod,
+                profile: profile,
                 observedPeakHrBpm: observedPeak,
                 priorWhoopSkinTempRawBaseline: tempBaseRaw,
                 whoop4AnchorRaw: whoop4TempCal?.anchorRaw ?? whoop4Anchor,
@@ -2189,11 +2349,11 @@ extension ImprovingStore {
                 whoop4TempSlopeCPerRaw: whoop4TempCal?.slopeCPerRaw,
                 whoopRhrBiasOffsetBpm: whoopRhrBiasCal?.offsetBpm ?? 0.0
             )
-            updatedHistory[iso] = fused
+            fusedDays[iso] = fused
             if let r = fused.restingHrBpm { priorRhrs.append(r) }
             if let h = fused.hrvMs, h > 2.0 { priorLnHrvs.append(log(h)) }
             if let l = fused.liveHrBpm, l > 35 { priorDayHrs.append(Double(l)) }
-            if let c = whoopSensorCacheByDate[iso] {
+            if let c = cache[iso] {
                 let raws = c.sortedBins.compactMap(\.skinTempRawMedian)
                 if raws.count >= 3 {
                     let s = raws.sorted()
@@ -2201,7 +2361,27 @@ extension ImprovingStore {
                 }
             }
         }
+        return fusedDays
+    }
 
+    /// Order-independent, non-destructive Dual-Sensor Fusion pass over `whoopSensorCacheByDate` -> `realHistory`.
+    /// Safe to invoke synchronously (e.g. mode toggle, background flush, or tests).
+    func fuseWhoopCacheIntoHistory(forDates subset: Set<String>? = nil) {
+        guard let fusedDays = Self.computeFusedHistorySnapshot(
+            baseHistory: realHistory,
+            cache: whoopSensorCacheByDate,
+            subset: subset,
+            profile: userProfile,
+            fusionMode: dualSensorFusionMode,
+            hrvMethod: hrvCalculationMethod,
+            lightsOutByWakeDate: notificationSettings.bedtimeLightsOutEpochByWakeDate,
+            calendar: Calendar.current
+        ) else { return }
+
+        var updatedHistory = realHistory
+        for (iso, day) in fusedDays {
+            updatedHistory[iso] = day
+        }
         realHistory = updatedHistory
         recomputeMetricsForCurrentProfile()
         publishWidgetSnapshot(triggerReload: true, forceReload: false)

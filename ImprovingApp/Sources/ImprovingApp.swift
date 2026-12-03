@@ -2,10 +2,32 @@ import SwiftUI
 import BackgroundTasks
 import UIKit
 import AppleWatchReader
+import WhoopBLE
+
+/// Early UIApplicationDelegate adaptor guaranteeing CoreBluetooth State Preservation & Restoration
+/// (`CBCentralManagerOptionRestoreIdentifierKey`) is instantiated synchronously during
+/// `application(_:didFinishLaunchingWithOptions:)` — even when iOS launches Improving silently in
+/// the background with the screen locked after a WHOOP BLE wake or device reboot!
+@MainActor
+final class ImprovingAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        // Boot shared store & WhoopBLEReader.shared synchronously on MainActor so CBCentralManager
+        // attaches to restored peripherals BEFORE didFinishLaunchingWithOptions returns!
+        let store = ImprovingStore.shared
+        if launchOptions?[.bluetoothCentrals] != nil || application.applicationState == .background {
+            store.handleAppEnteredBackground(flushDisk: false)
+        }
+        return true
+    }
+}
 
 @main
 struct ImprovingApp: App {
-    @StateObject private var store = ImprovingStore()
+    @UIApplicationDelegateAdaptor(ImprovingAppDelegate.self) private var appDelegate
+    @ObservedObject private var store = ImprovingStore.shared
     @Environment(\.scenePhase) private var scenePhase
 
     private static let bgRefreshId = "com.improving.health.ios.refresh"
@@ -20,7 +42,7 @@ struct ImprovingApp: App {
             Self.scheduleBackgroundRefresh()
             let work = Task {
                 await ShortcutsHealthSyncImporter.processPendingInboxInBackground()
-                await Self.runBackgroundHealthKitSyncIfAuthorized()
+                await Self.runBackgroundHealthKitAndWhoopSyncIfAuthorized()
                 if !Task.isCancelled {
                     refreshTask.setTaskCompleted(success: true)
                 }
@@ -33,30 +55,31 @@ struct ImprovingApp: App {
     }
 
     @MainActor
-    private static func runBackgroundHealthKitSyncIfAuthorized() async {
+    private static func runBackgroundHealthKitAndWhoopSyncIfAuthorized() async {
         #if os(iOS)
-        let targetStore: ImprovingStore?
-        if let live = ImprovingStore.activeSharedStore {
-            targetStore = live
-        } else {
-            let headless = ImprovingStore(headlessBackground: true)
-            targetStore = headless.healthKitPreviouslyAuthorized ? headless : nil
+        let store = ImprovingStore.shared
+
+        // Give persisted WHOOP BLE strap a silent reconnect & rate-limited historical catch-up window
+        if store.whoopHasSavedStrap {
+            _ = store.whoopBleReader.reconnectLastStrapIfKnown(model: store.preferredWhoopModel)
+            store.whoopBleReader.triggerBackfillIfAllowed(manual: false)
         }
-        guard let store = targetStore else { return }
-        let shouldSync = store.healthKitAuthorized || store.healthKitPreviouslyAuthorized || HealthKitReader.shared.isAuthorized
-        guard shouldSync else { return }
 
-        store.syncHealthKitConfiguration()
-        if !HealthKitReader.shared.isAuthorized {
-            await HealthKitReader.shared.restoreBackgroundObserversIfAuthorized()
+        let shouldSyncHK = store.healthKitAuthorized || store.healthKitPreviouslyAuthorized || HealthKitReader.shared.isAuthorized
+        if shouldSyncHK {
+            store.syncHealthKitConfiguration()
+            if !HealthKitReader.shared.isAuthorized {
+                await HealthKitReader.shared.restoreBackgroundObserversIfAuthorized()
+            }
+            guard !Task.isCancelled else { return }
+
+            // Sync last 2 days so late-arriving overnight sleep / previous evening workouts are never dropped!
+            let snaps = await HealthKitReader.shared.syncRecentDays(days: 2)
+            if !Task.isCancelled && !snaps.isEmpty {
+                store.ingestHealthKitSnapshots(snaps)
+            }
         }
-        guard !Task.isCancelled else { return }
 
-        // Sync last 2 days so late-arriving overnight sleep / previous evening workouts are never dropped!
-        let snaps = await HealthKitReader.shared.syncRecentDays(days: 2)
-        guard !Task.isCancelled, !snaps.isEmpty else { return }
-
-        store.ingestHealthKitSnapshots(snaps)
         store.flushPersistenceNow()
         #endif
     }
@@ -84,7 +107,7 @@ struct ImprovingApp: App {
                     case .background:
                         Self.scheduleBackgroundRefresh()
                         let bgId = UIApplication.shared.beginBackgroundTask(withName: "ImprovingFlush")
-                        store.flushPersistenceNow()
+                        store.handleAppEnteredBackground(flushDisk: true)
                         if bgId != .invalid {
                             UIApplication.shared.endBackgroundTask(bgId)
                         }

@@ -844,13 +844,8 @@ extension ImprovingStore {
         let endDate = cal.date(byAdding: .day, value: -(windowPageOffset * spanDays), to: anchorToday) ?? anchorToday
         let startDate = cal.date(byAdding: .day, value: -(spanDays - 1), to: endDate) ?? endDate
 
-        let outFmt = DateFormatter()
-        outFmt.locale = Locale(identifier: "es_ES")
-        outFmt.dateFormat = spanDays >= 180 ? "MMM yy" : "d MMM"
-
-        let rangeFmt = DateFormatter()
-        rangeFmt.locale = Locale(identifier: "es_ES")
-        rangeFmt.dateFormat = spanDays >= 180 ? "d MMM yyyy" : "d MMM"
+        let outFmt = spanDays >= 180 ? AppFormatters.shortMonthYYEs : AppFormatters.dMMM
+        let rangeFmt = spanDays >= 180 ? AppFormatters.dMMMyyyy : AppFormatters.dMMM
 
         var labels: [String] = []
         var values: [Double?] = []
@@ -877,7 +872,7 @@ extension ImprovingStore {
         }
 
         let rangeLabel = "\(rangeFmt.string(from: startDate).replacingOccurrences(of: ".", with: "")) – \(rangeFmt.string(from: endDate).replacingOccurrences(of: ".", with: ""))"
-        let earliestIso = activeHistory.keys.sorted().first ?? "2020-01-01"
+        let earliestIso = activeHistory.keys.min() ?? "2020-01-01"
         let earliestDt = isoFormatter.date(from: earliestIso) ?? earliestAvailableDate
         let canBack = startDate > earliestDt
 
@@ -901,16 +896,14 @@ extension ImprovingStore {
         let endDate = cal.date(byAdding: .day, value: -(windowPageOffset * spanDays), to: anchorToday) ?? anchorToday
         let startDate = cal.date(byAdding: .day, value: -(spanDays - 1), to: endDate) ?? endDate
 
-        let outFmt = DateFormatter()
-        outFmt.locale = Locale(identifier: "es_ES")
-        outFmt.dateFormat = spanDays >= 180 ? "MMM yy" : "d MMM"
-        let rangeFmt = DateFormatter()
-        rangeFmt.locale = Locale(identifier: "es_ES")
-        rangeFmt.dateFormat = spanDays >= 180 ? "d MMM yyyy" : "d MMM"
+        let outFmt = spanDays >= 180 ? AppFormatters.shortMonthYYEs : AppFormatters.dMMM
+        let rangeFmt = spanDays >= 180 ? AppFormatters.dMMMyyyy : AppFormatters.dMMM
 
         var labels: [String] = []
         var values: [Double?] = []
         var realPts: [Double] = []
+        labels.reserveCapacity(spanDays)
+        values.reserveCapacity(spanDays)
         for i in 0..<spanDays {
             guard let d = cal.date(byAdding: .day, value: i, to: startDate) else { continue }
             let iso = isoFormatter.string(from: d)
@@ -920,7 +913,7 @@ extension ImprovingStore {
             if let v { realPts.append(v) }
         }
         let rangeLabel = "\(rangeFmt.string(from: startDate).replacingOccurrences(of: ".", with: "")) – \(rangeFmt.string(from: endDate).replacingOccurrences(of: ".", with: ""))"
-        let earliestIso = activeHistory.keys.sorted().first ?? "2020-01-01"
+        let earliestIso = activeHistory.keys.min() ?? "2020-01-01"
         let earliestDt = isoFormatter.date(from: earliestIso) ?? earliestAvailableDate
         return MetricWindowSeries(
             dates: labels,

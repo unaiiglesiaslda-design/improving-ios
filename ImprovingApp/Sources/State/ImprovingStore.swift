@@ -29,11 +29,19 @@ final class RestTimerState: ObservableObject {
     @Published var secondsRemaining: Int = 90
 }
 
-/// High-frequency (1 Hz) live BLE heart-rate & packet counter isolated from `ImprovingStore`.
+/// High-frequency live BLE heart-rate, packet counter, connection detail & logs isolated from `ImprovingStore`
+/// so 1 Hz–150 Hz WHOOP notifications NEVER trigger full-app SwiftUI redraws across Hoy, Diario, Fitness & Biología!
 @MainActor
 final class LiveBleTelemetryState: ObservableObject {
     @Published var liveHrBpm: Int? = nil
     @Published var packetsReceived: Int = 0
+    @Published var cachedDaysCount: Int = 0
+    @Published var connectionState: WhoopBLEReader.ConnectionState = .idle
+    @Published var backlogPagesBehind: Int? = nil
+    @Published var clockDriftSeconds: Int? = nil
+    @Published var bleLogs: [String] = [
+        "Conecta tu WHOOP por Bluetooth para fusionarla automáticamente con Apple Watch (sin suscripción)."
+    ]
 }
 
 @MainActor
@@ -107,6 +115,8 @@ final class ImprovingStore: ObservableObject {
         var coachAIEngine: CoachAIEngine?
     }
 
+    /// Shared app-wide store instance booted synchronously from `ImprovingAppDelegate` for background BLE state restoration.
+    static let shared = ImprovingStore()
     static weak var activeSharedStore: ImprovingStore?
     @Published var pendingDeepLinkRoute: DeepLinkRequest? = nil
 
@@ -116,11 +126,39 @@ final class ImprovingStore: ObservableObject {
 
     var whoopLiveHrBpm: Int? {
         get { liveBleTelemetry.liveHrBpm }
-        set { liveBleTelemetry.liveHrBpm = newValue }
+        set {
+            if liveBleTelemetry.liveHrBpm != newValue {
+                liveBleTelemetry.liveHrBpm = newValue
+            }
+        }
     }
     var whoopPacketsReceived: Int {
         get { liveBleTelemetry.packetsReceived }
-        set { liveBleTelemetry.packetsReceived = newValue }
+        set {
+            if liveBleTelemetry.packetsReceived != newValue {
+                liveBleTelemetry.packetsReceived = newValue
+            }
+        }
+    }
+    var whoopBacklogPagesBehind: Int? {
+        get { liveBleTelemetry.backlogPagesBehind }
+        set {
+            if liveBleTelemetry.backlogPagesBehind != newValue {
+                liveBleTelemetry.backlogPagesBehind = newValue
+            }
+        }
+    }
+    var whoopClockDriftSeconds: Int? {
+        get { liveBleTelemetry.clockDriftSeconds }
+        set {
+            if liveBleTelemetry.clockDriftSeconds != newValue {
+                liveBleTelemetry.clockDriftSeconds = newValue
+            }
+        }
+    }
+    var bleLogs: [String] {
+        get { liveBleTelemetry.bleLogs }
+        set { liveBleTelemetry.bleLogs = newValue }
     }
     var restTimerRunning: Bool {
         get { restTimer.isRunning }
@@ -199,24 +237,23 @@ final class ImprovingStore: ObservableObject {
     @Published var whoopOffloadingHistory: Bool = false
     @Published var whoopDeviceName: String = "WHOOP 4.0"
     @Published var whoopFirmwareVersion: String? = nil
-    @Published var whoopBacklogPagesBehind: Int? = nil
-    @Published var whoopClockDriftSeconds: Int? = nil
     @Published var whoopHasSavedStrap: Bool = false
     @Published var whoopBatteryPct: Int? = nil
     @Published var preferredWhoopModel: WhoopModel = .whoop4
     @Published var dualSensorFusionMode: DualSensorFusionMode = .autoBestOfBoth
     @Published var whoopBroadcastHrEnabled: Bool = false
     @Published var whoopFirmwareAlarmSyncEnabled: Bool = true
-    @Published var whoopSensorCacheByDate: [String: WhoopBleDailySensorCache] = [:] {
+    // NON-@Published: mutating WHOOP sensor buckets on 1 Hz live packets or historical bursts NEVER triggers full-app SwiftUI redraws!
+    var whoopSensorCacheByDate: [String: WhoopBleDailySensorCache] = [:] {
         didSet {
             if !isRestoringPersistedState {
                 whoopCacheRevision &+= 1
             }
+            if liveBleTelemetry.cachedDaysCount != whoopSensorCacheByDate.count {
+                liveBleTelemetry.cachedDaysCount = whoopSensorCacheByDate.count
+            }
         }
     }
-    @Published var bleLogs: [String] = [
-        "Conecta tu WHOOP 4.0 por Bluetooth para fusionarla automáticamente con Apple Watch (sin suscripción)."
-    ]
 
     @Published var healthKitAuthorized: Bool = false
     @Published var healthKitSyncing: Bool = false
@@ -226,7 +263,13 @@ final class ImprovingStore: ObservableObject {
     var healthKitPreviouslyAuthorized: Bool = false
     var lastForegroundHealthKitSyncAt: Date = .distantPast
     var lastWhoopHistoryCommitAt: Date? = nil
+    var lastWhoopLiveHrRealHistoryCommitAt: Date? = nil
+    var lastCommittedLiveHrBpm: Int? = nil
     var whoopPendingRrBuffer: [Double] = []
+    var pendingWhoopFusionDates: Set<String> = []
+    var pendingWhoopFusionTask: Task<Void, Never>? = nil
+    var rawBlePacketCount: Int = 0
+    var lastBlePacketUiSyncAt: TimeInterval = 0
     var inboxDebounceTask: Task<Void, Never>? = nil
 
     // Revision-keyed derived metrics memoization cache (non-@Published: zero SwiftUI invalidation loops!)
@@ -252,6 +295,15 @@ final class ImprovingStore: ObservableObject {
     var cachedWeeklyReviews: [String: WeeklyReviewReport] = [:]
     var cachedJournalImpacts: [String: [JournalHabitImpactItem]] = [:]
     var cachedVitalBands: [HealthMetricKind: (low: Double, high: Double, isPersonal: Bool)] = [:]
+    var cachedHealthMonitorAlerts: [String: HealthMonitorPhysiologicalAlert] = [:]
+    var cachedOvertrainingAssessment: OvertrainingDeloadAssessment? = nil
+    var cachedMorningBriefing: MorningBriefingSnapshot? = nil
+    var cachedPersonalSensitivityTwin: PersonalSensitivityTwinSnapshot? = nil
+    var cachedProactiveImmunityRadar: ProactiveImmunityRadarSnapshot? = nil
+    var cachedTodayConfidence: DayConfidenceEvaluation? = nil
+    var cachedRecoveryDrivers: RecoveryDriversBreakdown? = nil
+    var cachedDynamicLthr: LactateThresholdEstimate? = nil
+    var cachedRunningBiomechanics: NeuromuscularFatigueSnapshot?? = nil
 
     func ensureDerivedCacheFresh() {
         let weatherKey = weatherSnapshot.map { "\($0.strainAdjustmentPct)#\($0.extraHydrationMl)" } ?? "none"
@@ -264,6 +316,15 @@ final class ImprovingStore: ObservableObject {
             cachedWeeklyReviews.removeAll(keepingCapacity: true)
             cachedJournalImpacts.removeAll(keepingCapacity: true)
             cachedVitalBands.removeAll(keepingCapacity: true)
+            cachedHealthMonitorAlerts.removeAll(keepingCapacity: true)
+            cachedOvertrainingAssessment = nil
+            cachedMorningBriefing = nil
+            cachedPersonalSensitivityTwin = nil
+            cachedProactiveImmunityRadar = nil
+            cachedTodayConfidence = nil
+            cachedRecoveryDrivers = nil
+            cachedDynamicLthr = nil
+            cachedRunningBiomechanics = nil
         }
     }
 
@@ -343,7 +404,7 @@ final class ImprovingStore: ObservableObject {
     @Published var strengthLogs: [StrengthLoggedSet] = []
     var restTimerEndDate: Date? = nil
 
-    let whoopBleReader = WhoopBLEReader()
+    let whoopBleReader: WhoopBLEReader
     var cancellables: Set<AnyCancellable> = []
     var bleStreamTask: Task<Void, Never>?
     var timerTask: Task<Void, Never>?
@@ -365,6 +426,9 @@ final class ImprovingStore: ObservableObject {
 
     init(persistenceURL: URL? = nil, headlessBackground: Bool = false) {
         self.customPersistenceURL = persistenceURL
+        self.whoopBleReader = (persistenceURL == nil && !headlessBackground)
+            ? WhoopBLEReader.shared
+            : WhoopBLEReader(startCentralManager: false)
         loadPersistedState()
         if headlessBackground {
             return
@@ -409,6 +473,7 @@ final class ImprovingStore: ObservableObject {
 
     deinit {
         pendingPersistWorkItem?.cancel()
+        pendingWhoopFusionTask?.cancel()
         bleStreamTask?.cancel()
         timerTask?.cancel()
         syncBannerDismissTask?.cancel()
@@ -1690,9 +1755,15 @@ final class ImprovingStore: ObservableObject {
 
     /// WHOOP-style Health Monitor multi-vital alert (fires protective warning + automatic strain cap when 2+ overnight vitals deviate negatively).
     func healthMonitorAlert(for dateIso: String? = nil) -> HealthMonitorPhysiologicalAlert {
+        ensureDerivedCacheFresh()
         let iso = dateIso ?? selectedDateIso
+        if let hit = cachedHealthMonitorAlerts[iso] {
+            return hit
+        }
         guard let d = activeHistory[iso] else {
-            return HealthMonitorPhysiologicalAlert(flaggedVitals: [], count: 0, isCritical: false, strainReductionPct: 0, headline: "", advice: "")
+            let empty = HealthMonitorPhysiologicalAlert(flaggedVitals: [], count: 0, isCritical: false, strainReductionPct: 0, headline: "", advice: "")
+            cachedHealthMonitorAlerts[iso] = empty
+            return empty
         }
         var flagged: [String] = []
         let lutealCalibrated = currentCyclePhaseSnapshot?.isLutealCalibrationActive == true
@@ -1744,7 +1815,7 @@ final class ImprovingStore: ObservableObject {
         let advice = isCrit
             ? "\(flagged.joined(separator: " · ")). Posible fatiga acumulada o inicio de resfriado: objetivo de esfuerzo reducido un \(reduction)% automáticamente."
             : ""
-        return HealthMonitorPhysiologicalAlert(
+        let result = HealthMonitorPhysiologicalAlert(
             flaggedVitals: flagged,
             count: cnt,
             isCritical: isCrit,
@@ -1752,6 +1823,8 @@ final class ImprovingStore: ObservableObject {
             headline: headline,
             advice: advice
         )
+        cachedHealthMonitorAlerts[iso] = result
+        return result
     }
 
     var sleepConsistencyPct: Int? {
@@ -1840,16 +1913,20 @@ final class ImprovingStore: ObservableObject {
     }
 
     var overtrainingAssessment: OvertrainingDeloadAssessment {
+        ensureDerivedCacheFresh()
+        if let hit = cachedOvertrainingAssessment { return hit }
         let recent = trailingCalendarSummaries(days: 10).compactMap(\.summary)
         let cardioAnalysis = trainingLoadAnalysis(tab: .cardio, spanDays: 30, windowPageOffset: 0)
         let chronic = max(Double(cardioAnalysis.optimalLow + cardioAnalysis.optimalHigh) / 2.0, 15.0)
         let acute = Double(cardioAnalysis.currentLoad)
         let acwr = cardioAnalysis.hasAnyData ? (acute / chronic) : 1.0
-        return WhoopPhysiologyEngine.computeOvertrainingDeloadAssessment(
+        let result = WhoopPhysiologyEngine.computeOvertrainingDeloadAssessment(
             recentDays: recent,
             acwr: acwr,
             deloadModeActive: autoDeloadModeActive
         )
+        cachedOvertrainingAssessment = result
+        return result
     }
 
     func exercisePerformanceSnapshot(for exerciseName: String) -> ExercisePerformanceSnapshot {
@@ -1863,6 +1940,8 @@ final class ImprovingStore: ObservableObject {
     }
 
     var morningBriefingSnapshot: MorningBriefingSnapshot {
+        ensureDerivedCacheFresh()
+        if let hit = cachedMorningBriefing { return hit }
         let av = dataAvailability
         let name = userProfile.displayFirstName.isEmpty ? "Atleta" : userProfile.displayFirstName
         let recText = av.hasRecoveryData ? "Recuperación \(recoveryPercent)%" : "Sin lectura de recuperación"
@@ -1876,7 +1955,7 @@ final class ImprovingStore: ObservableObject {
         let nutText = "Meta Modo \(globalGoalMode.rawValue): \(goals.kcal) kcal · \(goals.proteinG)g proteína · \(goals.carbsG)g carbos · \(goals.fatG)g grasas."
         let vAlert = healthMonitorAlert(for: selectedDateIso)
         let deload = overtrainingAssessment
-        return MorningBriefingSnapshot(
+        let result = MorningBriefingSnapshot(
             greetingTitle: "Briefing del día · \(name)",
             recoveryBadge: recText,
             sleepSummary: sleepText,
@@ -1886,21 +1965,29 @@ final class ImprovingStore: ObservableObject {
             deloadAlertText: deload.riskLevel >= 1 ? "\(deload.statusTitle) (ACWR \(String(format: "%.2f", locale: Locale(identifier: "es_ES"), deload.acwr)))" : nil,
             goalMode: globalGoalMode
         )
+        cachedMorningBriefing = result
+        return result
     }
 
     // MARK: - Hyper-Personalized Twin, Immunity Radar, Evening Check-In, Post-Workout Audit & Adaptive Periodization
 
     var personalSensitivityTwinSnapshot: PersonalSensitivityTwinSnapshot {
+        ensureDerivedCacheFresh()
+        if let hit = cachedPersonalSensitivityTwin { return hit }
         let plan = computedSleepPlan
-        return WhoopPhysiologyEngine.computePersonalSensitivityTwin(
+        let result = WhoopPhysiologyEngine.computePersonalSensitivityTwin(
             history: activeHistory,
             mealsByDate: mealsByDate,
             profile: userProfile,
             bedtimeMinuteOfDay: plan.bedtimeHour * 60 + plan.bedtimeMinute
         )
+        cachedPersonalSensitivityTwin = result
+        return result
     }
 
     var proactiveImmunityRadarSnapshot: ProactiveImmunityRadarSnapshot {
+        ensureDerivedCacheFresh()
+        if let hit = cachedProactiveImmunityRadar { return hit }
         let trailing60 = trailingCalendarSummaries(days: 60).compactMap(\.summary)
         let jMap = journalCheckinsByDate[selectedDateIso] ?? [:]
         let mood = journalMoodByDate[selectedDateIso]
@@ -1909,7 +1996,7 @@ final class ImprovingStore: ObservableObject {
             settings: cycleTrackingSettings,
             referenceDate: selectedDate
         )?.isLutealCalibrationActive == true
-        return WhoopPhysiologyEngine.computeProactiveImmunityRadar(
+        let result = WhoopPhysiologyEngine.computeProactiveImmunityRadar(
             todaySummary: currentDaySummary,
             trailing60Summaries: trailing60,
             acwr: overtrainingAssessment.acwr,
@@ -1918,19 +2005,29 @@ final class ImprovingStore: ObservableObject {
             noteToday: note,
             lutealPhaseActive: lutealActive
         )
+        cachedProactiveImmunityRadar = result
+        return result
     }
 
     // MARK: - Precision Diagnostics, Recovery Drivers, Dynamic LTHR & Dual-Sensor 48h Export (Phases 1–6)
 
     var todayConfidenceEvaluation: DayConfidenceEvaluation {
+        ensureDerivedCacheFresh()
+        if let hit = cachedTodayConfidence { return hit }
         let priorNights = activeHistory.values.filter { $0.dateIso < selectedDateIso && $0.hrvMs != nil }.count
         let day = currentDaySummary ?? RealBiometricDaySummary(dateIso: selectedDateIso)
-        return WhoopPhysiologyEngine.evaluateDayConfidence(day: day, baselineNights: priorNights)
+        let result = WhoopPhysiologyEngine.evaluateDayConfidence(day: day, baselineNights: priorNights)
+        cachedTodayConfidence = result
+        return result
     }
 
     var todayRecoveryDriversBreakdown: RecoveryDriversBreakdown {
+        ensureDerivedCacheFresh()
+        if let hit = cachedRecoveryDrivers { return hit }
         guard let d = currentDaySummary, d.hasRecordedSleep else {
-            return RecoveryDriversBreakdown(drivers: [], parasympatheticSaturationDetected: false, parasympatheticNote: nil)
+            let empty = RecoveryDriversBreakdown(drivers: [], parasympatheticSaturationDetected: false, parasympatheticNote: nil)
+            cachedRecoveryDrivers = empty
+            return empty
         }
         let priorDays = activeHistory.values.filter { $0.dateIso < selectedDateIso }.sorted { $0.dateIso < $1.dateIso }
         let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile)
@@ -1970,7 +2067,7 @@ final class ImprovingStore: ObservableObject {
             referenceDate: selectedDate
         )?.isLutealCalibrationActive == true
         let sleepMetric = (activeMethod == .whoop) ? (d.sleepPerformancePct ?? d.sleepPct) : d.sleepPct
-        return WhoopPhysiologyEngine.computeRecoveryDrivers(
+        let result = WhoopPhysiologyEngine.computeRecoveryDrivers(
             hrvMs: d.hrvMs,
             rhrBpm: d.restingHrBpm,
             respRpm: d.respRateRpm,
@@ -1984,19 +2081,29 @@ final class ImprovingStore: ObservableObject {
             method: activeMethod,
             lutealPhaseActive: lutealActive
         )
+        cachedRecoveryDrivers = result
+        return result
     }
 
     var dynamicLthrEstimate: LactateThresholdEstimate {
+        ensureDerivedCacheFresh()
+        if let hit = cachedDynamicLthr { return hit }
         let hist = activeHistory.values.sorted { $0.dateIso < $1.dateIso }
         let peak = WhoopPhysiologyEngine.computeObservedPeakHrBpm(history: hist, profile: userProfile)
-        return WhoopPhysiologyEngine.estimateDynamicLthr(history: hist, profile: userProfile, observedPeakHrBpm: peak)
+        let result = WhoopPhysiologyEngine.estimateDynamicLthr(history: hist, profile: userProfile, observedPeakHrBpm: peak)
+        cachedDynamicLthr = result
+        return result
     }
 
     var runningBiomechanicsSnapshot: NeuromuscularFatigueSnapshot? {
+        ensureDerivedCacheFresh()
+        if let hit = cachedRunningBiomechanics { return hit }
         let recentWks = trailingCalendarSummaries(days: 28)
             .compactMap { $0.summary }
             .flatMap(\.workouts)
-        return WhoopPhysiologyEngine.evaluateRunningBiomechanics(recentWorkouts: recentWks)
+        let result = WhoopPhysiologyEngine.evaluateRunningBiomechanics(recentWorkouts: recentWks)
+        cachedRunningBiomechanics = .some(result)
+        return result
     }
 
     /// Exports an anonymized 48-hour dual-sensor diagnostic JSON report (Watch vs WHOOP concordance, R-R coverage,

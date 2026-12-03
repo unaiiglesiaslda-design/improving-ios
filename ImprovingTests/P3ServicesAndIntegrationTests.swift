@@ -4785,4 +4785,96 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertTrue(hist.contains("mensaje 11"))
         XCTAssertFalse(hist.contains("mensaje 0"))
     }
+
+    // MARK: - Persistent WHOOP BLE Telemetry Isolation, Off-Main Coalesced Fusion & Memoization
+
+    @MainActor
+    func testWhoopBleTelemetryIsolationPersistentCacheAndMemoization() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("improving_ble_perf_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let storeUrl = tmpDir.appendingPathComponent("store.json")
+
+        let store = ImprovingStore(persistenceURL: storeUrl)
+        store.hasImportedOrPairedRealData = true
+
+        // 1. High-frequency BLE telemetry & sensor cache mutations MUST trigger ZERO ImprovingStore.objectWillChange redraw storms!
+        var storeRedraws = 0
+        var telemetryUpdates = 0
+        var bag = Set<AnyCancellable>()
+        store.objectWillChange.sink { storeRedraws += 1 }.store(in: &bag)
+        store.liveBleTelemetry.objectWillChange.sink { telemetryUpdates += 1 }.store(in: &bag)
+
+        let nowSec = Int(Date().timeIntervalSince1970)
+        let todayIso = store.isoFormatter.string(from: Date())
+        for bpm in [62, 64, 63, 66, 65] {
+            store.whoopLiveHrBpm = bpm
+            store.whoopPacketsReceived += 1
+        }
+        store.whoopBacklogPagesBehind = 4
+        store.whoopClockDriftSeconds = -12
+        store.appendBleLog("Test live BLE log")
+
+        let liveStream = Streams(
+            hr: [HRSample(ts: nowSec, bpm: 65)],
+            rr: [RRInterval(ts: nowSec, rrMs: 920, srcChannel: .whoop4Standard)]
+        )
+        _ = DualSensorFusionEngine.ingestStreamsIntoCache(
+            liveStream,
+            family: .whoop4,
+            cache: &store.whoopSensorCacheByDate,
+            isHistoricalOffload: false
+        )
+
+        XCTAssertEqual(storeRedraws, 0, "Live BLE telemetry & sensor cache mutations must NEVER fire whole-app ImprovingStore.objectWillChange!")
+        XCTAssertGreaterThan(telemetryUpdates, 0)
+        XCTAssertEqual(store.liveBleTelemetry.liveHrBpm, 65)
+        XCTAssertEqual(store.liveBleTelemetry.cachedDaysCount, 1)
+        XCTAssertEqual(store.liveBleTelemetry.backlogPagesBehind, 4)
+        XCTAssertEqual(store.liveBleTelemetry.clockDriftSeconds, -12)
+
+        // 2. Historical chunk ingestion queues coalesced fusion & persists whoopcache without blocking; background flush completes fusion & disk write!
+        let chunkStreams = Streams(
+            hr: (0..<12).map { HRSample(ts: nowSec - $0 * 60, bpm: 58 + ($0 % 5)) },
+            rr: (0..<12).map { RRInterval(ts: nowSec - $0 * 60, rrMs: 960 + ($0 % 4) * 18, srcChannel: .whoop4Historical) }
+        )
+        store.ingestWhoopHistoricalChunk(streams: chunkStreams, endData: [1, 2, 3, 4, 5, 6, 7, 8])
+        XCTAssertTrue(store.pendingWhoopFusionDates.contains(todayIso))
+
+        store.handleAppEnteredBackground(flushDisk: true)
+        XCTAssertTrue(store.pendingWhoopFusionDates.isEmpty)
+        XCTAssertNotNil(store.realHistory[todayIso])
+
+        let reloaded = ImprovingStore(persistenceURL: storeUrl)
+        XCTAssertEqual(reloaded.whoopSensorCacheByDate.count, 1)
+        XCTAssertEqual(reloaded.liveBleTelemetry.cachedDaysCount, 1)
+
+        // 3. Heavy physiological snapshots are memoized in O(1) via ensureDerivedCacheFresh() and invalidate cleanly on dataRevision change
+        _ = store.healthMonitorAlert(for: todayIso)
+        _ = store.overtrainingAssessment
+        _ = store.morningBriefingSnapshot
+        _ = store.proactiveImmunityRadarSnapshot
+        _ = store.todayConfidenceEvaluation
+        _ = store.dynamicLthrEstimate
+        _ = store.personalSensitivityTwinSnapshot
+        _ = store.todayRecoveryDriversBreakdown
+        _ = store.runningBiomechanicsSnapshot
+
+        XCTAssertNotNil(store.cachedHealthMonitorAlerts[todayIso])
+        XCTAssertNotNil(store.cachedOvertrainingAssessment)
+        XCTAssertNotNil(store.cachedMorningBriefing)
+        XCTAssertNotNil(store.cachedProactiveImmunityRadar)
+        XCTAssertNotNil(store.cachedTodayConfidence)
+        XCTAssertNotNil(store.cachedDynamicLthr)
+        XCTAssertNotNil(store.cachedPersonalSensitivityTwin)
+        XCTAssertNotNil(store.cachedRecoveryDrivers)
+        XCTAssertNotNil(store.cachedRunningBiomechanics)
+
+        store.dataRevision += 1
+        store.ensureDerivedCacheFresh()
+        XCTAssertTrue(store.cachedHealthMonitorAlerts.isEmpty)
+        XCTAssertNil(store.cachedMorningBriefing)
+        XCTAssertNil(store.cachedOvertrainingAssessment)
+        XCTAssertNil(store.cachedDynamicLthr)
+    }
 }

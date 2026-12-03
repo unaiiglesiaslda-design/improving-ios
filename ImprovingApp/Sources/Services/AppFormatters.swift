@@ -151,4 +151,18 @@ enum AppFormatters {
         f.dateFormat = "EEEEE"
         return f
     }()
+
+    @MainActor static let dayDeMonthEs: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "es_ES")
+        f.dateFormat = "d 'de' MMMM"
+        return f
+    }()
+
+    @MainActor static let dayMonthYearAtTimeEs: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "es_ES")
+        f.dateFormat = "d/M/yy 'a las' HH:mm"
+        return f
+    }()
 }

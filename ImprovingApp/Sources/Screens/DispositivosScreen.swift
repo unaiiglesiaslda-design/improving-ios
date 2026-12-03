@@ -1493,28 +1493,6 @@ private struct WhoopDualSensorHubCard: View {
     @ObservedObject var store: ImprovingStore
     @State private var diagnosticCopied = false
 
-    private var statusSubtitle: String {
-        if store.whoopOffloadingHistory {
-            if let pages = store.whoopBacklogPagesBehind, pages > 0 {
-                return "Descargando historial… (\(pages) págs. pendientes)"
-            }
-            return "Descargando historial de la pulsera…"
-        }
-        if store.whoopConnected {
-            var parts: [String] = ["Conectado"]
-            if let batt = store.whoopBatteryPct { parts.append("Batería \(batt)%") }
-            if let fw = store.whoopFirmwareVersion, !fw.isEmpty { parts.append("FW \(fw)") }
-            return parts.joined(separator: " · ")
-        }
-        if store.whoopScanning {
-            return "Buscando \(store.preferredWhoopModel.displayName)…"
-        }
-        let cachedDays = store.whoopSensorCacheByDate.count
-        return cachedDays > 0
-            ? "Desconectado · \(cachedDays)d guardados para fusión"
-            : "Conexión BLE directa · Sin suscripción WHOOP"
-    }
-
     private struct FusionMatrixRow: Identifiable {
         var id: String { title }
         let title: String
@@ -1552,13 +1530,15 @@ private struct WhoopDualSensorHubCard: View {
     var body: some View {
         BevelCard {
             VStack(alignment: .leading, spacing: 13) {
-                headerRow
+                WhoopBleStatusHeaderRow(
+                    store: store,
+                    telemetry: store.liveBleTelemetry
+                )
                 modelPickerRow
 
                 if store.whoopConnected {
                     WhoopBleConnectedRowView(
                         telemetry: store.liveBleTelemetry,
-                        cachedDaysCount: store.whoopSensorCacheByDate.count,
                         onBuzz: {
                             AppHaptics.lightImpact()
                             store.sendWhoopHapticTest()
@@ -1571,62 +1551,13 @@ private struct WhoopDualSensorHubCard: View {
                 fusionModeSection
                 hardwareTogglesSection
 
-                if !store.whoopConnected {
+                if !store.whoopConnected && !store.whoopHasSavedStrap {
                     pairingTipBox
                 }
 
-                if !store.bleLogs.isEmpty {
-                    bleLogsBox
-                }
+                WhoopBleLogsIsolatedBox(telemetry: store.liveBleTelemetry)
             }
             .padding(16)
-        }
-    }
-
-    private var headerRow: some View {
-        HStack(spacing: 10) {
-            ZStack {
-                Circle()
-                    .fill(store.whoopConnected ? BevelColors.greenSoftBg : BevelColors.cardSubtle)
-                    .frame(width: 40, height: 40)
-                Image(systemName: "wave.3.right.circle.fill")
-                    .font(.system(size: 22))
-                    .foregroundColor(store.whoopConnected ? BevelColors.emeraldEnd : BevelColors.periwinkleStart)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text("\(store.whoopConnected ? store.whoopDeviceName : store.preferredWhoopModel.displayName) + Apple Watch")
-                    .font(ImprovingFont.cardTitle(15))
-                    .foregroundColor(BevelColors.textPrimary)
-                    .lineLimit(1)
-                Text(statusSubtitle)
-                    .font(ImprovingFont.caption(11.5))
-                    .foregroundColor(store.whoopConnected ? BevelColors.emeraldEnd : BevelColors.textSecondary)
-                    .lineLimit(2)
-            }
-            Spacer(minLength: 6)
-
-            if store.whoopOffloadingHistory {
-                Button("Parar") {
-                    store.abortWhoopSync()
-                }
-                .font(ImprovingFont.caption(12))
-                .fontWeight(.bold)
-                .foregroundColor(.white)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 7)
-                .background(Capsule().fill(BevelColors.coralHigh))
-            } else {
-                Button(store.whoopScanning ? "Detener" : (store.whoopConnected ? "Sync" : "Escanear")) {
-                    AppHaptics.selection()
-                    if store.whoopConnected { store.forceWhoopSync() } else { store.toggleWhoopScan() }
-                }
-                .font(ImprovingFont.caption(12))
-                .fontWeight(.bold)
-                .foregroundColor(.white)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(Capsule().fill(store.whoopConnected ? BevelColors.emeraldEnd : BevelColors.indigoEnd))
-            }
         }
     }
 
@@ -1771,20 +1702,7 @@ private struct WhoopDualSensorHubCard: View {
             }
             .tint(BevelColors.emeraldEnd)
 
-            if let drift = store.whoopClockDriftSeconds, abs(drift) > 60 {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "clock.badge.exclamationmark")
-                        .font(.system(size: 11.5))
-                        .foregroundColor(BevelColors.amberStart)
-                        .padding(.top, 1)
-                    Text("Desfase detectado en el reloj interno de la WHOOP (\(drift) s). Mantén activa tu alarma de respaldo en iPhone/Watch.")
-                        .font(ImprovingFont.caption(10.5))
-                        .foregroundColor(BevelColors.amberStart)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(8)
-                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.amberStart.opacity(0.10)))
-            }
+            WhoopBleClockDriftBanner(telemetry: store.liveBleTelemetry)
 
             Toggle(isOn: Binding(
                 get: { store.whoopBroadcastHrEnabled },
@@ -1844,7 +1762,7 @@ private struct WhoopDualSensorHubCard: View {
                 .font(.system(size: 12))
                 .foregroundColor(BevelColors.amberStart)
                 .padding(.top, 1)
-            Text("Emparejamiento directo WHOOP 4.0: desvincula primero la app oficial de WHOOP en Ajustes → Bluetooth, quítate la pulsera, dale doble toque y mantén pulsado hasta que el LED parpadee azul, y pulsa «Escanear».")
+            Text("Emparejamiento directo WHOOP 4.0 / 5.0: desvincula primero la app oficial de WHOOP en Ajustes → Bluetooth, quítate la pulsera, dale doble toque y mantén pulsado hasta que el LED parpadee azul, y pulsa «Escanear».")
                 .font(ImprovingFont.caption(10.5))
                 .foregroundColor(BevelColors.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1852,25 +1770,146 @@ private struct WhoopDualSensorHubCard: View {
         .padding(9)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.amberStart.opacity(0.09)))
     }
+}
 
-    private var bleLogsBox: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            ForEach(Array(store.bleLogs.prefix(3).enumerated()), id: \.offset) { _, line in
-                Text("• \(line)")
-                    .font(ImprovingFont.caption(10.5))
-                    .foregroundColor(BevelColors.textMuted)
+/// Isolated header observing `LiveBleTelemetryState` so backlog page ticks & reconnecting transitions
+/// ONLY redraw this compact header instead of the full Settings screen!
+private struct WhoopBleStatusHeaderRow: View {
+    @ObservedObject var store: ImprovingStore
+    @ObservedObject var telemetry: LiveBleTelemetryState
+
+    private var isReconnecting: Bool {
+        !store.whoopConnected && (telemetry.connectionState == .connecting || telemetry.connectionState == .discovering)
+    }
+
+    private var statusSubtitle: String {
+        if store.whoopOffloadingHistory {
+            if let pages = telemetry.backlogPagesBehind, pages > 0 {
+                return "Descargando historial… (\(pages) págs. pendientes)"
+            }
+            return "Descargando historial de la pulsera…"
+        }
+        if store.whoopConnected {
+            var parts: [String] = ["Conectado · 2º plano activo"]
+            if let batt = store.whoopBatteryPct { parts.append("Batería \(batt)%") }
+            if let fw = store.whoopFirmwareVersion, !fw.isEmpty { parts.append("FW \(fw)") }
+            return parts.joined(separator: " · ")
+        }
+        if isReconnecting {
+            return "Reconectando automáticamente con tu WHOOP…"
+        }
+        if store.whoopScanning {
+            return "Buscando \(store.preferredWhoopModel.displayName)…"
+        }
+        let cachedDays = telemetry.cachedDaysCount
+        if store.whoopHasSavedStrap {
+            return cachedDays > 0
+                ? "Emparejada en espera · \(cachedDays)d guardados"
+                : "Emparejada · Pulsa Reconectar si pausaste el enlace"
+        }
+        return cachedDays > 0
+            ? "Desconectado · \(cachedDays)d guardados para fusión"
+            : "Conexión BLE directa · Sin suscripción WHOOP"
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(store.whoopConnected ? BevelColors.greenSoftBg : (isReconnecting ? BevelColors.skySoftBg : BevelColors.cardSubtle))
+                    .frame(width: 40, height: 40)
+                if isReconnecting {
+                    ProgressView()
+                        .scaleEffect(0.8)
+                        .tint(BevelColors.skyBlue)
+                } else {
+                    Image(systemName: "wave.3.right.circle.fill")
+                        .font(.system(size: 22))
+                        .foregroundColor(store.whoopConnected ? BevelColors.emeraldEnd : BevelColors.periwinkleStart)
+                }
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(store.whoopConnected || store.whoopHasSavedStrap ? store.whoopDeviceName : store.preferredWhoopModel.displayName) + Apple Watch")
+                    .font(ImprovingFont.cardTitle(15))
+                    .foregroundColor(BevelColors.textPrimary)
+                    .lineLimit(1)
+                Text(statusSubtitle)
+                    .font(ImprovingFont.caption(11.5))
+                    .foregroundColor(store.whoopConnected ? BevelColors.emeraldEnd : (isReconnecting ? BevelColors.skyBlue : BevelColors.textSecondary))
                     .lineLimit(2)
             }
+            Spacer(minLength: 6)
+
+            if store.whoopOffloadingHistory {
+                Button("Parar") {
+                    store.abortWhoopSync()
+                }
+                .font(ImprovingFont.caption(12))
+                .fontWeight(.bold)
+                .foregroundColor(.white)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(BevelColors.coralHigh))
+            } else {
+                let btnLabel = store.whoopScanning ? "Detener" : (store.whoopConnected ? "Sync" : (store.whoopHasSavedStrap ? "Reconectar" : "Escanear"))
+                Button(btnLabel) {
+                    AppHaptics.selection()
+                    if store.whoopConnected { store.forceWhoopSync() } else { store.toggleWhoopScan() }
+                }
+                .font(ImprovingFont.caption(12))
+                .fontWeight(.bold)
+                .foregroundColor(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(store.whoopConnected ? BevelColors.emeraldEnd : BevelColors.indigoEnd))
+            }
         }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+    }
+}
+
+private struct WhoopBleClockDriftBanner: View {
+    @ObservedObject var telemetry: LiveBleTelemetryState
+
+    var body: some View {
+        if let drift = telemetry.clockDriftSeconds, abs(drift) > 60 {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "clock.badge.exclamationmark")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(BevelColors.amberStart)
+                    .padding(.top, 1)
+                Text("Desfase detectado en el reloj interno de la WHOOP (\(drift) s). Mantén activa tu alarma de respaldo en iPhone/Watch.")
+                    .font(ImprovingFont.caption(10.5))
+                    .foregroundColor(BevelColors.amberStart)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.amberStart.opacity(0.10)))
+        }
+    }
+}
+
+private struct WhoopBleLogsIsolatedBox: View {
+    @ObservedObject var telemetry: LiveBleTelemetryState
+
+    var body: some View {
+        if !telemetry.bleLogs.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(Array(telemetry.bleLogs.prefix(3).enumerated()), id: \.offset) { _, line in
+                    Text("• \(line)")
+                        .font(ImprovingFont.caption(10.5))
+                        .foregroundColor(BevelColors.textMuted)
+                        .lineLimit(2)
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+        }
     }
 }
 
 private struct WhoopBleConnectedRowView: View {
     @ObservedObject var telemetry: LiveBleTelemetryState
-    let cachedDaysCount: Int
     let onBuzz: () -> Void
     let onDisconnect: () -> Void
 
@@ -1887,8 +1926,8 @@ private struct WhoopBleConnectedRowView: View {
                 .font(ImprovingFont.caption(11))
                 .monospacedDigit()
                 .foregroundColor(BevelColors.textMuted)
-            if cachedDaysCount > 0 {
-                Text("· \(cachedDaysCount)d")
+            if telemetry.cachedDaysCount > 0 {
+                Text("· \(telemetry.cachedDaysCount)d")
                     .font(ImprovingFont.caption(11))
                     .monospacedDigit()
                     .foregroundColor(BevelColors.textMuted)
