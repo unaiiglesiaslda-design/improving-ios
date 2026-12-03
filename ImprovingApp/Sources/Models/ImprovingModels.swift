@@ -1560,6 +1560,90 @@ struct AnalyzedMealEstimate: Equatable {
     var dishwareMatchedLabel: String? = nil
 }
 
+// MARK: - Coach AI Engine Selection (Gemini Cloud / Hybrid / Apple Intelligence On-Device / Sin IA)
+
+enum CoachAIEngine: String, Codable, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
+    case gemini = "gemini"
+    case hybrid = "hybrid"
+    case appleIntelligence = "apple_intelligence"
+    case disabled = "disabled"
+
+    var id: String { rawValue }
+
+    var shortTitle: String {
+        switch self {
+        case .gemini: return "Gemini"
+        case .hybrid: return "Híbrido"
+        case .appleIntelligence: return "Apple Int."
+        case .disabled: return "Sin IA"
+        }
+    }
+
+    var fullTitle: String {
+        switch self {
+        case .gemini: return "Gemini (Nube)"
+        case .hybrid: return "Híbrido (Apple Int. + Gemini)"
+        case .appleIntelligence: return "Apple Intelligence (En tu iPhone)"
+        case .disabled: return "Sin IA (Modo puro de métricas)"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .gemini:
+            return "Máxima capacidad de razonamiento, fotos en el chat, escáner visual de comidas, analíticas y contexto completo."
+        case .hybrid:
+            return "Apple Intelligence local y privado para chat diario, cápsulas y resumen semanal; Gemini automático cuando subes fotos o pides análisis profundos."
+        case .appleIntelligence:
+            return "100 % en tu iPhone (iOS 26+), gratis, offline y privacidad total: ningún dato de salud sale del dispositivo. Solo texto."
+        case .disabled:
+            return "Oculta por completo el Coach IA, las tarjetas de consejos y cualquier rastro o botón de IA en toda la app. Cero llamadas de IA."
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .gemini: return "sparkles"
+        case .hybrid: return "brain.head.profile"
+        case .appleIntelligence: return "cpu.fill"
+        case .disabled: return "eye.slash.fill"
+        }
+    }
+
+    var usesAppleIntelligence: Bool {
+        self == .appleIntelligence || self == .hybrid
+    }
+
+    var allowsCloudGemini: Bool {
+        self == .gemini || self == .hybrid
+    }
+}
+
+enum AppleIntelligenceAvailabilityStatus: Equatable, Sendable {
+    case available
+    case deviceNotEligible
+    case appleIntelligenceNotEnabled
+    case modelNotReady
+    case requiresIOS26OrSDK
+    case unavailableOther(String)
+
+    var isAvailable: Bool {
+        if case .available = self { return true }
+        return false
+    }
+
+    var badgeText: String {
+        switch self {
+        case .available: return "Disponible en este iPhone"
+        case .deviceNotEligible: return "iPhone no compatible (requiere 15 Pro o posterior)"
+        case .appleIntelligenceNotEnabled: return "Desactivado en Ajustes de iOS"
+        case .modelNotReady: return "Descargando modelo en iOS…"
+        case .requiresIOS26OrSDK: return "Requiere iOS 26 con Apple Intelligence"
+        case .unavailableOther(let msg): return msg
+        }
+    }
+}
+
 struct CustomJournalHabit: Identifiable, Codable, Equatable, Hashable {
     let id: String
     var emoji: String

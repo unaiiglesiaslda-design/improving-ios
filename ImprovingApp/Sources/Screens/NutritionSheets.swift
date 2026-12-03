@@ -517,7 +517,7 @@ struct NutritionInfoSheet: View {
                             Text("Cómo funciona tu Puntuación de nutrición")
                                 .font(ImprovingFont.sectionTitle(18))
                                 .foregroundColor(BevelColors.textPrimary)
-                            Text("La puntuación del 1 al 100 resume la calidad global de los alimentos que registras cada día mediante foto o texto con Gemini IA, ponderando cada plato según su energía y los 11 factores de calidad alimentaria.")
+                            Text("La puntuación del 1 al 100 resume la calidad global de los alimentos que registras cada día mediante foto, código de barras o texto, ponderando cada plato según su energía y los 11 factores de calidad alimentaria.")
                                 .font(ImprovingFont.body(14))
                                 .foregroundColor(BevelColors.textSecondary)
                             Text("Las matrices de puntos muestran el llenado de tus metas diarias de Grasas, Carbohidratos y Proteína, y Energía neta compara lo ingerido frente a tu gasto total real (metabolismo basal + calorías activas de Apple Salud).")
@@ -614,14 +614,14 @@ struct MealComposerSheet: View {
                     BevelCard(cornerRadius: 20) {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack(spacing: 7) {
-                                Image(systemName: "sparkles")
+                                Image(systemName: store.isAIEnabled ? "sparkles" : "fork.knife")
                                     .font(.system(size: 14, weight: .bold))
                                     .foregroundColor(BevelColors.greenPrimary)
-                                Text("ESCÁNER NUTRICIONAL IA (FOTO, ETIQUETA O TEXTO)")
+                                Text(store.isAIEnabled ? "ESCÁNER NUTRICIONAL IA (FOTO, ETIQUETA O TEXTO)" : "REGISTRO RÁPIDO (CÓDIGO, ETIQUETA O BD LOCAL)")
                                     .font(ImprovingFont.microLabel(10.5))
                                     .foregroundColor(BevelColors.greenPrimary)
                                 Spacer()
-                                if let badge = aiModelBadge {
+                                if store.isAIEnabled, let badge = aiModelBadge {
                                     Text(badge)
                                         .font(ImprovingFont.caption(10.5))
                                         .foregroundColor(BevelColors.skyBlue)
@@ -759,23 +759,25 @@ struct MealComposerSheet: View {
                                 }
 
                                 // Photo-Only Precision Mode Selector (Rápido vs Pro Consenso 2-Pasadas)
-                                HStack(spacing: 8) {
-                                    Image(systemName: maxPrecisionPro ? "scope" : "bolt.fill")
-                                        .font(.system(size: 11.5, weight: .bold))
-                                        .foregroundColor(maxPrecisionPro ? BevelColors.greenPrimary : BevelColors.amberStart)
-                                    Text(maxPrecisionPro ? "Modo Solo Foto: Pro Consenso (área cm² + doble verificación)" : "Modo Rápido (1 pasada)")
-                                        .font(ImprovingFont.caption(11))
-                                        .foregroundColor(BevelColors.textSecondary)
-                                        .lineLimit(1)
-                                    Spacer(minLength: 4)
-                                    Toggle("", isOn: $maxPrecisionPro)
-                                        .labelsHidden()
-                                        .tint(BevelColors.emeraldEnd)
-                                        .scaleEffect(0.8)
+                                if store.isAIEnabled {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: maxPrecisionPro ? "scope" : "bolt.fill")
+                                            .font(.system(size: 11.5, weight: .bold))
+                                            .foregroundColor(maxPrecisionPro ? BevelColors.greenPrimary : BevelColors.amberStart)
+                                        Text(maxPrecisionPro ? "Modo Solo Foto: Pro Consenso (área cm² + doble verificación)" : "Modo Rápido (1 pasada)")
+                                            .font(ImprovingFont.caption(11))
+                                            .foregroundColor(BevelColors.textSecondary)
+                                            .lineLimit(1)
+                                        Spacer(minLength: 4)
+                                        Toggle("", isOn: $maxPrecisionPro)
+                                            .labelsHidden()
+                                            .tint(BevelColors.emeraldEnd)
+                                            .scaleEffect(0.8)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(RoundedRectangle(cornerRadius: 11).fill(BevelColors.cardSubtle.opacity(0.85)))
                                 }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(RoundedRectangle(cornerRadius: 11).fill(BevelColors.cardSubtle.opacity(0.85)))
                             }
 
                             TextField(
@@ -793,10 +795,10 @@ struct MealComposerSheet: View {
                                 HStack(spacing: 8) {
                                     if isAnalyzingAI {
                                         ProgressView().tint(.white)
-                                        Text("Desglosando ingredientes y validando en BD…")
+                                        Text(store.isAIEnabled ? "Desglosando ingredientes y validando en BD…" : "Buscando en tabla local y etiqueta…")
                                     } else {
-                                        Image(systemName: "wand.and.stars")
-                                        Text("Analizar plato con alta precisión IA")
+                                        Image(systemName: store.isAIEnabled ? "wand.and.stars" : "magnifyingglass")
+                                        Text(store.isAIEnabled ? "Analizar plato con alta precisión IA" : "Calcular macros en local (BD / etiqueta)")
                                     }
                                 }
                                 .font(ImprovingFont.cardTitle(14))
@@ -836,7 +838,7 @@ struct MealComposerSheet: View {
                                                 .background(Capsule().fill(BevelColors.skyBlue.opacity(0.14)))
                                         }
 
-                                        if let agree = consensusAgreementDraft {
+                                        if store.isAIEnabled, let agree = consensusAgreementDraft {
                                             Text("Consenso \(agree)%")
                                                 .font(ImprovingFont.caption(10.5))
                                                 .fontWeight(.semibold)
@@ -872,7 +874,7 @@ struct MealComposerSheet: View {
                     }
 
                     // 1B. 1-Tap Clarification Chips (when AI spots hidden oil, milk type, sauce or portion ambiguity)
-                    if !clarificationsDraft.isEmpty {
+                    if store.isAIEnabled && !clarificationsDraft.isEmpty {
                         BevelCard(cornerRadius: 18) {
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack(spacing: 6) {
@@ -985,36 +987,38 @@ struct MealComposerSheet: View {
                                     }
                                 }
 
-                                Divider().background(BevelColors.divider)
+                                if store.isAIEnabled {
+                                    Divider().background(BevelColors.divider)
 
-                                // 1-turn Conversational AI Correction Bar
-                                HStack(spacing: 8) {
-                                    TextField("Corregir con IA: ej. era pavo y me dejé un tercio", text: $refinementText)
-                                        .font(ImprovingFont.caption(12.5))
-                                        .foregroundColor(BevelColors.textPrimary)
-                                        .padding(9)
-                                        .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                                    // 1-turn Conversational AI Correction Bar
+                                    HStack(spacing: 8) {
+                                        TextField("Corregir con IA: ej. era pavo y me dejé un tercio", text: $refinementText)
+                                            .font(ImprovingFont.caption(12.5))
+                                            .foregroundColor(BevelColors.textPrimary)
+                                            .padding(9)
+                                            .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
 
-                                    Button {
-                                        let corr = refinementText.trimmingCharacters(in: .whitespacesAndNewlines)
-                                        guard !corr.isEmpty else { return }
-                                        refinementText = ""
-                                        runRefinement(instruction: corr)
-                                    } label: {
-                                        if isAnalyzingAI {
-                                            ProgressView().scaleEffect(0.75).tint(.white)
-                                                .frame(width: 68, height: 34)
-                                                .background(Capsule().fill(BevelColors.indigoEnd))
-                                        } else {
-                                            Text("Refinar")
-                                                .font(ImprovingFont.caption(12))
-                                                .fontWeight(.bold)
-                                                .foregroundColor(.white)
-                                                .frame(width: 68, height: 34)
-                                                .background(Capsule().fill(BevelColors.indigoEnd))
+                                        Button {
+                                            let corr = refinementText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                            guard !corr.isEmpty else { return }
+                                            refinementText = ""
+                                            runRefinement(instruction: corr)
+                                        } label: {
+                                            if isAnalyzingAI {
+                                                ProgressView().scaleEffect(0.75).tint(.white)
+                                                    .frame(width: 68, height: 34)
+                                                    .background(Capsule().fill(BevelColors.indigoEnd))
+                                            } else {
+                                                Text("Refinar")
+                                                    .font(ImprovingFont.caption(12))
+                                                    .fontWeight(.bold)
+                                                    .foregroundColor(.white)
+                                                    .frame(width: 68, height: 34)
+                                                    .background(Capsule().fill(BevelColors.indigoEnd))
+                                            }
                                         }
+                                        .disabled(isAnalyzingAI || refinementText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                     }
-                                    .disabled(isAnalyzingAI || refinementText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                 }
                             }
                             .padding(14)
@@ -1377,7 +1381,8 @@ struct MealComposerSheet: View {
                             .padding(.vertical, 1.5)
                             .background(Capsule().fill(BevelColors.amberStart.opacity(0.16)))
                     } else if let src = item.dbSource, !src.isEmpty {
-                        Text(src)
+                        let shownSrc = (!store.isAIEnabled && src == "IA") ? "Local" : src
+                        Text(shownSrc)
                             .font(ImprovingFont.caption(9.5))
                             .fontWeight(.semibold)
                             .foregroundColor(src == "IA" ? BevelColors.textMuted : BevelColors.greenPrimary)
@@ -1624,13 +1629,13 @@ struct MealComposerSheet: View {
         let existingDishware = matchedDishware
         let existingJpegs = capturedJpegs
         let bestDepth = resolvedBestDepthMetrics
-        let useProConsensus = maxPrecisionPro
+        let useProConsensus = store.isAIEnabled && maxPrecisionPro
         let savedFoods = store.savedFoodsLibrary
         let implicitCtx = ImplicitMealContextBuilder.buildContext(mealsByDate: store.mealsByDate)
-        let key = store.geminiApiKey
+        let key = store.effectiveCloudAIAllowed ? store.geminiApiKey : ""
         let model = store.selectedGeminiModel
-        let allowCloud = store.cloudAIEnabled
-        let allowKeyless = store.allowKeylessAIFallback
+        let allowCloud = store.effectiveCloudAIAllowed
+        let allowKeyless = store.coachAIEngine.allowsCloudGemini && store.allowKeylessAIFallback
 
         Task {
             // Guarantee on-device Vision preprocess + personal dishware match finished before hitting Gemini
@@ -1708,10 +1713,10 @@ struct MealComposerSheet: View {
         let dishware = matchedDishware
         let savedFoods = store.savedFoodsLibrary
         let implicitCtx = ImplicitMealContextBuilder.buildContext(mealsByDate: store.mealsByDate)
-        let key = store.geminiApiKey
+        let key = store.effectiveCloudAIAllowed ? store.geminiApiKey : ""
         let model = store.selectedGeminiModel
-        let allowCloud = store.cloudAIEnabled
-        let allowKeyless = store.allowKeylessAIFallback
+        let allowCloud = store.effectiveCloudAIAllowed
+        let allowKeyless = store.coachAIEngine.allowsCloudGemini && store.allowKeylessAIFallback
 
         Task {
             let est = await GeminiCoachService.shared.analyzeMealWithAI(

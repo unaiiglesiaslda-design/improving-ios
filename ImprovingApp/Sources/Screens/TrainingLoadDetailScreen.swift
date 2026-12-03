@@ -277,13 +277,15 @@ struct TrainingLoadDetailScreen: View {
             .background(BevelColors.canvas)
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            FloatingMetricAiCoachOverlay(
-                metricKey: "tl_\(selectedTab.rawValue)_\(selectedRange)_\(windowPageOffset)",
-                metricTitle: isCardio ? "Carga cardíaca" : "Carga muscular",
-                insight: aiInsight,
-                scrollCollapseSignal: scrollCollapseSignal,
-                leadingEmoji: isCardio ? "🚴" : "🏋️"
-            )
+            if store.isAIEnabled {
+                FloatingMetricAiCoachOverlay(
+                    metricKey: "tl_\(selectedTab.rawValue)_\(selectedRange)_\(windowPageOffset)",
+                    metricTitle: isCardio ? "Carga cardíaca" : "Carga muscular",
+                    insight: aiInsight,
+                    scrollCollapseSignal: scrollCollapseSignal,
+                    leadingEmoji: isCardio ? "🚴" : "🏋️"
+                )
+            }
         }
         .onAppear { selectedTab = initialTab }
         .sheet(isPresented: $showInfoSheet) {

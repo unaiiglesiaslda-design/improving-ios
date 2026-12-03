@@ -50,7 +50,7 @@ struct NutritionTrendsDetailScreen: View {
             cardDescription: "Entiende los pilares que suben o bajan tu puntuación diaria de nutrición.",
             gradientA: Color(hex: 0x2A472F),
             gradientB: Color(hex: 0x4E2B2A),
-            bodyText: "Cada comida registrada con Gemini IA o de forma manual aporta puntos positivos en 6 factores protectores (cereales integrales, verdura, grasas saludables, fruta, frutos secos/legumbres y omega-3) y evalúa 5 factores límite (azúcar añadido, sodio, carne roja, carne procesada y alcohol). Mantener los factores negativos por debajo del umbral seguro maximiza tu VFC y recuperación nocturna."
+            bodyText: "Cada comida registrada aporta puntos positivos en 6 factores protectores (cereales integrales, verdura, grasas saludables, fruta, frutos secos/legumbres y omega-3) y evalúa 5 factores límite (azúcar añadido, sodio, carne roja, carne procesada y alcohol). Mantener los factores negativos por debajo del umbral seguro maximiza tu VFC y recuperación nocturna."
         )
     ]
 
@@ -220,13 +220,15 @@ struct NutritionTrendsDetailScreen: View {
             }
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            FloatingMetricAiCoachOverlay(
-                metricKey: "nut_trend_\(activeTab.rawValue)_\(store.selectedDateIso)",
-                metricTitle: activeTab.rawValue,
-                insight: buildAiInsight(todayTotals: todayTotals, todayNet: todayNet),
-                scrollCollapseSignal: scrollCollapseSignal,
-                leadingEmoji: activeTab == .score ? "📉" : (activeTab == .macroBalance ? "🍪" : "🔥")
-            )
+            if store.isAIEnabled {
+                FloatingMetricAiCoachOverlay(
+                    metricKey: "nut_trend_\(activeTab.rawValue)_\(store.selectedDateIso)",
+                    metricTitle: activeTab.rawValue,
+                    insight: buildAiInsight(todayTotals: todayTotals, todayNet: todayNet),
+                    scrollCollapseSignal: scrollCollapseSignal,
+                    leadingEmoji: activeTab == .score ? "📉" : (activeTab == .macroBalance ? "🍪" : "🔥")
+                )
+            }
         }
         .background(BevelColors.canvas)
         .onAppear {
@@ -1133,7 +1135,7 @@ struct NutritionTrendsDetailScreen: View {
                 let msg = "Tu puntuación de nutrición hoy es \(s)/100 con \(todayTotals.mealCount) evento(s). Prioriza proteína magra, verduras y cereales integrales para impulsarla hacia 80+."
                 return MetricFloatingAiInsight(shortPillText: pill, expandedHeadline: "PUNTUACIÓN DE NUTRICIÓN", shortExpandedMessage: msg, expandedMessage: msg, structureIndex: 0, variationSeed: 1)
             }
-            let msg = "Todavía no has registrado comidas en esta fecha. Haz una foto o descríbela con Gemini IA para calcular tu puntuación real."
+            let msg = "Todavía no has registrado comidas en esta fecha. Registra tu primer plato para calcular tu puntuación real."
             return MetricFloatingAiInsight(shortPillText: "Sin comidas hoy", expandedHeadline: "PUNTUACIÓN DE NUTRICIÓN", shortExpandedMessage: msg, expandedMessage: msg, structureIndex: 0, variationSeed: 1)
 
         case .macroBalance:

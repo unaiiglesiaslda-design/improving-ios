@@ -189,7 +189,7 @@ struct NutricionScreen: View {
                                     Button {
                                         activeSheet = .mealComposer(existing: nil, mode: .standard)
                                     } label: {
-                                        Label("Registrar comida con IA (foto/texto)", systemImage: "camera.viewfinder")
+                                        Label(store.isAIEnabled ? "Registrar comida con IA (foto/texto)" : "Registrar comida", systemImage: store.isAIEnabled ? "camera.viewfinder" : "fork.knife")
                                     }
                                     Button {
                                         activeSheet = .mealComposer(existing: nil, mode: .barcode)
@@ -210,7 +210,7 @@ struct NutricionScreen: View {
                                         Label("Alcohol", systemImage: "wineglass.fill")
                                     }
                                     Button { onOpenNutrient("Calcio") } label: {
-                                        Label("Calcio (\(Int(store.totalCalciumTodayMg.rounded())) mg)", systemImage: "sparkles")
+                                        Label("Calcio (\(Int(store.totalCalciumTodayMg.rounded())) mg)", systemImage: "capsule.fill")
                                     }
                                 } label: {
                                     Image(systemName: "ellipsis")
@@ -624,7 +624,7 @@ struct NutricionScreen: View {
                                         Button {
                                             activeSheet = .mealComposer(existing: nil, mode: .standard)
                                         } label: {
-                                            Label("Escanear plato con IA o registrar manual", systemImage: "camera.viewfinder")
+                                            Label(store.isAIEnabled ? "Escanear plato con IA o registrar manual" : "Registrar comida o código de barras", systemImage: store.isAIEnabled ? "camera.viewfinder" : "plus.circle.fill")
                                                 .font(ImprovingFont.cardTitle(13.5))
                                                 .foregroundColor(.white)
                                                 .frame(maxWidth: .infinity)

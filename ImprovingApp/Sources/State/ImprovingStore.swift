@@ -104,6 +104,7 @@ final class ImprovingStore: ObservableObject {
         var whoopBroadcastHrEnabled: Bool?
         var whoopFirmwareAlarmSyncEnabled: Bool?
         var whoopSensorCacheByDate: [String: WhoopBleDailySensorCache]?
+        var coachAIEngine: CoachAIEngine?
     }
 
     static weak var activeSharedStore: ImprovingStore?
@@ -291,9 +292,18 @@ final class ImprovingStore: ObservableObject {
     @Published var importStatus: ExportImportStatus = ExportImportStatus()
     @Published var geminiApiKey: String = ""
     @Published var selectedGeminiModel: String = "auto"
+    @Published var coachAIEngine: CoachAIEngine = .gemini
     @Published var cloudAIEnabled: Bool = true
     @Published var allowKeylessAIFallback: Bool = false
     @Published var redactPIIFromAI: Bool = false
+
+    var isAIEnabled: Bool {
+        coachAIEngine != .disabled
+    }
+
+    var effectiveCloudAIAllowed: Bool {
+        cloudAIEnabled && coachAIEngine.allowsCloudGemini
+    }
     @Published var persistenceRecoveryNotice: String? = nil
     @Published var coachMessages: [CoachChatMessage] = []
     @Published var coachThreads: [CoachChatThread] = [] {

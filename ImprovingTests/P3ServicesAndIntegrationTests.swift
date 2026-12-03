@@ -4642,4 +4642,147 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertTrue(ctx.contains("0%"))
         XCTAssertTrue(ctx.contains("España"))
     }
+
+    // MARK: - 4-Mode Coach AI Engine (Gemini / Hybrid / Apple Intelligence / Sin IA) & Zero-AI Isolation
+
+    @MainActor
+    func testCoachAIEngineFourModesAndSinIAIsolation() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("improving_ai_engine_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let storeUrl = tmpDir.appendingPathComponent("store.json")
+
+        let store = ImprovingStore(persistenceURL: storeUrl)
+        store.cloudAIEnabled = true
+
+        // 1. Default engine is Gemini with AI enabled & cloud allowed
+        XCTAssertEqual(store.coachAIEngine, .gemini)
+        XCTAssertTrue(store.isAIEnabled)
+        XCTAssertTrue(store.effectiveCloudAIAllowed)
+        XCTAssertFalse(CoachAIEngine.gemini.usesAppleIntelligence)
+
+        // 2. Hybrid enables both Apple Intelligence and cloud Gemini fallback
+        store.setCoachAIEngine(.hybrid)
+        XCTAssertTrue(store.isAIEnabled)
+        XCTAssertTrue(store.effectiveCloudAIAllowed)
+        XCTAssertTrue(store.coachAIEngine.usesAppleIntelligence)
+        XCTAssertTrue(store.coachAIEngine.allowsCloudGemini)
+
+        // 3. Apple Intelligence is strictly on-device (NEVER allows cloud Gemini even when cloudAIEnabled == true)
+        store.setCoachAIEngine(.appleIntelligence)
+        XCTAssertTrue(store.isAIEnabled)
+        XCTAssertFalse(store.effectiveCloudAIAllowed)
+        XCTAssertTrue(store.coachAIEngine.usesAppleIntelligence)
+        XCTAssertFalse(store.coachAIEngine.allowsCloudGemini)
+
+        // 4. Sin IA (.disabled) clears caches and blocks every AI entrypoint completely
+        let dummyCard = SectionCoachingCard(
+            section: .hoy,
+            emoji: "⚡",
+            headline: "Test",
+            body: "Body",
+            slotKey: store.coachingSlotKey(for: .hoy),
+            generatedAtLabel: "10:00",
+            nextUpdateLabel: "12:00",
+            isLiveAI: true
+        )
+        store.sectionCoachingCache[dummyCard.slotKey] = dummyCard
+        store.weeklyAiInsightsCache["2026-W10"] = WeeklyAiReviewInsight(
+            weekKey: "2026-W10",
+            headline: "Semana sólida",
+            takeaways: ["Uno"],
+            generatedAtLabel: "10:00",
+            modelUsed: "gemini",
+            isLiveAI: true
+        )
+
+        store.setCoachAIEngine(.disabled)
+        XCTAssertFalse(store.isAIEnabled)
+        XCTAssertFalse(store.effectiveCloudAIAllowed)
+        XCTAssertTrue(store.sectionCoachingCache.isEmpty)
+        XCTAssertTrue(store.weeklyAiInsightsCache.isEmpty)
+        XCTAssertNil(store.coachingCard(for: .hoy))
+
+        let msgCountBefore = store.coachMessages.count
+        store.sendCoachPrompt("¿Cómo estoy hoy?")
+        XCTAssertEqual(store.coachMessages.count, msgCountBefore)
+        XCTAssertFalse(store.isCoachThinking)
+
+        store.refreshCoachingIfNeeded(for: .hoy, force: true)
+        XCTAssertFalse(store.isLoadingCoaching(for: .hoy))
+
+        let report = store.computeWeeklyReview()
+        store.generateWeeklyReviewAI(report: report, force: true)
+        XCTAssertFalse(store.isGeneratingWeeklyReviewAI)
+
+        let metricInsight = await store.fetchMetricFloatingInsight(
+            metricId: "hrv",
+            metricTitle: "VFC",
+            currentValueText: "72 ms",
+            normalRangeText: "60–85 ms",
+            recoveryPct: 80,
+            strainPct: 40,
+            hrvMs: 72,
+            restingHrBpm: 50,
+            sleepDurationText: "7h 45m",
+            energyPct: 85,
+            stressScore: 22,
+            hasData: true
+        )
+        XCTAssertNil(metricInsight)
+
+        // 5. Persisted across store restarts
+        let reloaded = ImprovingStore(persistenceURL: storeUrl)
+        XCTAssertEqual(reloaded.coachAIEngine, .disabled)
+        XCTAssertFalse(reloaded.isAIEnabled)
+
+        reloaded.setCoachAIEngine(.appleIntelligence)
+        let reloadedApple = ImprovingStore(persistenceURL: storeUrl)
+        XCTAssertEqual(reloadedApple.coachAIEngine, .appleIntelligence)
+        XCTAssertFalse(reloadedApple.effectiveCloudAIAllowed)
+
+        // 6. Apple Intelligence 4K-token context budget compaction stays strictly bounded
+        let hugePayload = """
+        {
+          "hoy": {
+            "recuperacion_pct": 84,
+            "esfuerzo_pct": 48,
+            "sueno_pct": 91,
+            "sueno_min": 465,
+            "vfc_ms": 78.4,
+            "fcr_ppm": 49.2,
+            "energia_pct": 88,
+            "estres_score": 21,
+            "pasos": 9420
+          },
+          "habitos_hoy": ["Creatina", "Magnesio", "Sol mañana"],
+          "padding": "\(String(repeating: "x", count: 9000))"
+        }
+        """
+        let compact = AppleIntelligenceCoachService.buildCompactBiometricSummary(
+            from: hugePayload,
+            userName: "Aitor",
+            memoryNotes: ["Preparando 10K", "Evita lactosa"],
+            maxChars: 1900
+        )
+        XCTAssertLessThanOrEqual(compact.count, 1900)
+        XCTAssertTrue(compact.contains("Aitor"))
+        XCTAssertTrue(compact.contains("Rec 84%"))
+        XCTAssertTrue(compact.contains("VFC 78.4 ms"))
+        XCTAssertTrue(compact.contains("Preparando 10K"))
+
+        let manyMsgs = (0..<12).map { i in
+            CoachChatMessage(
+                id: "m_\(i)",
+                isUser: i % 2 == 0,
+                text: String(repeating: "mensaje \(i) ", count: 40),
+                timestampLabel: "10:0\(i % 10)",
+                isSuggestionChip: false
+            )
+        }
+        let hist = AppleIntelligenceCoachService.buildCompactHistoryTranscript(from: manyMsgs, maxTurns: 4, maxCharsPerTurn: 180)
+        XCTAssertLessThanOrEqual(hist.count, 900)
+        XCTAssertTrue(hist.contains("mensaje 11"))
+        XCTAssertFalse(hist.contains("mensaje 0"))
+    }
 }

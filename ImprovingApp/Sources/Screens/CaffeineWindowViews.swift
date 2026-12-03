@@ -556,7 +556,7 @@ struct CaffeineWindowDetailSheet: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     HStack(spacing: 6) {
-                        Image(systemName: "sparkles")
+                        Image(systemName: store.isAIEnabled ? "sparkles" : "info.circle.fill")
                             .font(.system(size: 12, weight: .bold))
                             .foregroundColor(BevelColors.textPrimary)
                         Text("INFORMACIÓN IMPROVING")

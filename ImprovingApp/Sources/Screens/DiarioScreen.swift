@@ -125,7 +125,7 @@ struct DiarioScreen: View {
                     HStack(spacing: 8) {
                         Button { onNavigate(.journalInsights) } label: {
                             HStack(spacing: 6) {
-                                Image(systemName: "sparkles")
+                                Image(systemName: store.isAIEnabled ? "sparkles" : "chart.xyaxis.line")
                                     .font(.system(size: 13))
                                     .foregroundColor(BevelColors.textPrimary)
                                 Text("Información")
@@ -296,13 +296,15 @@ struct DiarioScreen: View {
                                 Text("Nota del día")
                                     .font(ImprovingFont.cardTitle(14.5))
                                     .foregroundColor(BevelColors.textPrimary)
-                                Text("Coach IA")
-                                    .font(ImprovingFont.caption(10.5))
-                                    .fontWeight(.semibold)
-                                    .foregroundColor(BevelColors.greenPrimary)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(BevelColors.greenSoftBg))
+                                if store.isAIEnabled {
+                                    Text("Coach IA")
+                                        .font(ImprovingFont.caption(10.5))
+                                        .fontWeight(.semibold)
+                                        .foregroundColor(BevelColors.greenPrimary)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(BevelColors.greenSoftBg))
+                                }
                                 Spacer()
                                 if noteSavedFeedback {
                                     Text("✓ Guardada")
@@ -340,7 +342,7 @@ struct DiarioScreen: View {
                     }
 
                     // Ventana de cafeína (curva farmacocinética T½ 5,5 h, umbral de sueño 20 mg y registro rápido)
-                    CaffeineWindowCard(store: store, onAskCoach: { onNavigate(.askBevel) })
+                    CaffeineWindowCard(store: store, onAskCoach: store.isAIEnabled ? { onNavigate(.askBevel) } : nil)
 
                     HStack {
                         Text("Marca tus hábitos activos (\(store.requiredManualCountForCompletion) para completar el día).")

@@ -174,7 +174,11 @@ struct NutrientDetailScreen: View {
 
                     if manualVal <= 0 && matchingMeals.isEmpty {
                         BevelCard(cornerRadius: 16) {
-                            Text("No hay registros de \(spec.displayTitle.lowercased()) en esta fecha. Usa los botones inferiores o registra una comida con IA.")
+                            Text(
+                                store.isAIEnabled
+                                    ? "No hay registros de \(spec.displayTitle.lowercased()) en esta fecha. Usa los botones inferiores o registra una comida con IA."
+                                    : "No hay registros de \(spec.displayTitle.lowercased()) en esta fecha. Usa los botones inferiores o registra una comida."
+                            )
                                 .font(ImprovingFont.body(13.5))
                                 .foregroundColor(BevelColors.textSecondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)

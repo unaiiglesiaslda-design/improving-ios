@@ -345,6 +345,32 @@ struct AskBevelScreen: View {
                         .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.amberSoftBg))
                     }
 
+                    if store.coachAIEngine == .appleIntelligence && pendingImage != nil {
+                        HStack(spacing: 8) {
+                            Image(systemName: "info.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundColor(BevelColors.amberStart)
+                            Text("Apple Intelligence local solo procesa texto. Usa Híbrido para fotos.")
+                                .font(ImprovingFont.caption(11))
+                                .foregroundColor(BevelColors.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 4)
+                            Button("Usar Híbrido") {
+                                AppHaptics.selection()
+                                store.setCoachAIEngine(.hybrid)
+                            }
+                            .font(ImprovingFont.caption(11))
+                            .fontWeight(.bold)
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(BevelColors.skyBlue))
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 11).fill(BevelColors.amberSoftBg.opacity(0.65)))
+                    }
+
                     HStack(spacing: 8) {
                         PhotosPicker(selection: $selectedPhotoItem, matching: .images, photoLibrary: .shared()) {
                             HStack(spacing: 5) {
@@ -360,14 +386,58 @@ struct AskBevelScreen: View {
                             .background(Capsule().fill(Color.white.opacity(0.08)))
                         }
 
-                        Button(action: onOpenSettings) {
+                        Menu {
+                            ForEach([CoachAIEngine.gemini, .hybrid, .appleIntelligence]) { eng in
+                                Button {
+                                    AppHaptics.selection()
+                                    store.setCoachAIEngine(eng)
+                                } label: {
+                                    if store.coachAIEngine == eng {
+                                        Label(eng.fullTitle, systemImage: "checkmark")
+                                    } else {
+                                        Label(eng.fullTitle, systemImage: eng.icon)
+                                    }
+                                }
+                            }
+                            Divider()
+                            Button(role: .destructive) {
+                                AppHaptics.selection()
+                                store.setCoachAIEngine(.disabled)
+                                onClose()
+                            } label: {
+                                Label("Desactivar IA (Modo Sin IA)", systemImage: "eye.slash.fill")
+                            }
+                            Divider()
+                            Button(action: onOpenSettings) {
+                                Label("Configurar API Key y Ajustes", systemImage: "key.fill")
+                            }
+                        } label: {
+                            let engineColor: Color = {
+                                switch store.coachAIEngine {
+                                case .gemini: return hasKey ? BevelColors.greenPrimary : BevelColors.textSecondary
+                                case .hybrid: return BevelColors.skyBlue
+                                case .appleIntelligence: return AppleIntelligenceCoachService.isAvailableNow ? BevelColors.greenPrimary : BevelColors.amberStart
+                                case .disabled: return BevelColors.textMuted
+                                }
+                            }()
+                            let engineLabel: String = {
+                                switch store.coachAIEngine {
+                                case .gemini: return hasKey ? "Gemini" : "API Key"
+                                case .hybrid: return "Híbrido"
+                                case .appleIntelligence: return "Apple Int."
+                                case .disabled: return "Sin IA"
+                                }
+                            }()
                             HStack(spacing: 5) {
-                                Image(systemName: "key.fill").font(.system(size: 11))
-                                Text(hasKey ? "Gemini activo" : "API Key")
+                                Image(systemName: store.coachAIEngine.icon).font(.system(size: 11, weight: .semibold))
+                                Text(engineLabel)
                                     .font(ImprovingFont.caption(12))
                                     .fontWeight(.semibold)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .opacity(0.7)
                             }
-                            .foregroundColor(hasKey ? BevelColors.greenPrimary : BevelColors.textSecondary)
+                            .foregroundColor(engineColor)
                             .padding(.horizontal, 11)
                             .frame(height: 34)
                             .background(Capsule().fill(Color.white.opacity(0.08)))

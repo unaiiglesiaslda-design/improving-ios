@@ -439,13 +439,15 @@ extension ImprovingStore {
     }
 
     func generateWeeklyReviewAI(report: WeeklyReviewReport, force: Bool = false) {
+        guard isAIEnabled else { return }
         if !force, weeklyAiInsightsCache[report.weekKey] != nil { return }
         guard !isGeneratingWeeklyReviewAI else { return }
         isGeneratingWeeklyReviewAI = true
+        let engine = coachAIEngine
         let key = geminiApiKey
         let model = selectedGeminiModel
-        let allowCloud = cloudAIEnabled
-        let allowKeyless = allowKeylessAIFallback
+        let allowCloud = effectiveCloudAIAllowed
+        let allowKeyless = engine.allowsCloudGemini && allowKeylessAIFallback
         let uName = redactPIIFromAI ? "Usuario" : userProfile.displayFirstName
         let tone = coachPersonalityTone
         let detail = coachDetailLevel
@@ -453,21 +455,38 @@ extension ImprovingStore {
         let gMode = globalGoalMode
 
         Task { [weak self] in
-            let insight = await GeminiCoachService.shared.generateWeeklyReviewInsight(
-                report: report,
-                userName: uName,
-                apiKey: key,
-                selectedModel: model,
-                allowCloudAI: allowCloud,
-                allowKeylessFallback: allowKeyless,
-                tone: tone,
-                detailLevel: detail,
-                memoryNotes: memories,
-                goalMode: gMode
-            )
+            var appleInsight: WeeklyAiReviewInsight? = nil
+            if engine.usesAppleIntelligence && AppleIntelligenceCoachService.isAvailableNow {
+                appleInsight = await AppleIntelligenceCoachService.shared.generateWeeklyReview(
+                    report: report,
+                    userName: uName,
+                    tone: tone,
+                    detailLevel: detail,
+                    memoryNotes: memories,
+                    goalMode: gMode
+                )
+            }
+            let insight: WeeklyAiReviewInsight
+            if let apple = appleInsight {
+                insight = apple
+            } else {
+                insight = await GeminiCoachService.shared.generateWeeklyReviewInsight(
+                    report: report,
+                    userName: uName,
+                    apiKey: engine.allowsCloudGemini ? key : "",
+                    selectedModel: model,
+                    allowCloudAI: allowCloud,
+                    allowKeylessFallback: allowKeyless,
+                    tone: tone,
+                    detailLevel: detail,
+                    memoryNotes: memories,
+                    goalMode: gMode
+                )
+            }
             await MainActor.run {
                 guard let self else { return }
                 self.isGeneratingWeeklyReviewAI = false
+                guard self.isAIEnabled else { return }
                 self.weeklyAiInsightsCache[report.weekKey] = insight
                 self.persistState()
             }
@@ -1310,6 +1329,22 @@ extension ImprovingStore {
         persistState()
     }
 
+    func setCoachAIEngine(_ engine: CoachAIEngine) {
+        coachAIEngine = engine
+        coachReplyTask?.cancel()
+        coachReplyTask = nil
+        isCoachThinking = false
+        activeCoachInteractionId = nil
+        lastCoachErrorMessage = nil
+        sectionCoachingCache.removeAll()
+        sectionCoachingTimestamps.removeAll()
+        if engine == .disabled {
+            weeklyAiInsightsCache.removeAll()
+        }
+        dataRevision += 1
+        persistState()
+    }
+
     func exportFullBackupURL() throws -> URL {
         let snap = buildPersistedSnapshot()
         let data = try JSONEncoder().encode(snap)
@@ -1404,7 +1439,8 @@ extension ImprovingStore {
             preferredWhoopModelRaw: preferredWhoopModel.rawValue,
             whoopBroadcastHrEnabled: whoopBroadcastHrEnabled,
             whoopFirmwareAlarmSyncEnabled: whoopFirmwareAlarmSyncEnabled,
-            whoopSensorCacheByDate: includeWhoopCache ? whoopSensorCacheByDate : nil
+            whoopSensorCacheByDate: includeWhoopCache ? whoopSensorCacheByDate : nil,
+            coachAIEngine: coachAIEngine
         )
     }
 
@@ -1670,6 +1706,7 @@ extension ImprovingStore {
             geminiApiKey = legacyKey
         }
         if let cloudOn = snap.cloudAIEnabled { cloudAIEnabled = cloudOn }
+        if let engine = snap.coachAIEngine { coachAIEngine = engine }
         if let keylessOn = snap.allowKeylessAIFallback { allowKeylessAIFallback = keylessOn }
         if let redactOn = snap.redactPIIFromAI { redactPIIFromAI = redactOn }
         if let hkPrev = snap.healthKitPreviouslyAuthorized { healthKitPreviouslyAuthorized = hkPrev }

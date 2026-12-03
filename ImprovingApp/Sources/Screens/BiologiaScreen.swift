@@ -65,7 +65,7 @@ struct BiologiaScreen: View {
                                     Label("Registrar peso / báscula", systemImage: "scalemass.fill")
                                 }
                                 Button { showLabScannerSheet = true } label: {
-                                    Label("Subir analítica de sangre (IA)", systemImage: "doc.text.viewfinder")
+                                    Label(store.isAIEnabled ? "Subir analítica de sangre (IA)" : "Subir analítica de sangre", systemImage: "doc.text.viewfinder")
                                 }
                             } label: {
                                 Image(systemName: "ellipsis")
@@ -154,7 +154,7 @@ struct BiologiaScreen: View {
                                 Image(systemName: "doc.text.viewfinder")
                                     .font(.system(size: 13.5, weight: .semibold))
                                     .foregroundColor(BevelColors.bioTeal)
-                                Text("+ Analítica IA")
+                                Text(store.isAIEnabled ? "+ Analítica IA" : "+ Analítica")
                                     .font(ImprovingFont.cardTitle(13.5))
                                     .foregroundColor(BevelColors.textPrimary)
                             }

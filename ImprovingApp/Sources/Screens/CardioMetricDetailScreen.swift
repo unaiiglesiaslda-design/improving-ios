@@ -474,13 +474,15 @@ struct CardioMetricDetailScreen: View {
             .background(BevelColors.canvas)
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            FloatingMetricAiCoachOverlay(
-                metricKey: "act_\(selectedActivityFilter)_\(selectedRange)_\(selectedActivityKpi)",
-                metricTitle: "Actividades",
-                insight: aiInsight,
-                scrollCollapseSignal: scrollCollapseSignal,
-                leadingEmoji: "🚴"
-            )
+            if store.isAIEnabled {
+                FloatingMetricAiCoachOverlay(
+                    metricKey: "act_\(selectedActivityFilter)_\(selectedRange)_\(selectedActivityKpi)",
+                    metricTitle: "Actividades",
+                    insight: aiInsight,
+                    scrollCollapseSignal: scrollCollapseSignal,
+                    leadingEmoji: "🚴"
+                )
+            }
         }
     }
 
@@ -733,13 +735,15 @@ struct CardioMetricDetailScreen: View {
             .background(BevelColors.canvas)
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            FloatingMetricAiCoachOverlay(
-                metricKey: "vo2_\(selectedRange)_\(windowPageOffset)",
-                metricTitle: "VO₂ máx.",
-                insight: aiInsight,
-                scrollCollapseSignal: scrollCollapseSignal,
-                leadingEmoji: "📈"
-            )
+            if store.isAIEnabled {
+                FloatingMetricAiCoachOverlay(
+                    metricKey: "vo2_\(selectedRange)_\(windowPageOffset)",
+                    metricTitle: "VO₂ máx.",
+                    insight: aiInsight,
+                    scrollCollapseSignal: scrollCollapseSignal,
+                    leadingEmoji: "📈"
+                )
+            }
         }
     }
 
@@ -877,13 +881,15 @@ struct CardioMetricDetailScreen: View {
             .background(BevelColors.canvas)
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            FloatingMetricAiCoachOverlay(
-                metricKey: "hrr_\(selectedActivityFilter)_\(selectedRange)",
-                metricTitle: "HRR",
-                insight: aiInsight,
-                scrollCollapseSignal: scrollCollapseSignal,
-                leadingEmoji: "📈"
-            )
+            if store.isAIEnabled {
+                FloatingMetricAiCoachOverlay(
+                    metricKey: "hrr_\(selectedActivityFilter)_\(selectedRange)",
+                    metricTitle: "HRR",
+                    insight: aiInsight,
+                    scrollCollapseSignal: scrollCollapseSignal,
+                    leadingEmoji: "📈"
+                )
+            }
         }
     }
 
@@ -1049,13 +1055,15 @@ struct CardioMetricDetailScreen: View {
             .background(BevelColors.canvas)
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            FloatingMetricAiCoachOverlay(
-                metricKey: "cf_\(selectedActivityFilter)_\(selectedRange)",
-                metricTitle: "Foco cardio",
-                insight: aiInsight,
-                scrollCollapseSignal: scrollCollapseSignal,
-                leadingEmoji: "🚴"
-            )
+            if store.isAIEnabled {
+                FloatingMetricAiCoachOverlay(
+                    metricKey: "cf_\(selectedActivityFilter)_\(selectedRange)",
+                    metricTitle: "Foco cardio",
+                    insight: aiInsight,
+                    scrollCollapseSignal: scrollCollapseSignal,
+                    leadingEmoji: "🚴"
+                )
+            }
         }
     }
 
@@ -1197,13 +1205,15 @@ struct CardioMetricDetailScreen: View {
             .background(BevelColors.canvas)
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            FloatingMetricAiCoachOverlay(
-                metricKey: "hrz_\(selectedActivityFilter)_\(selectedRange)",
-                metricTitle: "Zonas de FC",
-                insight: aiInsight,
-                scrollCollapseSignal: scrollCollapseSignal,
-                leadingEmoji: "🚴"
-            )
+            if store.isAIEnabled {
+                FloatingMetricAiCoachOverlay(
+                    metricKey: "hrz_\(selectedActivityFilter)_\(selectedRange)",
+                    metricTitle: "Zonas de FC",
+                    insight: aiInsight,
+                    scrollCollapseSignal: scrollCollapseSignal,
+                    leadingEmoji: "🚴"
+                )
+            }
         }
     }
 
@@ -1436,13 +1446,15 @@ struct CardioMetricDetailScreen: View {
             .background(BevelColors.canvas)
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            FloatingMetricAiCoachOverlay(
-                metricKey: "str_\(selectedStrengthKpi)_\(selectedRange)",
-                metricTitle: "Fuerza",
-                insight: aiInsight,
-                scrollCollapseSignal: scrollCollapseSignal,
-                leadingEmoji: "💪"
-            )
+            if store.isAIEnabled {
+                FloatingMetricAiCoachOverlay(
+                    metricKey: "str_\(selectedStrengthKpi)_\(selectedRange)",
+                    metricTitle: "Fuerza",
+                    insight: aiInsight,
+                    scrollCollapseSignal: scrollCollapseSignal,
+                    leadingEmoji: "💪"
+                )
+            }
         }
     }
 
@@ -1715,13 +1727,15 @@ struct CardioMetricDetailScreen: View {
             .background(BevelColors.canvas)
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            FloatingMetricAiCoachOverlay(
-                metricKey: "mg_\(muscleModeTab)_\(muscleDateOffset)",
-                metricTitle: "Grupos musculares",
-                insight: aiInsight,
-                scrollCollapseSignal: scrollCollapseSignal,
-                leadingEmoji: "🌿"
-            )
+            if store.isAIEnabled {
+                FloatingMetricAiCoachOverlay(
+                    metricKey: "mg_\(muscleModeTab)_\(muscleDateOffset)",
+                    metricTitle: "Grupos musculares",
+                    insight: aiInsight,
+                    scrollCollapseSignal: scrollCollapseSignal,
+                    leadingEmoji: "🌿"
+                )
+            }
         }
     }
 

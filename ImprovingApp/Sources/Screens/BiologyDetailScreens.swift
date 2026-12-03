@@ -390,24 +390,30 @@ struct LabReportScannerSheet: View {
                                 Image(systemName: "doc.text.viewfinder")
                                     .font(.system(size: 15, weight: .bold))
                                     .foregroundColor(BevelColors.bioTeal)
-                                Text("LECTOR DE ANALÍTICAS CON GEMINI IA")
+                                Text(store.isAIEnabled ? "LECTOR DE ANALÍTICAS IA" : "IMPORTAR PDF DE ANALÍTICA (LOCAL)")
                                     .font(ImprovingFont.microLabel(11))
                                     .foregroundColor(BevelColors.bioTeal)
                             }
 
-                            Text("Sube una foto o el PDF de tu analítica de sangre. Gemini extrae automáticamente Vitamina D, Ferritina, Glucosa, HbA1c, Colesterol, TSH, Testosterona y rangos óptimos.")
+                            Text(
+                                store.isAIEnabled
+                                    ? "Sube una foto o el PDF de tu analítica de sangre para extraer Vitamina D, Ferritina, Glucosa, HbA1c, Colesterol, TSH, Testosterona y rangos óptimos."
+                                    : "Importa un PDF con texto seleccionable de tu analítica para extraer valores en local, o añádelos manualmente abajo."
+                            )
                                 .font(ImprovingFont.caption(12.5))
                                 .foregroundColor(BevelColors.textSecondary)
 
                             HStack(spacing: 10) {
-                                PhotosPicker(selection: $selectedPhotoItem, matching: .images, photoLibrary: .shared()) {
-                                    Label("Foto analítica", systemImage: "photo.on.rectangle")
-                                        .font(ImprovingFont.caption(13))
-                                        .fontWeight(.semibold)
-                                        .foregroundColor(BevelColors.textPrimary)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 11)
-                                        .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+                                if store.isAIEnabled {
+                                    PhotosPicker(selection: $selectedPhotoItem, matching: .images, photoLibrary: .shared()) {
+                                        Label("Foto analítica", systemImage: "photo.on.rectangle")
+                                            .font(ImprovingFont.caption(13))
+                                            .fontWeight(.semibold)
+                                            .foregroundColor(BevelColors.textPrimary)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 11)
+                                            .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+                                    }
                                 }
 
                                 Button { showPdfImporter = true } label: {
@@ -446,10 +452,10 @@ struct LabReportScannerSheet: View {
                                 HStack(spacing: 8) {
                                     if isAnalyzing {
                                         ProgressView().tint(.white)
-                                        Text("Extrayendo biomarcadores con Gemini…")
+                                        Text(store.isAIEnabled ? "Extrayendo biomarcadores…" : "Leyendo PDF en local…")
                                     } else {
-                                        Image(systemName: "sparkles")
-                                        Text("Analizar analítica con IA")
+                                        Image(systemName: store.isAIEnabled ? "sparkles" : "doc.text.magnifyingglass")
+                                        Text(store.isAIEnabled ? "Analizar analítica con IA" : "Extraer biomarcadores del PDF")
                                     }
                                 }
                                 .font(ImprovingFont.cardTitle(14))
@@ -458,7 +464,7 @@ struct LabReportScannerSheet: View {
                                 .padding(.vertical, 12)
                                 .background(Capsule().fill((pageJpegs.isEmpty && extractedPdfText.isEmpty) ? Color.gray.opacity(0.45) : BevelColors.indigoEnd))
                             }
-                            .disabled(isAnalyzing || (pageJpegs.isEmpty && extractedPdfText.isEmpty))
+                            .disabled(isAnalyzing || (store.isAIEnabled ? (pageJpegs.isEmpty && extractedPdfText.isEmpty) : extractedPdfText.isEmpty))
 
                             if let err = errorMsg {
                                 Text(err)
@@ -586,7 +592,7 @@ struct LabReportScannerSheet: View {
                 .padding(16)
             }
             .background(BevelColors.canvas)
-            .navigationTitle("Analítica de sangre IA")
+            .navigationTitle(store.isAIEnabled ? "Analítica de sangre IA" : "Analítica de sangre")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { Button("Cerrar", action: onClose) }
@@ -664,10 +670,10 @@ struct LabReportScannerSheet: View {
         errorMsg = nil
         let jpegs = pageJpegs
         let pdfTxt = extractedPdfText
-        let key = store.geminiApiKey
+        let key = store.effectiveCloudAIAllowed ? store.geminiApiKey : ""
         let model = store.selectedGeminiModel
-        let allowCloud = store.cloudAIEnabled
-        let allowKeyless = store.allowKeylessAIFallback
+        let allowCloud = store.effectiveCloudAIAllowed
+        let allowKeyless = store.coachAIEngine.allowsCloudGemini && store.allowKeylessAIFallback
 
         Task {
             let res = await GeminiCoachService.shared.analyzeLabReportWithAI(

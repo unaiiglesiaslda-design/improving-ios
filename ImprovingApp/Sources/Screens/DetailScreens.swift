@@ -1248,13 +1248,15 @@ struct SleepSessionDetailScreen: View {
             }
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            FloatingMetricAiCoachOverlay(
-                metricKey: "sleep_session_\(store.selectedDateIso)",
-                metricTitle: "Sueño principal",
-                insight: aiInsight,
-                scrollCollapseSignal: scrollCollapseSignal,
-                leadingEmoji: "🌙"
-            )
+            if store.isAIEnabled {
+                FloatingMetricAiCoachOverlay(
+                    metricKey: "sleep_session_\(store.selectedDateIso)",
+                    metricTitle: "Sueño principal",
+                    insight: aiInsight,
+                    scrollCollapseSignal: scrollCollapseSignal,
+                    leadingEmoji: "🌙"
+                )
+            }
         }
         .background(bgNavy.ignoresSafeArea())
         .onAppear {
@@ -1264,10 +1266,11 @@ struct SleepSessionDetailScreen: View {
             else if !respSamples.isEmpty { selectedVital = .fr }
             else if !spo2Samples.isEmpty { selectedVital = .spo2 }
         }
-        .task(id: store.selectedDateIso) {
+        .task(id: "\(store.selectedDateIso)_\(store.coachAIEngine.rawValue)") {
+            guard store.isAIEnabled else { return }
             let slNorms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: store.userProfile)
             let rangeTxt = String(format: "%.1f h – %.1f h", locale: Locale(identifier: "es_ES"), slNorms.sleepLowHours, slNorms.sleepHighHours)
-            let res = await GeminiCoachService.shared.buildMetricFloatingInsight(
+            if let res = await store.fetchMetricFloatingInsight(
                 metricId: "sleep_session",
                 metricTitle: "Sueño principal",
                 currentValueText: store.sleepDurationText,
@@ -1279,10 +1282,10 @@ struct SleepSessionDetailScreen: View {
                 sleepDurationText: store.dataAvailability.hasSleepData ? store.sleepDurationText : nil,
                 energyPct: store.dataAvailability.hasEnergyData ? store.energyPercent : nil,
                 stressScore: store.dataAvailability.hasStressData ? store.stressScore : nil,
-                profile: store.userProfile,
                 hasData: store.dataAvailability.hasSleepData
-            )
-            aiInsight = res
+            ) {
+                aiInsight = res
+            }
         }
     }
 

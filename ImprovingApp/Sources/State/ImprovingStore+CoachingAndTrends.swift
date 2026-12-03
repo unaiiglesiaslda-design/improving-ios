@@ -25,7 +25,7 @@ extension ImprovingStore {
     func sectionDataSignature(for section: CoachingSection) -> String {
         let d = currentDaySummary
         let wSig = (dayOffset == 0) ? "\(weatherSnapshot?.heatStressLevel ?? -1)" : "h"
-        let styleSig = "\(coachPersonalityTone.rawValue)_\(coachDetailLevel.rawValue)_\(globalGoalMode.rawValue)"
+        let styleSig = "\(coachAIEngine.rawValue)_\(coachPersonalityTone.rawValue)_\(coachDetailLevel.rawValue)_\(globalGoalMode.rawValue)"
         switch section {
         case .sueno:
             return "\(styleSig)_slp_\(d?.hasRecordedSleep == true ? (d?.asleepMinutes ?? -1) : -1)_\(validSleepPct(for: d) ?? -1)_\(d?.deepMinutes ?? -1)_\(d?.remMinutes ?? -1)"
@@ -53,11 +53,13 @@ extension ImprovingStore {
     }
 
     func coachingCard(for section: CoachingSection) -> SectionCoachingCard? {
-        sectionCoachingCache[coachingSlotKey(for: section)]
+        guard isAIEnabled else { return nil }
+        return sectionCoachingCache[coachingSlotKey(for: section)]
     }
 
     func isLoadingCoaching(for section: CoachingSection) -> Bool {
-        loadingCoachingSections.contains(section)
+        guard isAIEnabled else { return false }
+        return loadingCoachingSections.contains(section)
     }
 
     func buildSectionFacts(for section: CoachingSection) -> (facts: [String], hasData: Bool) {
@@ -257,6 +259,7 @@ extension ImprovingStore {
     }
 
     func refreshCoachingIfNeeded(for section: CoachingSection, force: Bool = false) {
+        guard isAIEnabled else { return }
         let now = Date()
         let info = currentFourHourBlockInfo(for: now)
         let key = coachingSlotKey(for: section, now: now)
@@ -269,45 +272,69 @@ extension ImprovingStore {
         let secFacts = buildSectionFacts(for: section)
         let missing = dataAvailability.missingCategoryNames
         let prevHead = lastHeadlineBySection[section] ?? sectionCoachingCache[key]?.headline
+        let engine = coachAIEngine
         let apiKey = geminiApiKey
         let model = selectedGeminiModel
-        let allowCloud = cloudAIEnabled
-        let allowKeyless = allowKeylessAIFallback
+        let allowCloud = effectiveCloudAIAllowed
+        let allowKeyless = engine.allowsCloudGemini && allowKeylessAIFallback
         let tone = coachPersonalityTone
         let detail = coachDetailLevel
+        let gMode = globalGoalMode
+        let memories = redactPIIFromAI ? [] : coachMemoryNotes
         let userName = redactPIIFromAI ? "Usuario" : userProfile.userName
         let selIso = selectedDateIso
         let isToday = dayOffset == 0
 
         coachingTasks[section] = Task { [weak self] in
-            let card = await GeminiCoachService.shared.generateSectionCoaching(
-                section: section,
-                currentDate: now,
-                selectedDateIso: selIso,
-                isViewingToday: isToday,
-                userName: userName,
-                biometricContextJson: ctx.json,
-                sectionFacts: secFacts.facts,
-                missingCategories: missing,
-                previousHeadline: prevHead,
-                hasSectionData: secFacts.hasData,
-                slotKey: key,
-                generatedAtLabel: info.generatedAtLabel,
-                nextUpdateLabel: info.nextUpdateLabel,
-                apiKey: apiKey,
-                selectedModel: model,
-                allowCloudAI: allowCloud,
-                allowKeylessFallback: allowKeyless,
-                tone: tone,
-                detailLevel: detail
-            )
+            var card: SectionCoachingCard? = nil
+            if engine.usesAppleIntelligence && secFacts.hasData && AppleIntelligenceCoachService.isAvailableNow {
+                card = await AppleIntelligenceCoachService.shared.generateSectionCoaching(
+                    section: section,
+                    fullContextJson: ctx.json,
+                    userName: userName,
+                    tone: tone,
+                    detailLevel: detail,
+                    memoryNotes: memories,
+                    goalMode: gMode,
+                    slotKey: key,
+                    generatedAtLabel: info.generatedAtLabel,
+                    nextUpdateLabel: info.nextUpdateLabel,
+                    now: now
+                )
+            }
+            let resolvedCard: SectionCoachingCard
+            if let appleCard = card {
+                resolvedCard = appleCard
+            } else {
+                resolvedCard = await GeminiCoachService.shared.generateSectionCoaching(
+                    section: section,
+                    currentDate: now,
+                    selectedDateIso: selIso,
+                    isViewingToday: isToday,
+                    userName: userName,
+                    biometricContextJson: ctx.json,
+                    sectionFacts: secFacts.facts,
+                    missingCategories: missing,
+                    previousHeadline: prevHead,
+                    hasSectionData: secFacts.hasData,
+                    slotKey: key,
+                    generatedAtLabel: info.generatedAtLabel,
+                    nextUpdateLabel: info.nextUpdateLabel,
+                    apiKey: engine.allowsCloudGemini ? apiKey : "",
+                    selectedModel: model,
+                    allowCloudAI: allowCloud,
+                    allowKeylessFallback: allowKeyless,
+                    tone: tone,
+                    detailLevel: detail
+                )
+            }
             await MainActor.run {
-                guard let self, !Task.isCancelled else { return }
-                self.sectionCoachingCache[key] = card
+                guard let self, !Task.isCancelled, self.isAIEnabled else { return }
+                self.sectionCoachingCache[key] = resolvedCard
                 self.sectionCoachingTimestamps[key] = Date().timeIntervalSince1970
-                self.lastHeadlineBySection[section] = card.headline
+                self.lastHeadlineBySection[section] = resolvedCard.headline
                 self.loadingCoachingSections.remove(section)
-                self.archiveAiInsight(section: section, emoji: card.emoji, headline: card.headline, body: card.body)
+                self.archiveAiInsight(section: section, emoji: resolvedCard.emoji, headline: resolvedCard.headline, body: resolvedCard.body)
                 // Evict oldest entries by real LRU timestamp (never alphabetical, which previously evicted energia/esfuerzo!)
                 if self.sectionCoachingCache.count > 35 {
                     let dropCount = self.sectionCoachingCache.count - 35
@@ -322,6 +349,62 @@ extension ImprovingStore {
                 self.persistState()
             }
         }
+    }
+
+    /// Unified metric insight generator respecting the 4-mode `CoachAIEngine`:
+    /// returns `nil` in `.disabled` (`Sin IA`) so zero AI cards appear, and upgrades with on-device Apple Intelligence in `.appleIntelligence`/`.hybrid`.
+    func fetchMetricFloatingInsight(
+        metricId: String,
+        metricTitle: String,
+        currentValueText: String,
+        normalRangeText: String,
+        recoveryPct: Int?,
+        strainPct: Int?,
+        hrvMs: Double?,
+        restingHrBpm: Double?,
+        sleepDurationText: String?,
+        energyPct: Int?,
+        stressScore: Int?,
+        hasData: Bool,
+        seed: Int? = nil
+    ) async -> MetricFloatingAiInsight? {
+        guard isAIEnabled else { return nil }
+        let engine = coachAIEngine
+        let profile = userProfile
+        var insight = await GeminiCoachService.shared.buildMetricFloatingInsight(
+            metricId: metricId,
+            metricTitle: metricTitle,
+            currentValueText: currentValueText,
+            normalRangeText: normalRangeText,
+            recoveryPct: recoveryPct,
+            strainPct: strainPct,
+            hrvMs: hrvMs,
+            restingHrBpm: restingHrBpm,
+            sleepDurationText: sleepDurationText,
+            energyPct: energyPct,
+            stressScore: stressScore,
+            profile: profile,
+            hasData: hasData,
+            seed: seed
+        )
+        if engine.usesAppleIntelligence && hasData && AppleIntelligenceCoachService.isAvailableNow {
+            if let appleText = await AppleIntelligenceCoachService.shared.buildMetricInsight(
+                metricName: metricTitle,
+                latestValueText: currentValueText,
+                baselineText: normalRangeText,
+                trendNote: insight.shortExpandedMessage
+            ) {
+                insight = MetricFloatingAiInsight(
+                    shortPillText: insight.shortPillText,
+                    expandedHeadline: "LECTURA EN VIVO · APPLE INT.",
+                    shortExpandedMessage: appleText,
+                    expandedMessage: appleText,
+                    structureIndex: insight.structureIndex,
+                    variationSeed: insight.variationSeed
+                )
+            }
+        }
+        return insight
     }
 
     // MARK: - Trailing Calendar Days Helper (Sparse, Zero-Fabrication!)

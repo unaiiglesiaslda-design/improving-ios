@@ -564,174 +564,284 @@ struct DispositivosScreen: View {
                 }
                 .padding(.horizontal, 16)
 
-                // Gemini AI Key & Model Selector (Exact 1:1 Android Structure!)
+                // 4-Mode AI Engine Selector (Gemini | Híbrido | Apple Intelligence | Sin IA)
                 BevelCard {
+                    let appleStatus = AppleIntelligenceCoachService.availabilityStatus()
                     VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            BevelMascotOrb(size: 26)
+                        HStack(spacing: 10) {
+                            if store.isAIEnabled {
+                                BevelMascotOrb(size: 26)
+                            } else {
+                                Image(systemName: "eye.slash.fill")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                    .frame(width: 28, height: 28)
+                                    .background(Circle().fill(BevelColors.cardSubtle))
+                            }
                             VStack(alignment: .leading, spacing: 1) {
-                                Text("INTELIGENCIA ARTIFICIAL (GEMINI)")
+                                Text(store.isAIEnabled ? "MOTOR DE INTELIGENCIA ARTIFICIAL" : "INTELIGENCIA ARTIFICIAL")
                                     .font(ImprovingFont.microLabel(11))
-                                    .foregroundColor(BevelColors.greenPrimary)
-                                Text("Personalidad directa, preguntas libres y cero datos inventados")
+                                    .foregroundColor(store.isAIEnabled ? BevelColors.greenPrimary : BevelColors.textSecondary)
+                                Text(store.coachAIEngine.subtitle)
                                     .font(ImprovingFont.caption(11.5))
                                     .foregroundColor(BevelColors.textSecondary)
                             }
                         }
 
-                        SecureField("Pega tu API Key de Google Gemini (AIza...)", text: $apiKeyDraft)
-                            .font(ImprovingFont.body(13.5))
-                            .foregroundColor(BevelColors.textPrimary)
+                        // 2x2 Engine Mode Grid
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                            ForEach(CoachAIEngine.allCases) { engine in
+                                let active = store.coachAIEngine == engine
+                                let accent: Color = {
+                                    switch engine {
+                                    case .gemini: return BevelColors.indigoEnd
+                                    case .hybrid: return BevelColors.skyBlue
+                                    case .appleIntelligence: return BevelColors.emeraldEnd
+                                    case .disabled: return BevelColors.textSecondary
+                                    }
+                                }()
+                                Button {
+                                    AppHaptics.selection()
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        store.setCoachAIEngine(engine)
+                                    }
+                                } label: {
+                                    HStack(spacing: 7) {
+                                        Image(systemName: engine.icon)
+                                            .font(.system(size: 13, weight: .bold))
+                                            .foregroundColor(active ? .white : accent)
+                                        Text(engine.shortTitle)
+                                            .font(ImprovingFont.caption(12.5))
+                                            .fontWeight(.bold)
+                                            .foregroundColor(active ? .white : BevelColors.textPrimary)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.85)
+                                        Spacer(minLength: 0)
+                                        if active {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.system(size: 12))
+                                                .foregroundColor(.white.opacity(0.92))
+                                        }
+                                    }
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 10)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .fill(active ? accent : BevelColors.cardSubtle)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .strokeBorder(active ? accent : BevelColors.cardBorder, lineWidth: 0.8)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        if store.coachAIEngine == .disabled {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: "checkmark.shield.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                    .padding(.top, 1)
+                                Text("Modo Sin IA activo: el Coach, las tarjetas automáticas y los asistentes de IA quedan ocultos en toda la app. Tus métricas, código de barras, tabla nutricional local y PDF siguen funcionando al 100 %. Puedes reactivarlo aquí en cualquier momento.")
+                                    .font(ImprovingFont.caption(11.5))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                             .padding(11)
                             .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
-                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
-
-                        Text("Modelo Gemini")
-                            .font(ImprovingFont.caption(12))
-                            .foregroundColor(BevelColors.textSecondary)
-
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(GeminiCoachService.supportedModels, id: \.self) { m in
-                                    let active = selectedModelDraft == m
-                                    Button {
-                                        selectedModelDraft = m
-                                    } label: {
-                                        Text(GeminiCoachService.displayLabel(for: m))
-                                            .font(ImprovingFont.caption(12))
-                                            .fontWeight(.semibold)
-                                            .foregroundColor(active ? .white : BevelColors.textSecondary)
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 7)
-                                            .background(Capsule().fill(active ? BevelColors.indigoEnd : BevelColors.cardSubtle))
-                                    }
-                                }
-                            }
                         }
 
-                        HStack(spacing: 10) {
-                            Button {
-                                store.updateGeminiConfig(apiKey: apiKeyDraft, model: selectedModelDraft)
-                                savedBanner = true
-                                aiTestResult = nil
-                            } label: {
-                                Text("Guardar IA")
-                                    .font(ImprovingFont.caption(12.5))
-                                    .fontWeight(.bold)
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 10)
-                                    .background(Capsule().fill(BevelColors.emeraldEnd))
-                            }
-
-                            Button {
-                                store.updateGeminiConfig(apiKey: apiKeyDraft, model: selectedModelDraft)
-                                testingAi = true
-                                aiTestResult = nil
-                                let k = apiKeyDraft
-                                let m = selectedModelDraft
-                                Task {
-                                    let res = await GeminiCoachService.shared.testGeminiConnection(apiKey: k, selectedModel: m)
-                                    await MainActor.run {
-                                        testingAi = false
-                                        if res.ok, let resolved = res.resolvedModel, !resolved.isEmpty {
-                                            selectedModelDraft = GeminiCoachService.supportedModels.contains(resolved) ? resolved : "auto"
-                                            store.updateGeminiConfig(apiKey: k, model: resolved)
-                                        }
-                                        aiTestResult = (res.ok, res.detail)
-                                    }
+                        if store.coachAIEngine.usesAppleIntelligence {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: appleStatus.isAvailable ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundColor(appleStatus.isAvailable ? BevelColors.greenPrimary : BevelColors.amberStart)
+                                    .padding(.top, 1)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Apple Intelligence (en el iPhone): \(appleStatus.badgeText)")
+                                        .font(ImprovingFont.caption(12))
+                                        .fontWeight(.bold)
+                                        .foregroundColor(appleStatus.isAvailable ? BevelColors.greenPrimary : BevelColors.amberStart)
+                                    Text(
+                                        store.coachAIEngine == .appleIntelligence
+                                            ? "Procesamiento 100 % local sin nube ni API Key. Las fotos de comida usan escáner local (código de barras, etiqueta OCR y BD española)."
+                                            : "Usa Apple Intelligence en local para preguntas rápidas y resúmenes, y Gemini en la nube solo para fotos de comida, analíticas o análisis profundos."
+                                    )
+                                    .font(ImprovingFont.caption(11))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    if testingAi {
-                                        ProgressView().scaleEffect(0.75).tint(.white)
-                                    } else {
-                                        Image(systemName: "bolt.horizontal.circle.fill")
-                                    }
-                                    Text(testingAi ? "Probando…" : "Probar conexión")
-                                }
-                                .font(ImprovingFont.caption(12.5))
-                                .fontWeight(.semibold)
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 13)
-                                .padding(.vertical, 10)
-                                .background(Capsule().fill(BevelColors.indigoEnd))
                             }
-                            .disabled(testingAi)
-
-                            Spacer()
+                            .padding(11)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12)
+                                    .fill(appleStatus.isAvailable ? BevelColors.greenSoftBg : BevelColors.amberSoftBg.opacity(0.65))
+                            )
                         }
 
-                        if let tr = aiTestResult {
-                            Text(tr.text)
-                                .font(ImprovingFont.caption(11.5))
-                                .fontWeight(.semibold)
-                                .foregroundColor(tr.ok ? BevelColors.greenPrimary : BevelColors.coralHigh)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(tr.ok ? BevelColors.greenSoftBg : BevelColors.coralSoftBg))
-                        } else if savedBanner {
-                            Label("Guardado", systemImage: "checkmark.circle.fill")
-                                .font(ImprovingFont.caption(12))
-                                .foregroundColor(BevelColors.greenPrimary)
-                        }
+                        if store.coachAIEngine.allowsCloudGemini {
+                            Divider().background(BevelColors.divider)
 
-                        Text("Tu API Key se guarda cifrada en el Llavero de iOS (Keychain), nunca en texto plano. En modo Auto detecta automáticamente el modelo Gemini activo para tu clave.")
-                            .font(ImprovingFont.caption(11))
-                            .foregroundColor(BevelColors.textMuted)
-
-                        Divider().background(BevelColors.divider)
-
-                        VStack(alignment: .leading, spacing: 9) {
-                            Text("PRIVACIDAD DE LA IA")
+                            Text("CONFIGURACIÓN DE GOOGLE GEMINI")
                                 .font(ImprovingFont.microLabel(10.5))
-                                .foregroundColor(BevelColors.skyBlue)
+                                .foregroundColor(BevelColors.textSecondary)
 
-                            Toggle(isOn: Binding(
-                                get: { store.cloudAIEnabled },
-                                set: { store.updateAIPrivacySettings(cloudAIEnabled: $0, allowKeylessFallback: store.allowKeylessAIFallback, redactPII: store.redactPIIFromAI) }
-                            )) {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text("Permitir consultas a Gemini en la nube")
-                                        .font(ImprovingFont.body(13))
-                                        .foregroundColor(BevelColors.textPrimary)
-                                    Text("Desactívalo para usar únicamente el motor 100 % local en tu iPhone.")
-                                        .font(ImprovingFont.caption(10.5))
-                                        .foregroundColor(BevelColors.textMuted)
+                            SecureField("Pega tu API Key de Google Gemini (AIza...)", text: $apiKeyDraft)
+                                .font(ImprovingFont.body(13.5))
+                                .foregroundColor(BevelColors.textPrimary)
+                                .padding(11)
+                                .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+                                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
+
+                            Text("Modelo Gemini")
+                                .font(ImprovingFont.caption(12))
+                                .foregroundColor(BevelColors.textSecondary)
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(GeminiCoachService.supportedModels, id: \.self) { m in
+                                        let active = selectedModelDraft == m
+                                        Button {
+                                            selectedModelDraft = m
+                                        } label: {
+                                            Text(GeminiCoachService.displayLabel(for: m))
+                                                .font(ImprovingFont.caption(12))
+                                                .fontWeight(.semibold)
+                                                .foregroundColor(active ? .white : BevelColors.textSecondary)
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 7)
+                                                .background(Capsule().fill(active ? BevelColors.indigoEnd : BevelColors.cardSubtle))
+                                        }
+                                    }
                                 }
                             }
-                            .tint(BevelColors.emeraldEnd)
 
-                            Toggle(isOn: Binding(
-                                get: { store.redactPIIFromAI },
-                                set: { store.updateAIPrivacySettings(cloudAIEnabled: store.cloudAIEnabled, allowKeylessFallback: store.allowKeylessAIFallback, redactPII: $0) }
-                            )) {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text("Anonimizar datos personales (PII)")
-                                        .font(ImprovingFont.body(13))
-                                        .foregroundColor(BevelColors.textPrimary)
-                                    Text("Oculta tu nombre, fecha de nacimiento, notas del Diario y analíticas antes de enviar contexto a la IA.")
-                                        .font(ImprovingFont.caption(10.5))
-                                        .foregroundColor(BevelColors.textMuted)
+                            HStack(spacing: 10) {
+                                Button {
+                                    store.updateGeminiConfig(apiKey: apiKeyDraft, model: selectedModelDraft)
+                                    savedBanner = true
+                                    aiTestResult = nil
+                                } label: {
+                                    Text("Guardar IA")
+                                        .font(ImprovingFont.caption(12.5))
+                                        .fontWeight(.bold)
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 10)
+                                        .background(Capsule().fill(BevelColors.emeraldEnd))
                                 }
-                            }
-                            .tint(BevelColors.skyBlue)
 
-                            Toggle(isOn: Binding(
-                                get: { store.allowKeylessAIFallback },
-                                set: { store.updateAIPrivacySettings(cloudAIEnabled: store.cloudAIEnabled, allowKeylessFallback: $0, redactPII: store.redactPIIFromAI) }
-                            )) {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text("Respaldo externo sin clave (proxy público)")
-                                        .font(ImprovingFont.body(13))
-                                        .foregroundColor(BevelColors.textPrimary)
-                                    Text("Apagado por defecto por privacidad: solo actívalo si deseas usar un proveedor gratuito de terceros cuando no haya clave Gemini.")
-                                        .font(ImprovingFont.caption(10.5))
-                                        .foregroundColor(BevelColors.textMuted)
+                                Button {
+                                    store.updateGeminiConfig(apiKey: apiKeyDraft, model: selectedModelDraft)
+                                    testingAi = true
+                                    aiTestResult = nil
+                                    let k = apiKeyDraft
+                                    let m = selectedModelDraft
+                                    Task {
+                                        let res = await GeminiCoachService.shared.testGeminiConnection(apiKey: k, selectedModel: m)
+                                        await MainActor.run {
+                                            testingAi = false
+                                            if res.ok, let resolved = res.resolvedModel, !resolved.isEmpty {
+                                                selectedModelDraft = GeminiCoachService.supportedModels.contains(resolved) ? resolved : "auto"
+                                                store.updateGeminiConfig(apiKey: k, model: resolved)
+                                            }
+                                            aiTestResult = (res.ok, res.detail)
+                                        }
+                                    }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        if testingAi {
+                                            ProgressView().scaleEffect(0.75).tint(.white)
+                                        } else {
+                                            Image(systemName: "bolt.horizontal.circle.fill")
+                                        }
+                                        Text(testingAi ? "Probando…" : "Probar conexión")
+                                    }
+                                    .font(ImprovingFont.caption(12.5))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 10)
+                                    .background(Capsule().fill(BevelColors.indigoEnd))
                                 }
+                                .disabled(testingAi)
+
+                                Spacer()
                             }
-                            .tint(BevelColors.amberStart)
+
+                            if let tr = aiTestResult {
+                                Text(tr.text)
+                                    .font(ImprovingFont.caption(11.5))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(tr.ok ? BevelColors.greenPrimary : BevelColors.coralHigh)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(RoundedRectangle(cornerRadius: 10).fill(tr.ok ? BevelColors.greenSoftBg : BevelColors.coralSoftBg))
+                            } else if savedBanner {
+                                Label("Guardado", systemImage: "checkmark.circle.fill")
+                                    .font(ImprovingFont.caption(12))
+                                    .foregroundColor(BevelColors.greenPrimary)
+                            }
+
+                            Text("Tu API Key se guarda cifrada en el Llavero de iOS (Keychain), nunca en texto plano. En modo Auto detecta automáticamente el modelo Gemini activo para tu clave.")
+                                .font(ImprovingFont.caption(11))
+                                .foregroundColor(BevelColors.textMuted)
+
+                            Divider().background(BevelColors.divider)
+
+                            VStack(alignment: .leading, spacing: 9) {
+                                Text("PRIVACIDAD DE LA IA")
+                                    .font(ImprovingFont.microLabel(10.5))
+                                    .foregroundColor(BevelColors.skyBlue)
+
+                                Toggle(isOn: Binding(
+                                    get: { store.cloudAIEnabled },
+                                    set: { store.updateAIPrivacySettings(cloudAIEnabled: $0, allowKeylessFallback: store.allowKeylessAIFallback, redactPII: store.redactPIIFromAI) }
+                                )) {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text("Permitir consultas a Gemini en la nube")
+                                            .font(ImprovingFont.body(13))
+                                            .foregroundColor(BevelColors.textPrimary)
+                                        Text("Desactívalo para usar únicamente el motor 100 % local en tu iPhone.")
+                                            .font(ImprovingFont.caption(10.5))
+                                            .foregroundColor(BevelColors.textMuted)
+                                    }
+                                }
+                                .tint(BevelColors.emeraldEnd)
+
+                                Toggle(isOn: Binding(
+                                    get: { store.redactPIIFromAI },
+                                    set: { store.updateAIPrivacySettings(cloudAIEnabled: store.cloudAIEnabled, allowKeylessFallback: store.allowKeylessAIFallback, redactPII: $0) }
+                                )) {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text("Anonimizar datos personales (PII)")
+                                            .font(ImprovingFont.body(13))
+                                            .foregroundColor(BevelColors.textPrimary)
+                                        Text("Oculta tu nombre, fecha de nacimiento, notas del Diario y analíticas antes de enviar contexto a la IA.")
+                                            .font(ImprovingFont.caption(10.5))
+                                            .foregroundColor(BevelColors.textMuted)
+                                    }
+                                }
+                                .tint(BevelColors.skyBlue)
+
+                                Toggle(isOn: Binding(
+                                    get: { store.allowKeylessAIFallback },
+                                    set: { store.updateAIPrivacySettings(cloudAIEnabled: store.cloudAIEnabled, allowKeylessFallback: $0, redactPII: store.redactPIIFromAI) }
+                                )) {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text("Respaldo externo sin clave (proxy público)")
+                                            .font(ImprovingFont.body(13))
+                                            .foregroundColor(BevelColors.textPrimary)
+                                        Text("Apagado por defecto por privacidad: solo actívalo si deseas usar un proveedor gratuito de terceros cuando no haya clave Gemini.")
+                                            .font(ImprovingFont.caption(10.5))
+                                            .foregroundColor(BevelColors.textMuted)
+                                    }
+                                }
+                                .tint(BevelColors.amberStart)
+                            }
                         }
                     }
                     .padding(16)

@@ -139,13 +139,14 @@ struct WeeklyReviewScreen: View {
                 }
 
                 VStack(alignment: .leading, spacing: 16) {
-                    // 1. Gemini AI 3 Actionable Conclusions Card
+                    // 1. AI 3 Actionable Conclusions Card (hidden completely in Sin IA mode)
+                    if store.isAIEnabled {
                     BevelCard(cornerRadius: 22) {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack(spacing: 8) {
                                 BevelMascotOrb(size: 26)
                                 VStack(alignment: .leading, spacing: 1) {
-                                    Text("ANÁLISIS SEMANAL GEMINI IA")
+                                    Text(aiInsight?.modelUsed == "Apple Intelligence" || store.coachAIEngine == .appleIntelligence ? "ANÁLISIS SEMANAL · APPLE INTELLIGENCE" : "ANÁLISIS SEMANAL IA")
                                         .font(ImprovingFont.microLabel(10.5))
                                         .foregroundColor(BevelColors.greenPrimary)
                                     if let ins = aiInsight {
@@ -211,7 +212,7 @@ struct WeeklyReviewScreen: View {
                                 Button {
                                     store.generateWeeklyReviewAI(report: report, force: true)
                                 } label: {
-                                    Label("Generar 3 conclusiones con Gemini IA", systemImage: "sparkles")
+                                    Label("Generar 3 conclusiones con \(store.coachAIEngine.shortTitle)", systemImage: "sparkles")
                                         .font(ImprovingFont.cardTitle(14))
                                         .foregroundColor(.white)
                                         .frame(maxWidth: .infinity)
@@ -221,6 +222,7 @@ struct WeeklyReviewScreen: View {
                             }
                         }
                         .padding(16)
+                    }
                     }
 
                     // 2. Core KPIs Grid (7d / 30d MPA / 90d vs Prev Period Deltas)
@@ -403,7 +405,7 @@ struct WeeklyReviewScreen: View {
         }
         .background(BevelColors.canvas)
         .onAppear {
-            if store.weeklyAiInsightsCache[report.weekKey] == nil {
+            if store.isAIEnabled && store.weeklyAiInsightsCache[report.weekKey] == nil {
                 store.generateWeeklyReviewAI(report: report, force: false)
             }
         }

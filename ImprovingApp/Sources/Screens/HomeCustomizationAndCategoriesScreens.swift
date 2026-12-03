@@ -227,7 +227,14 @@ struct AllCategoriesDirectoryScreen: View {
                 DirectoryRow(id: "p_sleep", title: "Sueño", subtitle: store.sleepDurationText, valueText: avail.hasSleepData ? "\(store.sleepPercent)%" : "--", icon: "moon.stars.fill", accent: BevelColors.periwinkleStart) { onNavigate(.suenoDetail) },
                 DirectoryRow(id: "p_stress", title: "Estrés fisiológico", subtitle: store.stressStatusLabel, valueText: avail.hasStressData ? "\(store.displayStressFormatted)\(store.stressScaleSuffix)" : "--", icon: "waveform.path", accent: BevelColors.tealLow) { onNavigate(.estres) },
                 DirectoryRow(id: "p_energy", title: "Batería Corporal", subtitle: "Reservas de energía 24 h", valueText: avail.hasEnergyData ? "\(store.energyPercent)%" : "--", icon: "bolt.fill", accent: BevelColors.limeStart) { onNavigate(.energia) },
-                DirectoryRow(id: "p_weekly", title: "Resumen Semanal IA", subtitle: "Comparativa 7 días + Gemini", valueText: "7 d", icon: "calendar.badge.checkmark", accent: BevelColors.indigoEnd) { onNavigate(.weeklyReview) }
+                DirectoryRow(
+                    id: "p_weekly",
+                    title: store.isAIEnabled ? "Resumen Semanal IA" : "Resumen Semanal",
+                    subtitle: store.isAIEnabled ? "Comparativa 7 días + \(store.coachAIEngine.shortTitle)" : "Comparativa 7 días y evolución",
+                    valueText: "7 d",
+                    icon: "calendar.badge.checkmark",
+                    accent: BevelColors.indigoEnd
+                ) { onNavigate(.weeklyReview) }
             ]),
             DirectorySection(id: "vitals", title: "Monitor de Salud y Constantes", rows: [
                 DirectoryRow(id: "v_hrv", title: "VFC en reposo", subtitle: "Variabilidad cardíaca nocturna", valueText: avail.hasHrvData ? String(format: "%.1f ms", locale: Locale(identifier: "es_ES"), store.hrvMs) : "--", icon: "waveform.path.ecg", accent: BevelColors.greenPrimary) { onSelectHealthMetric(.hrv) },
@@ -261,12 +268,18 @@ struct AllCategoriesDirectoryScreen: View {
                 DirectoryRow(id: "b_lean", title: "Masa magra", subtitle: "Masa libre de grasa", valueText: store.latestLeanMassKg.map { String(format: "%.1f kg", locale: Locale(identifier: "es_ES"), $0) } ?? "--", icon: "figure.arms.open", accent: BevelColors.bioTeal) { onOpenBodyMetric(.leanMass) },
                 DirectoryRow(id: "b_bp", title: "Presión arterial", subtitle: "Sistólica / Diastólica", valueText: store.latestBloodPressure.map { "\($0.sys)/\($0.dia)" } ?? "--", icon: "stethoscope", accent: BevelColors.coralHigh) { onOpenBodyMetric(.bloodPressure) }
             ]),
-            DirectorySection(id: "journal", title: "Diario, IA y Ajustes", rows: [
-                DirectoryRow(id: "j_habits", title: "Diario y Hábitos", subtitle: "Registro diario y notas", valueText: "Diario", icon: "book.fill", accent: BevelColors.amberStart) { onSelectMainTab(.diario) },
-                DirectoryRow(id: "j_impact", title: "Correlaciones del Diario (30 d)", subtitle: "Qué mejora tu recuperación", valueText: "Análisis", icon: "chart.xyaxis.line", accent: BevelColors.greenPrimary) { onNavigate(.journalInsights) },
-                DirectoryRow(id: "j_coach", title: "Coach Improving IA", subtitle: "Chat multimodal con tus datos", valueText: "IA", icon: "sparkles", accent: BevelColors.indigoEnd) { onNavigate(.askBevel) },
-                DirectoryRow(id: "j_dev", title: "Dispositivos, Atajos y Avisos", subtitle: "Salud, WHOOP, Gemini y notificaciones", valueText: "Ajustes", icon: "gearshape.fill", accent: BevelColors.textSecondary) { onNavigate(.dispositivos) }
-            ])
+            DirectorySection(
+                id: "journal",
+                title: store.isAIEnabled ? "Diario, IA y Ajustes" : "Diario y Ajustes",
+                rows: [
+                    DirectoryRow(id: "j_habits", title: "Diario y Hábitos", subtitle: "Registro diario y notas", valueText: "Diario", icon: "book.fill", accent: BevelColors.amberStart) { onSelectMainTab(.diario) },
+                    DirectoryRow(id: "j_impact", title: "Correlaciones del Diario (30 d)", subtitle: "Qué mejora tu recuperación", valueText: "Análisis", icon: "chart.xyaxis.line", accent: BevelColors.greenPrimary) { onNavigate(.journalInsights) }
+                ] + (store.isAIEnabled ? [
+                    DirectoryRow(id: "j_coach", title: "Coach Improving IA", subtitle: "Chat con tus datos reales", valueText: "IA", icon: "sparkles", accent: BevelColors.indigoEnd) { onNavigate(.askBevel) }
+                ] : []) + [
+                    DirectoryRow(id: "j_dev", title: "Dispositivos, Atajos y Avisos", subtitle: store.isAIEnabled ? "Salud, WHOOP, IA y notificaciones" : "Salud, WHOOP y notificaciones", valueText: "Ajustes", icon: "gearshape.fill", accent: BevelColors.textSecondary) { onNavigate(.dispositivos) }
+                ]
+            )
         ]
 
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -60,7 +60,7 @@ struct WorkoutAIExerciseLoggerSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if !isEditingExisting {
+                    if !isEditingExisting && store.isAIEnabled {
                         Picker("Modo", selection: $selectedTab) {
                             ForEach(EntryTab.allCases, id: \.self) { t in
                                 Text(t.rawValue).tag(t)
@@ -69,7 +69,7 @@ struct WorkoutAIExerciseLoggerSheet: View {
                         .pickerStyle(.segmented)
                     }
 
-                    if selectedTab == .guided || isEditingExisting {
+                    if selectedTab == .guided || isEditingExisting || !store.isAIEnabled {
                         guidedExerciseForm
                     } else {
                         freeTextAIForm
@@ -80,7 +80,7 @@ struct WorkoutAIExerciseLoggerSheet: View {
             }
             .background(BevelColors.canvas.ignoresSafeArea())
             .scrollDismissesKeyboard(.interactively)
-            .navigationTitle(isEditingExisting ? "Editar ejercicio" : "Añadir ejercicios con IA")
+            .navigationTitle(isEditingExisting ? "Editar ejercicio" : (store.isAIEnabled ? "Añadir ejercicios con IA" : "Añadir ejercicios"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -110,10 +110,10 @@ struct WorkoutAIExerciseLoggerSheet: View {
             BevelCard(cornerRadius: 18) {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 7) {
-                        Image(systemName: "sparkles")
+                        Image(systemName: store.isAIEnabled ? "sparkles" : "dumbbell.fill")
                             .font(.system(size: 13, weight: .bold))
                             .foregroundColor(BevelColors.amberStart)
-                        Text("EJERCICIO Y DETECCIÓN MUSCULAR IA")
+                        Text(store.isAIEnabled ? "EJERCICIO Y DETECCIÓN MUSCULAR IA" : "EJERCICIO Y MÚSCULOS")
                             .font(ImprovingFont.microLabel(10.5))
                             .foregroundColor(BevelColors.textMuted)
                     }
@@ -135,10 +135,14 @@ struct WorkoutAIExerciseLoggerSheet: View {
                             if isAnalyzingExercise {
                                 ProgressView().scaleEffect(0.8).tint(.white)
                             } else {
-                                Image(systemName: "wand.and.stars")
+                                Image(systemName: store.isAIEnabled ? "wand.and.stars" : "figure.strengthtraining.traditional")
                                     .font(.system(size: 14, weight: .bold))
                             }
-                            Text(isAnalyzingExercise ? "Analizando músculos con IA…" : "Detectar músculos con IA")
+                            Text(
+                                store.isAIEnabled
+                                    ? (isAnalyzingExercise ? "Analizando músculos con IA…" : "Detectar músculos con IA")
+                                    : "Asignar músculos (local)"
+                            )
                                 .font(ImprovingFont.cardTitle(14))
                         }
                         .foregroundColor(.white)
@@ -192,7 +196,11 @@ struct WorkoutAIExerciseLoggerSheet: View {
                     }
 
                     if detectedMuscles.isEmpty {
-                        Text("Escribe el nombre del ejercicio arriba y pulsa «Detectar músculos con IA» para identificar automáticamente músculos primarios y secundarios.")
+                        Text(
+                            store.isAIEnabled
+                                ? "Escribe el nombre del ejercicio arriba y pulsa «Detectar músculos con IA» para identificar automáticamente músculos primarios y secundarios."
+                                : "Escribe el nombre del ejercicio arriba y pulsa «Asignar músculos (local)», o toca «Ajustar» para elegirlos manualmente."
+                        )
                             .font(ImprovingFont.caption(12.5))
                             .foregroundColor(BevelColors.textSecondary)
                     } else {
@@ -615,6 +623,15 @@ struct WorkoutAIExerciseLoggerSheet: View {
     private func runGuidedAIAnalysis() async {
         let name = exerciseNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
+        if !store.isAIEnabled {
+            detectedMuscles = GeminiCoachService.normalizeMuscleShares(
+                GeminiCoachService.inferBiomechanicalMuscles(for: name)
+            )
+            detectedByLiveAI = false
+            aiNote = nil
+            analysisBanner = "Músculos asignados con tabla biomecánica local."
+            return
+        }
         isAnalyzingExercise = true
         analysisBanner = nil
 
@@ -622,10 +639,10 @@ struct WorkoutAIExerciseLoggerSheet: View {
             inputText: name,
             explicitTrackingMode: nil,
             explicitSets: nil,
-            apiKey: store.geminiApiKey,
+            apiKey: store.effectiveCloudAIAllowed ? store.geminiApiKey : "",
             selectedModel: store.selectedGeminiModel,
-            allowCloudAI: store.cloudAIEnabled,
-            allowKeylessFallback: store.allowKeylessAIFallback
+            allowCloudAI: store.effectiveCloudAIAllowed,
+            allowKeylessFallback: store.coachAIEngine.allowsCloudGemini && store.allowKeylessAIFallback
         )
 
         isAnalyzingExercise = false
@@ -653,6 +670,7 @@ struct WorkoutAIExerciseLoggerSheet: View {
 
     @MainActor
     private func runFreeTextAIAnalysis() async {
+        guard store.isAIEnabled else { return }
         let raw = freeTextDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return }
         isAnalyzingFreeText = true
@@ -660,10 +678,10 @@ struct WorkoutAIExerciseLoggerSheet: View {
 
         let res = await GeminiCoachService.shared.analyzeStrengthExercisesWithAI(
             inputText: raw,
-            apiKey: store.geminiApiKey,
+            apiKey: store.effectiveCloudAIAllowed ? store.geminiApiKey : "",
             selectedModel: store.selectedGeminiModel,
-            allowCloudAI: store.cloudAIEnabled,
-            allowKeylessFallback: store.allowKeylessAIFallback
+            allowCloudAI: store.effectiveCloudAIAllowed,
+            allowKeylessFallback: store.coachAIEngine.allowsCloudGemini && store.allowKeylessAIFallback
         )
 
         isAnalyzingFreeText = false
@@ -695,23 +713,28 @@ struct WorkoutAIExerciseLoggerSheet: View {
         var usedAI = detectedByLiveAI
         var note = aiNote
         if muscles.isEmpty {
-            isAnalyzingExercise = true
-            let res = await GeminiCoachService.shared.analyzeStrengthExercisesWithAI(
-                inputText: cleanName,
-                explicitTrackingMode: trackingMode,
-                explicitSets: setsDraft,
-                apiKey: store.geminiApiKey,
-                selectedModel: store.selectedGeminiModel,
-                allowCloudAI: store.cloudAIEnabled,
-                allowKeylessFallback: store.allowKeylessAIFallback
-            )
-            isAnalyzingExercise = false
-            if let first = res.exercises.first {
-                muscles = first.muscleBreakdown
-                usedAI = res.usedLiveAI
-                note = first.aiExplanation
-            } else {
+            if !store.isAIEnabled {
                 muscles = GeminiCoachService.inferBiomechanicalMuscles(for: cleanName)
+                usedAI = false
+            } else {
+                isAnalyzingExercise = true
+                let res = await GeminiCoachService.shared.analyzeStrengthExercisesWithAI(
+                    inputText: cleanName,
+                    explicitTrackingMode: trackingMode,
+                    explicitSets: setsDraft,
+                    apiKey: store.effectiveCloudAIAllowed ? store.geminiApiKey : "",
+                    selectedModel: store.selectedGeminiModel,
+                    allowCloudAI: store.effectiveCloudAIAllowed,
+                    allowKeylessFallback: store.coachAIEngine.allowsCloudGemini && store.allowKeylessAIFallback
+                )
+                isAnalyzingExercise = false
+                if let first = res.exercises.first {
+                    muscles = first.muscleBreakdown
+                    usedAI = res.usedLiveAI
+                    note = first.aiExplanation
+                } else {
+                    muscles = GeminiCoachService.inferBiomechanicalMuscles(for: cleanName)
+                }
             }
         }
 

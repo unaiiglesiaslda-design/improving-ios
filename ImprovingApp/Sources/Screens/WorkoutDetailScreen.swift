@@ -308,7 +308,7 @@ struct WorkoutDetailScreen: View {
                 .buttonStyle(.plain)
 
                 Menu {
-                    Button("Añadir ejercicios con IA", systemImage: "sparkles") {
+                    Button(store.isAIEnabled ? "Añadir ejercicios con IA" : "Añadir ejercicios", systemImage: store.isAIEnabled ? "sparkles" : "plus") {
                         showExerciseLoggerSheet = true
                     }
                     Button("Editar reflexión", systemImage: "square.and.pencil") {
@@ -1034,7 +1034,11 @@ struct WorkoutDetailScreen: View {
                             .font(ImprovingFont.sectionTitle(17))
                             .foregroundColor(BevelColors.textPrimary)
 
-                        Text("Registra los ejercicios, series, repeticiones o tiempo y peso de este entrenamiento para que la IA detecte los músculos y tu carga muscular.")
+                        Text(
+                            store.isAIEnabled
+                                ? "Registra los ejercicios, series, repeticiones o tiempo y peso de este entrenamiento para que la IA detecte los músculos y tu carga muscular."
+                                : "Registra los ejercicios, series, repeticiones o tiempo y peso de este entrenamiento para calcular tus músculos y carga muscular."
+                        )
                             .font(ImprovingFont.body(13))
                             .foregroundColor(BevelColors.textSecondary)
                             .multilineTextAlignment(.center)
@@ -1087,7 +1091,7 @@ struct WorkoutDetailScreen: View {
                                             Text(ex.name)
                                                 .font(ImprovingFont.cardTitle(15.5))
                                                 .foregroundColor(BevelColors.textPrimary)
-                                            if ex.detectedByAI {
+                                            if ex.detectedByAI && store.isAIEnabled {
                                                 Image(systemName: "sparkles")
                                                     .font(.system(size: 11, weight: .bold))
                                                     .foregroundColor(BevelColors.amberStart)
@@ -1169,8 +1173,8 @@ struct WorkoutDetailScreen: View {
                         showExerciseLoggerSheet = true
                     } label: {
                         HStack(spacing: 7) {
-                            Image(systemName: "sparkles")
-                            Text("Añadir más ejercicios con IA")
+                            Image(systemName: store.isAIEnabled ? "sparkles" : "plus")
+                            Text(store.isAIEnabled ? "Añadir más ejercicios con IA" : "Añadir más ejercicios")
                         }
                         .font(ImprovingFont.cardTitle(14))
                         .foregroundColor(.white)

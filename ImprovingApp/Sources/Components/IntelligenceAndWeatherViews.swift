@@ -471,7 +471,7 @@ struct CoachPersonalityAndArchiveSheet: View {
                         HStack(spacing: 8) {
                             Image(systemName: "key.fill")
                                 .font(.system(size: 13, weight: .semibold))
-                            Text("Configurar API Key y modelo Gemini")
+                            Text("Configurar motor de IA (Gemini / Apple Int. / Sin IA)")
                                 .font(ImprovingFont.caption(13))
                                 .fontWeight(.bold)
                             Spacer()
@@ -775,7 +775,7 @@ struct EveningCheckInProactiveCard: View {
                     .foregroundColor(BevelColors.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                if ev.remainingProteinG > 10 {
+                if store.isAIEnabled && ev.remainingProteinG > 10 {
                     Button(action: onAskDinnerCoach) {
                         HStack(spacing: 5) {
                             Image(systemName: "sparkles")
@@ -1290,7 +1290,7 @@ struct PostWorkoutPhysiologyAuditCard: View {
                         .frame(width: 34, height: 34)
                         .background(Circle().fill(accent.opacity(0.15)))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("AUDITORÍA POST-ENTRENO IA")
+                        Text("AUDITORÍA POST-ENTRENO")
                             .font(ImprovingFont.microLabel(9.5))
                             .foregroundColor(BevelColors.textMuted)
                         Text(audit.efficiencyLabel)

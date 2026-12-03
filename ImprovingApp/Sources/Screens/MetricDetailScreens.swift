@@ -717,13 +717,15 @@ struct HealthMetricDetailScreen: View {
             }
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            FloatingMetricAiCoachOverlay(
-                metricKey: "\(kind.rawValue)_\(store.selectedHealthRange)_\(windowPageOffset)",
-                metricTitle: kind.title,
-                insight: aiInsight,
-                scrollCollapseSignal: scrollCollapseSignal,
-                leadingEmoji: leadingEmoji(for: kind)
-            )
+            if store.isAIEnabled {
+                FloatingMetricAiCoachOverlay(
+                    metricKey: "\(kind.rawValue)_\(store.selectedHealthRange)_\(windowPageOffset)",
+                    metricTitle: kind.title,
+                    insight: aiInsight,
+                    scrollCollapseSignal: scrollCollapseSignal,
+                    leadingEmoji: leadingEmoji(for: kind)
+                )
+            }
         }
         .background(BevelColors.canvas)
         .sheet(isPresented: $showDateSheet) {
@@ -746,7 +748,8 @@ struct HealthMetricDetailScreen: View {
                 onClose: { showDateSheet = false }
             )
         }
-        .task(id: "\(kind.rawValue)_\(store.selectedHealthRange)_\(store.selectedDateIso)_\(windowPageOffset)") {
+        .task(id: "\(kind.rawValue)_\(store.selectedHealthRange)_\(store.selectedDateIso)_\(windowPageOffset)_\(store.coachAIEngine.rawValue)") {
+            guard store.isAIEnabled else { return }
             let valStr = displayVal.map {
                 kind == .sleepDuration
                     ? "\(Int($0)) h \(Int(($0 - floor($0)) * 60)) min"
@@ -755,7 +758,7 @@ struct HealthMetricDetailScreen: View {
             let rangeStr = kind == .sleepDuration
                 ? String(format: "%.1f h – %.1f h", locale: Locale(identifier: "es_ES"), bandLow, bandHigh)
                 : String(format: "%.1f–%.1f %@", locale: Locale(identifier: "es_ES"), bandLow, bandHigh, kind.unit)
-            let res = await GeminiCoachService.shared.buildMetricFloatingInsight(
+            if let res = await store.fetchMetricFloatingInsight(
                 metricId: kind.rawValue,
                 metricTitle: kind.title,
                 currentValueText: valStr,
@@ -767,10 +770,10 @@ struct HealthMetricDetailScreen: View {
                 sleepDurationText: store.dataAvailability.hasSleepData ? store.sleepDurationText : nil,
                 energyPct: store.dataAvailability.hasEnergyData ? store.energyPercent : nil,
                 stressScore: store.dataAvailability.hasStressData ? store.stressScore : nil,
-                profile: store.userProfile,
                 hasData: displayVal != nil
-            )
-            aiInsight = res
+            ) {
+                aiInsight = res
+            }
         }
     }
 }

@@ -171,6 +171,7 @@ struct ImprovingRootView: View {
                     if quickMenuOpen && currentOverlay != .askBevel {
                         QuickActionsOverlaySheet(
                             hydrationTodayMl: Int(store.totalHydrationTodayMl.rounded()),
+                            isAIEnabled: store.isAIEnabled,
                             onDismiss: { quickMenuOpen = false },
                             onCaptureFoodAI: {
                                 store.pendingNutritionLaunchMode = .camera
@@ -219,6 +220,7 @@ struct ImprovingRootView: View {
                             visibleTabs: store.visibleTabs,
                             isQuickMenuOpen: quickMenuOpen,
                             isCollapsed: isBottomBarCollapsed,
+                            isAIEnabled: store.isAIEnabled,
                             onSelectTab: { tab in
                                 isBottomBarCollapsed = false
                                 selectTab(tab)
@@ -285,14 +287,24 @@ struct ImprovingRootView: View {
             case .dispositivos:
                 setActivePath([.dispositivos])
             case .askBevel:
-                setActivePath([.askBevel])
+                if store.isAIEnabled {
+                    setActivePath([.askBevel])
+                }
             }
             store.pendingDeepLinkRoute = nil
+        }
+        .onChange(of: store.coachAIEngine) { _, newEngine in
+            if newEngine == .disabled {
+                hoyPath.removeAll { $0 == .askBevel }
+                diarioPath.removeAll { $0 == .askBevel }
+                fitnessPath.removeAll { $0 == .askBevel }
+                biologiaPath.removeAll { $0 == .askBevel }
+            }
         }
         .sheet(isPresented: $showQuickNoteSheet) {
             NavigationStack {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("Nota rápida para \(store.dateLabel) (visible para tu Coach IA)")
+                    Text(store.isAIEnabled ? "Nota rápida para \(store.dateLabel) (visible para tu Coach IA)" : "Nota rápida para \(store.dateLabel)")
                         .font(ImprovingFont.caption(13))
                         .foregroundColor(BevelColors.textSecondary)
                     TextEditor(text: $quickNoteDraft)
@@ -433,7 +445,7 @@ struct ImprovingRootView: View {
                 }
             )
         case .nutrientDetail:
-            NutrientDetailScreen(store: store, onBack: { pop() }, onAskCoach: { push(.askBevel) })
+            NutrientDetailScreen(store: store, onBack: { pop() }, onAskCoach: store.isAIEnabled ? { push(.askBevel) } : nil)
         case .nutritionTrends:
             NutritionTrendsDetailScreen(
                 store: store,
@@ -532,6 +544,7 @@ struct ImprovingRootView: View {
     }
 
     private func push(_ route: OverlayRoute) {
+        if route == .askBevel && !store.isAIEnabled { return }
         quickMenuOpen = false
         isBottomBarCollapsed = false
         if activePath.last != route {

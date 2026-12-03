@@ -1134,21 +1134,23 @@ struct MorningBriefingAndGoalModeCard: View {
                             .foregroundColor(BevelColors.textMuted)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 8)
-                        Button {
-                            onNavigate(.askBevel)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "sparkles")
-                                Text("Coach IA")
+                        if store.isAIEnabled {
+                            Button {
+                                onNavigate(.askBevel)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "sparkles")
+                                    Text("Coach IA")
+                                }
+                                .font(ImprovingFont.caption(11.5))
+                                .fontWeight(.bold)
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(BevelColors.indigoEnd))
                             }
-                            .font(ImprovingFont.caption(11.5))
-                            .fontWeight(.bold)
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(Capsule().fill(BevelColors.indigoEnd))
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                     .padding(.top, 2)
                 }

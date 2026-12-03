@@ -559,7 +559,21 @@ extension ImprovingStore {
         return list
     }
 
+    private static func promptRequiresDeepCloudAnalysis(_ prompt: String) -> Bool {
+        if prompt.count > 450 { return true }
+        let low = prompt.lowercased()
+        let deepKeywords = [
+            "analítica", "analitica", "biomarcador", "sangre",
+            "rutina", "strength builder", "plan semanal", "planifica",
+            "simula", "qué pasaría si", "que pasaria si",
+            "30 días", "30 dias", "último mes", "ultimo mes", "tendencia mensual",
+            "correlación", "correlacion", "compara semanas"
+        ]
+        return deepKeywords.contains { low.contains($0) }
+    }
+
     func sendCoachPrompt(_ rawPrompt: String, jpegImageData: Data? = nil, attachedPhotoFilename: String? = nil) {
+        guard isAIEnabled else { return }
         let trimmed = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let prompt = trimmed.isEmpty && jpegImageData != nil ? "Analiza esta imagen en relación con mis datos reales de salud y entrenamiento." : trimmed
         guard !prompt.isEmpty, !isCoachThinking else { return }
@@ -595,12 +609,16 @@ extension ImprovingStore {
         lastCoachErrorMessage = nil
 
         let ctx = buildBiometricContextJson()
+        let engine = coachAIEngine
         let key = geminiApiKey
         let model = selectedGeminiModel
-        let allowCloud = cloudAIEnabled
-        let allowKeyless = allowKeylessAIFallback
+        let allowCloud = effectiveCloudAIAllowed
+        let allowKeyless = engine.allowsCloudGemini && allowKeylessAIFallback
         let tone = coachPersonalityTone
         let detail = coachDetailLevel
+        let gMode = globalGoalMode
+        let memories = redactPIIFromAI ? [] : coachMemoryNotes
+        let dateIso = selectedDateIso
         let autoSpeak = voiceReadoutAutoEnabled
         let userName = redactPIIFromAI ? "Usuario" : userProfile.userName
         let missing = dataAvailability.missingCategoryNames
@@ -630,30 +648,138 @@ extension ImprovingStore {
                     )
                 }
             }
-            let result = await GeminiCoachService.shared.askLiveCoach(
-                prompt: prompt,
-                apiKey: key,
-                selectedModel: model,
-                userName: userName,
-                currentDate: now,
-                biometricContextJson: ctx.json,
-                availableHighlights: ctx.highlights,
-                missingCategories: missing,
-                history: historySnap,
-                jpegImageData: jpegImageData,
-                allowCloudAI: allowCloud,
-                allowKeylessFallback: allowKeyless,
-                tone: tone,
-                detailLevel: detail,
-                priorPhotoLoader: photoLoader,
-                onStreamingDelta: streamHandler,
-                actionExecutor: executor
-            )
+
+            let result: GeminiCoachResult
+            var appleStatusHint: String? = nil
+
+            switch engine {
+            case .disabled:
+                await MainActor.run {
+                    self?.isCoachThinking = false
+                }
+                return
+
+            case .appleIntelligence:
+                if jpegImageData != nil {
+                    result = GeminiCoachResult(
+                        verdictTitle: "Apple Intelligence (solo texto)",
+                        text: "El motor local de Apple Intelligence procesa texto 100% en tu iPhone y no acepta fotografías. Cambia el motor a Híbrido o Gemini desde el botón superior si quieres analizar esta imagen.",
+                        bullets: [],
+                        actionLabel: nil,
+                        interactionId: nil,
+                        usedLiveCloud: false,
+                        modelUsed: "Apple Intelligence",
+                        appliedActions: [],
+                        followUpChips: ["¿Cuál es mi prioridad hoy?", "Resume mi recuperación"]
+                    )
+                } else if let appleRes = await AppleIntelligenceCoachService.shared.askOnDeviceCoach(
+                    prompt: prompt,
+                    fullContextJson: ctx.json,
+                    history: historySnap,
+                    userName: userName,
+                    tone: tone,
+                    detailLevel: detail,
+                    memoryNotes: memories,
+                    goalMode: gMode,
+                    dateIso: dateIso,
+                    actionExecutor: executor
+                ) {
+                    result = appleRes
+                } else {
+                    let status = AppleIntelligenceCoachService.availabilityStatus()
+                    if !status.isAvailable {
+                        appleStatusHint = "Apple Intelligence: \(status.badgeText). Respuesta local mostrada sin nube."
+                    }
+                    result = await GeminiCoachService.shared.askLiveCoach(
+                        prompt: prompt,
+                        apiKey: "",
+                        selectedModel: model,
+                        userName: userName,
+                        currentDate: now,
+                        biometricContextJson: ctx.json,
+                        availableHighlights: ctx.highlights,
+                        missingCategories: missing,
+                        history: historySnap,
+                        jpegImageData: nil,
+                        allowCloudAI: false,
+                        allowKeylessFallback: false,
+                        tone: tone,
+                        detailLevel: detail,
+                        priorPhotoLoader: photoLoader,
+                        onStreamingDelta: streamHandler,
+                        actionExecutor: executor
+                    )
+                }
+
+            case .hybrid:
+                let canTryApple = jpegImageData == nil
+                    && AppleIntelligenceCoachService.isAvailableNow
+                    && !Self.promptRequiresDeepCloudAnalysis(prompt)
+                if canTryApple,
+                   let appleRes = await AppleIntelligenceCoachService.shared.askOnDeviceCoach(
+                       prompt: prompt,
+                       fullContextJson: ctx.json,
+                       history: historySnap,
+                       userName: userName,
+                       tone: tone,
+                       detailLevel: detail,
+                       memoryNotes: memories,
+                       goalMode: gMode,
+                       dateIso: dateIso,
+                       actionExecutor: executor
+                   ) {
+                    result = appleRes
+                } else {
+                    result = await GeminiCoachService.shared.askLiveCoach(
+                        prompt: prompt,
+                        apiKey: key,
+                        selectedModel: model,
+                        userName: userName,
+                        currentDate: now,
+                        biometricContextJson: ctx.json,
+                        availableHighlights: ctx.highlights,
+                        missingCategories: missing,
+                        history: historySnap,
+                        jpegImageData: jpegImageData,
+                        allowCloudAI: allowCloud,
+                        allowKeylessFallback: allowKeyless,
+                        tone: tone,
+                        detailLevel: detail,
+                        priorPhotoLoader: photoLoader,
+                        onStreamingDelta: streamHandler,
+                        actionExecutor: executor
+                    )
+                }
+
+            case .gemini:
+                result = await GeminiCoachService.shared.askLiveCoach(
+                    prompt: prompt,
+                    apiKey: key,
+                    selectedModel: model,
+                    userName: userName,
+                    currentDate: now,
+                    biometricContextJson: ctx.json,
+                    availableHighlights: ctx.highlights,
+                    missingCategories: missing,
+                    history: historySnap,
+                    jpegImageData: jpegImageData,
+                    allowCloudAI: allowCloud,
+                    allowKeylessFallback: allowKeyless,
+                    tone: tone,
+                    detailLevel: detail,
+                    priorPhotoLoader: photoLoader,
+                    onStreamingDelta: streamHandler,
+                    actionExecutor: executor
+                )
+            }
+
             await MainActor.run {
                 guard let self, !Task.isCancelled else { return }
                 guard self.activeCoachThreadId == originThreadId else { return }
                 self.isCoachThinking = false
-                if !result.usedLiveCloud && allowCloud && !key.isEmpty {
+                if let hint = appleStatusHint {
+                    self.lastCoachErrorMessage = hint
+                } else if engine.allowsCloudGemini && !result.usedLiveCloud && result.modelUsed != "Apple Intelligence" && allowCloud && !key.isEmpty {
                     self.lastCoachErrorMessage = "No se pudo conectar con Gemini en vivo. Respuesta local mostrada."
                 }
                 if !result.appliedActions.isEmpty {
@@ -681,7 +807,7 @@ extension ImprovingStore {
                 } else {
                     self.coachMessages.append(finalMsg)
                 }
-                if result.usedLiveCloud && result.text.count >= 45 {
+                if (result.usedLiveCloud || result.modelUsed == "Apple Intelligence") && result.text.count >= 45 {
                     self.archiveAiInsight(
                         section: .hoy,
                         emoji: "💬",

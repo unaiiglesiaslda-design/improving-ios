@@ -927,6 +927,7 @@ struct FloatingPillBottomBar: View {
     let visibleTabs: Set<MainTab>
     let isQuickMenuOpen: Bool
     let isCollapsed: Bool
+    var isAIEnabled: Bool = true
     let onSelectTab: (MainTab) -> Void
     let onToggleQuickMenu: () -> Void
     let onOpenAskBevel: () -> Void
@@ -936,7 +937,7 @@ struct FloatingPillBottomBar: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            if !effectiveCollapsed && !isQuickMenuOpen {
+            if isAIEnabled && !effectiveCollapsed && !isQuickMenuOpen {
                 Button(action: onOpenAskBevel) {
                     HStack(spacing: 10) {
                         BevelMascotOrb(size: 26)
@@ -980,23 +981,27 @@ struct FloatingPillBottomBar: View {
                     }
                     .accessibilityLabel("Mostrar barra (\(selectedTab.label))")
 
-                    Button(action: onOpenAskBevel) {
-                        HStack(spacing: 9) {
-                            BevelMascotOrb(size: 26)
-                            Text("Preguntar a Improving")
-                                .font(ImprovingFont.body(14))
-                                .foregroundColor(BevelColors.textSecondary)
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
+                    if isAIEnabled {
+                        Button(action: onOpenAskBevel) {
+                            HStack(spacing: 9) {
+                                BevelMascotOrb(size: 26)
+                                Text("Preguntar a Improving")
+                                    .font(ImprovingFont.body(14))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 12)
+                            .frame(height: 50)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(BevelColors.glassChromeFill)
+                                    .shadow(color: .black.opacity(0.35), radius: 12, y: 5)
+                            )
+                            .overlay(Capsule().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.9))
                         }
-                        .padding(.horizontal, 12)
-                        .frame(height: 50)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(BevelColors.glassChromeFill)
-                                .shadow(color: .black.opacity(0.35), radius: 12, y: 5)
-                        )
-                        .overlay(Capsule().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.9))
+                    } else {
+                        Spacer()
                     }
 
                     plusCircleButton
@@ -1282,6 +1287,7 @@ enum WorkoutSportStyle {
 
 struct QuickActionsOverlaySheet: View {
     let hydrationTodayMl: Int
+    var isAIEnabled: Bool = true
     let onDismiss: () -> Void
     let onCaptureFoodAI: () -> Void
     let onScanBarcode: () -> Void
@@ -1318,7 +1324,7 @@ struct QuickActionsOverlaySheet: View {
                     }
 
                     HStack {
-                        quickActionTile("Foto comida IA", icon: "camera.fill", badge: true, action: onCaptureFoodAI)
+                        quickActionTile(isAIEnabled ? "Foto comida IA" : "Registrar comida", icon: isAIEnabled ? "camera.fill" : "fork.knife", badge: isAIEnabled, action: onCaptureFoodAI)
                         Spacer()
                         quickActionTile("Código barras", icon: "barcode.viewfinder", action: onScanBarcode)
                         Spacer()
@@ -1368,17 +1374,19 @@ struct QuickActionsOverlaySheet: View {
                         }
 
                         Spacer()
-                        Button(action: onOpenAskBevel) {
-                            VStack(spacing: 8) {
-                                BevelMascotOrb(size: 58)
-                                Text("Coach IA")
-                                    .font(ImprovingFont.caption(12))
-                                    .fontWeight(.bold)
-                                    .foregroundColor(BevelColors.textPrimary)
+                        if isAIEnabled {
+                            Button(action: onOpenAskBevel) {
+                                VStack(spacing: 8) {
+                                    BevelMascotOrb(size: 58)
+                                    Text("Coach IA")
+                                        .font(ImprovingFont.caption(12))
+                                        .fontWeight(.bold)
+                                        .foregroundColor(BevelColors.textPrimary)
+                                }
+                                .frame(width: 96)
                             }
-                            .frame(width: 96)
+                            Spacer()
                         }
-                        Spacer()
                         quickActionTile("Nota Diario", icon: "note.text.badge.plus", action: onQuickJournalNote)
                     }
 
@@ -1511,105 +1519,107 @@ struct LiveAiCoachingCard: View {
     @State private var lastShownCard: SectionCoachingCard? = nil
 
     var body: some View {
-        let freshCard = store.coachingCard(for: section)
-        let card = freshCard ?? lastShownCard
-        let loading = store.isLoadingCoaching(for: section)
-        let taskKey = "\(store.coachingSlotKey(for: section))_\(clockTick)"
+        if store.isAIEnabled {
+            let freshCard = store.coachingCard(for: section)
+            let card = freshCard ?? lastShownCard
+            let loading = store.isLoadingCoaching(for: section)
+            let taskKey = "\(store.coachingSlotKey(for: section))_\(clockTick)"
 
-        let innerContent = VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 8) {
-                BevelMascotOrb(size: 20)
-                if let c = card {
-                    Text("\(c.emoji) \(c.headline)")
-                        .font(ImprovingFont.cardTitle(14.5))
-                        .foregroundColor(BevelColors.textPrimary)
-                        .lineLimit(2)
-                } else {
-                    Text("COACHING · \(section.displayName.uppercased())")
-                        .font(ImprovingFont.microLabel(11))
-                        .foregroundColor(BevelColors.textMuted)
-                }
-                Spacer(minLength: 4)
-                if loading {
-                    ProgressView()
-                        .scaleEffect(0.72)
-                        .tint(BevelColors.periwinkleStart)
-                } else {
-                    Button {
-                        UISelectionFeedbackGenerator().selectionChanged()
-                        store.refreshCoachingIfNeeded(for: section, force: true)
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 11.5, weight: .semibold))
+            let innerContent = VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 8) {
+                    BevelMascotOrb(size: 20)
+                    if let c = card {
+                        Text("\(c.emoji) \(c.headline)")
+                            .font(ImprovingFont.cardTitle(14.5))
+                            .foregroundColor(BevelColors.textPrimary)
+                            .lineLimit(2)
+                    } else {
+                        Text("COACHING · \(section.displayName.uppercased())")
+                            .font(ImprovingFont.microLabel(11))
                             .foregroundColor(BevelColors.textMuted)
-                            .frame(width: 26, height: 26)
-                            .background(Circle().fill(Color.white.opacity(0.06)))
                     }
-                    .accessibilityLabel("Actualizar mensaje de coaching")
+                    Spacer(minLength: 4)
+                    if loading {
+                        ProgressView()
+                            .scaleEffect(0.72)
+                            .tint(BevelColors.periwinkleStart)
+                    } else {
+                        Button {
+                            UISelectionFeedbackGenerator().selectionChanged()
+                            store.refreshCoachingIfNeeded(for: section, force: true)
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(BevelColors.textMuted)
+                                .frame(width: 26, height: 26)
+                                .background(Circle().fill(Color.white.opacity(0.06)))
+                        }
+                        .accessibilityLabel("Actualizar mensaje de coaching")
+                    }
                 }
-            }
 
-            if let c = card {
-                Text(c.body)
-                    .font(ImprovingFont.body(13.5))
-                    .foregroundColor(BevelColors.textPrimary.opacity(0.92))
-                    .fixedSize(horizontal: false, vertical: true)
+                if let c = card {
+                    Text(c.body)
+                        .font(ImprovingFont.body(13.5))
+                        .foregroundColor(BevelColors.textPrimary.opacity(0.92))
+                        .fixedSize(horizontal: false, vertical: true)
 
-                HStack(spacing: 6) {
-                    Image(systemName: c.isLiveAI ? "sparkles" : "clock")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundColor(c.isLiveAI ? BevelColors.greenPrimary : BevelColors.textMuted)
-                    Text("Act. \(c.generatedAtLabel) · Próx. \(c.nextUpdateLabel) (cada 4h)")
-                        .font(ImprovingFont.caption(11))
-                        .foregroundColor(BevelColors.textMuted)
-                    Spacer()
-                    if let ask = onAskMore {
-                        Button(action: ask) {
-                            HStack(spacing: 3) {
-                                Text("Hablar con IA")
-                                    .font(ImprovingFont.caption(11.5))
-                                    .fontWeight(.semibold)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 9.5, weight: .bold))
+                    HStack(spacing: 6) {
+                        Image(systemName: c.isLiveAI ? "sparkles" : "clock")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(c.isLiveAI ? BevelColors.greenPrimary : BevelColors.textMuted)
+                        Text("Act. \(c.generatedAtLabel) · Próx. \(c.nextUpdateLabel) (cada 4h)")
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(BevelColors.textMuted)
+                        Spacer()
+                        if let ask = onAskMore {
+                            Button(action: ask) {
+                                HStack(spacing: 3) {
+                                    Text("Hablar con IA")
+                                        .font(ImprovingFont.caption(11.5))
+                                        .fontWeight(.semibold)
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 9.5, weight: .bold))
+                                }
+                                .foregroundColor(BevelColors.skyBlue)
                             }
-                            .foregroundColor(BevelColors.skyBlue)
                         }
                     }
+                    .padding(.top, 2)
+                } else {
+                    HStack(spacing: 8) {
+                        ProgressView().scaleEffect(0.8)
+                        Text("Preparando tu análisis personalizado de \(section.displayName.lowercased()) para esta hora...")
+                            .font(ImprovingFont.caption(12.5))
+                            .foregroundColor(BevelColors.textSecondary)
+                    }
+                    .padding(.vertical, 4)
                 }
-                .padding(.top, 2)
-            } else {
-                HStack(spacing: 8) {
-                    ProgressView().scaleEffect(0.8)
-                    Text("Preparando tu análisis personalizado de \(section.displayName.lowercased()) para esta hora...")
-                        .font(ImprovingFont.caption(12.5))
-                        .foregroundColor(BevelColors.textSecondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .task(id: taskKey) {
+                if let existing = store.coachingCard(for: section) {
+                    lastShownCard = existing
                 }
-                .padding(.vertical, 4)
+                store.refreshCoachingIfNeeded(for: section)
             }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .task(id: taskKey) {
-            if let existing = store.coachingCard(for: section) {
-                lastShownCard = existing
+            .onChange(of: store.coachingCard(for: section)?.headline) { _, _ in
+                if let latest = store.coachingCard(for: section) {
+                    lastShownCard = latest
+                }
             }
-            store.refreshCoachingIfNeeded(for: section)
-        }
-        .onChange(of: store.coachingCard(for: section)?.headline) { _, _ in
-            if let latest = store.coachingCard(for: section) {
-                lastShownCard = latest
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+                clockTick += 1
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
-            clockTick += 1
-        }
 
-        if embedded {
-            innerContent
-                .background((backgroundColor ?? BevelColors.cardSubtle).opacity(0.65))
-        } else {
-            BevelCard(cornerRadius: 20, backgroundColor: backgroundColor ?? BevelColors.card) {
+            if embedded {
                 innerContent
+                    .background((backgroundColor ?? BevelColors.cardSubtle).opacity(0.65))
+            } else {
+                BevelCard(cornerRadius: 20, backgroundColor: backgroundColor ?? BevelColors.card) {
+                    innerContent
+                }
             }
         }
     }
