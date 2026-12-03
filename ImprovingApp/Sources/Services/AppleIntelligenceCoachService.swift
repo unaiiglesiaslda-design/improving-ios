@@ -6,7 +6,7 @@ import FoundationModels
 // MARK: - On-Device Apple Intelligence Coach Service (iOS 26+ FoundationModels, 4K-Token-Safe, Dual-CI Compatible)
 
 /// Thread-safe collector for actions invoked by Apple Intelligence `Tool` calls during a chat turn.
-private final class AppleToolActionCollector: @unchecked Sendable {
+final class AppleToolActionCollector: @unchecked Sendable {
     private let lock = NSLock()
     private var items: [CoachAppliedAction] = []
 
@@ -203,7 +203,9 @@ actor AppleIntelligenceCoachService {
         let tools: [any Tool] = Self.makeEverydayTools(dateIso: dateIso, executor: actionExecutor, collector: collector)
 
         do {
-            let session = LanguageModelSession(tools: tools, instructions: instructions)
+            let session = LanguageModelSession(model: SystemLanguageModel.default, tools: tools) {
+                instructions
+            }
             let response = try await session.respond(to: fullPrompt)
             let cleaned = GeminiCoachService.sanitizeDirectHumanText(response.content)
             guard !cleaned.isEmpty else { return nil }
@@ -218,27 +220,27 @@ actor AppleIntelligenceCoachService {
                 appliedActions: collector.snapshot(),
                 followUpChips: Self.defaultFollowUpChips(for: prompt)
             )
-        } catch let genErr as LanguageModelSession.GenerationError {
-            if case .exceededContextWindowSize = genErr {
-                // Automatic 4K recovery: retry once with minimal today-only context and zero old history
-                let tinyBio = Self.buildCompactBiometricSummary(from: fullContextJson, userName: userName, memoryNotes: [], maxChars: 900)
-                let minInstructions = "Eres el Coach deportivo de Improving en español, directo y sin asteriscos ni paréntesis. Datos de hoy:\n\(tinyBio)"
-                let retrySession = LanguageModelSession(instructions: minInstructions)
-                if let retryResp = try? await retrySession.respond(to: String(prompt.prefix(500))) {
-                    let cleaned = GeminiCoachService.sanitizeDirectHumanText(retryResp.content)
-                    if !cleaned.isEmpty {
-                        return GeminiCoachResult(
-                            verdictTitle: "Apple Intelligence",
-                            text: cleaned,
-                            bullets: [],
-                            actionLabel: nil,
-                            interactionId: nil,
-                            usedLiveCloud: false,
-                            modelUsed: "Apple Intelligence",
-                            appliedActions: [],
-                            followUpChips: Self.defaultFollowUpChips(for: prompt)
-                        )
-                    }
+        } catch LanguageModelSession.GenerationError.exceededContextWindowSize {
+            // Automatic 4K recovery: retry once with minimal today-only context and zero old history
+            let tinyBio = Self.buildCompactBiometricSummary(from: fullContextJson, userName: userName, memoryNotes: [], maxChars: 900)
+            let minInstructions = "Eres el Coach deportivo de Improving en español, directo y sin asteriscos ni paréntesis. Datos de hoy:\n\(tinyBio)"
+            let retrySession = LanguageModelSession(model: SystemLanguageModel.default) {
+                minInstructions
+            }
+            if let retryResp = try? await retrySession.respond(to: String(prompt.prefix(500))) {
+                let cleaned = GeminiCoachService.sanitizeDirectHumanText(retryResp.content)
+                if !cleaned.isEmpty {
+                    return GeminiCoachResult(
+                        verdictTitle: "Apple Intelligence",
+                        text: cleaned,
+                        bullets: [],
+                        actionLabel: nil,
+                        interactionId: nil,
+                        usedLiveCloud: false,
+                        modelUsed: "Apple Intelligence",
+                        appliedActions: [],
+                        followUpChips: Self.defaultFollowUpChips(for: prompt)
+                    )
                 }
             }
             return nil
@@ -287,7 +289,9 @@ actor AppleIntelligenceCoachService {
         let prompt = "Resumen real del usuario:\n\(compactBio)\n\nRedacta titular corto y consejo práctico para la pestaña \(section.rawValue)."
 
         do {
-            let session = LanguageModelSession(instructions: instructions)
+            let session = LanguageModelSession(model: SystemLanguageModel.default) {
+                instructions
+            }
             let response = try await session.respond(to: prompt, generating: AppleSectionCoachingOutput.self)
             let out = response.content
             let headline = GeminiCoachService.sanitizeDirectHumanText(out.headline)
@@ -345,7 +349,9 @@ actor AppleIntelligenceCoachService {
         """
 
         do {
-            let session = LanguageModelSession(instructions: instructions)
+            let session = LanguageModelSession(model: SystemLanguageModel.default) {
+                instructions
+            }
             let response = try await session.respond(to: facts.joined(separator: "\n"), generating: AppleWeeklyReviewOutput.self)
             let out = response.content
             let headline = GeminiCoachService.sanitizeDirectHumanText(out.headline)
@@ -383,7 +389,9 @@ actor AppleIntelligenceCoachService {
         let instructions = "Eres fisiólogo deportivo en español. Responde en 2 frases cortas, claras y prácticas sin asteriscos ni paréntesis."
         let prompt = "Métrica: \(metricName). Valor reciente: \(latestValueText). Base habitual: \(baselineText). Contexto: \(trendNote)."
         do {
-            let session = LanguageModelSession(instructions: instructions)
+            let session = LanguageModelSession(model: SystemLanguageModel.default) {
+                instructions
+            }
             let response = try await session.respond(to: prompt, generating: AppleMetricInsightOutput.self)
             let clean = GeminiCoachService.sanitizeDirectHumanText(response.content.insight)
             return clean.isEmpty ? nil : clean
@@ -425,39 +433,39 @@ actor AppleIntelligenceCoachService {
 #if canImport(FoundationModels)
 @available(iOS 26.0, *)
 @Generable
-private struct AppleSectionCoachingOutput {
+struct AppleSectionCoachingOutput {
     @Guide(description: "Titular corto de máximo 8 palabras en español sin asteriscos ni paréntesis.")
-    let headline: String
+    var headline: String
 
     @Guide(description: "Consejo fisiológico claro y accionable en 2 frases en español basándose solo en los datos reales.")
-    let body: String
+    var body: String
 }
 
 @available(iOS 26.0, *)
 @Generable
-private struct AppleWeeklyReviewOutput {
+struct AppleWeeklyReviewOutput {
     @Guide(description: "Titular de máximo 9 palabras resumiendo la semana en español.")
-    let headline: String
+    var headline: String
 
     @Guide(description: "Conclusión 1 concreta sobre recuperación o VFC y acción práctica.")
-    let takeaway1: String
+    var takeaway1: String
 
     @Guide(description: "Conclusión 2 concreta sobre sueño, carga de entrenamiento o nutrición.")
-    let takeaway2: String
+    var takeaway2: String
 
     @Guide(description: "Conclusión 3 con la prioridad práctica para los próximos 7 días.")
-    let takeaway3: String
+    var takeaway3: String
 }
 
 @available(iOS 26.0, *)
 @Generable
-private struct AppleMetricInsightOutput {
+struct AppleMetricInsightOutput {
     @Guide(description: "Interpretación fisiológica breve y útil en 2 frases en español sin paréntesis ni asteriscos.")
-    let insight: String
+    var insight: String
 }
 
 @available(iOS 26.0, *)
-private struct AppleLogMealTool: Tool {
+struct AppleLogMealTool: Tool {
     let name = "log_meal"
     let description = "Registra una comida en el diario nutricional del usuario con calorías y macros."
     let defaultDateIso: String
@@ -467,15 +475,15 @@ private struct AppleLogMealTool: Tool {
     @Generable
     struct Arguments {
         @Guide(description: "Nombre corto de la comida en español")
-        let title: String
+        var title: String
         @Guide(description: "Calorías estimadas (kcal)")
-        let kcal: Int
+        var kcal: Int
         @Guide(description: "Proteína en gramos")
-        let proteinG: Int
+        var proteinG: Int
         @Guide(description: "Carbohidratos en gramos")
-        let carbsG: Int
+        var carbsG: Int
         @Guide(description: "Grasas en gramos")
-        let fatG: Int
+        var fatG: Int
     }
 
     func call(arguments: Arguments) async throws -> String {
@@ -500,7 +508,7 @@ private struct AppleLogMealTool: Tool {
 }
 
 @available(iOS 26.0, *)
-private struct AppleAddHydrationTool: Tool {
+struct AppleAddHydrationTool: Tool {
     let name = "add_quick_nutrient"
     let description = "Añade agua (en ml, 1 vaso = 250 ml) o cafeína (mg) al registro nutricional de hoy."
     let defaultDateIso: String
@@ -510,7 +518,7 @@ private struct AppleAddHydrationTool: Tool {
     @Generable
     struct Arguments {
         @Guide(description: "Cantidad de agua añadida en mililitros (ej. 250 para 1 vaso, 500 para 2 vasos)")
-        let waterMl: Int
+        var waterMl: Int
     }
 
     func call(arguments: Arguments) async throws -> String {
@@ -527,7 +535,7 @@ private struct AppleAddHydrationTool: Tool {
 }
 
 @available(iOS 26.0, *)
-private struct AppleToggleHabitTool: Tool {
+struct AppleToggleHabitTool: Tool {
     let name = "set_journal_habit"
     let description = "Marca un hábito del Diario de hoy como sí o no (ej. cafeina, alcohol, creatina, magnesio, entreno_tarde, pantallas)."
     let defaultDateIso: String
@@ -537,9 +545,9 @@ private struct AppleToggleHabitTool: Tool {
     @Generable
     struct Arguments {
         @Guide(description: "Nombre o identificador del hábito en español")
-        let habitId: String
+        var habitId: String
         @Guide(description: "true si se realizó hoy, false si no")
-        let completed: Bool
+        var completed: Bool
     }
 
     func call(arguments: Arguments) async throws -> String {
@@ -559,7 +567,7 @@ private struct AppleToggleHabitTool: Tool {
 }
 
 @available(iOS 26.0, *)
-private struct AppleSaveMemoryTool: Tool {
+struct AppleSaveMemoryTool: Tool {
     let name = "save_coach_memory"
     let description = "Guarda un dato permanente importante sobre el usuario (lesión, objetivo, preferencia o alergia)."
     let executor: (@Sendable (String, String) async -> (responseJson: String, appliedAction: CoachAppliedAction?))?
@@ -568,7 +576,7 @@ private struct AppleSaveMemoryTool: Tool {
     @Generable
     struct Arguments {
         @Guide(description: "Nota breve permanente a recordar en futuras conversaciones")
-        let note: String
+        var note: String
     }
 
     func call(arguments: Arguments) async throws -> String {
@@ -584,7 +592,7 @@ private struct AppleSaveMemoryTool: Tool {
 }
 
 @available(iOS 26.0, *)
-private struct AppleLogJournalNoteTool: Tool {
+struct AppleLogJournalNoteTool: Tool {
     let name = "set_journal_note_and_mood"
     let description = "Guarda una nota de texto libre en el Diario de hoy sobre cómo se siente el usuario."
     let defaultDateIso: String
@@ -594,7 +602,7 @@ private struct AppleLogJournalNoteTool: Tool {
     @Generable
     struct Arguments {
         @Guide(description: "Texto breve de la nota para el Diario")
-        let note: String
+        var note: String
     }
 
     func call(arguments: Arguments) async throws -> String {
@@ -611,7 +619,7 @@ private struct AppleLogJournalNoteTool: Tool {
 
 @available(iOS 26.0, *)
 extension AppleIntelligenceCoachService {
-    fileprivate nonisolated static func makeEverydayTools(
+    private nonisolated static func makeEverydayTools(
         dateIso: String,
         executor: (@Sendable (String, String) async -> (responseJson: String, appliedAction: CoachAppliedAction?))?,
         collector: AppleToolActionCollector

@@ -632,7 +632,7 @@ final class ImprovingStore {
     @ObservationIgnored var coachingTasks: [CoachingSection: Task<Void, Never>] = [:]
     @ObservationIgnored var lastHeadlineBySection: [CoachingSection: String] = [:]
 
-    var strengthSets: [(id: String, exercise: String, reps: Int, weightKg: Double, completed: Bool)] = []
+    @ObservationIgnored var strengthSets: [(id: String, exercise: String, reps: Int, weightKg: Double, completed: Bool)] = []
     var workoutRoutines: [WorkoutRoutineTemplate] = [] {
         didSet {
             _fitnessGen &+= 1

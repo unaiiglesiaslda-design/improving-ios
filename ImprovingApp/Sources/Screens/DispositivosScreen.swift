@@ -75,11 +75,11 @@ struct DispositivosScreen: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if let section = selectedSection {
-                    DetailSheetHeader(title: section.title) {
+                    DetailSheetHeader(title: section.title, onBack: {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                             selectedSection = nil
                         }
-                    }
+                    })
 
                     switch section {
                     case .perfil:

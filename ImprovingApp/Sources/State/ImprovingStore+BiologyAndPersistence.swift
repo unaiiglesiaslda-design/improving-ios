@@ -1663,8 +1663,9 @@ extension ImprovingStore {
         let work = DispatchWorkItem { [weak self] in
             let committed = sqlite.applyBatch(batch)
             let freshStats = sqlite.stats()
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+            guard let weakTarget = self else { return }
+            Task { @MainActor [weak weakTarget] in
+                guard let self = weakTarget else { return }
                 if committed {
                     if includeBio && self.persistedBiometricsRevision < bioRev {
                         self.persistedBiometricsRevision = bioRev
@@ -1724,8 +1725,9 @@ extension ImprovingStore {
             let committed = sqlite.upsertWhoopDaysOnly(subset, deleteDates: deletedDates)
             completion()
             let freshStats = sqlite.stats()
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+            guard let weakTarget = self else { return }
+            Task { @MainActor [weak weakTarget] in
+                guard let self = weakTarget else { return }
                 if committed && self.persistedWhoopCacheRevision < targetRev {
                     self.persistedWhoopCacheRevision = targetRev
                     self.previousWhoopCacheKeys = curKeys
