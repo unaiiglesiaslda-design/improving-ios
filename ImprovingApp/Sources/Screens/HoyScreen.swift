@@ -95,16 +95,25 @@ struct HoyScreen: View {
                     .opacity(Double(min(progress * 1.4, 1.0)))
                 }
 
-                // 1. Top Bar with Dropdown Calendar Picker + Emoji Morning Briefing & Mode Button + < Date > + Daily Share & Avatar
+                // 1. Top Bar with Calendar + Briefing + < Date > (+ compact WHOOP live HR/charging pill) + Share & Avatar
                 let vitalAlert = store.healthMonitorAlert(for: store.selectedDateIso)
                 let hasBriefingAlert = vitalAlert.isCritical || store.overtrainingAssessment.riskLevel >= 2
-                HStack(spacing: 6) {
-                    HStack(spacing: 6) {
+                let whoopOn = store.whoopConnected
+                let navBtnSize: CGFloat = whoopOn ? 34 : 40
+                let chevronSize: CGFloat = whoopOn ? 24 : 28
+                let headerDateText: String = {
+                    guard whoopOn else { return store.dateLabel }
+                    if store.dayOffset == 0 { return "Hoy" }
+                    if store.dayOffset == 1 { return "Ayer" }
+                    return AppFormatters.dMMM.string(from: store.selectedDate).replacingOccurrences(of: ".", with: "")
+                }()
+                HStack(spacing: whoopOn ? 4 : 6) {
+                    HStack(spacing: whoopOn ? 4 : 6) {
                         Button { showCalendarSheet = true } label: {
                             Image(systemName: "calendar")
-                                .font(.system(size: 16, weight: .medium))
+                                .font(.system(size: whoopOn ? 14 : 16, weight: .medium))
                                 .foregroundColor(BevelColors.textPrimary)
-                                .frame(width: 40, height: 40)
+                                .frame(width: navBtnSize, height: navBtnSize)
                                 .background(Circle().fill(BevelColors.glassChromeFill))
                                 .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
                         }
@@ -116,15 +125,15 @@ struct HoyScreen: View {
                             }
                         } label: {
                             Text(store.globalGoalMode.emoji)
-                                .font(.system(size: 18))
-                                .frame(width: 40, height: 40)
+                                .font(.system(size: whoopOn ? 15.5 : 18))
+                                .frame(width: navBtnSize, height: navBtnSize)
                                 .background(Circle().fill(showBriefingDropdown ? BevelColors.indigoEnd.opacity(0.24) : BevelColors.glassChromeFill))
                                 .overlay(Circle().strokeBorder(showBriefingDropdown ? BevelColors.indigoEnd.opacity(0.75) : BevelColors.glassChromeBorder, lineWidth: showBriefingDropdown ? 1.2 : 0.8))
                                 .overlay(alignment: .topTrailing) {
                                     if hasBriefingAlert {
                                         Circle()
                                             .fill(BevelColors.coralHigh)
-                                            .frame(width: 9, height: 9)
+                                            .frame(width: 8.5, height: 8.5)
                                             .overlay(Circle().strokeBorder(BevelColors.canvas, lineWidth: 1.5))
                                             .offset(x: -1, y: 1)
                                     }
@@ -135,28 +144,28 @@ struct HoyScreen: View {
 
                     Spacer(minLength: 2)
 
-                    HStack(spacing: 5) {
+                    HStack(spacing: whoopOn ? 4 : 5) {
                         Button {
                             UISelectionFeedbackGenerator().selectionChanged()
                             store.shiftDay(1)
                         } label: {
                             Image(systemName: "chevron.left")
-                                .font(.system(size: 12.5, weight: .bold))
+                                .font(.system(size: whoopOn ? 11 : 12.5, weight: .bold))
                                 .foregroundColor(BevelColors.textPrimary)
-                                .frame(width: 28, height: 28)
+                                .frame(width: chevronSize, height: chevronSize)
                                 .background(Circle().fill(BevelColors.glassChromeFill))
                                 .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.7))
                         }
 
                         Button { showCalendarSheet = true } label: {
-                            HStack(spacing: 3) {
-                                Text(store.dateLabel)
-                                    .font(ImprovingFont.sectionTitle(16))
+                            HStack(spacing: 2.5) {
+                                Text(headerDateText)
+                                    .font(ImprovingFont.sectionTitle(whoopOn ? 14.5 : 16))
                                     .foregroundColor(BevelColors.textPrimary)
                                     .lineLimit(1)
-                                    .minimumScaleFactor(0.80)
+                                    .minimumScaleFactor(0.78)
                                 Image(systemName: "chevron.down")
-                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .font(.system(size: whoopOn ? 8.5 : 9.5, weight: .semibold))
                                     .foregroundColor(BevelColors.textSecondary)
                             }
                         }
@@ -169,38 +178,49 @@ struct HoyScreen: View {
                             }
                         } label: {
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 12.5, weight: .bold))
+                                .font(.system(size: whoopOn ? 11 : 12.5, weight: .bold))
                                 .foregroundColor(store.dayOffset > 0 ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
-                                .frame(width: 28, height: 28)
+                                .frame(width: chevronSize, height: chevronSize)
                                 .background(Circle().fill(BevelColors.glassChromeFill.opacity(store.dayOffset > 0 ? 1 : 0.45)))
                                 .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.7))
                         }
                         .disabled(store.dayOffset == 0)
+
+                        if whoopOn {
+                            WhoopLiveHeaderPill(
+                                telemetry: store.liveBleTelemetry,
+                                onTap: {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    onNavigate(.dispositivos)
+                                }
+                            )
+                            .transition(.scale(scale: 0.85).combined(with: .opacity))
+                        }
                     }
 
                     Spacer(minLength: 2)
 
-                    HStack(spacing: 8) {
+                    HStack(spacing: whoopOn ? 6 : 8) {
                         Button {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             showShareDailySheet = true
                         } label: {
                             Image(systemName: "square.and.arrow.up")
-                                .font(.system(size: 14, weight: .medium))
+                                .font(.system(size: whoopOn ? 13 : 14, weight: .medium))
                                 .foregroundColor(BevelColors.textPrimary)
                         }
                         Button { onNavigate(.dispositivos) } label: {
                             UserProfileAvatarView(
                                 photoPath: store.userProfile.profilePhotoPath,
                                 initials: initials,
-                                size: 28,
+                                size: whoopOn ? 24 : 28,
                                 showGradientRing: store.userProfile.profilePhotoPath != nil,
                                 ringWidth: 1.5
                             )
                         }
                     }
-                    .padding(.horizontal, 10)
-                    .frame(height: 40)
+                    .padding(.horizontal, whoopOn ? 8 : 10)
+                    .frame(height: navBtnSize)
                     .background(Capsule().fill(BevelColors.glassChromeFill))
                     .overlay(Capsule().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
                 }
@@ -1161,5 +1181,197 @@ struct MorningBriefingAndGoalModeCard: View {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .strokeBorder(BevelColors.indigoEnd.opacity(0.32), lineWidth: 0.9)
         )
+    }
+}
+
+// MARK: - Isolated Miniature WHOOP Live Heart-Rate & Charging Pill (1 Hz GPU-Animated, Zero HoyScreen Redraws!)
+
+/// Custom crisp vector miniature of the WHOOP band (woven strap + sleek brushed clasp + charging/status indicator).
+private struct WhoopStrapMicroIcon: View {
+    let isCharging: Bool
+    let isPulsing: Bool
+
+    var body: some View {
+        ZStack {
+            // Knit strap wings
+            RoundedRectangle(cornerRadius: 2.0, style: .continuous)
+                .fill(BevelColors.textSecondary.opacity(0.45))
+                .frame(width: 15, height: 5.5)
+
+            // Iconic WHOOP metallic sensor clasp
+            RoundedRectangle(cornerRadius: 2.4, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: isCharging
+                            ? [BevelColors.emeraldEnd.opacity(0.95), Color(hex: 0x0F5132)]
+                            : [Color(hex: 0x3D434F), Color(hex: 0x1D2027)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .frame(width: 9, height: 11)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 2.4, style: .continuous)
+                        .strokeBorder(
+                            isCharging ? BevelColors.emeraldEnd.opacity(0.9) : Color.white.opacity(0.38),
+                            lineWidth: 0.75
+                        )
+                )
+
+            if isCharging {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 6.5, weight: .black))
+                    .foregroundColor(.white)
+                    .opacity(isPulsing ? 1.0 : 0.45)
+            } else {
+                // Subtle signature clasp seam + live LED dot
+                VStack(spacing: 1.5) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.42))
+                        .frame(width: 4.5, height: 1.0)
+                    Circle()
+                        .fill(BevelColors.emeraldEnd)
+                        .frame(width: 2.2, height: 2.2)
+                }
+            }
+        }
+        .frame(width: 15, height: 12)
+    }
+}
+
+/// Observes ONLY `LiveBleTelemetryState` so 1 Hz live HR ticks and charging state updates
+/// NEVER invalidate `HoyScreen` or its rings/charts!
+private struct WhoopLiveHeaderPill: View {
+    var telemetry: LiveBleTelemetryState
+    let onTap: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var beatExpanded: Bool = false
+    @State private var chargeGlow: Bool = false
+    @State private var activeBeatBucket: Int = 64
+
+    private var beatBucket: Int {
+        guard let bpm = telemetry.liveHrBpm else { return 64 }
+        return max(40, min(192, (bpm / 8) * 8))
+    }
+
+    private func startHeartPulse(for bucketBpm: Int) {
+        guard !reduceMotion else {
+            beatExpanded = false
+            return
+        }
+        let halfBeat = max(0.20, min(0.62, 30.0 / Double(max(bucketBpm, 40))))
+        beatExpanded = false
+        withAnimation(.easeInOut(duration: halfBeat).repeatForever(autoreverses: true)) {
+            beatExpanded = true
+        }
+    }
+
+    private func startChargePulse() {
+        guard !reduceMotion else {
+            chargeGlow = true
+            return
+        }
+        chargeGlow = false
+        withAnimation(.easeInOut(duration: 0.85).repeatForever(autoreverses: true)) {
+            chargeGlow = true
+        }
+    }
+
+    var body: some View {
+        let bpm = telemetry.liveHrBpm
+        let isCharging = telemetry.isCharging
+        let battPct = telemetry.batteryPercent
+
+        Button(action: onTap) {
+            HStack(spacing: 4) {
+                WhoopStrapMicroIcon(isCharging: isCharging, isPulsing: chargeGlow)
+
+                if let bpm {
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundColor(BevelColors.coralHigh)
+                        .scaleEffect(beatExpanded ? 1.24 : 0.88)
+                        .shadow(color: BevelColors.coralHigh.opacity(beatExpanded ? 0.55 : 0.12), radius: 2.5)
+
+                    Text("\(bpm)")
+                        .font(ImprovingFont.caption(11.5))
+                        .fontWeight(.bold)
+                        .monospacedDigit()
+                        .foregroundColor(BevelColors.textPrimary)
+                        .contentTransition(.numericText())
+
+                    if isCharging {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundColor(BevelColors.emeraldEnd)
+                            .opacity(chargeGlow ? 1.0 : 0.45)
+                    }
+                } else if isCharging {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundColor(BevelColors.emeraldEnd)
+                        .opacity(chargeGlow ? 1.0 : 0.45)
+
+                    Text(battPct.map { "\($0)%" } ?? "Carga")
+                        .font(ImprovingFont.caption(11))
+                        .fontWeight(.bold)
+                        .monospacedDigit()
+                        .foregroundColor(BevelColors.emeraldEnd)
+                } else {
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundColor(BevelColors.coralHigh.opacity(0.65))
+                        .scaleEffect(beatExpanded ? 1.12 : 0.92)
+                    Text("--")
+                        .font(ImprovingFont.caption(11))
+                        .fontWeight(.semibold)
+                        .monospacedDigit()
+                        .foregroundColor(BevelColors.textMuted)
+                }
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 26)
+            .background(
+                Capsule().fill(
+                    isCharging
+                        ? BevelColors.emeraldEnd.opacity(0.14)
+                        : BevelColors.glassChromeFill
+                )
+            )
+            .overlay(
+                Capsule().strokeBorder(
+                    isCharging
+                        ? BevelColors.emeraldEnd.opacity(chargeGlow ? 0.72 : 0.34)
+                        : BevelColors.glassChromeBorder,
+                    lineWidth: isCharging ? 1.0 : 0.75
+                )
+            )
+        }
+        .buttonStyle(.plain)
+        .layoutPriority(1)
+        .accessibilityLabel(
+            isCharging
+                ? "WHOOP cargando\(bpm.map { ", \($0) pulsaciones por minuto" } ?? "")\(battPct.map { ", batería \($0) por ciento" } ?? "")"
+                : "WHOOP conectada\(bpm.map { ", \($0) pulsaciones por minuto en tiempo real" } ?? "")"
+        )
+        .onAppear {
+            activeBeatBucket = beatBucket
+            startHeartPulse(for: activeBeatBucket)
+            if isCharging { startChargePulse() }
+        }
+        .onChange(of: beatBucket) { _, newBucket in
+            if newBucket != activeBeatBucket {
+                activeBeatBucket = newBucket
+                startHeartPulse(for: newBucket)
+            }
+        }
+        .onChange(of: isCharging) { _, nowCharging in
+            if nowCharging {
+                startChargePulse()
+            } else {
+                chargeGlow = false
+            }
+        }
     }
 }

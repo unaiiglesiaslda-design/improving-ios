@@ -10,6 +10,8 @@ public enum WhoopReading: @unchecked Sendable {
     case standardHeartRate(bpm: Int, rrMs: [Int], contact: StandardHRContact, timestamp: Date)
     /// Standard BLE Battery Level (`0x2A19`) or custom battery reply.
     case battery(percent: Int, millivolts: Int?, charging: Bool?, timestamp: Date)
+    /// Instant charging / battery-pack attach-detach state transition (`CHARGING_ON`, `CHARGING_OFF`, `BATTERY_PACK_CONNECTED`, `BATTERY_PACK_REMOVED`, or 5/MG `packInfoEvent 109`).
+    case chargingState(isCharging: Bool, packPercent: Int?, timestamp: Date)
     /// Decoded live WHOOP custom-service frame (`parseFrame` + `extractStreams`).
     case liveFrame(frame: ParsedFrame, streams: Streams)
     /// One historical offload chunk collected between `HISTORY_START` and `HISTORY_END`.
@@ -72,6 +74,8 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
     @Published public private(set) var strapName: String?
     @Published public private(set) var latestHeartRate: Int?
     @Published public private(set) var latestBatteryPercent: Int?
+    @Published public private(set) var isCharging: Bool = false
+    @Published public private(set) var batteryPackPercent: Int? = nil
     @Published public private(set) var isOffloadingHistory: Bool = false
     @Published public private(set) var firmwareVersion: String?
     @Published public private(set) var strapClockDriftSeconds: Int?
@@ -88,6 +92,18 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
     private static let lastStrapNameKey  = "improving_last_whoop_peripheral_name_v1"
     private static let autoReconnectKey  = "improving_whoop_auto_reconnect_v1"
     private static let restoreIdentifier = "com.improving.whoop.ble.central.v1"
+
+    /// Pure, deterministic classifier translating WHOOP BLE `EventNumber` names (`CHARGING_ON`, `CHARGING_OFF`,
+    /// `BATTERY_PACK_CONNECTED`, `BATTERY_PACK_REMOVED`) and `BATTERY_LEVEL` charging bits into a charging Bool.
+    public nonisolated static func interpretChargingTransition(eventKind: String, batteryCharging: Bool? = nil) -> Bool? {
+        if eventKind.hasPrefix("CHARGING_ON") || eventKind.hasPrefix("BATTERY_PACK_CONNECTED") {
+            return true
+        }
+        if eventKind.hasPrefix("CHARGING_OFF") || eventKind.hasPrefix("BATTERY_PACK_REMOVED") {
+            return false
+        }
+        return batteryCharging
+    }
 
     /// Number of serialized BLE writes currently queued behind the in-flight command.
     public var pendingQueuedCommandCount: Int { core.pendingQueuedCommandCountSnapshot }
@@ -254,6 +270,8 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         if diff.updateStrapName, diff.strapName != strapName { strapName = diff.strapName }
         if diff.updateLatestHeartRate, diff.latestHeartRate != latestHeartRate { latestHeartRate = diff.latestHeartRate }
         if diff.updateLatestBatteryPercent, diff.latestBatteryPercent != latestBatteryPercent { latestBatteryPercent = diff.latestBatteryPercent }
+        if let v = diff.isCharging, v != isCharging { isCharging = v }
+        if diff.updateBatteryPackPercent, diff.batteryPackPercent != batteryPackPercent { batteryPackPercent = diff.batteryPackPercent }
         if let v = diff.isOffloadingHistory, v != isOffloadingHistory { isOffloadingHistory = v }
         if diff.updateFirmwareVersion, diff.firmwareVersion != firmwareVersion { firmwareVersion = diff.firmwareVersion }
         if diff.updateStrapClockDriftSeconds, diff.strapClockDriftSeconds != strapClockDriftSeconds { strapClockDriftSeconds = diff.strapClockDriftSeconds }
@@ -276,6 +294,9 @@ private struct BleStateDiff: Sendable {
     var latestHeartRate: Int? = nil
     var updateLatestBatteryPercent: Bool = false
     var latestBatteryPercent: Int? = nil
+    var isCharging: Bool? = nil
+    var updateBatteryPackPercent: Bool = false
+    var batteryPackPercent: Int? = nil
     var isOffloadingHistory: Bool? = nil
     var updateFirmwareVersion: Bool = false
     var firmwareVersion: String? = nil
@@ -1078,6 +1099,9 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         diff.backlogPagesBehind = nil
         diff.updateStrapClockDriftSeconds = true
         diff.strapClockDriftSeconds = nil
+        diff.isCharging = false
+        diff.updateBatteryPackPercent = true
+        diff.batteryPackPercent = nil
         pushDiff(diff)
     }
 
@@ -1130,8 +1154,30 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             if hasDiff { pushDiff(diff) }
         }
 
-        // Strap-originated EVENT packet (e.g., HighFreqSyncPrompt): kick a rate-limited backfill automatically!
+        // Strap-originated EVENT packet (e.g., HighFreqSyncPrompt, CHARGING_ON/OFF, BATTERY_PACK_CONNECTED/REMOVED, 5/MG packInfo 109)
         if parsed.typeName == "EVENT" {
+            let evKind = parsed.parsed["event"]?.stringValue ?? ""
+            if let transition = WhoopBLEReader.interpretChargingTransition(eventKind: evKind) {
+                var diff = BleStateDiff()
+                diff.isCharging = transition
+                if !transition {
+                    diff.updateBatteryPackPercent = true
+                    diff.batteryPackPercent = nil
+                }
+                pushDiff(diff)
+                emit(.chargingState(isCharging: transition, packPercent: nil, timestamp: Date()))
+            } else if activeFamily == .whoop5,
+                      (evKind.contains("(\(BatteryPackInfo.packInfoEvent))")
+                        || (raw.count > 10 && Int(raw[10]) == BatteryPackInfo.packInfoEvent)),
+                      let pack = BatteryPackInfo.decodeEventFrame(raw) {
+                let packPct = pack.socPct.map { Int($0.rounded()) }
+                var diff = BleStateDiff()
+                diff.isCharging = pack.present
+                diff.updateBatteryPackPercent = true
+                diff.batteryPackPercent = pack.present ? packPct : nil
+                pushDiff(diff)
+                emit(.chargingState(isCharging: pack.present, packPercent: pack.present ? packPct : nil, timestamp: Date()))
+            }
             triggerBackfillOnQueue(trigger: .strap)
         }
 
@@ -1202,10 +1248,17 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             var diff = BleStateDiff()
             diff.updateLatestBatteryPercent = true
             diff.latestBatteryPercent = pct
+            if let ch = batt.charging {
+                diff.isCharging = ch
+                if !ch {
+                    diff.updateBatteryPackPercent = true
+                    diff.batteryPackPercent = nil
+                }
+            }
             pushDiff(diff)
             emit(.battery(percent: pct, millivolts: batt.mv, charging: batt.charging, timestamp: Date()))
         }
-        if !streams.hr.isEmpty || !streams.rr.isEmpty || !streams.skinTemp.isEmpty || !streams.battery.isEmpty {
+        if !streams.hr.isEmpty || !streams.rr.isEmpty || !streams.skinTemp.isEmpty || !streams.battery.isEmpty || !streams.events.isEmpty {
             emit(.liveFrame(frame: parsed, streams: streams))
         }
     }

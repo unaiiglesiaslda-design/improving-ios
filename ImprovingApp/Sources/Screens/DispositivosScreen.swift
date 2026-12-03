@@ -5,10 +5,33 @@ import UniformTypeIdentifiers
 import AppleWatchReader
 import WhoopBLE
 
+private enum SettingsSection: String, CaseIterable, Identifiable {
+    case perfil
+    case sensores
+    case inteligencia
+    case alertasClima
+    case aparienciaWidgets
+    case datosCopias
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .perfil: return "Perfil y Calibración"
+        case .sensores: return "Sensores y Dispositivos"
+        case .inteligencia: return "Inteligencia Artificial"
+        case .alertasClima: return "Alertas, Sueño y Clima"
+        case .aparienciaWidgets: return "Apariencia y Widgets"
+        case .datosCopias: return "Base de Datos y Copias"
+        }
+    }
+}
+
 struct DispositivosScreen: View {
     var store: ImprovingStore
     let onBack: () -> Void
 
+    @State private var selectedSection: SettingsSection? = nil
     @State private var showingImporter = false
     @State private var showShortcutsGuide = false
     @State private var copiedUrlToast = false
@@ -51,9 +74,394 @@ struct DispositivosScreen: View {
 
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                DetailSheetHeader(title: "Dispositivos y Ajustes", onBack: onBack)
+                if let section = selectedSection {
+                    DetailSheetHeader(title: section.title) {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                            selectedSection = nil
+                        }
+                    }
 
-                // Personal Physiological Profile & Photo Editor Card
+                    switch section {
+                    case .perfil:
+                        profileEditorCard(norms: norms, exactAge: exactAge, sleepH: sleepH, sleepM: sleepM)
+                    case .sensores:
+                        WhoopDualSensorHubCard(store: store)
+                            .padding(.horizontal, 16)
+                        appleHealthLiveCard()
+                        shortcutsAutoSyncCard()
+                    case .inteligencia:
+                        aiEngineAndPrivacyCard()
+                    case .alertasClima:
+                        notificationsAndAlarmCard()
+                        WeatherPhysiologyCard(store: store, compactForRecovery: false)
+                            .padding(.horizontal, 16)
+                    case .aparienciaWidgets:
+                        appearanceAndSourcesCard(norms: norms)
+                        widgetsDiagnosticsCard()
+                    case .datosCopias:
+                        SQLiteAndICloudSyncCard(
+                            store: store,
+                            onPickICloudFolder: { showingICloudFolderPicker = true }
+                        )
+                        .padding(.horizontal, 16)
+                        manualBackupCard()
+                    }
+                } else {
+                    DetailSheetHeader(title: "Ajustes", onBack: onBack)
+                    settingsIndexOverview(norms: norms, exactAge: exactAge)
+                }
+            }
+            .padding(.bottom, 120)
+        }
+        .id(selectedSection?.rawValue ?? "settings_index")
+        .background(BevelColors.canvas)
+        .onAppear {
+            profileDraft = store.userProfile
+            birthDateDraft = store.userProfile.birthDate
+            apiKeyDraft = store.geminiApiKey
+            selectedModelDraft = store.selectedGeminiModel
+            shortcutNameDraft = store.shortcutSyncName
+            autoRunShortcutToggle = store.autoRunShortcutOnOpen
+            darkToggle = BevelColors.isDarkMode
+            savedBanner = false
+            profileSavedBanner = false
+            widgetDiag = WidgetSnapshotStore.diagnosticStatus()
+            store.refreshStorageAndCloudStatus()
+        }
+        .onChange(of: birthDateDraft) { _, newDate in
+            profileDraft.setBirthDate(newDate)
+            profileSavedBanner = false
+        }
+        .onChange(of: selectedAvatarPhoto) { _, newItem in
+            guard let item = newItem else { return }
+            savingAvatarPhoto = true
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self),
+                   let savedName = ProfilePhotoStorage.savePickedImageData(data) {
+                    await MainActor.run {
+                        profileDraft.profilePhotoPath = savedName
+                        store.updateProfile(profileDraft)
+                        savingAvatarPhoto = false
+                        profileSavedBanner = true
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    }
+                } else {
+                    await MainActor.run { savingAvatarPhoto = false }
+                }
+            }
+        }
+        .fileImporter(
+            isPresented: $showingImporter,
+            allowedContentTypes: [.zip, .xml, .json, .plainText, .commaSeparatedText, .data],
+            allowsMultipleSelection: true
+        ) { result in
+            if case .success(let urls) = result {
+                store.importExportFiles(urls: urls)
+            }
+        }
+        .fileImporter(
+            isPresented: $showingBackupImporter,
+            allowedContentTypes: [.data, .json],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let first = urls.first {
+                    switch store.restoreFullBackup(from: first) {
+                    case .success(let msg):
+                        backupStatusToast = (true, "✓ \(msg)")
+                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    case .failure(let err):
+                        backupStatusToast = (false, err.localizedDescription)
+                    }
+                }
+            case .failure(let err):
+                backupStatusToast = (false, err.localizedDescription)
+            }
+        }
+        .fileImporter(
+            isPresented: $showingICloudFolderPicker,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let folderURL = urls.first {
+                    switch store.linkICloudDriveFolder(url: folderURL) {
+                    case .success(let msg):
+                        backupStatusToast = (true, "✓ \(msg)")
+                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    case .failure(let err):
+                        backupStatusToast = (false, err.localizedDescription)
+                    }
+                }
+            case .failure(let err):
+                backupStatusToast = (false, err.localizedDescription)
+            }
+        }
+        .confirmationDialog(
+            "¿Quitar tu foto de perfil?",
+            isPresented: $showDeleteAvatarConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Quitar foto", role: .destructive) {
+                ProfilePhotoStorage.deleteSavedPhotos()
+                profileDraft.profilePhotoPath = nil
+                store.updateProfile(profileDraft)
+            }
+            Button("Cancelar", role: .cancel) {}
+        }
+        .sheet(isPresented: $showShortcutsGuide) {
+            ShortcutsAutomationGuideSheet(
+                copiedUrlToast: $copiedUrlToast,
+                onSyncNow: { store.scanAutoSyncInboxIfNeeded(force: true) },
+                onClose: { showShortcutsGuide = false }
+            )
+        }
+    }
+
+    // MARK: - Settings Section Index Menu (Grouped Blocks)
+
+    @ViewBuilder
+    private func settingsIndexOverview(norms: PersonalizedPhysiologyNorms, exactAge: Int) -> some View {
+        let openSection: (SettingsSection) -> Void = { target in
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                selectedSection = target
+            }
+        }
+
+        // Compact Live Profile + Hardware Status Summary Header Card
+        BevelCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Button {
+                    openSection(.perfil)
+                } label: {
+                    HStack(spacing: 12) {
+                        UserProfileAvatarView(
+                            photoPath: profileDraft.profilePhotoPath,
+                            initials: profileDraft.initials,
+                            size: 52,
+                            showGradientRing: true,
+                            ringWidth: 2.0
+                        )
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(profileDraft.fullName.isEmpty ? "Tu Perfil Fisiológico" : profileDraft.fullName)
+                                .font(ImprovingFont.cardTitle(16))
+                                .foregroundColor(BevelColors.textPrimary)
+                            Text("\(exactAge) años · \(Int(profileDraft.heightCm.rounded())) cm · \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), profileDraft.weightKg)) kg · VFC \(store.hrvCalculationMethod.shortLabel)")
+                                .font(ImprovingFont.caption(11.5))
+                                .foregroundColor(BevelColors.textSecondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(BevelColors.textMuted)
+                    }
+                }
+                .buttonStyle(.plain)
+
+                // 3 Compact Live Status Pills (WHOOP chip observes ONLY LiveBleTelemetryState!)
+                HStack(spacing: 8) {
+                    Button { openSection(.sensores) } label: {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(store.healthKitAuthorized ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                                .frame(width: 6.5, height: 6.5)
+                            Text(store.healthKitAuthorized ? "Salud ✓" : "Salud")
+                                .font(ImprovingFont.caption(11))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.textPrimary)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity)
+                        .background(RoundedRectangle(cornerRadius: 9).fill(BevelColors.cardSubtle))
+                    }
+                    .buttonStyle(.plain)
+
+                    WhoopSettingsSummaryChip(
+                        telemetry: store.liveBleTelemetry,
+                        isConnected: store.whoopConnected,
+                        onTap: { openSection(.sensores) }
+                    )
+
+                    Button { openSection(.datosCopias) } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: store.cloudSyncStatus.mode.isConfigured ? "icloud.fill" : "cylinder.split.1x2.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(store.cloudSyncStatus.mode.isConfigured ? BevelColors.skyBlue : BevelColors.emeraldEnd)
+                            Text(store.cloudSyncStatus.mode.isConfigured ? "iCloud ✓" : "SQLite \(store.sqliteStats.biometricDaysCount)d")
+                                .font(ImprovingFont.caption(11))
+                                .fontWeight(.semibold)
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textPrimary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity)
+                        .background(RoundedRectangle(cornerRadius: 9).fill(BevelColors.cardSubtle))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(14)
+        }
+        .padding(.horizontal, 16)
+
+        if let recoveryNotice = store.persistenceRecoveryNotice {
+            Text(recoveryNotice)
+                .font(ImprovingFont.caption(11.5))
+                .foregroundColor(BevelColors.amberStart)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.amberSoftBg))
+                .padding(.horizontal, 16)
+        }
+
+        // Group 1: Cuenta y Sensores
+        settingsSectionGroup(title: "CUENTA Y SENSORES") {
+            settingsMenuRow(
+                icon: "person.crop.circle.fill",
+                iconColor: BevelColors.emeraldEnd,
+                title: "Perfil y Calibración",
+                subtitle: "Foto, biometría, FC máx. \(norms.maxHrBpm) ppm y TMB \(norms.bmrKcal) kcal",
+                badge: nil
+            ) { openSection(.perfil) }
+
+            Divider().background(BevelColors.divider).padding(.leading, 52)
+
+            settingsMenuRow(
+                icon: "waveform.path.ecg.rectangle.fill",
+                iconColor: BevelColors.redAlert,
+                title: "Sensores y Dispositivos",
+                subtitle: "WHOOP BLE, Apple Salud (VFC \(store.hrvCalculationMethod.shortLabel)) y Atajos",
+                badge: store.whoopConnected ? "WHOOP ✓" : (store.healthKitAuthorized ? "Salud ✓" : nil),
+                badgeColor: BevelColors.emeraldEnd
+            ) { openSection(.sensores) }
+        }
+
+        // Group 2: Experiencia y Entorno
+        settingsSectionGroup(title: "EXPERIENCIA Y ENTORNO") {
+            settingsMenuRow(
+                icon: store.isAIEnabled ? "sparkles" : "eye.slash.fill",
+                iconColor: store.isAIEnabled ? BevelColors.indigoEnd : BevelColors.textSecondary,
+                title: "Inteligencia Artificial",
+                subtitle: "Motor \(store.coachAIEngine.fullTitle)",
+                badge: store.coachAIEngine.shortTitle,
+                badgeColor: store.isAIEnabled ? BevelColors.indigoEnd : BevelColors.textMuted
+            ) { openSection(.inteligencia) }
+
+            Divider().background(BevelColors.divider).padding(.leading, 52)
+
+            settingsMenuRow(
+                icon: "bell.badge.fill",
+                iconColor: BevelColors.amberStart,
+                title: "Alertas, Sueño y Clima",
+                subtitle: "Notificaciones, alarma inteligente (\(store.computedSleepPlan.bedtimeLabel)) y clima local",
+                badge: store.smartAlarmEnabled ? "Activa" : nil,
+                badgeColor: BevelColors.amberStart
+            ) { openSection(.alertasClima) }
+
+            Divider().background(BevelColors.divider).padding(.leading, 52)
+
+            settingsMenuRow(
+                icon: "rectangle.grid.2x2.fill",
+                iconColor: BevelColors.skyBlue,
+                title: "Apariencia y Widgets",
+                subtitle: "\(darkToggle ? "Modo oscuro" : "Modo claro"), Widgets y diagnóstico de fuentes",
+                badge: nil
+            ) { openSection(.aparienciaWidgets) }
+        }
+
+        // Group 3: Datos y Seguridad
+        settingsSectionGroup(title: "DATOS Y SEGURIDAD") {
+            settingsMenuRow(
+                icon: "cylinder.split.1x2.fill",
+                iconColor: BevelColors.greenPrimary,
+                title: "Base de Datos y Copias",
+                subtitle: "SQLite WAL (\(store.sqliteStats.formattedSize)) · \(store.cloudSyncStatus.mode.isConfigured ? "iCloud cifrado AES-256" : "Copias .improvingbak")",
+                badge: store.sqliteStats.isWALModeActive ? "WAL" : "SQLite",
+                badgeColor: BevelColors.emeraldEnd
+            ) { openSection(.datosCopias) }
+        }
+    }
+
+    @ViewBuilder
+    private func settingsSectionGroup<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(ImprovingFont.microLabel(10.5))
+                .foregroundColor(BevelColors.textMuted)
+                .padding(.horizontal, 22)
+
+            BevelCard {
+                VStack(spacing: 0) {
+                    content()
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private func settingsMenuRow(
+        icon: String,
+        iconColor: Color,
+        title: String,
+        subtitle: String,
+        badge: String?,
+        badgeColor: Color = BevelColors.emeraldEnd,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 34, height: 34)
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(iconColor))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(ImprovingFont.cardTitle(14.5))
+                        .foregroundColor(BevelColors.textPrimary)
+                    Text(subtitle)
+                        .font(ImprovingFont.caption(11.5))
+                        .foregroundColor(BevelColors.textSecondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 6)
+
+                if let badge {
+                    Text(badge)
+                        .font(ImprovingFont.microLabel(9.5))
+                        .foregroundColor(badgeColor)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(badgeColor.opacity(0.14)))
+                }
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(BevelColors.textMuted)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Section Card Builders
+
+    @ViewBuilder
+    private func profileEditorCard(norms: PersonalizedPhysiologyNorms, exactAge: Int, sleepH: Int, sleepM: Int) -> some View {
+        // Personal Physiological Profile & Photo Editor Card
                 BevelCard {
                     VStack(alignment: .leading, spacing: 14) {
                         HStack(spacing: 14) {
@@ -197,7 +605,10 @@ struct DispositivosScreen: View {
                     .padding(16)
                 }
                 .padding(.horizontal, 16)
+    }
 
+    @ViewBuilder
+    private func shortcutsAutoSyncCard() -> some View {
                 // Zero-Entitlement Automatic Sync via Apple Shortcuts (Atajos) & Files Folder
                 BevelCard {
                     VStack(alignment: .leading, spacing: 12) {
@@ -320,7 +731,10 @@ struct DispositivosScreen: View {
                     .padding(16)
                 }
                 .padding(.horizontal, 16)
+    }
 
+    @ViewBuilder
+    private func appleHealthLiveCard() -> some View {
                 // Apple Health Live & HRV Method Selector Card (Primary Signed HealthKit Source)
                 BevelCard {
                     VStack(alignment: .leading, spacing: 12) {
@@ -564,7 +978,10 @@ struct DispositivosScreen: View {
                     .padding(16)
                 }
                 .padding(.horizontal, 16)
+    }
 
+    @ViewBuilder
+    private func aiEngineAndPrivacyCard() -> some View {
                 // 4-Mode AI Engine Selector (Gemini | Híbrido | Apple Intelligence | Sin IA)
                 BevelCard {
                     let appleStatus = AppleIntelligenceCoachService.availabilityStatus()
@@ -848,15 +1265,10 @@ struct DispositivosScreen: View {
                     .padding(16)
                 }
                 .padding(.horizontal, 16)
+    }
 
-                // Contexto Meteorológico Local (Open-Meteo gratis, sin API Key)
-                WeatherPhysiologyCard(store: store, compactForRecovery: false)
-                    .padding(.horizontal, 16)
-
-                // WHOOP 4.0 / 5.0 Direct BLE + Dual-Sensor Fusion Hub (Apple Watch + WHOOP)
-                WhoopDualSensorHubCard(store: store)
-                    .padding(.horizontal, 16)
-
+    @ViewBuilder
+    private func appearanceAndSourcesCard(norms: PersonalizedPhysiologyNorms) -> some View {
                 // Appearance & Profile
                 BevelCard {
                     VStack(alignment: .leading, spacing: 12) {
@@ -947,7 +1359,10 @@ struct DispositivosScreen: View {
                     .padding(16)
                 }
                 .padding(.horizontal, 16)
+    }
 
+    @ViewBuilder
+    private func widgetsDiagnosticsCard() -> some View {
                 // Widgets Diagnostics & Live Sync Hub Card (diagnostic I/O cached off body!)
                 BevelCard {
                     let diag = widgetDiag
@@ -1019,7 +1434,10 @@ struct DispositivosScreen: View {
                     .padding(16)
                 }
                 .padding(.horizontal, 16)
+    }
 
+    @ViewBuilder
+    private func notificationsAndAlarmCard() -> some View {
                 // Smart Local Notifications & Wake Alarm Hub Card
                 BevelCard {
                     VStack(alignment: .leading, spacing: 12) {
@@ -1141,14 +1559,10 @@ struct DispositivosScreen: View {
                     .padding(16)
                 }
                 .padding(.horizontal, 16)
+    }
 
-                // Native SQLite3 WAL Incremental Engine + AES-256-GCM Encrypted iCloud Sync Card
-                SQLiteAndICloudSyncCard(
-                    store: store,
-                    onPickICloudFolder: { showingICloudFolderPicker = true }
-                )
-                .padding(.horizontal, 16)
-
+    @ViewBuilder
+    private func manualBackupCard() -> some View {
                 // Full Backup & Restore Card (.improvingbak — essential for AltStore / SideStore / device migration!)
                 BevelCard {
                     VStack(alignment: .leading, spacing: 12) {
@@ -1231,113 +1645,6 @@ struct DispositivosScreen: View {
                     .padding(16)
                 }
                 .padding(.horizontal, 16)
-            }
-            .padding(.bottom, 120)
-        }
-        .background(BevelColors.canvas)
-        .onAppear {
-            profileDraft = store.userProfile
-            birthDateDraft = store.userProfile.birthDate
-            apiKeyDraft = store.geminiApiKey
-            selectedModelDraft = store.selectedGeminiModel
-            shortcutNameDraft = store.shortcutSyncName
-            autoRunShortcutToggle = store.autoRunShortcutOnOpen
-            darkToggle = BevelColors.isDarkMode
-            savedBanner = false
-            profileSavedBanner = false
-            widgetDiag = WidgetSnapshotStore.diagnosticStatus()
-            store.refreshStorageAndCloudStatus()
-        }
-        .onChange(of: birthDateDraft) { _, newDate in
-            profileDraft.setBirthDate(newDate)
-            profileSavedBanner = false
-        }
-        .onChange(of: selectedAvatarPhoto) { _, newItem in
-            guard let item = newItem else { return }
-            savingAvatarPhoto = true
-            Task {
-                if let data = try? await item.loadTransferable(type: Data.self),
-                   let savedName = ProfilePhotoStorage.savePickedImageData(data) {
-                    await MainActor.run {
-                        profileDraft.profilePhotoPath = savedName
-                        store.updateProfile(profileDraft)
-                        savingAvatarPhoto = false
-                        profileSavedBanner = true
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    }
-                } else {
-                    await MainActor.run { savingAvatarPhoto = false }
-                }
-            }
-        }
-        .fileImporter(
-            isPresented: $showingImporter,
-            allowedContentTypes: [.zip, .xml, .json, .plainText, .commaSeparatedText, .data],
-            allowsMultipleSelection: true
-        ) { result in
-            if case .success(let urls) = result {
-                store.importExportFiles(urls: urls)
-            }
-        }
-        .fileImporter(
-            isPresented: $showingBackupImporter,
-            allowedContentTypes: [.data, .json],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                if let first = urls.first {
-                    switch store.restoreFullBackup(from: first) {
-                    case .success(let msg):
-                        backupStatusToast = (true, "✓ \(msg)")
-                        UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    case .failure(let err):
-                        backupStatusToast = (false, err.localizedDescription)
-                    }
-                }
-            case .failure(let err):
-                backupStatusToast = (false, err.localizedDescription)
-            }
-        }
-        .fileImporter(
-            isPresented: $showingICloudFolderPicker,
-            allowedContentTypes: [.folder],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                if let folderURL = urls.first {
-                    switch store.linkICloudDriveFolder(url: folderURL) {
-                    case .success(let msg):
-                        backupStatusToast = (true, "✓ \(msg)")
-                        UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    case .failure(let err):
-                        backupStatusToast = (false, err.localizedDescription)
-                    }
-                }
-            case .failure(let err):
-                backupStatusToast = (false, err.localizedDescription)
-            }
-        }
-        .confirmationDialog(
-            "¿Quitar tu foto de perfil?",
-            isPresented: $showDeleteAvatarConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("Quitar foto", role: .destructive) {
-                ProfilePhotoStorage.deleteSavedPhotos()
-                profileDraft.profilePhotoPath = nil
-                store.updateProfile(profileDraft)
-            }
-            Button("Cancelar", role: .cancel) {}
-        }
-            .sheet(isPresented: $showShortcutsGuide) {
-                ShortcutsAutomationGuideSheet(
-                    copiedUrlToast: $copiedUrlToast,
-                    onSyncNow: { store.scanAutoSyncInboxIfNeeded(force: true) },
-                    onClose: { showShortcutsGuide = false }
-                )
-            }
     }
 
     private func compactStepper(_ label: String, _ value: String, onMinus: @escaping () -> Void, onPlus: @escaping () -> Void) -> some View {
@@ -1819,8 +2126,9 @@ private struct WhoopBleStatusHeaderRow: View {
             return "Descargando historial de la pulsera…"
         }
         if store.whoopConnected {
-            var parts: [String] = ["Conectado · 2º plano activo"]
+            var parts: [String] = [telemetry.isCharging ? "⚡ Cargando" : "Conectado · 2º plano activo"]
             if let batt = store.whoopBatteryPct { parts.append("Batería \(batt)%") }
+            if let pack = telemetry.batteryPackPercent, telemetry.isCharging { parts.append("Pack \(pack)%") }
             if let fw = store.whoopFirmwareVersion, !fw.isEmpty { parts.append("FW \(fw)") }
             return parts.joined(separator: " · ")
         }
@@ -1943,7 +2251,21 @@ private struct WhoopBleConnectedRowView: View {
     let onDisconnect: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
+            if telemetry.isCharging {
+                HStack(spacing: 3) {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 9.5, weight: .bold))
+                    Text(telemetry.batteryPackPercent.map { "Cargando (\($0)%)" } ?? "Cargando")
+                        .font(ImprovingFont.caption(10.5))
+                        .fontWeight(.bold)
+                        .monospacedDigit()
+                }
+                .foregroundColor(BevelColors.emeraldEnd)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(BevelColors.emeraldEnd.opacity(0.15)))
+            }
             if let liveHr = telemetry.liveHrBpm {
                 Text("FC: \(liveHr) ppm")
                     .font(ImprovingFont.caption(11.5))
@@ -1972,6 +2294,61 @@ private struct WhoopBleConnectedRowView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+    }
+}
+
+/// Isolated `@Observable` live WHOOP status chip inside the Settings summary header (zero Settings index redraws at 1 Hz!).
+private struct WhoopSettingsSummaryChip: View {
+    var telemetry: LiveBleTelemetryState
+    let isConnected: Bool
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 4) {
+                if isConnected && telemetry.isCharging {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundColor(BevelColors.emeraldEnd)
+                } else {
+                    Circle()
+                        .fill(isConnected ? BevelColors.emeraldEnd : BevelColors.textMuted.opacity(0.45))
+                        .frame(width: 6.5, height: 6.5)
+                }
+                Text(labelText)
+                    .font(ImprovingFont.caption(11))
+                    .fontWeight(.semibold)
+                    .monospacedDigit()
+                    .foregroundColor(isConnected && telemetry.isCharging ? BevelColors.emeraldEnd : BevelColors.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 9).fill(
+                    isConnected && telemetry.isCharging
+                        ? BevelColors.emeraldEnd.opacity(0.14)
+                        : BevelColors.cardSubtle
+                )
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var labelText: String {
+        guard isConnected else { return "WHOOP" }
+        if telemetry.isCharging {
+            return telemetry.batteryPercent.map { "WHOOP \($0)%" } ?? "Cargando"
+        }
+        if let hr = telemetry.liveHrBpm {
+            return "WHOOP ♥\(hr)"
+        }
+        if let pct = telemetry.batteryPercent {
+            return "WHOOP \(pct)%"
+        }
+        return "WHOOP ✓"
     }
 }
 

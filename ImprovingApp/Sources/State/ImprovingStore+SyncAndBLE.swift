@@ -1960,6 +1960,11 @@ extension ImprovingStore {
                 if self.whoopConnected != nowConnected {
                     self.whoopConnected = nowConnected
                 }
+                if !nowConnected {
+                    self.whoopLiveHrBpm = nil
+                    self.whoopIsCharging = false
+                    self.whoopBatteryPackPct = nil
+                }
                 if self.whoopScanning != nowScanning {
                     self.whoopScanning = nowScanning
                 }
@@ -1984,9 +1989,30 @@ extension ImprovingStore {
             .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] pct in
-                if let pct, self?.whoopBatteryPct != pct {
-                    self?.whoopBatteryPct = pct
+                if let pct {
+                    if self?.whoopBatteryPct != pct {
+                        self?.whoopBatteryPct = pct
+                    }
+                    if self?.liveBleTelemetry.batteryPercent != pct {
+                        self?.liveBleTelemetry.batteryPercent = pct
+                    }
                 }
+            }
+            .store(in: &cancellables)
+
+        whoopBleReader.$isCharging
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] charging in
+                self?.whoopIsCharging = charging
+            }
+            .store(in: &cancellables)
+
+        whoopBleReader.$batteryPackPercent
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] packPct in
+                self?.whoopBatteryPackPct = packPct
             }
             .store(in: &cancellables)
 
@@ -2106,8 +2132,17 @@ extension ImprovingStore {
                     if let lastHr = streams.hr.last, (28...235).contains(lastHr.bpm) {
                         self.whoopLiveHrBpm = lastHr.bpm
                     }
+                    for ev in streams.events {
+                        if let transition = WhoopBLEReader.interpretChargingTransition(eventKind: ev.kind) {
+                            self.whoopIsCharging = transition
+                            if !transition { self.whoopBatteryPackPct = nil }
+                        }
+                    }
+                    if let battCharging = streams.battery.last?.charging {
+                        self.whoopIsCharging = battCharging
+                    }
                     if !streams.hr.isEmpty || !streams.rr.isEmpty {
-                        // NON-@Published cache update -> ZERO main-thread SwiftUI redraws!
+                        // @ObservationIgnored cache update -> ZERO main-thread SwiftUI redraws!
                         let family = (self.whoopBleReader.connectedModel ?? self.preferredWhoopModel).deviceFamily
                         _ = DualSensorFusionEngine.ingestStreamsIntoCache(
                             streams,
@@ -2132,10 +2167,25 @@ extension ImprovingStore {
                     } else {
                         self.appendBleLog("✓ Historial WHOOP al día")
                     }
-                case .battery(let pct, _, _, _):
+                case .battery(let pct, _, let charging, _):
                     if self.whoopBatteryPct != pct {
                         self.whoopBatteryPct = pct
                     }
+                    if self.liveBleTelemetry.batteryPercent != pct {
+                        self.liveBleTelemetry.batteryPercent = pct
+                    }
+                    if let ch = charging {
+                        self.whoopIsCharging = ch
+                        if !ch { self.whoopBatteryPackPct = nil }
+                    }
+                case .chargingState(let charging, let packPct, _):
+                    self.whoopIsCharging = charging
+                    if let packPct {
+                        self.whoopBatteryPackPct = packPct
+                    } else if !charging {
+                        self.whoopBatteryPackPct = nil
+                    }
+                    self.appendBleLog(charging ? "⚡ WHOOP cargando (pack conectado)" : "✓ Carga WHOOP desconectada")
                 case .log(let msg):
                     self.appendBleLog(msg)
                 default:

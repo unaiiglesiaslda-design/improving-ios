@@ -49,6 +49,9 @@ final class RestTimerState {
 @Observable
 final class LiveBleTelemetryState {
     var liveHrBpm: Int? = nil
+    var batteryPercent: Int? = nil
+    var isCharging: Bool = false
+    var batteryPackPercent: Int? = nil
     var packetsReceived: Int = 0
     var cachedDaysCount: Int = 0
     var connectionState: WhoopBLEReader.ConnectionState = .idle
@@ -168,6 +171,22 @@ final class ImprovingStore {
         set {
             if liveBleTelemetry.liveHrBpm != newValue {
                 liveBleTelemetry.liveHrBpm = newValue
+            }
+        }
+    }
+    var whoopIsCharging: Bool {
+        get { liveBleTelemetry.isCharging }
+        set {
+            if liveBleTelemetry.isCharging != newValue {
+                liveBleTelemetry.isCharging = newValue
+            }
+        }
+    }
+    var whoopBatteryPackPct: Int? {
+        get { liveBleTelemetry.batteryPackPercent }
+        set {
+            if liveBleTelemetry.batteryPackPercent != newValue {
+                liveBleTelemetry.batteryPackPercent = newValue
             }
         }
     }

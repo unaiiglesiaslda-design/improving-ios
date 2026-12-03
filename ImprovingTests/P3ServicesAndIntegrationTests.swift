@@ -5043,4 +5043,51 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(merged.journalCheckins["2026-11-28"]?["magnesium"], .yes)
         XCTAssertEqual(merged.journalCheckins["2026-11-30"]?["creatine"], .yes)
     }
+
+    @MainActor
+    func testWhoopChargingEventsAndIsolatedLiveTelemetry() throws {
+        // 1. Instant WHOOP charging & battery pack event classification
+        XCTAssertEqual(WhoopBLEReader.interpretChargingTransition(eventKind: "CHARGING_ON(7)"), true)
+        XCTAssertEqual(WhoopBLEReader.interpretChargingTransition(eventKind: "BATTERY_PACK_CONNECTED(21)"), true)
+        XCTAssertEqual(WhoopBLEReader.interpretChargingTransition(eventKind: "CHARGING_OFF(8)"), false)
+        XCTAssertEqual(WhoopBLEReader.interpretChargingTransition(eventKind: "BATTERY_PACK_REMOVED(22)"), false)
+        XCTAssertEqual(WhoopBLEReader.interpretChargingTransition(eventKind: "BATTERY_LEVEL(3)", batteryCharging: true), true)
+        XCTAssertEqual(WhoopBLEReader.interpretChargingTransition(eventKind: "BATTERY_LEVEL(3)", batteryCharging: false), false)
+        XCTAssertNil(WhoopBLEReader.interpretChargingTransition(eventKind: "WRIST_ON(9)"))
+
+        // 2. Charging & live HR transitions live strictly inside `LiveBleTelemetryState` (ZERO HoyScreen redraws!)
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_whoop_charge_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+
+        let hoyObserver = AtomicObservationFlag()
+        let pillObserver = AtomicObservationFlag()
+
+        withObservationTracking {
+            _ = store.recoveryPercent
+            _ = store.dayOffset
+        } onChange: {
+            hoyObserver.increment()
+        }
+        withObservationTracking {
+            _ = store.liveBleTelemetry.isCharging
+            _ = store.liveBleTelemetry.liveHrBpm
+            _ = store.liveBleTelemetry.batteryPercent
+        } onChange: {
+            pillObserver.increment()
+        }
+
+        store.whoopIsCharging = true
+        store.whoopBatteryPackPct = 92
+        store.liveBleTelemetry.batteryPercent = 76
+        store.whoopLiveHrBpm = 61
+
+        XCTAssertEqual(hoyObserver.value, 0, "WHOOP live HR and charging updates must NEVER redraw HoyScreen!")
+        XCTAssertGreaterThanOrEqual(pillObserver.value, 1)
+        XCTAssertTrue(store.whoopIsCharging)
+        XCTAssertEqual(store.whoopBatteryPackPct, 92)
+        XCTAssertEqual(store.liveBleTelemetry.liveHrBpm, 61)
+    }
 }
