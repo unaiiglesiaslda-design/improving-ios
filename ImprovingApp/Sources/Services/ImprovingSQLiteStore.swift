@@ -1,5 +1,7 @@
 import Foundation
 import SQLite3
+import AppleWatchReader
+import WhoopBLE
 
 // MARK: - Native SQLite3 WAL Storage Engine (Zero External Dependencies, Incremental Per-Day Writes, Low Background RAM)
 
