@@ -1209,12 +1209,13 @@ struct NutritionMealItem: Identifiable, Codable, Hashable {
     var emoji: String? = nil
     var qualityFactors: NutritionQualityFactors? = nil
     var isFavorite: Bool = false
+    var ingredients: [MealIngredientItem]? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, title, timeLabel, kcal, proteinG, carbsG, fatG, qualityScore
         case caffeineMg, alcoholDrinks, calciumMg
         case fiberG, sugarG, sodiumMg, potassiumMg, magnesiumMg, ironMg, vitaminDMcg, omega3G
-        case aiNotes, photoFilename, emoji, qualityFactors, isFavorite
+        case aiNotes, photoFilename, emoji, qualityFactors, isFavorite, ingredients
     }
 
     init(
@@ -1241,7 +1242,8 @@ struct NutritionMealItem: Identifiable, Codable, Hashable {
         photoFilename: String? = nil,
         emoji: String? = nil,
         qualityFactors: NutritionQualityFactors? = nil,
-        isFavorite: Bool = false
+        isFavorite: Bool = false,
+        ingredients: [MealIngredientItem]? = nil
     ) {
         self.id = id
         self.title = title
@@ -1267,6 +1269,7 @@ struct NutritionMealItem: Identifiable, Codable, Hashable {
         self.emoji = emoji
         self.qualityFactors = qualityFactors
         self.isFavorite = isFavorite
+        self.ingredients = ingredients
     }
 
     init(from decoder: Decoder) throws {
@@ -1295,6 +1298,7 @@ struct NutritionMealItem: Identifiable, Codable, Hashable {
         emoji = try c.decodeIfPresent(String.self, forKey: .emoji)
         qualityFactors = try c.decodeIfPresent(NutritionQualityFactors.self, forKey: .qualityFactors)
         isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+        ingredients = try c.decodeIfPresent([MealIngredientItem].self, forKey: .ingredients)
     }
 
     var effectiveFiberG: Double {
@@ -1392,6 +1396,135 @@ struct CustomNutritionGoals: Codable, Equatable, Hashable {
     var proteinG: Int? = nil
 }
 
+enum MealConfidenceLevel: String, Codable, Equatable, Hashable {
+    case high
+    case medium
+    case low
+
+    var label: String {
+        switch self {
+        case .high: return "Alta"
+        case .medium: return "Media"
+        case .low: return "Baja"
+        }
+    }
+
+    var marginText: String {
+        switch self {
+        case .high: return "±8%"
+        case .medium: return "±15%"
+        case .low: return "±25%"
+        }
+    }
+}
+
+struct MealIngredientItem: Identifiable, Codable, Equatable, Hashable {
+    let id: String
+    var name: String
+    var grams: Double
+    var preparation: String = ""
+    var isHiddenCalorie: Bool = false
+    var dbSource: String? = nil
+
+    // Per-100g base nutrients so gram tweaks recalculate macros & micronutrients deterministically in 0ms
+    var kcalPer100g: Double
+    var proteinPer100g: Double
+    var carbsPer100g: Double
+    var fatPer100g: Double
+    var fiberPer100g: Double = 0
+    var sugarPer100g: Double = 0
+    var sodiumMgPer100g: Double = 0
+    var potassiumMgPer100g: Double = 0
+    var magnesiumMgPer100g: Double = 0
+    var ironMgPer100g: Double = 0
+    var vitaminDMcgPer100g: Double = 0
+    var omega3GPer100g: Double = 0
+    var calciumMgPer100g: Double = 0
+    var caffeineMgPer100g: Double = 0
+    var alcoholDrinksPer100g: Double = 0
+
+    var factor: Double { max(grams, 0) / 100.0 }
+    var kcal: Int { Int((kcalPer100g * factor).rounded()) }
+    var proteinG: Double { proteinPer100g * factor }
+    var carbsG: Double { carbsPer100g * factor }
+    var fatG: Double { fatPer100g * factor }
+    var fiberG: Double { fiberPer100g * factor }
+    var sugarG: Double { sugarPer100g * factor }
+    var sodiumMg: Double { sodiumMgPer100g * factor }
+    var potassiumMg: Double { potassiumMgPer100g * factor }
+    var magnesiumMg: Double { magnesiumMgPer100g * factor }
+    var ironMg: Double { ironMgPer100g * factor }
+    var vitaminDMcg: Double { vitaminDMcgPer100g * factor }
+    var omega3G: Double { omega3GPer100g * factor }
+    var calciumMg: Double { calciumMgPer100g * factor }
+    var caffeineMg: Double { caffeineMgPer100g * factor }
+    var alcoholDrinks: Double { alcoholDrinksPer100g * factor }
+
+    static func fromAbsoluteTotals(
+        id: String = UUID().uuidString,
+        name: String,
+        grams: Double,
+        preparation: String = "",
+        isHiddenCalorie: Bool = false,
+        dbSource: String? = nil,
+        kcal: Double,
+        proteinG: Double,
+        carbsG: Double,
+        fatG: Double,
+        fiberG: Double = 0,
+        sugarG: Double = 0,
+        sodiumMg: Double = 0,
+        potassiumMg: Double = 0,
+        magnesiumMg: Double = 0,
+        ironMg: Double = 0,
+        vitaminDMcg: Double = 0,
+        omega3G: Double = 0,
+        calciumMg: Double = 0,
+        caffeineMg: Double = 0,
+        alcoholDrinks: Double = 0
+    ) -> MealIngredientItem {
+        let safeG = max(grams, 1.0)
+        let inv = 100.0 / safeG
+        return MealIngredientItem(
+            id: id,
+            name: name,
+            grams: safeG,
+            preparation: preparation,
+            isHiddenCalorie: isHiddenCalorie,
+            dbSource: dbSource,
+            kcalPer100g: max(0, kcal) * inv,
+            proteinPer100g: max(0, proteinG) * inv,
+            carbsPer100g: max(0, carbsG) * inv,
+            fatPer100g: max(0, fatG) * inv,
+            fiberPer100g: max(0, fiberG) * inv,
+            sugarPer100g: max(0, sugarG) * inv,
+            sodiumMgPer100g: max(0, sodiumMg) * inv,
+            potassiumMgPer100g: max(0, potassiumMg) * inv,
+            magnesiumMgPer100g: max(0, magnesiumMg) * inv,
+            ironMgPer100g: max(0, ironMg) * inv,
+            vitaminDMcgPer100g: max(0, vitaminDMcg) * inv,
+            omega3GPer100g: max(0, omega3G) * inv,
+            calciumMgPer100g: max(0, calciumMg) * inv,
+            caffeineMgPer100g: max(0, caffeineMg) * inv,
+            alcoholDrinksPer100g: max(0, alcoholDrinks) * inv
+        )
+    }
+}
+
+struct MealClarificationOption: Identifiable, Codable, Equatable, Hashable {
+    let id: String
+    var label: String
+    var instruction: String
+    var addIngredient: MealIngredientItem? = nil
+    var portionMultiplier: Double? = nil
+}
+
+struct MealClarificationPrompt: Identifiable, Codable, Equatable, Hashable {
+    let id: String
+    var question: String
+    var options: [MealClarificationOption]
+}
+
 struct AnalyzedMealEstimate: Equatable {
     var title: String
     var emoji: String = "🍽️"
@@ -1415,6 +1548,13 @@ struct AnalyzedMealEstimate: Equatable {
     var aiSummary: String
     var usedLiveAI: Bool
     var modelUsed: String
+    var ingredients: [MealIngredientItem] = []
+    var confidence: MealConfidenceLevel = .medium
+    var scaleReference: String? = nil
+    var clarifications: [MealClarificationPrompt] = []
+    var detectedMode: String = "plate"
+    var atwaterAdjusted: Bool = false
+    var groundedCount: Int = 0
 }
 
 struct CustomJournalHabit: Identifiable, Codable, Equatable, Hashable {

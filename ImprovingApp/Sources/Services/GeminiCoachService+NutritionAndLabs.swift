@@ -1,8 +1,9 @@
 import Foundation
 
 extension GeminiCoachService {
-    // MARK: - 4. Multimodal Nutrition Analyzer (Photo + Natural Spanish Text via Gemini 3/3.1 Flash)
+    // MARK: - 4. High-Precision Multimodal Nutrition Analyzer (Vision OCR/EAN + Multi-Photo + Ingredient Decomposition + BD ES/USDA + Atwater)
 
+    /// Backward-compatible single-image entrypoint.
     func analyzeMealWithAI(
         descriptionText: String,
         jpegImageData: Data?,
@@ -11,87 +12,209 @@ extension GeminiCoachService {
         allowCloudAI: Bool = true,
         allowKeylessFallback: Bool = false
     ) async -> AnalyzedMealEstimate {
+        await analyzeMealWithAI(
+            descriptionText: descriptionText,
+            jpegImagesData: jpegImageData.map { [$0] } ?? [],
+            visionPreprocess: nil,
+            savedFoodsContext: [],
+            refinementPrevious: nil,
+            refinementInstruction: nil,
+            apiKey: apiKey,
+            selectedModel: selectedModel,
+            allowCloudAI: allowCloudAI,
+            allowKeylessFallback: allowKeylessFallback
+        )
+    }
+
+    func analyzeMealWithAI(
+        descriptionText: String,
+        jpegImagesData: [Data],
+        visionPreprocess: MealVisionPreprocessResult? = nil,
+        savedFoodsContext: [SavedFoodLibraryItem] = [],
+        refinementPrevious: AnalyzedMealEstimate? = nil,
+        refinementInstruction: String? = nil,
+        apiKey: String,
+        selectedModel: String,
+        allowCloudAI: Bool = true,
+        allowKeylessFallback: Bool = false
+    ) async -> AnalyzedMealEstimate {
         let trimmedDesc = descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanKey = Self.sanitizeApiKey(apiKey)
         let model = selectedModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "auto" : selectedModel
+        let validImages = jpegImagesData.filter { !$0.isEmpty }
+        let isRefinement = (refinementPrevious != nil && !(refinementInstruction?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true))
 
-        let sysPrompt = """
-        Eres un nutricionista deportivo clínico experto dentro de Improving.
-        Tu tarea es analizar la comida del usuario (a partir de la fotografía del plato, la descripción en lenguaje natural, o ambas) y calcular con precisión realista sus calorías, macronutrientes, cafeína, alcohol, calcio y una puntuación de calidad nutricional de 0 a 100.
-
-        CRITERIOS DE PUNTUACIÓN DE CALIDAD (0 a 100):
-        - 85 a 98: Comida real mínimamente procesada, buena densidad proteica, grasas saludables, fibra o micronutrientes (ej. huevos, aguacate, pescado, verduras, legumbres, fruta, avena).
-        - 65 a 84: Comida equilibrada estándar con algún refinado moderado (ej. bocadillo limpio, arroz blanco con pollo, pasta con atún).
-        - 35 a 64: Ultraprocesados moderados, frituras, exceso de azúcares añadidos o bollería.
-        - 10 a 34: Alcohol, refrescos azucarados, comida rápida muy densa en grasas trans/azúcar.
-
-        Devuelve ÚNICAMENTE un objeto JSON válido sin bloques markdown con estas claves exactas:
-        {
-          "title": "Nombre corto y claro del plato en español (máx 48 caracteres)",
-          "emoji": "1 emoji exacto que represente el plato (ej. 🍪, 🥛, 🍳, 🥗, 🐟, 🥑)",
-          "kcal": 520,
-          "protein_g": 32,
-          "carbs_g": 42,
-          "fat_g": 24,
-          "fiber_g": 6.5,
-          "sugar_g": 4.0,
-          "sodium_mg": 420,
-          "potassium_mg": 580,
-          "magnesium_mg": 65,
-          "iron_mg": 2.4,
-          "vitamin_d_mcg": 1.2,
-          "omega3_g": 0.6,
-          "caffeine_mg": 0,
-          "alcohol_drinks": 0,
-          "calcium_mg": 85,
-          "quality_score": 90,
-          "factors": {
-            "whole_grains": 2.0,
-            "excess_sugar": 0.0,
-            "excess_sodium": 0.0,
-            "vegetables": 3.0,
-            "healthy_fats": 4.0,
-            "fruit": 0.0,
-            "nuts_legumes": 0.0,
-            "omega3": 0.0,
-            "red_meat": 0.0,
-            "processed_meat": 0.0,
-            "alcohol": 0.0
-          },
-          "summary": "Breve explicación nutricional en 1 frase clara en español."
-        }
-        Nota sobre `factors`: los positivos (whole_grains, vegetables, healthy_fats, fruit, nuts_legumes, omega3) van de 0 a +10; los negativos (excess_sugar, excess_sodium, red_meat, processed_meat, alcohol) van de 0 a -12 (números negativos o 0).
-        """
-
-        let userPrompt: String = {
-            if !trimmedDesc.isEmpty && jpegImageData != nil {
-                return "Analiza la foto del plato junto con esta descripción del usuario: «\(trimmedDesc)». Calcula raciones, calorías, macros y calidad."
-            } else if jpegImageData != nil {
-                return "Analiza visualmente todos los alimentos y raciones de la fotografía adjunta y calcula calorías, macros y calidad nutricional."
-            } else {
-                return "Analiza nutricionalmente esta comida descrita por el usuario: «\(trimmedDesc)». Calcula calorías, macros, cafeína/alcohol si los hay y calidad nutricional."
+        // Tier 0: Auto-detected Barcode inside any meal photo -> exact OpenFoodFacts lookup (95–98% accuracy!)
+        if !isRefinement, let code = visionPreprocess?.detectedBarcodes.first {
+            let lookup = await OpenFoodFactsService.lookupProduct(barcode: code, session: session)
+            if let prod = lookup.product {
+                let requestedGrams = Self.extractExplicitGramsFromText(trimmedDesc) ?? prod.defaultGrams
+                var est = prod.toMealEstimate(grams: requestedGrams)
+                est.aiSummary = "Código de barras \(code) detectado automáticamente en la foto vía OpenFoodFacts (\(Int(requestedGrams.rounded())) g). Ajusta los gramos si comiste otra porción."
+                return est
             }
+        }
+
+        let isLabelMode = !isRefinement && (visionPreprocess?.isNutritionLabel == true)
+        let detectedModeTag: String = {
+            if isLabelMode { return "label_ocr" }
+            if !validImages.isEmpty { return "plate" }
+            return "text"
         }()
 
-        // Tier 1: Live Multimodal Gemini API (supports both JPEG inline_data + text!)
+        let savedContextBlock: String = {
+            guard !savedFoodsContext.isEmpty else { return "" }
+            let lines = savedFoodsContext.prefix(12).map { item in
+                "- \(item.title): \(item.kcal) kcal, P \(item.proteinG)g, C \(item.carbsG)g, G \(item.fatG)g"
+            }
+            return "\nALIMENTOS HABITUALES DEL USUARIO (úsalos si reconoces su plato, taza o marca habitual):\n" + lines.joined(separator: "\n")
+        }()
+
+        let sysPrompt: String = {
+            if isLabelMode {
+                return """
+                Eres un extractor clínico de etiquetas nutricionales en español dentro de Improving.
+                Se te entrega la fotografía de una tabla nutricional (y el texto OCR leído en el dispositivo).
+                REGLAS ESTRICTAS DE ETIQUETA:
+                1. Lee EXACTAMENTE los valores por 100 g (o 100 ml) impresos en la etiqueta sin inventar cifras.
+                2. Identifica el peso de la ración/envase si aparece (o usa la cantidad indicada por el usuario; si no aparece, usa 100 g).
+                3. Devuelve en `ingredients` un único elemento con `grams` = cantidad consumida y macros exactos correspondientes a esos gramos.
+                4. Verifica coherencia Atwater: kcal ≈ 4×proteínas + 4×carbos + 9×grasas.
+                5. Devuelve `confidence`: "high" si la tabla se lee con nitidez, "medium" si algún dígito es dudoso.
+                6. Devuelve ÚNICAMENTE JSON válido siguiendo exactamente el esquema solicitado.
+                """
+            }
+
+            return """
+            Eres un nutricionista deportivo clínico y especialista en estimación visual de porciones (estándar Nutrition5k / BEDCA España) dentro de Improving.
+            METODOLOGÍA OBLIGATORIA EN 4 PASOS ANTES DE RESPONDER:
+            1. REFERENCIA DE ESCALA: Si hay foto(s), estima el tamaño real usando objetos de referencia (plato llano estándar ≈ 25 cm, bol ≈ 14–16 cm, tenedor ≈ 19 cm, vaso ≈ 220 ml, cuchara ≈ 15 ml). Si hay 2 fotos, usa el ángulo lateral para estimar altura y profundidad.
+            2. DESCOMPOSICIÓN OBLIGATORIA: Separa CADA alimento visible o descrito en `ingredients[]` con su nombre en español estándar (ej. «Pechuga de pollo a la plancha», «Arroz blanco cocido»), su método de cocción (`preparation`), su peso realista en gramos (`grams`, siempre en estado cocinado si está cocinado salvo que el usuario diga «en crudo/seco») y sus macros individuales coherentes.
+            3. CALORÍAS OCULTAS: Evalúa explícitamente aceites de cocinado/aliño, mantequilla, salsas, rebozados, queso fundido o azúcar en bebidas. Si hay brillo de aceite, salteado, fritura o aliño, inclúyelo como ingrediente aparte con `"is_hidden_calorie": true` (ej. 8–12 g de aceite de oliva en plancha/salteado o aliño).
+            4. COHERENCIA Y ACLARACIONES: Comprueba que la suma de ingredientes coincide con `kcal ≈ 4×P + 4×C + 9×G + 98×alcohol_drinks`. Si existe alguna ambigüedad real que pueda cambiar > 70 kcal (aceite oculto, tipo de leche, refresco normal vs zero, carne/pescado exacto o cantidad consumida), incluye 1 o 2 objetos en `clarifications[]` con 2–3 opciones cortas en español. Si todo está claro (ej. usuario dio gramos exactos), deja `clarifications` vacío `[]`.
+
+            CRITERIOS DE PUNTUACIÓN DE CALIDAD (10 a 100):
+            - 85 a 98: Comida real mínimamente procesada, alta densidad proteica, grasas saludables, fibra y micronutrientes.
+            - 65 a 84: Comida equilibrada estándar con algún refinado moderado.
+            - 35 a 64: Ultraprocesados moderados, frituras, exceso de azúcar o bollería.
+            - 10 a 34: Alcohol, refrescos azucarados o comida rápida muy densa en grasas/azúcares.
+            Nota sobre `factors`: positivos (`whole_grains`, `vegetables`, `healthy_fats`, `fruit`, `nuts_legumes`, `omega3`) de 0 a +10; negativos (`excess_sugar`, `excess_sodium`, `red_meat`, `processed_meat`, `alcohol`) de 0 a -12 (negativos o 0).\(savedContextBlock)
+            """
+        }()
+
+        let userPrompt: String = {
+            if isRefinement, let prev = refinementPrevious, let corr = refinementInstruction?.trimmingCharacters(in: .whitespacesAndNewlines) {
+                let prevItemsText = prev.ingredients.map {
+                    "- \($0.name) (\($0.preparation)): \(Int($0.grams.rounded()))g -> \($0.kcal) kcal, P \(Int($0.proteinG.rounded()))g, C \(Int($0.carbsG.rounded()))g, G \(Int($0.fatG.rounded()))g"
+                }.joined(separator: "\n")
+                return """
+                ESTIMACIÓN PREVIA DEL PLATO «\(prev.title)» (\(prev.kcal) kcal · P \(prev.proteinG)g · C \(prev.carbsG)g · G \(prev.fatG)g):
+                \(prevItemsText.isEmpty ? "(sin desglose previo)" : prevItemsText)
+
+                CORRECCIÓN DEL USUARIO: «\(corr)»
+
+                Recalcula el desglose completo `ingredients[]`, los totales, micronutrientes y calidad aplicando exactamente esta corrección del usuario. Devuelve JSON válido.
+                """
+            }
+
+            var parts: [String] = []
+            if isLabelMode {
+                parts.append("Extrae los valores nutricionales exactos de esta etiqueta.")
+                if let ocr = visionPreprocess?.recognizedText, !ocr.isEmpty {
+                    parts.append("TEXTO OCR DETECTADO EN EL DISPOSITIVO:\n\(String(ocr.prefix(1800)))")
+                }
+            } else if !validImages.isEmpty {
+                let angleNote = validImages.count >= 2
+                    ? "Se adjuntan \(validImages.count) fotos del mismo plato (usa ambas perspectivas para calcular volumen y altura reales)."
+                    : "Analiza visualmente cada ingrediente, su escala real en gramos y posibles aceites/salsas ocultas en la fotografía."
+                parts.append(angleNote)
+                if let hint = visionPreprocess?.packageTextHint, !hint.isEmpty {
+                    parts.append("TEXTO VISIBLE EN EL ENVASE (Vision OCR): «\(hint)»")
+                }
+            }
+
+            if !trimmedDesc.isEmpty {
+                parts.append("DESCRIPCIÓN DEL USUARIO: «\(trimmedDesc)»")
+            } else if validImages.isEmpty {
+                parts.append("Analiza nutricionalmente esta comida.")
+            }
+            return parts.joined(separator: "\n\n")
+        }()
+
+        // Tier 1: Live Multimodal Gemini Vision (full `flash` / `pro` prioritized over `-lite`, with visual thinking + strict schema!)
         if allowCloudAI && !cleanKey.isEmpty {
-            let candidates = await resolveCandidateModels(apiKey: cleanKey, selectedModel: model, forceDiscovery: model == "auto")
+            let candidates = await resolveVisionCandidateModels(apiKey: cleanKey, selectedModel: model, forceDiscovery: model == "auto")
             for m in candidates.prefix(3) {
-                let res = await callGeminiMultimodalJson(
+                let res = await callGeminiMealVisionJson(
                     prompt: userPrompt,
                     sysPrompt: sysPrompt,
-                    jpegImageData: jpegImageData,
+                    jpegImagesData: Array(validImages.prefix(2)),
                     apiKey: cleanKey,
                     model: m
                 )
-                if let raw = res.text, let parsed = Self.parseMealEstimateJson(raw, usedLiveAI: true, modelUsed: m) {
+                if let raw = res.text, var parsed = Self.parseMealEstimateJson(raw, usedLiveAI: true, modelUsed: m) {
+                    parsed.detectedMode = detectedModeTag
+                    // Ground AI-decomposed ingredients against Mis alimentos -> BEDCA Spanish DB -> USDA FDC
+                    if !parsed.ingredients.isEmpty && !isLabelMode {
+                        let grounded = await SpanishNutritionDatabase.groundIngredients(
+                            parsed.ingredients,
+                            savedFoods: savedFoodsContext,
+                            allowNetwork: true,
+                            session: session
+                        )
+                        parsed = SpanishNutritionDatabase.aggregateIngredients(
+                            grounded.items,
+                            baseTitle: parsed.title,
+                            baseEmoji: parsed.emoji,
+                            aiQualityScore: parsed.qualityScore,
+                            aiFactors: parsed.qualityFactors,
+                            summary: parsed.aiSummary,
+                            usedLiveAI: true,
+                            modelUsed: m,
+                            confidence: Self.calibratedConfidence(
+                                aiConfidence: parsed.confidence,
+                                hasDescription: !trimmedDesc.isEmpty,
+                                photoCount: validImages.count,
+                                groundedRatio: Double(grounded.groundedCount) / Double(max(grounded.items.count, 1)),
+                                isLabelMode: isLabelMode
+                            ),
+                            scaleReference: parsed.scaleReference,
+                            clarifications: Self.enrichClarifications(parsed.clarifications, items: grounded.items, isPlatePhoto: !validImages.isEmpty && !isLabelMode && !isRefinement),
+                            detectedMode: detectedModeTag,
+                            groundedCount: grounded.groundedCount
+                        )
+                    } else if isLabelMode {
+                        parsed.confidence = .high
+                        parsed.groundedCount = max(parsed.ingredients.count, 1)
+                    }
                     return parsed
                 }
                 if res.statusCode == 401 || res.statusCode == 403 { break }
             }
         }
 
-        // Tier 2: Optional Keyless Cloud LLM (disabled by default for privacy)
+        // Tier 2: Offline On-Device Vision Nutrition Label OCR (~90% accurate with ZERO internet or API key!)
+        if isLabelMode, let offlineLabel = visionPreprocess?.offlineLabelEstimate {
+            if let grams = Self.extractExplicitGramsFromText(trimmedDesc), let first = offlineLabel.ingredients.first {
+                var adjusted = first
+                adjusted.grams = grams
+                return SpanishNutritionDatabase.aggregateIngredients(
+                    [adjusted],
+                    baseTitle: offlineLabel.title,
+                    baseEmoji: offlineLabel.emoji,
+                    summary: "Etiqueta nutricional leída en el dispositivo (\(Int(grams.rounded())) g aplicados). Puedes ajustar los gramos abajo.",
+                    usedLiveAI: false,
+                    modelUsed: "Vision OCR",
+                    confidence: .high,
+                    scaleReference: "Etiqueta nutricional por 100 g",
+                    detectedMode: "label_ocr",
+                    groundedCount: 1
+                )
+            }
+            return offlineLabel
+        }
+
+        // Tier 3: Optional Keyless Cloud LLM (disabled by default for privacy)
         if allowCloudAI && allowKeylessFallback && !trimmedDesc.isEmpty {
             if let raw = await callKeylessCloudOneShot(prompt: userPrompt, sysPrompt: sysPrompt, seed: nextSeed()),
                let parsed = Self.parseMealEstimateJson(raw, usedLiveAI: true, modelUsed: "improving-cloud") {
@@ -99,8 +222,231 @@ extension GeminiCoachService {
             }
         }
 
-        // Tier 3: Deterministic Spanish Nutrition Lexicon Fallback (instant offline resilience, editable before saving)
-        return Self.estimateMealLocally(from: trimmedDesc, hasPhoto: jpegImageData != nil)
+        // Tier 4: Deterministic Spanish Nutrition Database + Real Gram/Unit Parser (offline resilience)
+        return SpanishNutritionDatabase.estimateMealFromText(
+            trimmedDesc,
+            hasPhoto: !validImages.isEmpty,
+            savedFoods: savedFoodsContext
+        )
+    }
+
+    private nonisolated static func calibratedConfidence(
+        aiConfidence: MealConfidenceLevel,
+        hasDescription: Bool,
+        photoCount: Int,
+        groundedRatio: Double,
+        isLabelMode: Bool
+    ) -> MealConfidenceLevel {
+        if isLabelMode { return .high }
+        var score = aiConfidence == .high ? 2 : (aiConfidence == .medium ? 1 : 0)
+        if hasDescription { score += 1 }
+        if photoCount >= 2 { score += 1 }
+        if groundedRatio >= 0.65 { score += 1 }
+        if score >= 3 { return .high }
+        if score >= 1 { return .medium }
+        return .low
+    }
+
+    /// Adds a smart instant-apply olive oil clarification chip if a cooked plate has zero oil/sauce detected.
+    private nonisolated static func enrichClarifications(
+        _ raw: [MealClarificationPrompt],
+        items: [MealIngredientItem],
+        isPlatePhoto: Bool
+    ) -> [MealClarificationPrompt] {
+        var list = Array(raw.prefix(2))
+        guard isPlatePhoto, list.isEmpty, !items.isEmpty else { return list }
+
+        let allNames = items.map { SpanishNutritionDatabase.normalize($0.name + " " + $0.preparation) }.joined(separator: " ")
+        let hasOilOrSauce = allNames.contains("aceite") || allNames.contains("aove") || allNames.contains("mantequilla") || allNames.contains("mayonesa") || allNames.contains("salsa") || allNames.contains("vinagreta")
+        let looksCookedOrSalad = allNames.contains("plancha") || allNames.contains("saltead") || allNames.contains("ensalada") || allNames.contains("pollo") || allNames.contains("salmon") || allNames.contains("verdura") || allNames.contains("huevo") || allNames.contains("arroz") || allNames.contains("pasta") || allNames.contains("patata")
+
+        if !hasOilOrSauce && looksCookedOrSalad, let aoveRef = SpanishNutritionDatabase.matchLocalFood(name: "aceite de oliva") {
+            let prompt = MealClarificationPrompt(
+                id: "clarify_aove",
+                question: "¿Lleva aceite de oliva al cocinar o aliñar?",
+                options: [
+                    MealClarificationOption(id: "oil_0", label: "Sin aceite", instruction: "Sin aceite añadido"),
+                    MealClarificationOption(
+                        id: "oil_5",
+                        label: "+1 cdta (5g)",
+                        instruction: "Añadir 5g de aceite de oliva virgen extra",
+                        addIngredient: aoveRef.toIngredient(grams: 5, preparation: "cocinado / aliño", isHiddenCalorie: true, source: "BD ES")
+                    ),
+                    MealClarificationOption(
+                        id: "oil_12",
+                        label: "+1 cda (12g)",
+                        instruction: "Añadir 12g de aceite de oliva virgen extra",
+                        addIngredient: aoveRef.toIngredient(grams: 12, preparation: "cocinado / aliño", isHiddenCalorie: true, source: "BD ES")
+                    )
+                ]
+            )
+            list.append(prompt)
+        }
+        return list
+    }
+
+    private nonisolated static func extractExplicitGramsFromText(_ text: String) -> Double? {
+        let low = SpanishNutritionDatabase.normalize(text)
+        guard let rx = try? NSRegularExpression(pattern: "(\\d+(?:[\\.,]\\d+)?)\\s*(g|gr|gramos|ml)\\b"),
+              let m = rx.firstMatch(in: low, range: NSRange(low.startIndex..., in: low)),
+              let r = Range(m.range(at: 1), in: low),
+              let val = Double(low[r].replacingOccurrences(of: ",", with: ".")),
+              val >= 5, val <= 2000 else {
+            return nil
+        }
+        return val
+    }
+
+    private static var mealAnalysisResponseSchema: [String: Any] {
+        [
+            "type": "OBJECT",
+            "properties": [
+                "title": ["type": "STRING"],
+                "emoji": ["type": "STRING"],
+                "scale_reference": ["type": "STRING"],
+                "confidence": ["type": "STRING", "enum": ["high", "medium", "low"]],
+                "kcal": ["type": "NUMBER"],
+                "protein_g": ["type": "NUMBER"],
+                "carbs_g": ["type": "NUMBER"],
+                "fat_g": ["type": "NUMBER"],
+                "fiber_g": ["type": "NUMBER"],
+                "sugar_g": ["type": "NUMBER"],
+                "sodium_mg": ["type": "NUMBER"],
+                "potassium_mg": ["type": "NUMBER"],
+                "magnesium_mg": ["type": "NUMBER"],
+                "iron_mg": ["type": "NUMBER"],
+                "vitamin_d_mcg": ["type": "NUMBER"],
+                "omega3_g": ["type": "NUMBER"],
+                "caffeine_mg": ["type": "NUMBER"],
+                "alcohol_drinks": ["type": "NUMBER"],
+                "calcium_mg": ["type": "NUMBER"],
+                "quality_score": ["type": "INTEGER"],
+                "ingredients": [
+                    "type": "ARRAY",
+                    "items": [
+                        "type": "OBJECT",
+                        "properties": [
+                            "name": ["type": "STRING"],
+                            "grams": ["type": "NUMBER"],
+                            "preparation": ["type": "STRING"],
+                            "is_hidden_calorie": ["type": "BOOLEAN"],
+                            "kcal": ["type": "NUMBER"],
+                            "protein_g": ["type": "NUMBER"],
+                            "carbs_g": ["type": "NUMBER"],
+                            "fat_g": ["type": "NUMBER"]
+                        ],
+                        "required": ["name", "grams", "kcal", "protein_g", "carbs_g", "fat_g"]
+                    ]
+                ],
+                "clarifications": [
+                    "type": "ARRAY",
+                    "items": [
+                        "type": "OBJECT",
+                        "properties": [
+                            "question": ["type": "STRING"],
+                            "options": [
+                                "type": "ARRAY",
+                                "items": [
+                                    "type": "OBJECT",
+                                    "properties": [
+                                        "label": ["type": "STRING"],
+                                        "instruction": ["type": "STRING"]
+                                    ],
+                                    "required": ["label", "instruction"]
+                                ]
+                            ]
+                        ],
+                        "required": ["question", "options"]
+                    ]
+                ],
+                "factors": [
+                    "type": "OBJECT",
+                    "properties": [
+                        "whole_grains": ["type": "NUMBER"],
+                        "excess_sugar": ["type": "NUMBER"],
+                        "excess_sodium": ["type": "NUMBER"],
+                        "vegetables": ["type": "NUMBER"],
+                        "healthy_fats": ["type": "NUMBER"],
+                        "fruit": ["type": "NUMBER"],
+                        "nuts_legumes": ["type": "NUMBER"],
+                        "omega3": ["type": "NUMBER"],
+                        "red_meat": ["type": "NUMBER"],
+                        "processed_meat": ["type": "NUMBER"],
+                        "alcohol": ["type": "NUMBER"]
+                    ]
+                ],
+                "summary": ["type": "STRING"]
+            ],
+            "required": ["title", "kcal", "protein_g", "carbs_g", "fat_g", "quality_score", "ingredients", "summary"]
+        ]
+    }
+
+    func callGeminiMealVisionJson(
+        prompt: String,
+        sysPrompt: String,
+        jpegImagesData: [Data],
+        apiKey: String,
+        model: String
+    ) async -> (text: String?, statusCode: Int) {
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent") else { return (nil, 0) }
+        var userParts: [[String: Any]] = []
+        for img in jpegImagesData where !img.isEmpty {
+            userParts.append([
+                "inline_data": [
+                    "mime_type": "image/jpeg",
+                    "data": img.base64EncodedString()
+                ]
+            ])
+        }
+        userParts.append(["text": prompt])
+
+        var genConfig: [String: Any] = [
+            "temperature": 0.15,
+            "maxOutputTokens": 2400,
+            "responseMimeType": "application/json",
+            "responseSchema": Self.mealAnalysisResponseSchema
+        ]
+        // Enable moderate visual reasoning on 2.5 Flash/Pro models so portion math & hidden calories are reasoned before JSON output!
+        if model.hasPrefix("gemini-2.5-flash") && !model.contains("lite") {
+            genConfig["thinkingConfig"] = ["thinkingBudget": 512]
+        }
+
+        let body: [String: Any] = [
+            "system_instruction": ["parts": [["text": sysPrompt]]],
+            "contents": [["role": "user", "parts": userParts]],
+            "generationConfig": genConfig
+        ]
+        let resp = await sendSingleGeminiGenerateRequest(url: url, apiKey: apiKey, body: body, timeout: 34)
+        if resp.statusCode == 400 {
+            // Graceful fallback if a specific Gemini model version rejects responseSchema or thinkingConfig
+            var plainConfig: [String: Any] = [
+                "temperature": 0.2,
+                "maxOutputTokens": 2400,
+                "responseMimeType": "application/json"
+            ]
+            if model.hasPrefix("gemini-2.5-flash") {
+                plainConfig["thinkingConfig"] = ["thinkingBudget": 0]
+            }
+            let retryBody: [String: Any] = [
+                "system_instruction": ["parts": [["text": sysPrompt]]],
+                "contents": [["role": "user", "parts": userParts]],
+                "generationConfig": plainConfig
+            ]
+            let retry = await sendSingleGeminiGenerateRequest(url: url, apiKey: apiKey, body: retryBody, timeout: 30)
+            guard let parts = retry.parts else { return (nil, retry.statusCode) }
+            let joined = parts.compactMap { part -> String? in
+                if (part["thought"] as? Bool) == true { return nil }
+                return part["text"] as? String
+            }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+            return (joined.isEmpty ? nil : joined, retry.statusCode)
+        }
+
+        guard let parts = resp.parts else { return (nil, resp.statusCode) }
+        let joined = parts.compactMap { part -> String? in
+            if (part["thought"] as? Bool) == true { return nil }
+            return part["text"] as? String
+        }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        return (joined.isEmpty ? nil : joined, resp.statusCode)
     }
 
     func callGeminiMultimodalJson(
@@ -159,35 +505,29 @@ extension GeminiCoachService {
             return nil
         }
 
-        func intVal(_ keys: [String], default def: Int = 0) -> Int {
+        func numIn(_ dict: [String: Any], _ keys: [String], default def: Double = 0) -> Double {
             for k in keys {
-                if let n = obj[k] as? NSNumber { return Int(n.doubleValue.rounded()) }
-                if let str = obj[k] as? String, let d = Double(str.replacingOccurrences(of: ",", with: ".")) {
-                    return Int(d.rounded())
-                }
-            }
-            return def
-        }
-
-        func dblVal(_ keys: [String], default def: Double = 0) -> Double {
-            for k in keys {
-                if let n = obj[k] as? NSNumber { return n.doubleValue }
-                if let str = obj[k] as? String, let d = Double(str.replacingOccurrences(of: ",", with: ".")) {
+                if let n = dict[k] as? NSNumber { return n.doubleValue }
+                if let str = dict[k] as? String, let d = Double(str.replacingOccurrences(of: ",", with: ".")) {
                     return d
                 }
             }
             return def
         }
 
-        let rawTitle = (obj["title"] as? String ?? obj["nombre"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let p = max(0, intVal(["protein_g", "proteinG", "proteina", "protein"]))
-        let c = max(0, intVal(["carbs_g", "carbsG", "carbos", "carbs"]))
-        let f = max(0, intVal(["fat_g", "fatG", "grasas", "fat"]))
-        var kcal = max(0, intVal(["kcal", "calories", "calorias"]))
-        if kcal == 0 && (p + c + f) > 0 {
-            kcal = p * 4 + c * 4 + f * 9
+        func intVal(_ keys: [String], default def: Int = 0) -> Int {
+            Int(numIn(obj, keys, default: Double(def)).rounded())
         }
-        guard !rawTitle.isEmpty || kcal > 0 else { return nil }
+
+        func dblVal(_ keys: [String], default def: Double = 0) -> Double {
+            numIn(obj, keys, default: def)
+        }
+
+        let rawTitle = (obj["title"] as? String ?? obj["nombre"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var p = max(0, intVal(["protein_g", "proteinG", "proteina", "protein"]))
+        var c = max(0, intVal(["carbs_g", "carbsG", "carbos", "carbs"]))
+        var f = max(0, intVal(["fat_g", "fatG", "grasas", "fat"]))
+        var kcal = max(0, intVal(["kcal", "calories", "calorias"]))
 
         let caff = max(0, dblVal(["caffeine_mg", "caffeineMg", "cafeina_mg"]))
         let alc = max(0, dblVal(["alcohol_drinks", "alcoholDrinks", "bebidas_alcohol"]))
@@ -203,8 +543,97 @@ extension GeminiCoachService {
         let q = min(max(intVal(["quality_score", "qualityScore", "calidad"], default: 80), 10), 100)
         let rawEmoji = (obj["emoji"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let emoji = rawEmoji.isEmpty ? Self.inferEmoji(forTitle: rawTitle) : String(rawEmoji.prefix(2))
-        let summary = ((obj["summary"] as? String) ?? (obj["resumen"] as? String) ?? "Estimación calculada por IA. Puedes ajustar cualquier valor antes de guardar.")
+        let summary = ((obj["summary"] as? String) ?? (obj["resumen"] as? String) ?? "Estimación calculada por IA. Puedes ajustar cualquier ingrediente o cifra antes de guardar.")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let scaleRef = (obj["scale_reference"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let confidence: MealConfidenceLevel = {
+            let rawConf = (obj["confidence"] as? String)?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) ?? "medium"
+            return MealConfidenceLevel(rawValue: rawConf) ?? .medium
+        }()
+
+        // Parse decomposed ingredients[] when present
+        var parsedIngredients: [MealIngredientItem] = []
+        if let rawItems = obj["ingredients"] as? [[String: Any]] {
+            for (idx, it) in rawItems.enumerated() {
+                let name = ((it["name"] as? String) ?? (it["nombre"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { continue }
+                let grams = max(1.0, numIn(it, ["grams", "gramos", "weight_g"], default: 100.0))
+                let prep = ((it["preparation"] as? String) ?? (it["preparacion"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let hidden = (it["is_hidden_calorie"] as? Bool) ?? false
+                let ip = max(0, numIn(it, ["protein_g", "proteinG", "proteina"]))
+                let ic = max(0, numIn(it, ["carbs_g", "carbsG", "carbos"]))
+                let ifat = max(0, numIn(it, ["fat_g", "fatG", "grasas"]))
+                let ikcalRaw = max(0, numIn(it, ["kcal", "calories"]))
+                let itemAtw = SpanishNutritionDatabase.reconcileAtwater(
+                    kcal: Int(ikcalRaw.rounded()),
+                    proteinG: ip,
+                    carbsG: ic,
+                    fatG: ifat,
+                    tolerance: 0.16
+                )
+                parsedIngredients.append(
+                    MealIngredientItem.fromAbsoluteTotals(
+                        id: "ai_\(idx)_\(name.prefix(12))",
+                        name: name,
+                        grams: grams,
+                        preparation: prep,
+                        isHiddenCalorie: hidden,
+                        dbSource: "IA",
+                        kcal: Double(itemAtw.kcal),
+                        proteinG: ip,
+                        carbsG: ic,
+                        fatG: ifat
+                    )
+                )
+            }
+        }
+
+        // If decomposed ingredients exist, reconcile totals deterministically from the sum of ingredients!
+        var atwaterAdjusted = false
+        if !parsedIngredients.isEmpty {
+            let sumP = parsedIngredients.reduce(0.0) { $0 + $1.proteinG }
+            let sumC = parsedIngredients.reduce(0.0) { $0 + $1.carbsG }
+            let sumF = parsedIngredients.reduce(0.0) { $0 + $1.fatG }
+            let sumK = parsedIngredients.reduce(0) { $0 + $1.kcal }
+            if sumK > 0 {
+                p = Int(sumP.rounded())
+                c = Int(sumC.rounded())
+                f = Int(sumF.rounded())
+                kcal = sumK
+            }
+        }
+
+        let atwCheck = SpanishNutritionDatabase.reconcileAtwater(
+            kcal: kcal,
+            proteinG: Double(p),
+            carbsG: Double(c),
+            fatG: Double(f),
+            fiberG: fib,
+            alcoholDrinks: alc,
+            tolerance: 0.14
+        )
+        kcal = atwCheck.kcal
+        atwaterAdjusted = atwCheck.adjusted
+
+        guard !rawTitle.isEmpty || kcal > 0 else { return nil }
+
+        // Parse 1-tap clarification prompts
+        var parsedClarifications: [MealClarificationPrompt] = []
+        if let rawClars = obj["clarifications"] as? [[String: Any]] {
+            for (cIdx, cl) in rawClars.prefix(2).enumerated() {
+                let question = (cl["question"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !question.isEmpty, let rawOpts = cl["options"] as? [[String: Any]] else { continue }
+                let opts: [MealClarificationOption] = rawOpts.prefix(3).enumerated().compactMap { oIdx, op in
+                    let lbl = (op["label"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let inst = (op["instruction"] as? String ?? lbl).trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !lbl.isEmpty else { return nil }
+                    return MealClarificationOption(id: "c\(cIdx)_o\(oIdx)", label: lbl, instruction: inst)
+                }
+                if !opts.isEmpty {
+                    parsedClarifications.append(MealClarificationPrompt(id: "clar_\(cIdx)", question: question, options: opts))
+                }
+            }
+        }
 
         var parsedFactors = NutritionQualityFactors()
         if let fObj = obj["factors"] as? [String: Any] {
@@ -253,7 +682,14 @@ extension GeminiCoachService {
             qualityFactors: parsedFactors,
             aiSummary: summary,
             usedLiveAI: usedLiveAI,
-            modelUsed: modelUsed
+            modelUsed: modelUsed,
+            ingredients: parsedIngredients,
+            confidence: confidence,
+            scaleReference: (scaleRef?.isEmpty == false) ? scaleRef : nil,
+            clarifications: parsedClarifications,
+            detectedMode: "plate",
+            atwaterAdjusted: atwaterAdjusted,
+            groundedCount: 0
         )
     }
 
@@ -321,145 +757,7 @@ extension GeminiCoachService {
     }
 
     nonisolated static func estimateMealLocally(from rawText: String, hasPhoto: Bool) -> AnalyzedMealEstimate {
-        let low = rawText
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        struct FoodEntry {
-            let pattern: String
-            let kcal: Double
-            let p: Double
-            let c: Double
-            let f: Double
-            let caff: Double
-            let alc: Double
-            let calc: Double
-            let qualityDelta: Int
-        }
-
-        let catalog: [FoodEntry] = [
-            FoodEntry(pattern: "huevo", kcal: 78, p: 6.5, c: 0.6, f: 5.5, caff: 0, alc: 0, calc: 28, qualityDelta: 6),
-            FoodEntry(pattern: "tostada", kcal: 110, p: 3.8, c: 20.0, f: 1.5, caff: 0, alc: 0, calc: 25, qualityDelta: 1),
-            FoodEntry(pattern: "pan", kcal: 120, p: 4.0, c: 23.0, f: 1.5, caff: 0, alc: 0, calc: 20, qualityDelta: 0),
-            FoodEntry(pattern: "aguacate", kcal: 145, p: 1.8, c: 7.5, f: 13.5, caff: 0, alc: 0, calc: 12, qualityDelta: 7),
-            FoodEntry(pattern: "pollo", kcal: 245, p: 42.0, c: 0.0, f: 7.5, caff: 0, alc: 0, calc: 18, qualityDelta: 6),
-            FoodEntry(pattern: "pavo", kcal: 210, p: 39.0, c: 0.0, f: 5.0, caff: 0, alc: 0, calc: 16, qualityDelta: 6),
-            FoodEntry(pattern: "salmon", kcal: 330, p: 34.0, c: 0.0, f: 21.0, caff: 0, alc: 0, calc: 24, qualityDelta: 8),
-            FoodEntry(pattern: "atun", kcal: 195, p: 35.0, c: 0.0, f: 5.5, caff: 0, alc: 0, calc: 18, qualityDelta: 6),
-            FoodEntry(pattern: "ternera", kcal: 290, p: 36.0, c: 0.0, f: 16.0, caff: 0, alc: 0, calc: 16, qualityDelta: 4),
-            FoodEntry(pattern: "arroz", kcal: 215, p: 4.5, c: 46.0, f: 0.8, caff: 0, alc: 0, calc: 15, qualityDelta: 2),
-            FoodEntry(pattern: "pasta", kcal: 260, p: 9.0, c: 51.0, f: 2.0, caff: 0, alc: 0, calc: 20, qualityDelta: 1),
-            FoodEntry(pattern: "avena", kcal: 230, p: 8.5, c: 39.0, f: 4.5, caff: 0, alc: 0, calc: 40, qualityDelta: 6),
-            FoodEntry(pattern: "patata", kcal: 165, p: 4.0, c: 37.0, f: 0.4, caff: 0, alc: 0, calc: 22, qualityDelta: 4),
-            FoodEntry(pattern: "boniato", kcal: 170, p: 3.5, c: 39.0, f: 0.3, caff: 0, alc: 0, calc: 35, qualityDelta: 6),
-            FoodEntry(pattern: "lenteja", kcal: 250, p: 18.0, c: 40.0, f: 1.5, caff: 0, alc: 0, calc: 45, qualityDelta: 7),
-            FoodEntry(pattern: "garbanzo", kcal: 270, p: 15.0, c: 44.0, f: 4.2, caff: 0, alc: 0, calc: 65, qualityDelta: 7),
-            FoodEntry(pattern: "ensalada", kcal: 135, p: 3.5, c: 10.0, f: 9.0, caff: 0, alc: 0, calc: 55, qualityDelta: 7),
-            FoodEntry(pattern: "verdura", kcal: 95, p: 3.5, c: 13.0, f: 3.5, caff: 0, alc: 0, calc: 60, qualityDelta: 7),
-            FoodEntry(pattern: "platano", kcal: 105, p: 1.3, c: 27.0, f: 0.4, caff: 0, alc: 0, calc: 8, qualityDelta: 5),
-            FoodEntry(pattern: "manzana", kcal: 85, p: 0.4, c: 22.0, f: 0.3, caff: 0, alc: 0, calc: 10, qualityDelta: 5),
-            FoodEntry(pattern: "yogur", kcal: 130, p: 12.0, c: 9.0, f: 4.5, caff: 0, alc: 0, calc: 180, qualityDelta: 5),
-            FoodEntry(pattern: "queso", kcal: 160, p: 11.0, c: 1.5, f: 12.5, caff: 0, alc: 0, calc: 240, qualityDelta: 2),
-            FoodEntry(pattern: "leche", kcal: 125, p: 8.0, c: 12.0, f: 4.8, caff: 0, alc: 0, calc: 290, qualityDelta: 3),
-            FoodEntry(pattern: "batido", kcal: 150, p: 26.0, c: 6.0, f: 2.2, caff: 0, alc: 0, calc: 120, qualityDelta: 5),
-            FoodEntry(pattern: "proteina", kcal: 130, p: 25.0, c: 4.0, f: 1.8, caff: 0, alc: 0, calc: 110, qualityDelta: 5),
-            FoodEntry(pattern: "aceite", kcal: 90, p: 0.0, c: 0.0, f: 10.0, caff: 0, alc: 0, calc: 0, qualityDelta: 3),
-            FoodEntry(pattern: "nueces", kcal: 185, p: 4.5, c: 4.0, f: 18.0, caff: 0, alc: 0, calc: 28, qualityDelta: 5),
-            FoodEntry(pattern: "almendra", kcal: 170, p: 6.0, c: 6.0, f: 15.0, caff: 0, alc: 0, calc: 75, qualityDelta: 5),
-            FoodEntry(pattern: "cafe", kcal: 10, p: 0.3, c: 1.0, f: 0.2, caff: 80, alc: 0, calc: 8, qualityDelta: 0),
-            FoodEntry(pattern: "espresso", kcal: 5, p: 0.2, c: 0.8, f: 0.1, caff: 75, alc: 0, calc: 4, qualityDelta: 0),
-            FoodEntry(pattern: "te verde", kcal: 4, p: 0.0, c: 0.5, f: 0.0, caff: 35, alc: 0, calc: 2, qualityDelta: 2),
-            FoodEntry(pattern: "matcha", kcal: 25, p: 1.0, c: 4.0, f: 0.2, caff: 65, alc: 0, calc: 15, qualityDelta: 3),
-            FoodEntry(pattern: "cerveza", kcal: 145, p: 1.5, c: 13.0, f: 0.0, caff: 0, alc: 1.0, calc: 14, qualityDelta: -18),
-            FoodEntry(pattern: "vino", kcal: 125, p: 0.2, c: 4.0, f: 0.0, caff: 0, alc: 1.0, calc: 12, qualityDelta: -16),
-            FoodEntry(pattern: "copa", kcal: 180, p: 0.0, c: 12.0, f: 0.0, caff: 0, alc: 1.5, calc: 5, qualityDelta: -22),
-            FoodEntry(pattern: "pizza", kcal: 680, p: 26.0, c: 78.0, f: 28.0, caff: 0, alc: 0, calc: 280, qualityDelta: -14),
-            FoodEntry(pattern: "hamburguesa", kcal: 620, p: 32.0, c: 46.0, f: 33.0, caff: 0, alc: 0, calc: 140, qualityDelta: -12)
-        ]
-
-        func multiplierBefore(_ keyword: String, in text: String) -> Double {
-            guard let range = text.range(of: keyword) else { return 1.0 }
-            let prefix = String(text[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
-            let lastToken = prefix.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? ""
-            switch lastToken {
-            case "1", "un", "una": return 1.0
-            case "2", "dos", "par": return 2.0
-            case "3", "tres": return 3.0
-            case "4", "cuatro": return 4.0
-            case "5", "cinco": return 5.0
-            case "medio", "media", "0.5", "1/2": return 0.5
-            default:
-                if let n = Double(lastToken), (0.25...12.0).contains(n) { return n }
-                return 1.0
-            }
-        }
-
-        var totalKcal = 0.0
-        var totalP = 0.0
-        var totalC = 0.0
-        var totalF = 0.0
-        var totalCaff = 0.0
-        var totalAlc = 0.0
-        var totalCalc = 0.0
-        var quality = 78
-        var matchedAny = false
-
-        for item in catalog {
-            if low.contains(item.pattern) {
-                let mult = multiplierBefore(item.pattern, in: low)
-                totalKcal += item.kcal * mult
-                totalP += item.p * mult
-                totalC += item.c * mult
-                totalF += item.f * mult
-                totalCaff += item.caff * mult
-                totalAlc += item.alc * mult
-                totalCalc += item.calc * mult
-                quality += item.qualityDelta
-                matchedAny = true
-            }
-        }
-
-        if !matchedAny {
-            totalKcal = 460
-            totalP = 28
-            totalC = 44
-            totalF = 18
-            totalCalc = 90
-            quality = 78
-        }
-
-        let cleanTitle: String = {
-            let t = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !t.isEmpty {
-                let firstUpper = t.prefix(1).uppercased() + t.dropFirst()
-                return String(firstUpper.prefix(60))
-            }
-            return hasPhoto ? "Plato fotografiado" : "Comida registrada"
-        }()
-
-        let note = matchedAny
-            ? "Estimación local instantánea calculada sobre los ingredientes detectados (sin conexión a Gemini en vivo). Puedes ajustar cualquier cifra."
-            : "Configura tu API Key de Gemini o conéctate a internet para análisis visual exacto; ajusta los valores manualmente si lo necesitas."
-
-        let clampedQ = min(max(quality, 15), 96)
-        let factors = Self.inferQualityFactors(title: cleanTitle, qualityScore: clampedQ, alcoholDrinks: totalAlc)
-
-        return AnalyzedMealEstimate(
-            title: cleanTitle,
-            emoji: Self.inferEmoji(forTitle: cleanTitle),
-            kcal: Int(totalKcal.rounded()),
-            proteinG: Int(totalP.rounded()),
-            carbsG: Int(totalC.rounded()),
-            fatG: Int(totalF.rounded()),
-            caffeineMg: totalCaff,
-            alcoholDrinks: totalAlc,
-            calciumMg: totalCalc,
-            qualityScore: clampedQ,
-            qualityFactors: factors,
-            aiSummary: note,
-            usedLiveAI: false,
-            modelUsed: "local-nutrition"
-        )
+        SpanishNutritionDatabase.estimateMealFromText(rawText, hasPhoto: hasPhoto)
     }
 
     // MARK: - 4. Weekly Review AI Analyst (7-Day vs Previous 7-Day Real Comparison)

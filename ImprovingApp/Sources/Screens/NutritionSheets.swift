@@ -551,14 +551,30 @@ struct MealComposerSheet: View {
     @State private var showCameraSheet: Bool = false
     @State private var showBarcodeScannerSheet: Bool = false
     @State private var didApplyInitialMode: Bool = false
-    @State private var capturedImage: UIImage? = nil
-    @State private var capturedJpegData: Data? = nil
+    @State private var capturedImages: [UIImage] = []
+    @State private var capturedJpegs: [Data] = []
+    @State private var addingSecondaryPhoto: Bool = false
+    @State private var visionPreprocess: MealVisionPreprocessResult? = nil
+    @State private var isPreprocessingVision: Bool = false
     @State private var removedExistingPhoto: Bool = false
     @State private var showDeleteMealConfirm: Bool = false
 
     @State private var isAnalyzingAI: Bool = false
     @State private var aiFeedbackText: String? = nil
     @State private var aiModelBadge: String? = nil
+
+    @State private var lastEstimate: AnalyzedMealEstimate? = nil
+    @State private var ingredientsDraft: [MealIngredientItem] = []
+    @State private var baselineIngredients: [MealIngredientItem] = []
+    @State private var activePortionScale: Double = 1.0
+    @State private var clarificationsDraft: [MealClarificationPrompt] = []
+    @State private var confidenceDraft: MealConfidenceLevel? = nil
+    @State private var scaleReferenceDraft: String? = nil
+    @State private var groundedCountDraft: Int = 0
+    @State private var atwaterAdjustedDraft: Bool = false
+    @State private var refinementText: String = ""
+    @State private var showQuickAddIngredient: Bool = false
+    @State private var quickAddIngredientText: String = ""
 
     @State private var titleDraft: String = ""
     @State private var emojiDraft: String = "🍽️"
@@ -586,15 +602,15 @@ struct MealComposerSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    // 1. Multimodal AI Analyzer Card
+                    // 1. Multimodal AI Analyzer Card (Multi-Photo + Vision Barcode/Label OCR + Text)
                     BevelCard(cornerRadius: 20) {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack(spacing: 7) {
                                 Image(systemName: "sparkles")
                                     .font(.system(size: 14, weight: .bold))
                                     .foregroundColor(BevelColors.greenPrimary)
-                                Text("ESCÁNER NUTRICIONAL IA (FOTO O TEXTO)")
-                                    .font(ImprovingFont.microLabel(11))
+                                Text("ESCÁNER NUTRICIONAL IA (FOTO, ETIQUETA O TEXTO)")
+                                    .font(ImprovingFont.microLabel(10.5))
                                     .foregroundColor(BevelColors.greenPrimary)
                                 Spacer()
                                 if let badge = aiModelBadge {
@@ -606,8 +622,11 @@ struct MealComposerSheet: View {
 
                             HStack(spacing: 8) {
                                 if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                                    Button { showCameraSheet = true } label: {
-                                        Label("Cámara", systemImage: "camera.fill")
+                                    Button {
+                                        addingSecondaryPhoto = !capturedImages.isEmpty && capturedImages.count < 2
+                                        showCameraSheet = true
+                                    } label: {
+                                        Label(capturedImages.isEmpty ? "Cámara" : (capturedImages.count < 2 ? "+ 2ª foto" : "Cámara"), systemImage: "camera.fill")
                                             .font(ImprovingFont.caption(12))
                                             .fontWeight(.semibold)
                                             .foregroundColor(BevelColors.textPrimary)
@@ -618,7 +637,7 @@ struct MealComposerSheet: View {
                                 }
 
                                 PhotosPicker(selection: $selectedPhotoItem, matching: .images, photoLibrary: .shared()) {
-                                    Label(capturedImage != nil ? "Foto" : "Fototeca", systemImage: "photo.on.rectangle")
+                                    Label(capturedImages.isEmpty ? "Fototeca" : (capturedImages.count < 2 ? "+ Foto" : "Cambiar"), systemImage: "photo.on.rectangle")
                                         .font(ImprovingFont.caption(12))
                                         .fontWeight(.semibold)
                                         .foregroundColor(BevelColors.textPrimary)
@@ -638,32 +657,75 @@ struct MealComposerSheet: View {
                                 }
                             }
 
-                            if let img = capturedImage {
-                                ZStack(alignment: .topTrailing) {
-                                    Image(uiImage: img)
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 170)
-                                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            if !capturedImages.isEmpty {
+                                HStack(spacing: 8) {
+                                    ForEach(Array(capturedImages.enumerated()), id: \.offset) { idx, img in
+                                        ZStack(alignment: .topTrailing) {
+                                            Image(uiImage: img)
+                                                .resizable()
+                                                .scaledToFill()
+                                                .frame(maxWidth: .infinity)
+                                                .frame(height: capturedImages.count == 1 ? 166 : 132)
+                                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                                .overlay(alignment: .bottomLeading) {
+                                                    Text(idx == 0 ? "Foto 1 (cenital)" : "Foto 2 (45° / etiqueta)")
+                                                        .font(ImprovingFont.caption(10))
+                                                        .fontWeight(.semibold)
+                                                        .foregroundColor(.white)
+                                                        .padding(.horizontal, 7)
+                                                        .padding(.vertical, 3)
+                                                        .background(Capsule().fill(Color.black.opacity(0.62)))
+                                                        .padding(6)
+                                                }
 
-                                    Button {
-                                        capturedImage = nil
-                                        capturedJpegData = nil
-                                        selectedPhotoItem = nil
-                                        removedExistingPhoto = true
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .font(.system(size: 22))
-                                            .foregroundColor(.white)
-                                            .shadow(radius: 4)
-                                            .padding(8)
+                                            Button {
+                                                removePhoto(at: idx)
+                                            } label: {
+                                                Image(systemName: "xmark.circle.fill")
+                                                    .font(.system(size: 21))
+                                                    .foregroundColor(.white)
+                                                    .shadow(radius: 4)
+                                                    .padding(6)
+                                            }
+                                        }
                                     }
+                                }
+
+                                if isPreprocessingVision {
+                                    HStack(spacing: 6) {
+                                        ProgressView().scaleEffect(0.75)
+                                        Text("Analizando etiqueta / código de barras en el iPhone…")
+                                            .font(ImprovingFont.caption(11))
+                                            .foregroundColor(BevelColors.textSecondary)
+                                    }
+                                } else if let vBadge = visionPreprocess?.summaryBadge {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: visionPreprocess?.isNutritionLabel == true ? "doc.text.viewfinder" : "barcode.viewfinder")
+                                            .font(.system(size: 11.5, weight: .bold))
+                                            .foregroundColor(BevelColors.greenPrimary)
+                                        Text("Vision: \(vBadge)")
+                                            .font(ImprovingFont.caption(11.5))
+                                            .fontWeight(.semibold)
+                                            .foregroundColor(BevelColors.greenPrimary)
+                                        Spacer()
+                                        if capturedImages.count == 1 {
+                                            Text("Puedes añadir 2ª foto (45°)")
+                                                .font(ImprovingFont.caption(10.5))
+                                                .foregroundColor(BevelColors.textMuted)
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.greenSoftBg))
+                                } else if capturedImages.count == 1 {
+                                    Text("Consejo: añadir una 2ª foto a 45° o escribir gramos/aceites sube la precisión al 90 %.")
+                                        .font(ImprovingFont.caption(11))
+                                        .foregroundColor(BevelColors.textMuted)
                                 }
                             }
 
                             TextField(
-                                "Ej: 2 huevos revueltos con tostada integral, medio aguacate y un café solo",
+                                "Ej: 180g pechuga de pollo, 120g arroz cocido y 1 cda de aceite de oliva",
                                 text: $naturalDescription,
                                 axis: .vertical
                             )
@@ -677,10 +739,10 @@ struct MealComposerSheet: View {
                                 HStack(spacing: 8) {
                                     if isAnalyzingAI {
                                         ProgressView().tint(.white)
-                                        Text("Analizando plato y calidad con Gemini…")
+                                        Text("Desglosando ingredientes y validando en BD…")
                                     } else {
                                         Image(systemName: "wand.and.stars")
-                                        Text("Calcular macros y factores con IA")
+                                        Text("Analizar plato con alta precisión IA")
                                     }
                                 }
                                 .font(ImprovingFont.cardTitle(14))
@@ -689,13 +751,51 @@ struct MealComposerSheet: View {
                                 .padding(.vertical, 12)
                                 .background(
                                     Capsule().fill(
-                                        (naturalDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && capturedJpegData == nil)
+                                        (naturalDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && capturedJpegs.isEmpty)
                                             ? Color.gray.opacity(0.45)
                                             : BevelColors.indigoEnd
                                     )
                                 )
                             }
-                            .disabled(isAnalyzingAI || (naturalDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && capturedJpegData == nil))
+                            .disabled(isAnalyzingAI || (naturalDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && capturedJpegs.isEmpty))
+
+                            // Confidence + Grounding + Scale Reference Strip
+                            if let conf = confidenceDraft {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(spacing: 6) {
+                                        let confColor: Color = conf == .high ? BevelColors.greenPrimary : (conf == .medium ? BevelColors.amberStart : BevelColors.coralHigh)
+                                        Label("Fiabilidad \(conf.label) (\(conf.marginText))", systemImage: conf == .high ? "checkmark.seal.fill" : "dial.medium")
+                                            .font(ImprovingFont.caption(11))
+                                            .fontWeight(.bold)
+                                            .foregroundColor(confColor)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(Capsule().fill(confColor.opacity(0.14)))
+
+                                        if !ingredientsDraft.isEmpty && groundedCountDraft > 0 {
+                                            Text("\(min(groundedCountDraft, ingredientsDraft.count))/\(ingredientsDraft.count) BD oficial")
+                                                .font(ImprovingFont.caption(10.5))
+                                                .fontWeight(.semibold)
+                                                .foregroundColor(BevelColors.skyBlue)
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 4)
+                                                .background(Capsule().fill(BevelColors.skyBlue.opacity(0.14)))
+                                        }
+
+                                        if atwaterAdjustedDraft {
+                                            Text("✓ Atwater")
+                                                .font(ImprovingFont.caption(10.5))
+                                                .fontWeight(.semibold)
+                                                .foregroundColor(BevelColors.textSecondary)
+                                        }
+                                    }
+                                    if let scale = scaleReferenceDraft, !scale.isEmpty {
+                                        Text("Referencia visual: \(scale)")
+                                            .font(ImprovingFont.caption(11))
+                                            .foregroundColor(BevelColors.textMuted)
+                                    }
+                                }
+                            }
 
                             if let note = aiFeedbackText, !note.isEmpty {
                                 Text(note)
@@ -705,6 +805,156 @@ struct MealComposerSheet: View {
                             }
                         }
                         .padding(15)
+                    }
+
+                    // 1B. 1-Tap Clarification Chips (when AI spots hidden oil, milk type, sauce or portion ambiguity)
+                    if !clarificationsDraft.isEmpty {
+                        BevelCard(cornerRadius: 18) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "questionmark.circle.fill")
+                                        .font(.system(size: 13))
+                                        .foregroundColor(BevelColors.amberStart)
+                                    Text("CONFIRMACIÓN RÁPIDA (1 TOQUE)")
+                                        .font(ImprovingFont.microLabel(10.5))
+                                        .foregroundColor(BevelColors.amberStart)
+                                }
+
+                                ForEach(clarificationsDraft) { prompt in
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text(prompt.question)
+                                            .font(ImprovingFont.caption(12.5))
+                                            .fontWeight(.semibold)
+                                            .foregroundColor(BevelColors.textPrimary)
+
+                                        ScrollView(.horizontal, showsIndicators: false) {
+                                            HStack(spacing: 8) {
+                                                ForEach(prompt.options) { opt in
+                                                    Button {
+                                                        applyClarification(prompt: prompt, option: opt)
+                                                    } label: {
+                                                        Text(opt.label)
+                                                            .font(ImprovingFont.caption(12))
+                                                            .fontWeight(.semibold)
+                                                            .foregroundColor(.white)
+                                                            .padding(.horizontal, 12)
+                                                            .padding(.vertical, 7)
+                                                            .background(Capsule().fill(BevelColors.indigoEnd))
+                                                    }
+                                                    .disabled(isAnalyzingAI)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(14)
+                        }
+                    }
+
+                    // 1C. Interactive Per-Ingredient Breakdown Card (Editable Grams + Portion Multiplier + AI Refine)
+                    if !ingredientsDraft.isEmpty {
+                        BevelCard(cornerRadius: 20) {
+                            VStack(alignment: .leading, spacing: 11) {
+                                HStack {
+                                    Text("DESGLOSE POR INGREDIENTES (\(ingredientsDraft.count))")
+                                        .font(ImprovingFont.microLabel(10.5))
+                                        .foregroundColor(BevelColors.skyBlue)
+                                    Spacer()
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.18)) {
+                                            showQuickAddIngredient.toggle()
+                                        }
+                                    } label: {
+                                        Label("Añadir", systemImage: showQuickAddIngredient ? "minus.circle" : "plus.circle.fill")
+                                            .font(ImprovingFont.caption(11.5))
+                                            .fontWeight(.semibold)
+                                            .foregroundColor(BevelColors.greenPrimary)
+                                    }
+                                }
+
+                                // Whole-plate quick portion scale pills
+                                HStack(spacing: 6) {
+                                    Text("Ración:")
+                                        .font(ImprovingFont.caption(11))
+                                        .foregroundColor(BevelColors.textMuted)
+                                    ForEach([0.5, 0.75, 1.0, 1.25, 1.5], id: \.self) { mult in
+                                        let isSelected = abs(activePortionScale - mult) < 0.02
+                                        Button {
+                                            applyPortionMultiplier(mult)
+                                        } label: {
+                                            Text(mult == 1.0 ? "1×" : String(format: "%.2g×", mult).replacingOccurrences(of: ".", with: ","))
+                                                .font(ImprovingFont.caption(11))
+                                                .fontWeight(.bold)
+                                                .foregroundColor(isSelected ? .white : BevelColors.textSecondary)
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 5)
+                                                .background(Capsule().fill(isSelected ? BevelColors.indigoEnd : BevelColors.cardSubtle))
+                                        }
+                                    }
+                                }
+
+                                ForEach(ingredientsDraft) { item in
+                                    ingredientRowView(item)
+                                }
+
+                                if showQuickAddIngredient {
+                                    HStack(spacing: 8) {
+                                        TextField("Ej: 10g aceite de oliva, 1 huevo…", text: $quickAddIngredientText)
+                                            .font(ImprovingFont.caption(13))
+                                            .foregroundColor(BevelColors.textPrimary)
+                                            .padding(9)
+                                            .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+
+                                        Button {
+                                            addQuickIngredientFromSpanishDB()
+                                        } label: {
+                                            Text("Sumar")
+                                                .font(ImprovingFont.caption(12))
+                                                .fontWeight(.bold)
+                                                .foregroundColor(.white)
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 9)
+                                                .background(Capsule().fill(BevelColors.emeraldEnd))
+                                        }
+                                        .disabled(quickAddIngredientText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                    }
+                                }
+
+                                Divider().background(BevelColors.divider)
+
+                                // 1-turn Conversational AI Correction Bar
+                                HStack(spacing: 8) {
+                                    TextField("Corregir con IA: ej. era pavo y me dejé un tercio", text: $refinementText)
+                                        .font(ImprovingFont.caption(12.5))
+                                        .foregroundColor(BevelColors.textPrimary)
+                                        .padding(9)
+                                        .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+
+                                    Button {
+                                        let corr = refinementText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        guard !corr.isEmpty else { return }
+                                        refinementText = ""
+                                        runRefinement(instruction: corr)
+                                    } label: {
+                                        if isAnalyzingAI {
+                                            ProgressView().scaleEffect(0.75).tint(.white)
+                                                .frame(width: 68, height: 34)
+                                                .background(Capsule().fill(BevelColors.indigoEnd))
+                                        } else {
+                                            Text("Refinar")
+                                                .font(ImprovingFont.caption(12))
+                                                .fontWeight(.bold)
+                                                .foregroundColor(.white)
+                                                .frame(width: 68, height: 34)
+                                                .background(Capsule().fill(BevelColors.indigoEnd))
+                                        }
+                                    }
+                                    .disabled(isAnalyzingAI || refinementText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                }
+                            }
+                            .padding(14)
+                        }
                     }
 
                     // 2. Editable Macros & Micronutrients Card
@@ -841,12 +1091,10 @@ struct MealComposerSheet: View {
                 guard let newItem else { return }
                 Task {
                     if let rawData = try? await newItem.loadTransferable(type: Data.self),
-                       let uiImg = UIImage(data: rawData),
-                       let jpg = MealPhotoStorage.prepareJpegData(from: uiImg) {
+                       let uiImg = UIImage(data: rawData) {
                         await MainActor.run {
-                            capturedImage = uiImg
-                            capturedJpegData = jpg
-                            removedExistingPhoto = false
+                            selectedPhotoItem = nil
+                            attachCapturedImage(uiImg, asSecondary: !capturedImages.isEmpty && capturedImages.count < 2)
                         }
                     }
                 }
@@ -854,12 +1102,14 @@ struct MealComposerSheet: View {
             .fullScreenCover(isPresented: $showCameraSheet) {
                 CameraCaptureSheet(
                     onCapture: { img in
-                        capturedImage = img
-                        capturedJpegData = MealPhotoStorage.prepareJpegData(from: img)
-                        removedExistingPhoto = false
+                        attachCapturedImage(img, asSecondary: addingSecondaryPhoto)
+                        addingSecondaryPhoto = false
                         showCameraSheet = false
                     },
-                    onCancel: { showCameraSheet = false }
+                    onCancel: {
+                        addingSecondaryPhoto = false
+                        showCameraSheet = false
+                    }
                 )
                 .ignoresSafeArea()
             }
@@ -869,13 +1119,242 @@ struct MealComposerSheet: View {
                         applyAnalyzedEstimate(est)
                         showBarcodeScannerSheet = false
                     },
+                    onSwitchToLabelCamera: {
+                        showBarcodeScannerSheet = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            addingSecondaryPhoto = false
+                            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                                showCameraSheet = true
+                            }
+                        }
+                    },
                     onClose: { showBarcodeScannerSheet = false }
                 )
             }
         }
     }
 
-    private func applyAnalyzedEstimate(_ est: AnalyzedMealEstimate) {
+    private func attachCapturedImage(_ image: UIImage, asSecondary: Bool) {
+        let initialJpg = MealPhotoStorage.prepareJpegData(from: image, maxDimension: 1280, quality: 0.82) ?? Data()
+        if asSecondary && capturedImages.count == 1 {
+            capturedImages.append(image)
+            capturedJpegs.append(initialJpg)
+        } else if capturedImages.count >= 2 {
+            capturedImages[1] = image
+            capturedJpegs[1] = initialJpg
+        } else {
+            capturedImages = [image]
+            capturedJpegs = [initialJpg]
+        }
+        removedExistingPhoto = false
+        runVisionPreprocess()
+    }
+
+    private func removePhoto(at index: Int) {
+        guard capturedImages.indices.contains(index) else { return }
+        capturedImages.remove(at: index)
+        if capturedJpegs.indices.contains(index) {
+            capturedJpegs.remove(at: index)
+        }
+        if capturedImages.isEmpty {
+            visionPreprocess = nil
+            removedExistingPhoto = true
+        } else {
+            runVisionPreprocess()
+        }
+    }
+
+    private func runVisionPreprocess() {
+        let imgs = capturedImages
+        guard !imgs.isEmpty else {
+            visionPreprocess = nil
+            return
+        }
+        isPreprocessingVision = true
+        Task {
+            let res = await MealVisionPreprocessor.analyze(images: imgs)
+            // Use sharper 1536px JPEG when Vision detects a nutrition label table so small digits stay crystal clear!
+            let maxDim: CGFloat = res.isNutritionLabel ? 1536 : 1280
+            let quality: CGFloat = res.isNutritionLabel ? 0.86 : 0.82
+            let sharpJpegs = imgs.compactMap { MealPhotoStorage.prepareJpegData(from: $0, maxDimension: maxDim, quality: quality) }
+            await MainActor.run {
+                visionPreprocess = res
+                if sharpJpegs.count == imgs.count {
+                    capturedJpegs = sharpJpegs
+                }
+                isPreprocessingVision = false
+            }
+        }
+    }
+
+    private func ingredientRowView(_ item: MealIngredientItem) -> some View {
+        let step: Double = item.grams < 40 ? 5 : (item.grams < 150 ? 15 : 25)
+        return HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Text(item.name)
+                        .font(ImprovingFont.cardTitle(13))
+                        .foregroundColor(BevelColors.textPrimary)
+                        .lineLimit(1)
+                    if item.isHiddenCalorie {
+                        Text("Oculto")
+                            .font(ImprovingFont.caption(9.5))
+                            .fontWeight(.bold)
+                            .foregroundColor(BevelColors.amberStart)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(BevelColors.amberStart.opacity(0.16)))
+                    } else if let src = item.dbSource, !src.isEmpty {
+                        Text(src)
+                            .font(ImprovingFont.caption(9.5))
+                            .fontWeight(.semibold)
+                            .foregroundColor(src == "IA" ? BevelColors.textMuted : BevelColors.greenPrimary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(src == "IA" ? BevelColors.cardSubtle : BevelColors.greenSoftBg))
+                    }
+                }
+                Text("\(item.kcal) kcal · P \(Int(item.proteinG.rounded()))g · C \(Int(item.carbsG.rounded()))g · G \(Int(item.fatG.rounded()))g")
+                    .font(ImprovingFont.caption(11))
+                    .monospacedDigit()
+                    .foregroundColor(BevelColors.textSecondary)
+            }
+            Spacer(minLength: 4)
+
+            HStack(spacing: 4) {
+                Button {
+                    adjustIngredientGrams(id: item.id, delta: -step)
+                } label: {
+                    Image(systemName: "minus")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundColor(BevelColors.textPrimary)
+                        .frame(width: 26, height: 26)
+                        .background(Circle().fill(BevelColors.cardSubtle))
+                }
+
+                Text("\(Int(item.grams.rounded()))g")
+                    .font(ImprovingFont.caption(12))
+                    .fontWeight(.bold)
+                    .monospacedDigit()
+                    .foregroundColor(BevelColors.textPrimary)
+                    .frame(minWidth: 40)
+
+                Button {
+                    adjustIngredientGrams(id: item.id, delta: step)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundColor(BevelColors.textPrimary)
+                        .frame(width: 26, height: 26)
+                        .background(Circle().fill(BevelColors.cardSubtle))
+                }
+
+                Button {
+                    removeIngredient(id: item.id)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(BevelColors.textMuted)
+                        .frame(width: 24, height: 26)
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle.opacity(0.65)))
+    }
+
+    private func adjustIngredientGrams(id: String, delta: Double) {
+        guard let idx = ingredientsDraft.firstIndex(where: { $0.id == id }) else { return }
+        UISelectionFeedbackGenerator().selectionChanged()
+        ingredientsDraft[idx].grams = max(5, min(2000, ingredientsDraft[idx].grams + delta))
+        baselineIngredients = ingredientsDraft
+        activePortionScale = 1.0
+        recalculateFieldsFromIngredients()
+    }
+
+    private func removeIngredient(id: String) {
+        UISelectionFeedbackGenerator().selectionChanged()
+        ingredientsDraft.removeAll { $0.id == id }
+        baselineIngredients = ingredientsDraft
+        activePortionScale = 1.0
+        if !ingredientsDraft.isEmpty {
+            recalculateFieldsFromIngredients()
+        }
+    }
+
+    private func applyPortionMultiplier(_ mult: Double) {
+        guard !baselineIngredients.isEmpty else { return }
+        UISelectionFeedbackGenerator().selectionChanged()
+        activePortionScale = mult
+        ingredientsDraft = baselineIngredients.map { item in
+            var copy = item
+            copy.grams = max(1.0, (item.grams * mult).rounded())
+            return copy
+        }
+        recalculateFieldsFromIngredients()
+    }
+
+    private func addQuickIngredientFromSpanishDB() {
+        let q = quickAddIngredientText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        let parsed = SpanishNutritionDatabase.estimateMealFromText(q, hasPhoto: false, savedFoods: store.savedFoodsLibrary)
+        if !parsed.ingredients.isEmpty {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            ingredientsDraft.append(contentsOf: parsed.ingredients)
+            baselineIngredients = ingredientsDraft
+            activePortionScale = 1.0
+            quickAddIngredientText = ""
+            showQuickAddIngredient = false
+            recalculateFieldsFromIngredients()
+        }
+    }
+
+    private func applyClarification(prompt: MealClarificationPrompt, option: MealClarificationOption) {
+        clarificationsDraft.removeAll { $0.id == prompt.id }
+        if let addItem = option.addIngredient {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            ingredientsDraft.append(addItem)
+            baselineIngredients = ingredientsDraft
+            activePortionScale = 1.0
+            recalculateFieldsFromIngredients()
+            return
+        }
+        if let mult = option.portionMultiplier {
+            applyPortionMultiplier(mult)
+            return
+        }
+        let lowLabel = SpanishNutritionDatabase.normalize(option.label)
+        if lowLabel == "sin aceite" || lowLabel == "ninguno" || lowLabel == "sin salsa" {
+            UISelectionFeedbackGenerator().selectionChanged()
+            return
+        }
+        runRefinement(instruction: "\(prompt.question) -> \(option.instruction)")
+    }
+
+    private func recalculateFieldsFromIngredients() {
+        guard !ingredientsDraft.isEmpty else { return }
+        let grounded = ingredientsDraft.filter { ($0.dbSource ?? "IA") != "IA" && ($0.dbSource ?? "") != "Estimación" }.count
+        let est = SpanishNutritionDatabase.aggregateIngredients(
+            ingredientsDraft,
+            baseTitle: titleDraft,
+            baseEmoji: emojiDraft,
+            aiQualityScore: nil,
+            aiFactors: nil,
+            summary: aiFeedbackText ?? "Totales recalculados desde los ingredientes editados.",
+            usedLiveAI: lastEstimate?.usedLiveAI ?? false,
+            modelUsed: lastEstimate?.modelUsed ?? "BD ES",
+            confidence: grounded >= max(ingredientsDraft.count / 2, 1) ? .high : (confidenceDraft ?? .medium),
+            scaleReference: scaleReferenceDraft,
+            clarifications: clarificationsDraft,
+            detectedMode: lastEstimate?.detectedMode ?? "plate",
+            groundedCount: grounded
+        )
+        applyAnalyzedEstimate(est, preserveClarifications: true, resetBaseline: false)
+    }
+
+    private func applyAnalyzedEstimate(_ est: AnalyzedMealEstimate, preserveClarifications: Bool = false, resetBaseline: Bool = true) {
+        lastEstimate = est
         titleDraft = est.title
         emojiDraft = est.emoji
         kcalDraft = "\(est.kcal)"
@@ -896,7 +1375,19 @@ struct MealComposerSheet: View {
         omega3Draft = est.omega3G > 0 ? est.omega3G : nil
         computedFactors = est.qualityFactors
         aiFeedbackText = est.aiSummary
-        aiModelBadge = est.usedLiveAI ? "✓ \(est.modelUsed)" : "Modo local"
+        aiModelBadge = est.usedLiveAI ? "✓ \(est.modelUsed)" : est.modelUsed
+        ingredientsDraft = est.ingredients
+        if resetBaseline {
+            baselineIngredients = est.ingredients
+            activePortionScale = 1.0
+        }
+        if !preserveClarifications {
+            clarificationsDraft = est.clarifications
+        }
+        confidenceDraft = est.confidence
+        scaleReferenceDraft = est.scaleReference
+        groundedCountDraft = est.groundedCount
+        atwaterAdjustedDraft = est.atwaterAdjusted
     }
 
     private func numericField(_ label: String, text: Binding<String>, accent: Color, decimal: Bool = false) -> some View {
@@ -938,9 +1429,13 @@ struct MealComposerSheet: View {
             aiFeedbackText = m.aiNotes
             isFavoriteDraft = m.isFavorite
             computedFactors = m.qualityFactors
+            if let savedItems = m.ingredients, !savedItems.isEmpty {
+                ingredientsDraft = savedItems
+                baselineIngredients = savedItems
+            }
             if let img = MealPhotoStorage.loadImage(filename: m.photoFilename) {
-                capturedImage = img
-                capturedJpegData = MealPhotoStorage.prepareJpegData(from: img)
+                capturedImages = [img]
+                capturedJpegs = [MealPhotoStorage.prepareJpegData(from: img, maxDimension: 1280, quality: 0.82) ?? Data()]
             }
         } else {
             timeDraft = nowFmt.string(from: Date())
@@ -950,7 +1445,78 @@ struct MealComposerSheet: View {
     private func runMultimodalAnalysis() {
         isAnalyzingAI = true
         let desc = naturalDescription
-        let jpg = capturedJpegData
+        let imgs = capturedImages
+        let existingVision = visionPreprocess
+        let existingJpegs = capturedJpegs
+        let savedFoods = store.savedFoodsLibrary
+        let key = store.geminiApiKey
+        let model = store.selectedGeminiModel
+        let allowCloud = store.cloudAIEnabled
+        let allowKeyless = store.allowKeylessAIFallback
+
+        Task {
+            // Guarantee on-device Vision preprocess finished before hitting Gemini
+            let vision: MealVisionPreprocessResult?
+            let finalJpegs: [Data]
+            if !imgs.isEmpty && existingVision == nil {
+                let v = await MealVisionPreprocessor.analyze(images: imgs)
+                vision = v
+                let maxDim: CGFloat = v.isNutritionLabel ? 1536 : 1280
+                let quality: CGFloat = v.isNutritionLabel ? 0.86 : 0.82
+                finalJpegs = imgs.compactMap { MealPhotoStorage.prepareJpegData(from: $0, maxDimension: maxDim, quality: quality) }
+            } else {
+                vision = existingVision
+                finalJpegs = existingJpegs
+            }
+
+            let est = await GeminiCoachService.shared.analyzeMealWithAI(
+                descriptionText: desc,
+                jpegImagesData: finalJpegs,
+                visionPreprocess: vision,
+                savedFoodsContext: savedFoods,
+                refinementPrevious: nil,
+                refinementInstruction: nil,
+                apiKey: key,
+                selectedModel: model,
+                allowCloudAI: allowCloud,
+                allowKeylessFallback: allowKeyless
+            )
+            await MainActor.run {
+                if let v = vision { visionPreprocess = v }
+                isAnalyzingAI = false
+                applyAnalyzedEstimate(est)
+            }
+        }
+    }
+
+    private func runRefinement(instruction: String) {
+        let baseEstimate: AnalyzedMealEstimate = lastEstimate ?? AnalyzedMealEstimate(
+            title: titleDraft.isEmpty ? "Plato" : titleDraft,
+            emoji: emojiDraft,
+            kcal: Int(kcalDraft) ?? 0,
+            proteinG: Int(proteinDraft) ?? 0,
+            carbsG: Int(carbsDraft) ?? 0,
+            fatG: Int(fatDraft) ?? 0,
+            caffeineMg: Double(caffeineDraft) ?? 0,
+            alcoholDrinks: Double(alcoholDraft) ?? 0,
+            calciumMg: Double(calciumDraft) ?? 0,
+            qualityScore: Int(qualityDraft.rounded()),
+            aiSummary: aiFeedbackText ?? "",
+            usedLiveAI: false,
+            modelUsed: aiModelBadge ?? "IA",
+            ingredients: ingredientsDraft
+        )
+        var snapshot = baseEstimate
+        snapshot.ingredients = ingredientsDraft
+        snapshot.kcal = Int(kcalDraft) ?? baseEstimate.kcal
+        snapshot.proteinG = Int(proteinDraft) ?? baseEstimate.proteinG
+        snapshot.carbsG = Int(carbsDraft) ?? baseEstimate.carbsG
+        snapshot.fatG = Int(fatDraft) ?? baseEstimate.fatG
+
+        isAnalyzingAI = true
+        let jpegs = capturedJpegs
+        let vision = visionPreprocess
+        let savedFoods = store.savedFoodsLibrary
         let key = store.geminiApiKey
         let model = store.selectedGeminiModel
         let allowCloud = store.cloudAIEnabled
@@ -958,8 +1524,12 @@ struct MealComposerSheet: View {
 
         Task {
             let est = await GeminiCoachService.shared.analyzeMealWithAI(
-                descriptionText: desc,
-                jpegImageData: jpg,
+                descriptionText: naturalDescription,
+                jpegImagesData: jpegs,
+                visionPreprocess: vision,
+                savedFoodsContext: savedFoods,
+                refinementPrevious: snapshot,
+                refinementInstruction: instruction,
                 apiKey: key,
                 selectedModel: model,
                 allowCloudAI: allowCloud,
@@ -996,7 +1566,7 @@ struct MealComposerSheet: View {
         if removedExistingPhoto {
             MealPhotoStorage.deletePhoto(filename: existingMeal?.photoFilename)
             savedFilename = nil
-        } else if let jpg = capturedJpegData {
+        } else if let jpg = capturedJpegs.first, !jpg.isEmpty {
             savedFilename = MealPhotoStorage.savePhotoData(jpg, existingFilename: existingMeal?.photoFilename)
         }
 
@@ -1034,7 +1604,8 @@ struct MealComposerSheet: View {
             photoFilename: savedFilename,
             emoji: finalEmoji,
             qualityFactors: finalFactors,
-            isFavorite: isFavoriteDraft
+            isFavorite: isFavoriteDraft,
+            ingredients: ingredientsDraft.isEmpty ? nil : ingredientsDraft
         )
         store.saveMeal(item)
         if isFavoriteDraft {
@@ -1062,6 +1633,7 @@ struct MealComposerSheet: View {
 
 struct BarcodeScannerSheet: View {
     let onApplyEstimate: (AnalyzedMealEstimate) -> Void
+    var onSwitchToLabelCamera: (() -> Void)? = nil
     let onClose: () -> Void
 
     @State private var isTorchOn: Bool = false
@@ -1174,6 +1746,20 @@ struct BarcodeScannerSheet: View {
                                 Text(err)
                                     .font(ImprovingFont.caption(12))
                                     .foregroundColor(BevelColors.amberStart)
+                                if let onSwitch = onSwitchToLabelCamera {
+                                    Button {
+                                        onSwitch()
+                                    } label: {
+                                        Label("Fotografiar tabla nutricional (OCR)", systemImage: "doc.text.viewfinder")
+                                            .font(ImprovingFont.caption(12.5))
+                                            .fontWeight(.bold)
+                                            .foregroundColor(.white)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 10)
+                                            .background(Capsule().fill(BevelColors.emeraldEnd))
+                                    }
+                                    .padding(.top, 4)
+                                }
                             }
                         }
                         .padding(14)

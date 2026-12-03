@@ -124,6 +124,65 @@ actor GeminiCoachService {
         }
     }
 
+    /// Ranks discovered Gemini models specifically for multimodal visual precision (food portions & lab OCR),
+    /// prioritizing full `flash` / `pro` vision models ABOVE `-lite` variants.
+    nonisolated static func rankVisionModels(_ rawEntries: [(name: String, methods: [String])]) -> [String] {
+        let base = rankDiscoveredModels(rawEntries)
+        func visionScore(_ m: String) -> Int {
+            let low = m.lowercased()
+            let isLite = low.contains("lite")
+            if low.hasPrefix("gemini-4") && low.contains("flash") && !isLite { return 105 }
+            if low.hasPrefix("gemini-3.8") && low.contains("flash") && !isLite { return 102 }
+            if low.hasPrefix("gemini-3.5") && low.contains("flash") && !isLite { return 99 }
+            if low.hasPrefix("gemini-3.1") && low.contains("flash") && !isLite { return 96 }
+            if low.hasPrefix("gemini-3") && low.contains("flash") && !isLite { return 94 }
+            if low.hasPrefix("gemini-3") && low.contains("pro") { return 92 }
+            if low == "gemini-flash-latest" { return 90 }
+            if low.hasPrefix("gemini-2.5-flash") && !isLite { return 88 }
+            if low.hasPrefix("gemini-2.5-pro") { return 86 }
+            if low.hasPrefix("gemini-3.5") && isLite { return 78 }
+            if low.hasPrefix("gemini-3.1") && isLite { return 76 }
+            if low.hasPrefix("gemini-2.5-flash-lite") { return 70 }
+            if low.contains("flash") { return 64 }
+            return 50
+        }
+        return base.sorted { a, b in
+            let pa = visionScore(a)
+            let pb = visionScore(b)
+            if pa != pb { return pa > pb }
+            let aPrev = a.contains("preview") || a.contains("exp")
+            let bPrev = b.contains("preview") || b.contains("exp")
+            if aPrev != bPrev { return !aPrev }
+            return a > b
+        }
+    }
+
+    func resolveVisionCandidateModels(apiKey: String, selectedModel: String, forceDiscovery: Bool = false) async -> [String] {
+        let trimmed = selectedModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isAuto = trimmed.isEmpty || trimmed == "auto"
+        let staticVisionFallbacks = [
+            "gemini-3-flash",
+            "gemini-2.5-flash",
+            "gemini-flash-latest",
+            "gemini-2.5-pro",
+            "gemini-2.5-flash-lite"
+        ]
+        var list: [String] = []
+        // If user explicitly chose a non-lite model, honor it first; if they left auto or a lite model, try full vision flash first
+        if !isAuto && !trimmed.lowercased().contains("lite") {
+            list.append(trimmed)
+        }
+        let discovered = await discoverAvailableModels(apiKey: apiKey, forceRefresh: forceDiscovery)
+        let visionRanked = Self.rankVisionModels(discovered.map { ($0, ["generateContent"]) })
+        list.append(contentsOf: visionRanked.prefix(4))
+        list.append(contentsOf: staticVisionFallbacks)
+        if !isAuto && trimmed.lowercased().contains("lite") {
+            list.append(trimmed)
+        }
+        var seen = Set<String>()
+        return list.filter { !$0.isEmpty && $0 != "auto" && seen.insert($0).inserted }
+    }
+
     func discoverAvailableModels(apiKey: String, forceRefresh: Bool = false) async -> [String] {
         let keyHash = apiKey.hashValue
         if !forceRefresh, let cached = discoveredModelsByKeyHash[keyHash], !cached.isEmpty {

@@ -93,10 +93,36 @@ struct BarcodeProductResult: Equatable, Identifiable {
             summaryParts.append(String(format: "Fibra %.1fg.", locale: Locale(identifier: "es_ES"), fiber))
         }
 
+        let rawKcal = max(kcal, p * 4 + c * 4 + f * 9 > 0 && kcal == 0 ? p * 4 + c * 4 + f * 9 : kcal)
+        let atw = SpanishNutritionDatabase.reconcileAtwater(
+            kcal: rawKcal,
+            proteinG: proteinPer100g * factor,
+            carbsG: carbsPer100g * factor,
+            fatG: fatPer100g * factor,
+            fiberG: fiber,
+            tolerance: 0.16
+        )
+        let ingredient = MealIngredientItem(
+            id: "off_\(barcode)",
+            name: String(displayTitle.prefix(64)),
+            grams: max(grams, 1.0),
+            preparation: "código \(barcode)",
+            isHiddenCalorie: false,
+            dbSource: "OpenFoodFacts",
+            kcalPer100g: kcalPer100g > 0 ? kcalPer100g : (proteinPer100g * 4 + carbsPer100g * 4 + fatPer100g * 9),
+            proteinPer100g: proteinPer100g,
+            carbsPer100g: carbsPer100g,
+            fatPer100g: fatPer100g,
+            fiberPer100g: fiberPer100g,
+            sugarPer100g: sugarsPer100g,
+            sodiumMgPer100g: saltPer100g * 400.0,
+            calciumMgPer100g: calciumMgPer100g
+        )
+
         return AnalyzedMealEstimate(
             title: String(displayTitle.prefix(64)),
             emoji: GeminiCoachService.inferEmoji(forTitle: displayTitle),
-            kcal: max(kcal, p * 4 + c * 4 + f * 9 > 0 && kcal == 0 ? p * 4 + c * 4 + f * 9 : kcal),
+            kcal: atw.kcal,
             proteinG: p,
             carbsG: c,
             fatG: f,
@@ -110,7 +136,14 @@ struct BarcodeProductResult: Equatable, Identifiable {
             qualityFactors: qFactors,
             aiSummary: summaryParts.joined(separator: " "),
             usedLiveAI: true,
-            modelUsed: "OpenFoodFacts"
+            modelUsed: "OpenFoodFacts",
+            ingredients: [ingredient],
+            confidence: .high,
+            scaleReference: servingSizeLabel ?? "Etiqueta oficial por 100 g",
+            clarifications: [],
+            detectedMode: "barcode",
+            atwaterAdjusted: atw.adjusted,
+            groundedCount: 1
         )
     }
 }

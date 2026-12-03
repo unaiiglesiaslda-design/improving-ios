@@ -4421,4 +4421,136 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertNotNil(ph.nutrition?.score)
     }
     #endif
+
+    // MARK: - High-Precision AI Meal Scanner (Vision Models, Decomposition, Atwater, BD ES, Vision OCR & Auto-EAN)
+
+    func testHighPrecisionMealScannerVisionGroundingAtwaterAndOfflineParser() async throws {
+        // 1. Vision model ranking prioritizes full Flash/Pro ABOVE -lite variants (while general ranking stays intact)
+        let visionRanked = GeminiCoachService.rankVisionModels([
+            ("models/gemini-3.5-flash-lite", ["generateContent"]),
+            ("models/gemini-3.1-flash-lite", ["generateContent"]),
+            ("models/gemini-3-flash", ["generateContent"]),
+            ("models/gemini-2.5-flash", ["generateContent"]),
+            ("models/gemini-3.5-flash", ["generateContent"]),
+            ("models/text-embedding-004", ["embedContent"])
+        ])
+        XCTAssertEqual(visionRanked.first, "gemini-3.5-flash")
+        XCTAssertEqual(visionRanked.dropFirst().first, "gemini-3-flash")
+        XCTAssertEqual(visionRanked.dropFirst(2).first, "gemini-2.5-flash")
+
+        // 2. Atwater reconciliation detects and corrects incoherent LLM totals while preserving accurate ones
+        let okAtw = SpanishNutritionDatabase.reconcileAtwater(kcal: 510, proteinG: 24, carbsG: 34, fatG: 31)
+        XCTAssertFalse(okAtw.adjusted)
+        XCTAssertEqual(okAtw.kcal, 510)
+
+        let badJson = #"{"title":"Plato incoherente","kcal":210,"protein_g":40,"carbs_g":50,"fat_g":25,"quality_score":80}"#
+        let fixedEst = try XCTUnwrap(GeminiCoachService.parseMealEstimateJson(badJson))
+        XCTAssertTrue(fixedEst.atwaterAdjusted)
+        XCTAssertEqual(fixedEst.kcal, 585)
+
+        // 3. Decomposed JSON parsing with ingredients[], scale_reference, confidence & clarifications[]
+        let decompJson = """
+        {
+          "title": "Pollo plancha con arroz y brócoli",
+          "emoji": "🍗",
+          "scale_reference": "Plato llano estándar ~25 cm",
+          "confidence": "high",
+          "kcal": 490,
+          "protein_g": 54,
+          "carbs_g": 45,
+          "fat_g": 7,
+          "quality_score": 92,
+          "ingredients": [
+            {"name": "Pechuga de pollo a la plancha", "grams": 160, "preparation": "plancha", "is_hidden_calorie": false, "kcal": 264, "protein_g": 49.6, "carbs_g": 0, "fat_g": 5.8},
+            {"name": "Arroz blanco cocido", "grams": 150, "preparation": "cocido", "is_hidden_calorie": false, "kcal": 195, "protein_g": 4.1, "carbs_g": 42.3, "fat_g": 0.5},
+            {"name": "Brócoli", "grams": 100, "preparation": "al vapor", "is_hidden_calorie": false, "kcal": 34, "protein_g": 2.8, "carbs_g": 6.6, "fat_g": 0.4}
+          ],
+          "clarifications": [
+            {"question": "¿Lleva aceite de oliva?", "options": [{"label": "Sin aceite", "instruction": "Sin aceite"}, {"label": "1 cda", "instruction": "Añadir 10g AOVE"}]}
+          ],
+          "summary": "Plato alto en proteína magra y fibra."
+        }
+        """
+        let decompEst = try XCTUnwrap(GeminiCoachService.parseMealEstimateJson(decompJson))
+        XCTAssertEqual(decompEst.ingredients.count, 3)
+        XCTAssertEqual(decompEst.confidence, .high)
+        XCTAssertEqual(decompEst.scaleReference, "Plato llano estándar ~25 cm")
+        XCTAssertEqual(decompEst.clarifications.count, 1)
+
+        // Grounding against Spanish BEDCA table enriches real micronutrients (potassium, magnesium, fiber)
+        let grounded = await SpanishNutritionDatabase.groundIngredients(decompEst.ingredients, allowNetwork: false)
+        XCTAssertEqual(grounded.groundedCount, 3)
+        XCTAssertEqual(grounded.items.first?.dbSource, "BD ES")
+        let agg = SpanishNutritionDatabase.aggregateIngredients(
+            grounded.items,
+            baseTitle: decompEst.title,
+            summary: decompEst.aiSummary,
+            usedLiveAI: true,
+            modelUsed: "gemini-3-flash",
+            confidence: .high,
+            groundedCount: grounded.groundedCount
+        )
+        XCTAssertGreaterThan(agg.potassiumMg, 650)
+        XCTAssertGreaterThan(agg.fiberG, 3.0)
+
+        // 4. Offline Spanish natural-language gram & household unit parser ("200g", "150g", "1 cucharada")
+        let offlineGramEst = SpanishNutritionDatabase.estimateMealFromText(
+            "200g pechuga de pollo, 150g arroz blanco cocido y 1 cucharada de aceite de oliva",
+            hasPhoto: false
+        )
+        XCTAssertEqual(offlineGramEst.ingredients.count, 3)
+        XCTAssertEqual(offlineGramEst.confidence, .high)
+        XCTAssertGreaterThanOrEqual(offlineGramEst.proteinG, 62)
+        XCTAssertGreaterThanOrEqual(offlineGramEst.kcal, 580)
+        XCTAssertLessThanOrEqual(offlineGramEst.kcal, 650)
+
+        // 5. Offline EU/Spanish Nutrition Label OCR detector & deterministic parser
+        let ocrLabel = """
+        BARRITA PROTEICA AVENA CACAO
+        Información nutricional por 100 g
+        Valor energético 1650 kJ / 394 kcal
+        Grasas 12,5 g
+        de las cuales saturadas 3,4 g
+        Hidratos de carbono 48 g
+        de los cuales azúcares 6,2 g
+        Fibra alimentaria 5,4 g
+        Proteínas 20 g
+        Sal 0,8 g
+        Peso neto / Porción 50 g
+        """
+        XCTAssertTrue(MealVisionPreprocessor.detectNutritionLabel(in: ocrLabel))
+        let labelEst = try XCTUnwrap(MealVisionPreprocessor.parseNutritionLabelOffline(from: ocrLabel))
+        XCTAssertEqual(labelEst.detectedMode, "label_ocr")
+        XCTAssertEqual(labelEst.confidence, .high)
+        XCTAssertEqual(labelEst.proteinG, 10)
+        XCTAssertEqual(labelEst.carbsG, 24)
+        XCTAssertTrue((189...205).contains(labelEst.kcal))
+        XCTAssertEqual(labelEst.fiberG, 2.7, accuracy: 0.2)
+        XCTAssertEqual(labelEst.sodiumMg, 160, accuracy: 5)
+
+        // 6. Auto-barcode detected by Vision inside a meal photo hits OpenFoodFacts directly
+        let mockSession = makeMockSession()
+        let coachSvc = GeminiCoachService(session: mockSession)
+        let ean = "8412345888777"
+        P3MockURLProtocol.reset { req in
+            let url = req.url ?? URL(string: "https://world.openfoodfacts.org")!
+            let payload = """
+            {"status":1,"product":{"code":"\(ean)","product_name_es":"Avena Suave","brands":"Hacendado","serving_quantity":60,"nutriscore_grade":"a","nova_group":1,"nutriments":{"energy-kcal_100g":370,"proteins_100g":13,"carbohydrates_100g":60,"fat_100g":7,"fiber_100g":10,"sugars_100g":1,"salt_100g":0.02}}}
+            """
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(payload.utf8))
+        }
+        let visionWithBarcode = MealVisionPreprocessResult(detectedBarcodes: [ean])
+        let autoEanEst = await coachSvc.analyzeMealWithAI(
+            descriptionText: "",
+            jpegImagesData: [Data([0xFF, 0xD8, 0xFF])],
+            visionPreprocess: visionWithBarcode,
+            apiKey: "",
+            selectedModel: "auto"
+        )
+        XCTAssertEqual(autoEanEst.modelUsed, "OpenFoodFacts")
+        XCTAssertEqual(autoEanEst.detectedMode, "barcode")
+        XCTAssertEqual(autoEanEst.confidence, .high)
+        XCTAssertEqual(autoEanEst.kcal, 222)
+        XCTAssertEqual(autoEanEst.ingredients.count, 1)
+    }
 }
