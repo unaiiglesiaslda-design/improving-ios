@@ -116,6 +116,7 @@ struct SQLiteCoreStatePayload: Codable {
     var coachEpisodes: [CoachEpisodeSummary]? = nil
     var coachAutoMemoryMode: CoachAutoMemoryMode? = nil
     var physiologyCalibrationVersion: Int? = nil
+    var autoSensorModeSwitchingEnabled: Bool? = nil
 }
 
 /// Incremental write delta dispatched to `ImprovingSQLiteStore` on a serial background queue.
@@ -638,7 +639,8 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             coachMemories: core.coachMemories,
             coachEpisodes: core.coachEpisodes,
             coachAutoMemoryMode: core.coachAutoMemoryMode,
-            physiologyCalibrationVersion: core.physiologyCalibrationVersion
+            physiologyCalibrationVersion: core.physiologyCalibrationVersion,
+            autoSensorModeSwitchingEnabled: core.autoSensorModeSwitchingEnabled
         )
     }
 
@@ -809,7 +811,8 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             coachMemories: snap.coachMemories,
             coachEpisodes: snap.coachEpisodes,
             coachAutoMemoryMode: snap.coachAutoMemoryMode,
-            physiologyCalibrationVersion: snap.physiologyCalibrationVersion
+            physiologyCalibrationVersion: snap.physiologyCalibrationVersion,
+            autoSensorModeSwitchingEnabled: snap.autoSensorModeSwitchingEnabled
         )
     }
 

@@ -864,6 +864,37 @@ extension ImprovingStore {
         dayOffset = max(offset, 0)
     }
 
+    func selectDate(iso: String) {
+        let cal = Calendar.current
+        guard let target = AppFormatters.parseIsoDay(iso, calendar: cal) else { return }
+        let todayStart = cal.startOfDay(for: Date())
+        let targetStart = cal.startOfDay(for: target)
+        let diff = cal.dateComponents([.day], from: targetStart, to: todayStart).day ?? 0
+        selectDayOffset(max(diff, 0))
+    }
+
+    @discardableResult
+    func selectWorkoutById(_ id: String, preferredDateIso: String? = nil) -> Bool {
+        if let pref = preferredDateIso,
+           let wk = activeHistory[pref]?.workouts.first(where: { $0.id == id }) {
+            selectDate(iso: pref)
+            var enriched = wk
+            enriched.dateIso = pref
+            selectedWorkoutItem = enriched
+            return true
+        }
+        for iso in activeHistory.keys.sorted(by: >) {
+            if let wk = activeHistory[iso]?.workouts.first(where: { $0.id == id }) {
+                selectDate(iso: iso)
+                var enriched = wk
+                enriched.dateIso = iso
+                selectedWorkoutItem = enriched
+                return true
+            }
+        }
+        return false
+    }
+
     func selectDate(_ date: Date) {
         let cal = Calendar.current
         let todayStart = cal.startOfDay(for: Date())
@@ -1350,6 +1381,180 @@ extension ImprovingStore {
                     )
                 }
             }
+        }
+    }
+
+    /// Pure deterministic eligibility & cross-source deduplication filter for post-workout notifications.
+    /// Ensures only fresh workouts (ended <= 3h ago, duration >= 8 min) fire, and never double-notifies
+    /// when Apple Watch + Apple HealthKit + WHOOP report the same session within ±15 min.
+    nonisolated static func selectNewlyFinishedWorkoutsToNotify(
+        candidates: [(dateIso: String, workout: EffortEventItem)],
+        previousWorkoutIds: Set<String>,
+        alreadyNotifiedIds: Set<String>,
+        alreadyNotifiedSignatures: [String],
+        now: Date
+    ) -> [(dateIso: String, workout: EffortEventItem, timeSignature: String)] {
+        let nowEp = Int64(now.timeIntervalSince1970)
+        let maxAgeSec: Int64 = 3 * 3600
+        let maxFutureLeadSec: Int64 = 15 * 60
+
+        func parseSignature(_ sig: String) -> (dateIso: String, startEp: Int64)? {
+            let parts = sig.split(separator: "|", maxSplits: 1)
+            guard parts.count == 2, let ep = Int64(parts[1]) else { return nil }
+            return (String(parts[0]), ep)
+        }
+
+        var knownSignatures = alreadyNotifiedSignatures.compactMap(parseSignature)
+        var seenIds = alreadyNotifiedIds
+        var selected: [(dateIso: String, workout: EffortEventItem, timeSignature: String)] = []
+
+        for item in candidates {
+            let w = item.workout
+            guard w.durationMin >= 8 else { continue }
+            guard !previousWorkoutIds.contains(w.id), !seenIds.contains(w.id) else { continue }
+            guard let startEp = w.startEpochSec else { continue }
+            let durSec = Int64(max(w.totalDurationSec ?? (w.durationMin * 60), 60))
+            let endEp = startEp + durSec
+            guard endEp >= nowEp - maxAgeSec && endEp <= nowEp + maxFutureLeadSec else { continue }
+
+            let overlapsExisting = knownSignatures.contains { existing in
+                existing.dateIso == item.dateIso && abs(existing.startEp - startEp) <= 15 * 60
+            }
+            guard !overlapsExisting else { continue }
+
+            let sig = "\(item.dateIso)|\(startEp)"
+            seenIds.insert(w.id)
+            knownSignatures.append((item.dateIso, startEp))
+            selected.append((dateIso: item.dateIso, workout: w, timeSignature: sig))
+        }
+        return selected
+    }
+
+    /// Fires a personalized local notification whenever a fresh workout arrives in `realHistory`
+    /// from Apple HealthKit live observer, Apple Watch handoff, or WHOOP BLE auto-detection.
+    func notifyNewlyFinishedWorkoutsIfNeeded(
+        previousWorkoutIds: Set<String>,
+        allowDelivery: Bool = true,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) {
+        guard customPersistenceURL == nil else { return }
+        guard !isRestoringPersistedState else { return }
+        let todayIso = isoFormatter.string(from: now)
+        let yesterdayIso = calendar.date(byAdding: .day, value: -1, to: now).map { isoFormatter.string(from: $0) }
+        let inspectDates = [todayIso, yesterdayIso].compactMap { $0 }
+
+        var candidates: [(dateIso: String, workout: EffortEventItem)] = []
+        for iso in inspectDates {
+            if let day = realHistory[iso] {
+                for w in day.workouts {
+                    candidates.append((dateIso: iso, workout: w))
+                }
+            }
+        }
+        guard !candidates.isEmpty else { return }
+
+        if !allowDelivery {
+            // Seed IDs silently on initial historical import so past workouts never spam notifications!
+            var idSet = Set(notificationSettings.notifiedWorkoutIds)
+            for c in candidates {
+                if !idSet.contains(c.workout.id) {
+                    idSet.insert(c.workout.id)
+                    notificationSettings.notifiedWorkoutIds.append(c.workout.id)
+                }
+                if let startEp = c.workout.startEpochSec {
+                    let sig = "\(c.dateIso)|\(startEp)"
+                    if !notificationSettings.notifiedWorkoutTimeSignatures.contains(sig) {
+                        notificationSettings.notifiedWorkoutTimeSignatures.append(sig)
+                    }
+                }
+            }
+            trimNotifiedWorkoutCaches()
+            return
+        }
+
+        guard notificationSettings.workoutFinishedNotificationEnabled else { return }
+
+        let eligible = Self.selectNewlyFinishedWorkoutsToNotify(
+            candidates: candidates,
+            previousWorkoutIds: previousWorkoutIds,
+            alreadyNotifiedIds: Set(notificationSettings.notifiedWorkoutIds),
+            alreadyNotifiedSignatures: notificationSettings.notifiedWorkoutTimeSignatures,
+            now: now
+        )
+        guard !eligible.isEmpty else { return }
+
+        let uName = userProfile.displayFirstName
+        for item in eligible {
+            notificationSettings.notifiedWorkoutIds.append(item.workout.id)
+            notificationSettings.notifiedWorkoutTimeSignatures.append(item.timeSignature)
+            let day = realHistory[item.dateIso]
+            let recPct = day?.recoveryPct
+            let energyPct = day?.energyBankPercent
+            let dailyStrain = day?.strainPct
+            Task {
+                await LocalNotificationManager.shared.deliverWorkoutFinishedNotification(
+                    workout: item.workout,
+                    dateIso: item.dateIso,
+                    userName: uName,
+                    recoveryPct: recPct,
+                    energyRemainingPct: energyPct,
+                    dailyStrainPct: dailyStrain,
+                    now: now,
+                    calendar: calendar
+                )
+            }
+        }
+        trimNotifiedWorkoutCaches()
+    }
+
+    func notifySingleFinishedWorkoutIfEligible(
+        _ workout: EffortEventItem,
+        dateIso: String,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) {
+        guard customPersistenceURL == nil else { return }
+        guard !isRestoringPersistedState else { return }
+        guard notificationSettings.workoutFinishedNotificationEnabled else { return }
+        let eligible = Self.selectNewlyFinishedWorkoutsToNotify(
+            candidates: [(dateIso: dateIso, workout: workout)],
+            previousWorkoutIds: [],
+            alreadyNotifiedIds: Set(notificationSettings.notifiedWorkoutIds),
+            alreadyNotifiedSignatures: notificationSettings.notifiedWorkoutTimeSignatures,
+            now: now
+        )
+        guard let item = eligible.first else { return }
+        notificationSettings.notifiedWorkoutIds.append(item.workout.id)
+        notificationSettings.notifiedWorkoutTimeSignatures.append(item.timeSignature)
+        trimNotifiedWorkoutCaches()
+        persistState()
+
+        let day = realHistory[item.dateIso]
+        let uName = userProfile.displayFirstName
+        let recPct = day?.recoveryPct
+        let energyPct = day?.energyBankPercent
+        let dailyStrain = day?.strainPct
+        Task {
+            await LocalNotificationManager.shared.deliverWorkoutFinishedNotification(
+                workout: item.workout,
+                dateIso: item.dateIso,
+                userName: uName,
+                recoveryPct: recPct,
+                energyRemainingPct: energyPct,
+                dailyStrainPct: dailyStrain,
+                now: now,
+                calendar: calendar
+            )
+        }
+    }
+
+    private func trimNotifiedWorkoutCaches() {
+        if notificationSettings.notifiedWorkoutIds.count > 80 {
+            notificationSettings.notifiedWorkoutIds = Array(notificationSettings.notifiedWorkoutIds.suffix(80))
+        }
+        if notificationSettings.notifiedWorkoutTimeSignatures.count > 80 {
+            notificationSettings.notifiedWorkoutTimeSignatures = Array(notificationSettings.notifiedWorkoutTimeSignatures.suffix(80))
         }
     }
 

@@ -1450,7 +1450,8 @@ extension ImprovingStore {
             coachMemories: coachMemories,
             coachEpisodes: Array(coachEpisodes.prefix(12)),
             coachAutoMemoryMode: coachAutoMemoryMode,
-            physiologyCalibrationVersion: physiologyCalibrationVersion
+            physiologyCalibrationVersion: physiologyCalibrationVersion,
+            autoSensorModeSwitchingEnabled: autoSensorModeSwitchingEnabled
         )
     }
 
@@ -2127,6 +2128,7 @@ extension ImprovingStore {
         if let hrvMethod = snap.hrvCalculationMethod { hrvCalculationMethod = hrvMethod }
         if let mindful = snap.useMindfulMorningHrv { useMindfulMorningHrv = mindful }
         if let fMode = snap.dualSensorFusionMode { dualSensorFusionMode = fMode }
+        if let autoSwitch = snap.autoSensorModeSwitchingEnabled { autoSensorModeSwitchingEnabled = autoSwitch }
         if let wModelRaw = snap.preferredWhoopModelRaw, let wModel = WhoopModel(rawValue: wModelRaw) {
             preferredWhoopModel = wModel
             whoopDeviceName = wModel.displayName

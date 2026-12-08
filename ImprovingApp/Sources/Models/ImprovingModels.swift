@@ -1676,6 +1676,10 @@ struct SmartNotificationSettings: Codable, Equatable {
     var autoNapDetectionEnabled: Bool = true
     var napDetectionNotificationEnabled: Bool = true
     var requireNapConfirmation: Bool = true
+    /// Personalized local notification right after a workout finishes (Apple Watch, HealthKit or WHOOP).
+    var workoutFinishedNotificationEnabled: Bool = true
+    var notifiedWorkoutIds: [String] = []
+    var notifiedWorkoutTimeSignatures: [String] = []
 
     enum CodingKeys: String, CodingKey {
         case journalReminderEnabled, journalReminderHour, journalReminderMinute
@@ -1687,6 +1691,7 @@ struct SmartNotificationSettings: Codable, Equatable {
         case smartAlarmWatchArmedConfigSignature, smartAlarmWakeHistory
         case bedtimeLightsOutEpochByWakeDate
         case autoNapDetectionEnabled, napDetectionNotificationEnabled, requireNapConfirmation
+        case workoutFinishedNotificationEnabled, notifiedWorkoutIds, notifiedWorkoutTimeSignatures
     }
 
     init(
@@ -1710,7 +1715,10 @@ struct SmartNotificationSettings: Codable, Equatable {
         bedtimeLightsOutEpochByWakeDate: [String: Double] = [:],
         autoNapDetectionEnabled: Bool = true,
         napDetectionNotificationEnabled: Bool = true,
-        requireNapConfirmation: Bool = true
+        requireNapConfirmation: Bool = true,
+        workoutFinishedNotificationEnabled: Bool = true,
+        notifiedWorkoutIds: [String] = [],
+        notifiedWorkoutTimeSignatures: [String] = []
     ) {
         self.journalReminderEnabled = journalReminderEnabled
         self.journalReminderHour = journalReminderHour
@@ -1733,6 +1741,9 @@ struct SmartNotificationSettings: Codable, Equatable {
         self.autoNapDetectionEnabled = autoNapDetectionEnabled
         self.napDetectionNotificationEnabled = napDetectionNotificationEnabled
         self.requireNapConfirmation = requireNapConfirmation
+        self.workoutFinishedNotificationEnabled = workoutFinishedNotificationEnabled
+        self.notifiedWorkoutIds = notifiedWorkoutIds
+        self.notifiedWorkoutTimeSignatures = notifiedWorkoutTimeSignatures
     }
 
     init(from decoder: Decoder) throws {
@@ -1758,6 +1769,9 @@ struct SmartNotificationSettings: Codable, Equatable {
         autoNapDetectionEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoNapDetectionEnabled) ?? true
         napDetectionNotificationEnabled = try c.decodeIfPresent(Bool.self, forKey: .napDetectionNotificationEnabled) ?? true
         requireNapConfirmation = try c.decodeIfPresent(Bool.self, forKey: .requireNapConfirmation) ?? true
+        workoutFinishedNotificationEnabled = try c.decodeIfPresent(Bool.self, forKey: .workoutFinishedNotificationEnabled) ?? true
+        notifiedWorkoutIds = try c.decodeIfPresent([String].self, forKey: .notifiedWorkoutIds) ?? []
+        notifiedWorkoutTimeSignatures = try c.decodeIfPresent([String].self, forKey: .notifiedWorkoutTimeSignatures) ?? []
     }
 
     func toWatchConfig(enabled: Bool, sleepNeedMinutes: Int) -> WatchSmartAlarmConfig {
@@ -2920,11 +2934,26 @@ struct DeepLinkRequest: Equatable {
         case nutricion
         case sueno
         case esfuerzo
+        case workoutDetail
         case dispositivos
         case askBevel
     }
-    let id: UUID = UUID()
+    let id: UUID
     let destination: Destination
+    let workoutId: String?
+    let dateIso: String?
+
+    init(
+        id: UUID = UUID(),
+        destination: Destination,
+        workoutId: String? = nil,
+        dateIso: String? = nil
+    ) {
+        self.id = id
+        self.destination = destination
+        self.workoutId = workoutId
+        self.dateIso = dateIso
+    }
 }
 
 enum StrengthSetKind: String, Codable, CaseIterable, Identifiable, Hashable {

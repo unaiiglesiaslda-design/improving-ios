@@ -1521,7 +1521,7 @@ struct LiveAiCoachingCard: View {
     @State private var lastShownCard: SectionCoachingCard? = nil
 
     var body: some View {
-        if store.isAIEnabled {
+        if store.isAIEnabled && !store.isCoachingMessageDismissed(for: section) {
             let freshCard = store.coachingCard(for: section)
             let card = freshCard ?? lastShownCard
             let loading = store.isLoadingCoaching(for: section)
@@ -1557,6 +1557,21 @@ struct LiveAiCoachingCard: View {
                                 .background(Circle().fill(Color.white.opacity(0.06)))
                         }
                         .accessibilityLabel("Actualizar mensaje de coaching")
+
+                        Button {
+                            AppHaptics.selection()
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                store.dismissCoachingMessage(for: section)
+                            }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundColor(BevelColors.textMuted)
+                                .frame(width: 26, height: 26)
+                                .background(Circle().fill(Color.white.opacity(0.06)))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Quitar mensaje")
                     }
                 }
 

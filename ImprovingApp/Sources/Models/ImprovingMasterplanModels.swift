@@ -768,3 +768,170 @@ struct CoachMemoryChatEvent: Identifiable, Codable, Equatable, Hashable, Sendabl
     var isUndone: Bool = false
     var isAccepted: Bool = true
 }
+
+// MARK: - Automatic Device Wear-State Detection & Dual-Sensor Mode Switching
+
+enum DeviceWearStatus: String, Codable, Equatable, Hashable, Sendable {
+    case worn
+    case offWrist
+    case unknown
+
+    var displayLabel: String {
+        switch self {
+        case .worn: return "Puesto"
+        case .offWrist: return "Quitado"
+        case .unknown: return "Sin señal"
+        }
+    }
+
+    var feminineLabel: String {
+        switch self {
+        case .worn: return "Puesta"
+        case .offWrist: return "Quitada"
+        case .unknown: return "Sin señal"
+        }
+    }
+}
+
+struct SensorWearEvaluationInput: Equatable, Sendable {
+    let nowEpoch: Double
+    let hasWatchConfigured: Bool
+    let watchLastHrEpoch: Double?
+    let watchHasTodayPrimarySleep: Bool
+    let whoopHasStrapOrData: Bool
+    let whoopConnected: Bool
+    let whoopSkinContactDetected: Bool?
+    let whoopOffWristSinceEpoch: Double?
+    let whoopLastWornEpoch: Double?
+    let whoopHasTodayPrimarySleep: Bool
+    let currentMode: DualSensorFusionMode
+}
+
+struct SensorWearStateSnapshot: Equatable, Sendable {
+    let watchStatus: DeviceWearStatus
+    let whoopStatus: DeviceWearStatus
+    let recommendedMode: DualSensorFusionMode?
+    let combinationKey: String
+    let reason: String
+
+    static let initial = SensorWearStateSnapshot(
+        watchStatus: .unknown,
+        whoopStatus: .unknown,
+        recommendedMode: nil,
+        combinationKey: "unknown|unknown",
+        reason: "Esperando señal de tus sensores para ajustar el modo automáticamente."
+    )
+}
+
+/// Pure deterministic wear-detection engine with anti-flap hysteresis.
+/// Automatically switches between `.autoBestOfBoth` (both worn), `.whoopPrimary` (Watch off-wrist),
+/// and `.appleWatchPrimary` (WHOOP off-wrist/disconnected) without flickering during short strap adjustments.
+enum DeviceWearModeEngine {
+    /// Minimum sustained off-wrist skin contact duration on WHOOP BLE before switching away (2 minutes).
+    static let whoopOffWristHysteresisSec: Double = 120.0
+    /// Maximum age of a Watch HR reading to treat Apple Watch as actively worn (40 minutes).
+    static let watchWornFreshnessSec: Double = 40.0 * 60.0
+    /// Minimum silence duration on Apple Watch HR before treating Watch as off-wrist (45 minutes).
+    static let watchOffWristThresholdSec: Double = 45.0 * 60.0
+    /// Maximum age of a WHOOP bin/HR reading to treat WHOOP as worn while BLE is momentarily disconnected (45 minutes).
+    static let whoopDisconnectedWornGraceSec: Double = 45.0 * 60.0
+    /// Disconnected WHOOP silence duration before treating WHOOP as off-wrist/inactive (90 minutes).
+    static let whoopDisconnectedOffWristSec: Double = 90.0 * 60.0
+
+    static func evaluate(_ input: SensorWearEvaluationInput) -> SensorWearStateSnapshot {
+        // 1. Resolve WHOOP wear status
+        let whoopStatus: DeviceWearStatus
+        if !input.whoopHasStrapOrData {
+            whoopStatus = .unknown
+        } else if input.whoopConnected {
+            if input.whoopSkinContactDetected == false {
+                if let since = input.whoopOffWristSinceEpoch,
+                   (input.nowEpoch - since) >= whoopOffWristHysteresisSec {
+                    whoopStatus = .offWrist
+                } else {
+                    whoopStatus = .unknown
+                }
+            } else if input.whoopSkinContactDetected == true {
+                whoopStatus = .worn
+            } else if let lastWhoop = input.whoopLastWornEpoch,
+                      (input.nowEpoch - lastWhoop) <= whoopDisconnectedWornGraceSec {
+                whoopStatus = .worn
+            } else {
+                whoopStatus = .unknown
+            }
+        } else {
+            if let lastWhoop = input.whoopLastWornEpoch {
+                let age = input.nowEpoch - lastWhoop
+                if age <= whoopDisconnectedWornGraceSec {
+                    whoopStatus = .worn
+                } else if age >= whoopDisconnectedOffWristSec {
+                    whoopStatus = .offWrist
+                } else {
+                    whoopStatus = .unknown
+                }
+            } else {
+                whoopStatus = .offWrist
+            }
+        }
+
+        // 2. Resolve Apple Watch wear status
+        let watchStatus: DeviceWearStatus
+        if !input.hasWatchConfigured {
+            watchStatus = .unknown
+        } else if let lastWatch = input.watchLastHrEpoch {
+            let age = input.nowEpoch - lastWatch
+            if age <= watchWornFreshnessSec {
+                watchStatus = .worn
+            } else if age >= watchOffWristThresholdSec {
+                watchStatus = .offWrist
+            } else {
+                watchStatus = .unknown
+            }
+        } else {
+            if input.whoopHasTodayPrimarySleep && !input.watchHasTodayPrimarySleep {
+                watchStatus = .offWrist
+            } else if whoopStatus == .worn {
+                watchStatus = .offWrist
+            } else {
+                watchStatus = .unknown
+            }
+        }
+
+        // 3. Map wear combination -> recommended DualSensorFusionMode (never flips on .unknown!)
+        let comboKey = "\(watchStatus.rawValue)|\(whoopStatus.rawValue)"
+        let recommended: DualSensorFusionMode?
+        let reason: String
+
+        switch (watchStatus, whoopStatus) {
+        case (.worn, .worn):
+            recommended = .autoBestOfBoth
+            reason = "Apple Watch y WHOOP puestos · Fusión Dual activa."
+        case (.offWrist, .worn):
+            recommended = .whoopPrimary
+            reason = "Apple Watch quitado y WHOOP puesta · Modo Solo WHOOP automático."
+        case (.worn, .offWrist):
+            recommended = .appleWatchPrimary
+            reason = "WHOOP quitada y Apple Watch puesto · Modo Solo Apple Watch automático."
+        case (.offWrist, .offWrist):
+            recommended = nil
+            reason = "Ambos dispositivos quitados · Manteniendo \(input.currentMode.displayName)."
+        case (.unknown, .worn):
+            recommended = nil
+            reason = "WHOOP puesta · Esperando señal de Apple Watch para ajustar el modo."
+        case (.worn, .unknown):
+            recommended = nil
+            reason = "Apple Watch puesto · Verificando contacto de la pulsera WHOOP."
+        default:
+            recommended = nil
+            reason = "Verificando sensores activos · Manteniendo \(input.currentMode.displayName)."
+        }
+
+        return SensorWearStateSnapshot(
+            watchStatus: watchStatus,
+            whoopStatus: whoopStatus,
+            recommendedMode: recommended,
+            combinationKey: comboKey,
+            reason: reason
+        )
+    }
+}

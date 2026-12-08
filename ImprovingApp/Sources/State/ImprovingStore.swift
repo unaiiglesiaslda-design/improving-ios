@@ -137,6 +137,7 @@ final class ImprovingStore {
         var coachEpisodes: [CoachEpisodeSummary]? = nil
         var coachAutoMemoryMode: CoachAutoMemoryMode? = nil
         var physiologyCalibrationVersion: Int? = nil
+        var autoSensorModeSwitchingEnabled: Bool? = nil
     }
 
     /// Shared app-wide store instance booted synchronously from `ImprovingAppDelegate` for background BLE state restoration.
@@ -387,6 +388,7 @@ final class ImprovingStore {
     var coachMemories: [CoachMemoryRecord] = []
     var coachEpisodes: [CoachEpisodeSummary] = []
     var coachAutoMemoryMode: CoachAutoMemoryMode = .automatic
+    var dismissedCoachingSlotKeys: Set<String> = []
     var physiologyCalibrationVersion: Int = 0
     nonisolated static let currentPhysiologyCalibrationVersion: Int = 3
     var globalGoalMode: GlobalGoalMode = .longevidad {
@@ -452,6 +454,14 @@ final class ImprovingStore {
             if !isRestoringPersistedState { biometricsDomainRevision &+= 1 }
         }
     }
+    var autoSensorModeSwitchingEnabled: Bool = true
+    var currentSensorWearSnapshot: SensorWearStateSnapshot = .initial
+    @ObservationIgnored var whoopSkinContactDetected: Bool? = nil
+    @ObservationIgnored var whoopOffWristSinceEpoch: Double? = nil
+    @ObservationIgnored var whoopLastWornSignalEpoch: Double? = nil
+    @ObservationIgnored var lastWatchWornSignalEpoch: Double? = nil
+    @ObservationIgnored var manualFusionOverrideCombinationKey: String? = nil
+    @ObservationIgnored var lastWearEvaluationAtEpoch: Double = 0
     var whoopBroadcastHrEnabled: Bool = false
     var whoopFirmwareAlarmSyncEnabled: Bool = true
     // @ObservationIgnored: mutating WHOOP sensor buckets on 1 Hz live packets or historical bursts NEVER triggers SwiftUI redraws!
@@ -1131,13 +1141,15 @@ final class ImprovingStore {
         persistState()
     }
 
+    @discardableResult
     func logCompletedStrengthSession(
         title: String,
         durationMin: Int,
         kcal: Int,
         sets: [StrengthLoggedSet],
-        rpe: Int? = nil
-    ) {
+        rpe: Int? = nil,
+        notifyIfFresh: Bool = false
+    ) -> EffortEventItem {
         let completedOnly = sets.filter(\.completed)
         for s in completedOnly {
             strengthLogs.append(s)
@@ -1217,6 +1229,10 @@ final class ImprovingStore {
         }
         dataRevision += 1
         persistState()
+        if notifyIfFresh {
+            notifySingleFinishedWorkoutIfEligible(ev, dateIso: selectedDateIso)
+        }
+        return ev
     }
 
     var energyPercent: Int { currentDaySummary?.energyBankPercent ?? 0 }

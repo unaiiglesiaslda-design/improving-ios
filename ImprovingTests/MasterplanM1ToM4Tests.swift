@@ -1,5 +1,6 @@
 import XCTest
 import Foundation
+import UserNotifications
 import AppleWatchReader
 import WhoopProtocol
 import WhoopBLE
@@ -710,5 +711,297 @@ final class MasterplanM1ToM4Tests: XCTestCase {
         XCTAssertEqual(merged.watchRawByDate?[iso]?.stepsCount, 8200)
         XCTAssertEqual(merged.coachMemories?.count, 2)
         XCTAssertEqual(merged.coachEpisodes?.count, 1)
+    }
+
+    // MARK: - Follow-up Improvements (#2 Message Deletion, #3 Auto-New Chat, #4 Post-Workout Notification, #5 Tap Routing, #6 Auto Wear Mode)
+
+    @MainActor
+    func testMessageDeletionAndAutoNewChatPreservesPriorThread() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("improving_chat_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("state.json"))
+        let m1 = CoachChatMessage(id: "u1", isUser: true, text: "¿Cómo fue mi sueño?", timestampLabel: "09:00", isSuggestionChip: false)
+        let m2 = CoachChatMessage(id: "a1", isUser: false, text: "Dormiste 7h 45m con buena VFC.", timestampLabel: "09:00", isSuggestionChip: false)
+        store.coachMessages = [m1, m2]
+
+        // 1. Auto-new chat from bottom bar MUST archive current conversation before starting fresh
+        store.startNewCleanChat()
+        XCTAssertTrue(store.coachMessages.isEmpty)
+        XCTAssertNil(store.activeCoachThreadId)
+        XCTAssertEqual(store.coachThreads.count, 1, "Prior conversation must be preserved in coachThreads")
+        XCTAssertEqual(store.coachThreads.first?.messages.count, 2)
+
+        // 2. Delete individual messages cleanly
+        store.coachMessages = [m1, m2]
+        store.deleteCoachMessage(id: "a1")
+        XCTAssertEqual(store.coachMessages.map(\.id), ["u1"])
+
+        store.deleteCoachMessage(id: "u1")
+        XCTAssertTrue(store.coachMessages.isEmpty)
+
+        // 3. Dismiss 4h coaching card for current slot
+        XCTAssertFalse(store.isCoachingMessageDismissed(for: .hoy))
+        store.dismissCoachingMessage(for: .hoy)
+        XCTAssertTrue(store.isCoachingMessageDismissed(for: .hoy))
+    }
+
+    @MainActor
+    func testNotificationColdLaunchBufferingAndWorkoutDeepLinkRouting() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("improving_notif_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("state.json"))
+        let iso = "2026-12-08"
+        let wk = EffortEventItem(
+            id: "wk_run_42",
+            title: "Carrera en exterior",
+            timeRange: "18:00 - 18:45",
+            durationMin: 45,
+            avgHrBpm: 158,
+            strainScore: 13.4,
+            strainPct: 48,
+            categoryLabel: "Carrera",
+            kcal: 540,
+            distanceKm: 8.5,
+            dateIso: iso,
+            startEpochSec: 1_765_216_800
+        )
+        store.hasImportedOrPairedRealData = true
+        store.realHistory[iso] = RealBiometricDaySummary(dateIso: iso, workouts: [wk])
+
+        LocalNotificationManager.shared.clearPendingLaunchRoute()
+        LocalNotificationManager.shared.handleNotificationResponsePayload(
+            actionId: UNNotificationDefaultActionIdentifier,
+            route: "workout:wk_run_42",
+            workoutId: "wk_run_42",
+            napId: nil,
+            dateIso: iso,
+            targetStore: store
+        )
+
+        XCTAssertEqual(store.pendingDeepLinkRoute?.destination, .workoutDetail)
+        XCTAssertEqual(store.pendingDeepLinkRoute?.workoutId, "wk_run_42")
+        XCTAssertEqual(store.pendingDeepLinkRoute?.dateIso, iso)
+
+        // Cold-launch buffer must hold route until consumed once
+        let consumed = LocalNotificationManager.shared.consumePendingLaunchRoute()
+        XCTAssertEqual(consumed?.route, "workout:wk_run_42")
+        XCTAssertEqual(consumed?.dateIso, iso)
+        XCTAssertNil(LocalNotificationManager.shared.consumePendingLaunchRoute())
+
+        // Workout lookup selects exact workout and date
+        XCTAssertTrue(store.selectWorkoutById("wk_run_42", preferredDateIso: iso))
+        XCTAssertEqual(store.selectedWorkoutItem?.id, "wk_run_42")
+    }
+
+    func testPersonalizedPostWorkoutNotificationCopyAndCrossSourceDeduplication() {
+        let now = Date(timeIntervalSince1970: 1_765_220_400) // 19:00 UTC
+        let nowEp = Int64(now.timeIntervalSince1970)
+        let iso = "2026-12-08"
+
+        let freshWatchStrength = EffortEventItem(
+            id: "watch_str_1",
+            title: "Fuerza Tren Superior",
+            timeRange: "18:05 - 18:55",
+            durationMin: 50,
+            avgHrBpm: 132,
+            strainScore: 11.2,
+            strainPct: 38,
+            categoryLabel: "Fuerza",
+            kcal: 380,
+            dateIso: iso,
+            startEpochSec: nowEp - 55 * 60,
+            totalSets: 16
+        )
+        let duplicateHealthKitCopy = EffortEventItem(
+            id: "hk_uuid_999",
+            title: "Entrenamiento de fuerza",
+            timeRange: "18:06 - 18:56",
+            durationMin: 50,
+            avgHrBpm: 132,
+            strainScore: 11.2,
+            strainPct: 38,
+            categoryLabel: "Fuerza",
+            kcal: 380,
+            dateIso: iso,
+            startEpochSec: nowEp - 54 * 60
+        )
+        let oldMorningRun = EffortEventItem(
+            id: "wk_old_morning",
+            title: "Carrera",
+            timeRange: "08:00 - 08:40",
+            durationMin: 40,
+            avgHrBpm: 150,
+            strainScore: 10.5,
+            strainPct: 35,
+            categoryLabel: "Carrera",
+            kcal: 420,
+            dateIso: iso,
+            startEpochSec: nowEp - 11 * 3600
+        )
+        let tinyWarmup = EffortEventItem(
+            id: "wk_tiny",
+            title: "Estiramiento",
+            timeRange: "18:50 - 18:54",
+            durationMin: 4,
+            avgHrBpm: 95,
+            strainScore: 1.0,
+            strainPct: 3,
+            categoryLabel: "Movilidad",
+            kcal: 20,
+            dateIso: iso,
+            startEpochSec: nowEp - 10 * 60
+        )
+
+        let selected = ImprovingStore.selectNewlyFinishedWorkoutsToNotify(
+            candidates: [
+                (dateIso: iso, workout: freshWatchStrength),
+                (dateIso: iso, workout: duplicateHealthKitCopy),
+                (dateIso: iso, workout: oldMorningRun),
+                (dateIso: iso, workout: tinyWarmup)
+            ],
+            previousWorkoutIds: [],
+            alreadyNotifiedIds: [],
+            alreadyNotifiedSignatures: [],
+            now: now
+        )
+        XCTAssertEqual(selected.count, 1, "Only 1 fresh non-duplicate workout >= 8 min should trigger a notification")
+        XCTAssertEqual(selected.first?.workout.id, "watch_str_1")
+
+        // Verify personalized Spanish copy
+        let copy = LocalNotificationManager.buildWorkoutFinishedNotificationContent(
+            workout: freshWatchStrength,
+            userName: "Aitor",
+            recoveryPct: 78,
+            energyRemainingPct: 54,
+            dailyStrainPct: 62,
+            hourOfDay: 19
+        )
+        XCTAssertTrue(copy.title.contains("🏋️"))
+        XCTAssertTrue(copy.subtitle.contains("50 min"))
+        XCTAssertTrue(copy.subtitle.contains("Esfuerzo +38%"))
+        XCTAssertTrue(copy.body.contains("Aitor"))
+        XCTAssertTrue(copy.body.contains("proteína"))
+
+        let lateCopy = LocalNotificationManager.buildWorkoutFinishedNotificationContent(
+            workout: freshWatchStrength,
+            userName: "Aitor",
+            recoveryPct: 78,
+            energyRemainingPct: 45,
+            dailyStrainPct: 70,
+            hourOfDay: 21
+        )
+        XCTAssertTrue(lateCopy.body.contains("VFC"), "Late-evening workout advice should protect overnight HRV")
+    }
+
+    @MainActor
+    func testAutoDeviceWearDetectionAndHysteresisModeSwitching() throws {
+        let nowEp: Double = 1_765_220_400
+
+        // 1. Both worn -> .autoBestOfBoth
+        let bothWorn = DeviceWearModeEngine.evaluate(SensorWearEvaluationInput(
+            nowEpoch: nowEp,
+            hasWatchConfigured: true,
+            watchLastHrEpoch: nowEp - 8 * 60,
+            watchHasTodayPrimarySleep: true,
+            whoopHasStrapOrData: true,
+            whoopConnected: true,
+            whoopSkinContactDetected: true,
+            whoopOffWristSinceEpoch: nil,
+            whoopLastWornEpoch: nowEp - 5,
+            whoopHasTodayPrimarySleep: true,
+            currentMode: .whoopPrimary
+        ))
+        XCTAssertEqual(bothWorn.watchStatus, .worn)
+        XCTAssertEqual(bothWorn.whoopStatus, .worn)
+        XCTAssertEqual(bothWorn.recommendedMode, .autoBestOfBoth)
+
+        // 2. Watch removed (>45 min silence) + WHOOP worn -> .whoopPrimary
+        let watchRemoved = DeviceWearModeEngine.evaluate(SensorWearEvaluationInput(
+            nowEpoch: nowEp,
+            hasWatchConfigured: true,
+            watchLastHrEpoch: nowEp - 65 * 60,
+            watchHasTodayPrimarySleep: false,
+            whoopHasStrapOrData: true,
+            whoopConnected: true,
+            whoopSkinContactDetected: true,
+            whoopOffWristSinceEpoch: nil,
+            whoopLastWornEpoch: nowEp - 3,
+            whoopHasTodayPrimarySleep: true,
+            currentMode: .autoBestOfBoth
+        ))
+        XCTAssertEqual(watchRemoved.watchStatus, .offWrist)
+        XCTAssertEqual(watchRemoved.whoopStatus, .worn)
+        XCTAssertEqual(watchRemoved.recommendedMode, .whoopPrimary)
+
+        // 3. WHOOP briefly lifted for 60s (< 120s hysteresis) -> nil (NO premature flip!)
+        let whoopBriefLift = DeviceWearModeEngine.evaluate(SensorWearEvaluationInput(
+            nowEpoch: nowEp,
+            hasWatchConfigured: true,
+            watchLastHrEpoch: nowEp - 5 * 60,
+            watchHasTodayPrimarySleep: true,
+            whoopHasStrapOrData: true,
+            whoopConnected: true,
+            whoopSkinContactDetected: false,
+            whoopOffWristSinceEpoch: nowEp - 60,
+            whoopLastWornEpoch: nowEp - 65,
+            whoopHasTodayPrimarySleep: true,
+            currentMode: .autoBestOfBoth
+        ))
+        XCTAssertEqual(whoopBriefLift.whoopStatus, .unknown)
+        XCTAssertNil(whoopBriefLift.recommendedMode, "Hysteresis must prevent switching on < 2 min strap adjustments")
+
+        // 4. WHOOP off-wrist for 180s (>= 120s) + Watch worn -> .appleWatchPrimary
+        let whoopRemoved = DeviceWearModeEngine.evaluate(SensorWearEvaluationInput(
+            nowEpoch: nowEp,
+            hasWatchConfigured: true,
+            watchLastHrEpoch: nowEp - 5 * 60,
+            watchHasTodayPrimarySleep: true,
+            whoopHasStrapOrData: true,
+            whoopConnected: true,
+            whoopSkinContactDetected: false,
+            whoopOffWristSinceEpoch: nowEp - 180,
+            whoopLastWornEpoch: nowEp - 185,
+            whoopHasTodayPrimarySleep: true,
+            currentMode: .autoBestOfBoth
+        ))
+        XCTAssertEqual(whoopRemoved.whoopStatus, .offWrist)
+        XCTAssertEqual(whoopRemoved.recommendedMode, .appleWatchPrimary)
+
+        // 5. End-to-end store auto-switch + manual override respect + SQLite WAL persistence
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("improving_wear_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let url = tmpDir.appendingPathComponent("wear.json")
+        let store = ImprovingStore(persistenceURL: url)
+        store.healthKitAuthorized = true
+        store.whoopConnected = true
+        store.whoopSkinContactDetected = true
+        store.whoopLastWornSignalEpoch = nowEp - 10
+        store.lastWatchWornSignalEpoch = nowEp - 60 * 60 // Watch off-wrist 1 hour
+        store.dualSensorFusionMode = .autoBestOfBoth
+        store.autoSensorModeSwitchingEnabled = true
+
+        store.evaluateAutoSensorFusionModeIfNeeded(now: Date(timeIntervalSince1970: nowEp), force: true)
+        XCTAssertEqual(store.dualSensorFusionMode, .whoopPrimary, "Store must auto-switch to Solo WHOOP when Watch is off-wrist")
+
+        // User puts Apple Watch back on -> automatically returns to Fusión Dual!
+        store.recordWatchWornSignal(at: Date(timeIntervalSince1970: nowEp + 30))
+        XCTAssertEqual(store.dualSensorFusionMode, .autoBestOfBoth, "Store must return to Fusión Dual when both devices are worn again")
+
+        // Manual override in same wear state must be respected
+        store.setDualSensorFusionMode(.whoopPrimary, userInitiated: true)
+        store.evaluateAutoSensorFusionModeIfNeeded(now: Date(timeIntervalSince1970: nowEp + 60), force: true)
+        XCTAssertEqual(store.dualSensorFusionMode, .whoopPrimary, "Manual user override must not be overwritten while wear state is unchanged")
+
+        // Setting persists across SQLite WAL reload
+        store.setAutoSensorModeSwitching(false)
+        store.persistState(immediate: true)
+        let reloaded = ImprovingStore(persistenceURL: url)
+        XCTAssertFalse(reloaded.autoSensorModeSwitchingEnabled)
     }
 }

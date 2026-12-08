@@ -14,6 +14,9 @@ final class ImprovingAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        // Assign UNUserNotificationCenter delegate BEFORE didFinishLaunchingWithOptions returns
+        // so cold-launch notification taps are NEVER dropped by iOS!
+        LocalNotificationManager.shared.registerDelegate()
         // Boot shared store & WhoopBLEReader.shared synchronously on MainActor so CBCentralManager
         // attaches to restored peripherals BEFORE didFinishLaunchingWithOptions returns!
         let store = ImprovingStore.shared
@@ -100,6 +103,10 @@ struct ImprovingApp: App {
                 .onChange(of: scenePhase) { _, newPhase in
                     switch newPhase {
                     case .active:
+                        if store.pendingDeepLinkRoute == nil,
+                           let buffered = LocalNotificationManager.shared.consumePendingLaunchRoute() {
+                            store.handleDeepLinkRoute(buffered.route, dateIso: buffered.dateIso)
+                        }
                         store.handleAppBecameActive()
                         // Rely on contentChanged diff rather than burning WidgetKit daily reload quota!
                         store.publishWidgetSnapshot(triggerReload: true, forceReload: false)
@@ -122,7 +129,8 @@ struct ImprovingApp: App {
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .improvingDeepLinkRequested)) { notif in
                     if let route = notif.userInfo?["route"] as? String {
-                        store.handleDeepLinkRoute(route)
+                        let dateIso = notif.userInfo?["dateIso"] as? String
+                        store.handleDeepLinkRoute(route, dateIso: dateIso)
                     }
                 }
         }

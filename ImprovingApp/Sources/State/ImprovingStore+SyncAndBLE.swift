@@ -175,6 +175,7 @@ extension ImprovingStore {
             }
         }
         #endif
+        evaluateAutoSensorFusionModeIfNeeded(force: true)
     }
 
     /// Detects midnight calendar day changes both on foreground resume and via `significantTimeChangeNotification`
@@ -450,8 +451,16 @@ extension ImprovingStore {
         return " · Hasta \(shortDay)"
     }
 
-    func handleDeepLinkRoute(_ route: String) {
-        let key = route.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    func handleDeepLinkRoute(_ route: String, dateIso: String? = nil) {
+        let trimmed = route.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = trimmed.lowercased()
+        if key.hasPrefix("workout:") {
+            let wid = String(trimmed.dropFirst("workout:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !wid.isEmpty {
+                pendingDeepLinkRoute = DeepLinkRequest(destination: .workoutDetail, workoutId: wid, dateIso: dateIso)
+                return
+            }
+        }
         let dest: DeepLinkRequest.Destination
         switch key {
         case "diario", "journal":
@@ -473,7 +482,7 @@ extension ImprovingStore {
         default:
             dest = .hoy
         }
-        pendingDeepLinkRoute = DeepLinkRequest(destination: dest)
+        pendingDeepLinkRoute = DeepLinkRequest(destination: dest, dateIso: dateIso)
     }
 
     func handleIncomingURL(_ url: URL) {
@@ -490,7 +499,16 @@ extension ImprovingStore {
             publishWidgetSnapshot(triggerReload: true, forceReload: false)
             return
         }
-        if ["hoy", "home", "diario", "journal", "sleep", "sueno", "nutrition", "nutricion", "esfuerzo", "strain", "fitness", "biologia", "biology", "settings", "dispositivos"].contains(host) {
+        if host == "workout" {
+            let wid = url.pathComponents.dropFirst().first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !wid.isEmpty {
+                handleDeepLinkRoute("workout:\(wid)")
+                return
+            }
+            handleDeepLinkRoute("esfuerzo")
+            return
+        }
+        if ["hoy", "home", "diario", "journal", "sleep", "sueno", "nutrition", "nutricion", "esfuerzo", "strain", "fitness", "biologia", "biology", "settings", "dispositivos", "ask", "coach"].contains(host) {
             handleDeepLinkRoute(host)
             return
         }
@@ -867,6 +885,8 @@ extension ImprovingStore {
     /// guaranteeing `WHOOP -> Apple Health == Apple Health -> WHOOP` and zero overwrites on opening Apple Health!
     func reconcileAllHistoryFromRawLayers(triggerNapNotifications: Bool = true, persist: Bool = true) {
         guard !watchRawByDate.isEmpty || !whoopSensorCacheByDate.isEmpty else { return }
+        let previousWorkoutIds = Set(realHistory.values.flatMap { $0.workouts.map(\.id) })
+        let wasAlreadyInitialized = hasImportedOrPairedRealData
         let config = makeReconcileConfig()
         let reconciled = DualSensorFusionEngine.reconcileHistory(
             watchRawByDate: watchRawByDate,
@@ -881,6 +901,10 @@ extension ImprovingStore {
         dataRevision += 1
         if triggerNapNotifications {
             notifyPendingNapsIfNeeded()
+            notifyNewlyFinishedWorkoutsIfNeeded(
+                previousWorkoutIds: previousWorkoutIds,
+                allowDelivery: wasAlreadyInitialized
+            )
         }
         if persist {
             persistState()
@@ -1253,7 +1277,12 @@ extension ImprovingStore {
         if touchedAny {
             watchRawByDate = updatedRaw
             healthKitAuthorized = true
+            let todayIso = isoFormatter.string(from: Date())
+            if let latestWatchEp = updatedRaw[todayIso]?.intradayHr5m.compactMap(\.epochSec).map(Double.init).max() {
+                lastWatchWornSignalEpoch = max(lastWatchWornSignalEpoch ?? 0, latestWatchEp)
+            }
             reconcileAllHistoryFromRawLayers(triggerNapNotifications: true, persist: true)
+            evaluateAutoSensorFusionModeIfNeeded(force: true)
         }
     }
 
@@ -1284,15 +1313,108 @@ extension ImprovingStore {
         persistState()
     }
 
-    func setDualSensorFusionMode(_ mode: DualSensorFusionMode) {
+    func setDualSensorFusionMode(_ mode: DualSensorFusionMode, userInitiated: Bool = true) {
+        if userInitiated {
+            manualFusionOverrideCombinationKey = currentSensorWearSnapshot.combinationKey
+        }
         guard dualSensorFusionMode != mode else { return }
         dualSensorFusionMode = mode
         if !whoopSensorCacheByDate.isEmpty || !watchRawByDate.isEmpty {
-            reconcileAllHistoryFromRawLayers()
+            reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: true)
         }
         invalidateSectionCoachingCache(sections: [.hoy, .recuperacion, .sueno, .estres, .energia, .esfuerzo])
         dataRevision += 1
         persistState()
+    }
+
+    func setAutoSensorModeSwitching(_ enabled: Bool) {
+        guard autoSensorModeSwitchingEnabled != enabled else { return }
+        autoSensorModeSwitchingEnabled = enabled
+        if enabled {
+            manualFusionOverrideCombinationKey = nil
+            evaluateAutoSensorFusionModeIfNeeded(force: true)
+        }
+        persistState()
+    }
+
+    func recordWatchWornSignal(at date: Date = Date()) {
+        let ep = date.timeIntervalSince1970
+        lastWatchWornSignalEpoch = max(lastWatchWornSignalEpoch ?? 0, ep)
+        evaluateAutoSensorFusionModeIfNeeded(now: date, force: true)
+    }
+
+    /// Evaluates current wear state of Apple Watch and WHOOP BLE with anti-flap hysteresis and,
+    /// when `autoSensorModeSwitchingEnabled` is ON, switches `dualSensorFusionMode` losslessly between
+    /// `.autoBestOfBoth` (both worn), `.whoopPrimary` (Watch off-wrist), and `.appleWatchPrimary` (WHOOP off-wrist).
+    func evaluateAutoSensorFusionModeIfNeeded(now: Date = Date(), force: Bool = false) {
+        let nowEp = now.timeIntervalSince1970
+        if !force && (nowEp - lastWearEvaluationAtEpoch) < 15.0 {
+            return
+        }
+        lastWearEvaluationAtEpoch = nowEp
+
+        let cal = Calendar.current
+        let todayIso = isoFormatter.string(from: now)
+        let yesterdayIso = cal.date(byAdding: .day, value: -1, to: now).map { isoFormatter.string(from: $0) }
+
+        var bestWatchHrEp = lastWatchWornSignalEpoch
+        for iso in [todayIso, yesterdayIso].compactMap({ $0 }) {
+            if let ep = watchRawByDate[iso]?.intradayHr5m.compactMap(\.epochSec).map(Double.init).max() {
+                bestWatchHrEp = max(bestWatchHrEp ?? 0, ep)
+            }
+        }
+        var bestWhoopEp = whoopLastWornSignalEpoch
+        for iso in [todayIso, yesterdayIso].compactMap({ $0 }) {
+            if let ep = whoopSensorCacheByDate[iso]?.binsByMinute.values
+                .filter({ $0.hrSampleCount > 0 })
+                .map({ Double($0.epochSec) })
+                .max() {
+                bestWhoopEp = max(bestWhoopEp ?? 0, ep)
+            }
+        }
+
+        let watchHasTodaySleep = (watchRawByDate[todayIso]?.asleepMinutes ?? 0) >= RealBiometricDaySummary.minimumPrimarySleepMinutes
+        let whoopOvernightBins = whoopSensorCacheByDate[todayIso]?.binsByMinute.values
+            .filter { $0.minuteOfDay < 540 && $0.hrSampleCount > 0 }
+            .count ?? 0
+        let whoopHasTodaySleep = whoopOvernightBins >= 36 || ((realHistory[todayIso]?.hasRecordedSleep ?? false) && !watchHasTodaySleep)
+
+        let input = SensorWearEvaluationInput(
+            nowEpoch: nowEp,
+            hasWatchConfigured: healthKitAuthorized || healthKitPreviouslyAuthorized || !watchRawByDate.isEmpty,
+            watchLastHrEpoch: bestWatchHrEp,
+            watchHasTodayPrimarySleep: watchHasTodaySleep,
+            whoopHasStrapOrData: whoopConnected || whoopHasSavedStrap || !whoopSensorCacheByDate.isEmpty,
+            whoopConnected: whoopConnected,
+            whoopSkinContactDetected: whoopSkinContactDetected,
+            whoopOffWristSinceEpoch: whoopOffWristSinceEpoch,
+            whoopLastWornEpoch: bestWhoopEp,
+            whoopHasTodayPrimarySleep: whoopHasTodaySleep,
+            currentMode: dualSensorFusionMode
+        )
+
+        let snap = DeviceWearModeEngine.evaluate(input)
+        if currentSensorWearSnapshot != snap {
+            currentSensorWearSnapshot = snap
+        }
+
+        // If physical wear combination changed since a manual user override, resume auto-switching cleanly!
+        if let overrideKey = manualFusionOverrideCombinationKey, overrideKey != snap.combinationKey {
+            manualFusionOverrideCombinationKey = nil
+        }
+
+        guard autoSensorModeSwitchingEnabled,
+              manualFusionOverrideCombinationKey == nil,
+              let recommended = snap.recommendedMode,
+              recommended != dualSensorFusionMode else {
+            return
+        }
+
+        setDualSensorFusionMode(recommended, userInitiated: false)
+        appendBleLog("🤖 Cambio automático de modo → \(recommended.displayName) (\(snap.reason))")
+        if !isRestoringPersistedState && customPersistenceURL == nil {
+            presentSyncBanner(.notice("Modo auto: \(recommended.displayName)"), autoDismissAfter: 2.6)
+        }
     }
 
     func setWhoopBroadcastHr(_ enabled: Bool) {
@@ -1402,6 +1524,7 @@ extension ImprovingStore {
                     }
                     self.syncWhoopFirmwareAlarmIfConnected()
                 }
+                self.evaluateAutoSensorFusionModeIfNeeded(force: true)
             }
             .store(in: &cancellables)
 
@@ -1499,7 +1622,20 @@ extension ImprovingStore {
                     // Reject off-wrist optical noise cleanly when the strap explicitly flags no skin contact!
                     guard contact != .supportedNotDetected else {
                         self.whoopLiveHrBpm = nil
+                        let wasOnWrist = self.whoopSkinContactDetected != false
+                        self.whoopSkinContactDetected = false
+                        if self.whoopOffWristSinceEpoch == nil {
+                            self.whoopOffWristSinceEpoch = nowTs
+                        }
+                        self.evaluateAutoSensorFusionModeIfNeeded(now: ts, force: wasOnWrist)
                         continue
+                    }
+                    let transitionedToWorn = (self.whoopSkinContactDetected != true)
+                    self.whoopSkinContactDetected = true
+                    self.whoopOffWristSinceEpoch = nil
+                    self.whoopLastWornSignalEpoch = max(self.whoopLastWornSignalEpoch ?? 0, ts.timeIntervalSince1970)
+                    if transitionedToWorn {
+                        self.evaluateAutoSensorFusionModeIfNeeded(now: ts, force: true)
                     }
                     self.whoopLiveHrBpm = bpm
                     // Buffer clean RR intervals (300..2000 ms) without clobbering overnight sleeping HRV!
@@ -1551,6 +1687,13 @@ extension ImprovingStore {
                 case .liveFrame(_, let streams):
                     if let lastHr = streams.hr.last, (28...235).contains(lastHr.bpm) {
                         self.whoopLiveHrBpm = lastHr.bpm
+                        let wasOff = (self.whoopSkinContactDetected == false)
+                        self.whoopSkinContactDetected = true
+                        self.whoopOffWristSinceEpoch = nil
+                        self.whoopLastWornSignalEpoch = max(self.whoopLastWornSignalEpoch ?? 0, Double(lastHr.ts))
+                        if wasOff {
+                            self.evaluateAutoSensorFusionModeIfNeeded(force: true)
+                        }
                     }
                     for ev in streams.events {
                         if let transition = WhoopBLEReader.interpretChargingTransition(eventKind: ev.kind) {
@@ -1701,13 +1844,20 @@ extension ImprovingStore {
                 )
             }.value
             guard let self else { return }
+            let previousWorkoutIds = Set(self.realHistory.values.flatMap { $0.workouts.map(\.id) })
+            let wasAlreadyInitialized = self.hasImportedOrPairedRealData
             self.realHistory = reconciled
             self.physiologyCalibrationVersion = Self.currentPhysiologyCalibrationVersion
             self.dataRevision += 1
             self.notifyPendingNapsIfNeeded()
+            self.notifyNewlyFinishedWorkoutsIfNeeded(
+                previousWorkoutIds: previousWorkoutIds,
+                allowDelivery: wasAlreadyInitialized
+            )
             self.persistState(immediate: false)
             self.refreshSmartNotificationSchedules(promptPermission: false)
             self.publishWidgetSnapshot(triggerReload: true, forceReload: false)
+            self.evaluateAutoSensorFusionModeIfNeeded(force: true)
             if announceCompletion {
                 self.appendBleLog("✓ Descarga histórica WHOOP completada y reconciliada con Apple Watch")
                 self.presentSyncBanner(.synced("WHOOP sincronizada"), autoDismissAfter: 2.0)

@@ -189,6 +189,7 @@ struct ImprovingRootView: View {
                                 store.addNutrientAmount(key: "Hidratación", amount: 250)
                             },
                             onOpenAskBevel: {
+                                store.startNewCleanChat()
                                 push(.askBevel)
                             },
                             onQuickJournalNote: {
@@ -230,6 +231,7 @@ struct ImprovingRootView: View {
                                 withAnimation { quickMenuOpen.toggle() }
                             },
                             onOpenAskBevel: {
+                                store.startNewCleanChat()
                                 push(.askBevel)
                             },
                             onExpand: {
@@ -258,40 +260,19 @@ struct ImprovingRootView: View {
         }
         .preferredColorScheme(themeSettings.isDarkMode ? .dark : .light)
         .animation(.easeInOut(duration: 0.25), value: currentOverlay)
-        .onChange(of: store.pendingDeepLinkRoute) { _, req in
-            guard let req else { return }
-            showLaunchSplash = false
-            quickMenuOpen = false
-            switch req.destination {
-            case .hoy:
-                selectedTab = .hoy
-                hoyPath = []
-            case .diario:
-                selectedTab = .diario
-                diarioPath = []
-            case .fitness:
-                selectedTab = .fitness
-                fitnessPath = []
-            case .biologia:
-                selectedTab = .biologia
-                biologiaPath = []
-            case .nutricion:
-                selectedTab = .hoy
-                hoyPath = [.nutricion]
-            case .sueno:
-                selectedTab = .hoy
-                hoyPath = [.suenoDetail]
-            case .esfuerzo:
-                selectedTab = .hoy
-                hoyPath = [.esfuerzo]
-            case .dispositivos:
-                setActivePath([.dispositivos])
-            case .askBevel:
-                if store.isAIEnabled {
-                    setActivePath([.askBevel])
+        .onAppear {
+            if let req = store.pendingDeepLinkRoute {
+                handlePendingDeepLink(req)
+            } else if let buffered = LocalNotificationManager.shared.consumePendingLaunchRoute() {
+                store.handleDeepLinkRoute(buffered.route, dateIso: buffered.dateIso)
+                if let req = store.pendingDeepLinkRoute {
+                    handlePendingDeepLink(req)
                 }
             }
-            store.pendingDeepLinkRoute = nil
+        }
+        .onChange(of: store.pendingDeepLinkRoute, initial: true) { _, req in
+            guard let req else { return }
+            handlePendingDeepLink(req)
         }
         .onChange(of: store.coachAIEngine) { _, newEngine in
             if newEngine == .disabled {
@@ -525,6 +506,62 @@ struct ImprovingRootView: View {
         case .dispositivos:
             DispositivosScreen(store: store, onBack: { pop() })
         }
+    }
+
+    private func handlePendingDeepLink(_ req: DeepLinkRequest) {
+        LocalNotificationManager.shared.clearPendingLaunchRoute()
+        showLaunchSplash = false
+        quickMenuOpen = false
+        isBottomBarCollapsed = false
+        showQuickNoteSheet = false
+        showQuickScaleSheet = false
+        showQuickWorkoutSheet = false
+        store.pendingLaunchRoutine = nil
+
+        switch req.destination {
+        case .hoy:
+            if let iso = req.dateIso { store.selectDate(iso: iso) } else { store.selectDayOffset(0) }
+            selectedTab = .hoy
+            hoyPath = []
+        case .diario:
+            if let iso = req.dateIso { store.selectDate(iso: iso) } else { store.selectDayOffset(0) }
+            selectedTab = .diario
+            diarioPath = []
+        case .fitness:
+            selectedTab = .fitness
+            fitnessPath = []
+        case .biologia:
+            selectedTab = .biologia
+            biologiaPath = []
+        case .nutricion:
+            if let iso = req.dateIso { store.selectDate(iso: iso) } else { store.selectDayOffset(0) }
+            selectedTab = .hoy
+            hoyPath = [.nutricion]
+        case .sueno:
+            if let iso = req.dateIso { store.selectDate(iso: iso) } else { store.selectDayOffset(0) }
+            selectedTab = .hoy
+            hoyPath = [.suenoDetail]
+        case .esfuerzo:
+            if let iso = req.dateIso { store.selectDate(iso: iso) } else { store.selectDayOffset(0) }
+            selectedTab = .hoy
+            hoyPath = [.esfuerzo]
+        case .workoutDetail:
+            selectedTab = .hoy
+            if let wid = req.workoutId,
+               store.selectWorkoutById(wid, preferredDateIso: req.dateIso) {
+                hoyPath = [.esfuerzo, .workoutDetail]
+            } else {
+                if let iso = req.dateIso { store.selectDate(iso: iso) } else { store.selectDayOffset(0) }
+                hoyPath = [.esfuerzo]
+            }
+        case .dispositivos:
+            setActivePath([.dispositivos])
+        case .askBevel:
+            if store.isAIEnabled {
+                setActivePath([.askBevel])
+            }
+        }
+        store.pendingDeepLinkRoute = nil
     }
 
     private func setActivePath(_ routes: [OverlayRoute]) {

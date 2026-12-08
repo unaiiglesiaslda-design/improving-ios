@@ -39,8 +39,23 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
     private let napCategoryId = "com.improving.category.napDetected"
     private let napConfirmActionId = "com.improving.action.nap.confirm"
     private let napDismissActionId = "com.improving.action.nap.dismiss"
+    private let workoutCategoryId = "com.improving.category.workoutFinished"
     private var isSyncingSchedules = false
     private var pendingScheduleArgs: (() async -> String)? = nil
+
+    /// Cold-launch buffer: guarantees tapping a notification when the app was terminated NEVER drops the target route
+    /// even if iOS delivers `didReceive` before SwiftUI mounts `ImprovingRootView`.
+    private(set) var pendingLaunchRoute: (route: String, dateIso: String?)? = nil
+
+    func consumePendingLaunchRoute() -> (route: String, dateIso: String?)? {
+        let out = pendingLaunchRoute
+        pendingLaunchRoute = nil
+        return out
+    }
+
+    func clearPendingLaunchRoute() {
+        pendingLaunchRoute = nil
+    }
 
     private var managedIdentifiers: [String] {
         var ids = [bedtimeTodayId, bedtimeId, smartAlarmId, "com.improving.notif.journal.daily"]
@@ -66,7 +81,7 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         let confirmAction = UNNotificationAction(
             identifier: napConfirmActionId,
             title: "Confirmar siesta",
-            options: []
+            options: [.foreground]
         )
         let dismissAction = UNNotificationAction(
             identifier: napDismissActionId,
@@ -79,7 +94,13 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
             intentIdentifiers: [],
             options: []
         )
-        center.setNotificationCategories([napCategory])
+        let workoutCategory = UNNotificationCategory(
+            identifier: workoutCategoryId,
+            actions: [],
+            intentIdentifiers: [],
+            options: []
+        )
+        center.setNotificationCategories([napCategory, workoutCategory])
     }
 
     /// Fires a discreet interactive local notification once a detected nap has ended (M1).
@@ -125,6 +146,189 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         center.removeDeliveredNotifications(withIdentifiers: [reqId])
     }
 
+    /// Pure deterministic personalized copy generator for post-workout local notifications.
+    nonisolated static func buildWorkoutFinishedNotificationContent(
+        workout: EffortEventItem,
+        userName: String,
+        recoveryPct: Int?,
+        energyRemainingPct: Int?,
+        dailyStrainPct: Int?,
+        hourOfDay: Int
+    ) -> (title: String, subtitle: String, body: String) {
+        let lowTitle = (workout.title + " " + workout.categoryLabel).lowercased()
+        let emoji: String
+        let isStrength: Bool
+        if lowTitle.contains("fuerza") || lowTitle.contains("pesa") || lowTitle.contains("gimnas") || lowTitle.contains("strength") || (workout.totalSets ?? 0) > 0 {
+            emoji = "🏋️"
+            isStrength = true
+        } else if lowTitle.contains("corr") || lowTitle.contains("run") || lowTitle.contains("trail") {
+            emoji = "🏃"
+            isStrength = false
+        } else if lowTitle.contains("bici") || lowTitle.contains("cicl") || lowTitle.contains("spin") || lowTitle.contains("cycl") {
+            emoji = "🚴"
+            isStrength = false
+        } else if lowTitle.contains("nad") || lowTitle.contains("natac") || lowTitle.contains("swim") {
+            emoji = "🏊"
+            isStrength = false
+        } else if lowTitle.contains("camin") || lowTitle.contains("sender") || lowTitle.contains("walk") || lowTitle.contains("hik") {
+            emoji = "🥾"
+            isStrength = false
+        } else if lowTitle.contains("yoga") || lowTitle.contains("pilat") || lowTitle.contains("movil") || lowTitle.contains("estir") {
+            emoji = "🧘"
+            isStrength = false
+        } else if lowTitle.contains("fútbol") || lowTitle.contains("futbol") || lowTitle.contains("tenis") || lowTitle.contains("pádel") || lowTitle.contains("padel") || lowTitle.contains("balonc") {
+            emoji = "⚽"
+            isStrength = false
+        } else if lowTitle.contains("hiit") || lowTitle.contains("cross") || lowTitle.contains("interval") {
+            emoji = "🔥"
+            isStrength = false
+        } else {
+            emoji = "⚡"
+            isStrength = false
+        }
+
+        let cleanTitle = workout.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = cleanTitle.isEmpty
+            ? "\(emoji) Entreno completado"
+            : "\(emoji) Entreno completado · \(cleanTitle)"
+
+        var subParts: [String] = ["\(max(workout.durationMin, 1)) min"]
+        if workout.strainPct > 0 {
+            subParts.append("Esfuerzo +\(workout.strainPct)%")
+        }
+        if workout.kcal > 0 {
+            subParts.append("\(workout.kcal) kcal")
+        }
+        if workout.avgHrBpm > 40 {
+            subParts.append("\(workout.avgHrBpm) lpm")
+        } else if let sets = workout.totalSets, sets > 0 {
+            subParts.append("\(sets) series")
+        }
+        let subtitle = subParts.joined(separator: " · ")
+
+        let cleanName = userName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lead = cleanName.isEmpty ? "Buen trabajo: " : "\(cleanName), buen trabajo: "
+
+        var statusPieces: [String] = []
+        if let dStrain = dailyStrainPct, dStrain > 0 {
+            statusPieces.append("esfuerzo diario \(dStrain)%")
+        }
+        if let energy = energyRemainingPct, energy > 0 {
+            statusPieces.append("batería restante \(energy)%")
+        } else if let rec = recoveryPct, rec > 0 {
+            statusPieces.append("recuperación de hoy \(rec)%")
+        }
+        let contextClause = statusPieces.isEmpty ? "" : "\(statusPieces.joined(separator: " y ")). "
+
+        let advice: String
+        if hourOfDay >= 20 {
+            advice = "Como terminas tarde, cena ligero e hidrátate para proteger tu VFC y sueño profundo esta noche."
+        } else if let energy = energyRemainingPct, energy > 0, energy <= 25 {
+            advice = "Tu batería quedó baja (\(energy)%): prioriza recuperación suave, agua y buen descanso el resto del día."
+        } else if isStrength {
+            if workout.strainPct >= 35 {
+                advice = "Gran carga muscular: repón 30–40 g de proteína, hidratos y agua para maximizar la recuperación."
+            } else {
+                advice = "Prioriza 30–40 g de proteína e hidratación ahora para consolidar las ganancias musculares."
+            }
+        } else if workout.strainPct >= 40 || workout.avgHrBpm >= 152 {
+            advice = "Sesión exigente: recarga electrolitos e hidratos en la próxima hora. Toca para ver zonas y carga."
+        } else {
+            advice = "Buen estímulo cardiovascular. Toca para revisar tus zonas de FC, carga e impacto en tu energía."
+        }
+
+        return (title: title, subtitle: subtitle, body: "\(lead)\(contextClause)\(advice)")
+    }
+
+    /// Fires a personalized local notification right after a finished workout syncs from Apple Watch, HealthKit, or WHOOP.
+    func deliverWorkoutFinishedNotification(
+        workout: EffortEventItem,
+        dateIso: String,
+        userName: String,
+        recoveryPct: Int?,
+        energyRemainingPct: Int?,
+        dailyStrainPct: Int?,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) async {
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        let allowed = settings.authorizationStatus == .authorized
+            || settings.authorizationStatus == .provisional
+            || settings.authorizationStatus == .ephemeral
+        guard allowed else { return }
+
+        let hour = calendar.component(.hour, from: now)
+        let built = Self.buildWorkoutFinishedNotificationContent(
+            workout: workout,
+            userName: userName,
+            recoveryPct: recoveryPct,
+            energyRemainingPct: energyRemainingPct,
+            dailyStrainPct: dailyStrainPct,
+            hourOfDay: hour
+        )
+
+        let content = UNMutableNotificationContent()
+        content.categoryIdentifier = workoutCategoryId
+        content.sound = .default
+        content.title = built.title
+        content.subtitle = built.subtitle
+        content.body = built.body
+        content.userInfo = [
+            "route": "workout:\(workout.id)",
+            "workoutId": workout.id,
+            "dateIso": dateIso
+        ]
+
+        let safeId = workout.id.replacingOccurrences(of: " ", with: "_")
+        let reqId = "com.improving.notif.workout.\(safeId)"
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1.0, repeats: false)
+        let req = UNNotificationRequest(identifier: reqId, content: content, trigger: trigger)
+        try? await center.add(req)
+    }
+
+    /// Processes a notification tap or interactive action directly on `@MainActor`, buffering the route
+    /// for cold launches AND routing immediately when the store is already live.
+    func handleNotificationResponsePayload(
+        actionId: String,
+        route: String?,
+        workoutId: String?,
+        napId: String?,
+        dateIso: String?,
+        targetStore: ImprovingStore? = nil
+    ) {
+        let store = targetStore ?? ImprovingStore.activeSharedStore ?? ImprovingStore.shared
+
+        if actionId == napConfirmActionId || actionId == napDismissActionId,
+           let napId, let dateIso {
+            if actionId == napConfirmActionId {
+                store.confirmNapSession(id: napId, for: dateIso)
+                pendingLaunchRoute = (route: "sueno", dateIso: dateIso)
+                store.handleDeepLinkRoute("sueno", dateIso: dateIso)
+            } else {
+                store.dismissNapSession(id: napId, for: dateIso)
+            }
+            return
+        }
+
+        // Ignore explicit swipe-dismiss action
+        if actionId == UNNotificationDismissActionIdentifier {
+            return
+        }
+
+        let resolvedRoute: String
+        if let r = route, !r.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            resolvedRoute = r
+        } else if let wid = workoutId, !wid.isEmpty {
+            resolvedRoute = "workout:\(wid)"
+        } else {
+            resolvedRoute = "hoy"
+        }
+
+        pendingLaunchRoute = (route: resolvedRoute, dateIso: dateIso)
+        store.handleDeepLinkRoute(resolvedRoute, dateIso: dateIso)
+    }
+
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
@@ -138,29 +342,17 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
     ) async {
         let info = response.notification.request.content.userInfo
         let actionId = response.actionIdentifier
-        if actionId == "com.improving.action.nap.confirm" || actionId == "com.improving.action.nap.dismiss",
-           let napId = info["napId"] as? String,
-           let dateIso = info["dateIso"] as? String {
-            let decision = (actionId == "com.improving.action.nap.confirm") ? "confirm" : "dismiss"
-            await MainActor.run {
-                NotificationCenter.default.post(
-                    name: .improvingNapActionRequested,
-                    object: nil,
-                    userInfo: [
-                        "napId": napId,
-                        "dateIso": dateIso,
-                        "decision": decision
-                    ]
-                )
-            }
-            return
-        }
-        let route = (info["route"] as? String) ?? "hoy"
+        let route = info["route"] as? String
+        let workoutId = info["workoutId"] as? String
+        let napId = info["napId"] as? String
+        let dateIso = info["dateIso"] as? String
         await MainActor.run {
-            NotificationCenter.default.post(
-                name: .improvingDeepLinkRequested,
-                object: nil,
-                userInfo: ["route": route]
+            LocalNotificationManager.shared.handleNotificationResponsePayload(
+                actionId: actionId,
+                route: route,
+                workoutId: workoutId,
+                napId: napId,
+                dateIso: dateIso
             )
         }
     }

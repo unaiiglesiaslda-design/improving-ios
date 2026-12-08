@@ -740,6 +740,21 @@ struct AskBevelScreen: View {
                         RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .fill(BevelColors.indigoEnd)
                     )
+                    .contextMenu {
+                        Button {
+                            UIPasteboard.general.string = msg.text
+                        } label: {
+                            Label("Copiar mensaje", systemImage: "doc.on.doc")
+                        }
+                        Button(role: .destructive) {
+                            AppHaptics.selection()
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                store.deleteCoachMessage(id: msg.id)
+                            }
+                        } label: {
+                            Label("Quitar mensaje", systemImage: "trash")
+                        }
+                    }
             }
         }
     }
@@ -800,6 +815,28 @@ struct AskBevelScreen: View {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .strokeBorder(BevelColors.cardBorder, lineWidth: 0.8)
             )
+            .contextMenu {
+                Button {
+                    var full = msg.text
+                    if !msg.bullets.isEmpty {
+                        full += "\n" + msg.bullets.map { "• \($0)" }.joined(separator: "\n")
+                    }
+                    UIPasteboard.general.string = full
+                } label: {
+                    Label("Copiar respuesta", systemImage: "doc.on.doc")
+                }
+                Button(role: .destructive) {
+                    if voiceSynth.speakingMessageId == msg.id {
+                        voiceSynth.stop()
+                    }
+                    AppHaptics.selection()
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        store.deleteCoachMessage(id: msg.id)
+                    }
+                } label: {
+                    Label("Quitar mensaje", systemImage: "trash")
+                }
+            }
             Spacer(minLength: 16)
         }
     }
@@ -1015,6 +1052,24 @@ struct AskBevelScreen: View {
                 .padding(.vertical, 4)
                 .background(Capsule().fill(Color.white.opacity(0.06)))
             }
+            Button {
+                if voiceSynth.speakingMessageId == msg.id {
+                    voiceSynth.stop()
+                }
+                AppHaptics.selection()
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    store.deleteCoachMessage(id: msg.id)
+                }
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(BevelColors.textMuted)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(Color.white.opacity(0.06)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Quitar mensaje")
         }
         .padding(.top, 2)
     }

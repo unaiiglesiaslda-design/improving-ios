@@ -11,6 +11,7 @@ struct HoyScreen: View {
     @State private var showShareDailySheet: Bool = false
     @State private var showEditHomeSheet: Bool = false
     @State private var editHomeFocusHealth: Bool = false
+    @State private var dismissedAlertDateIso: String? = nil
     @State private var deepPullOffset: CGFloat = 0
     @State private var deepPullTriggered: Bool = false
     @State private var lastDeepPullAt: Date = .distantPast
@@ -272,33 +273,52 @@ struct HoyScreen: View {
                     .buttonStyle(.plain)
                 }
 
-                // Alerta única de posible enfermedad / desviación inmunitaria real (sin vigilancia preventiva ni mensajes de cena)
-                if store.proactiveImmunityRadarSnapshot.hasActiveWarning {
-                    ProactiveImmunityRadarCard(store: store)
-                } else if vitalAlert.isCritical {
-                    Button { onNavigate(.esfuerzo) } label: {
+                // Alerta única de posible enfermedad / desviación inmunitaria real (descartable en 1 toque)
+                if dismissedAlertDateIso != store.selectedDateIso {
+                    if store.proactiveImmunityRadarSnapshot.hasActiveWarning {
+                        ProactiveImmunityRadarCard(store: store) {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                dismissedAlertDateIso = store.selectedDateIso
+                            }
+                        }
+                    } else if vitalAlert.isCritical {
                         BevelCard(cornerRadius: 18) {
                             HStack(alignment: .top, spacing: 11) {
-                                Image(systemName: "exclamationmark.shield.fill")
-                                    .font(.system(size: 18, weight: .semibold))
-                                    .foregroundColor(BevelColors.coralHigh)
-                                    .frame(width: 36, height: 36)
-                                    .background(Circle().fill(BevelColors.coralSoftBg))
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(vitalAlert.headline)
-                                        .font(ImprovingFont.cardTitle(14))
-                                        .foregroundColor(BevelColors.coralHigh)
-                                    Text(vitalAlert.advice)
-                                        .font(ImprovingFont.caption(11.5))
-                                        .foregroundColor(BevelColors.textSecondary)
-                                        .multilineTextAlignment(.leading)
-                                        .fixedSize(horizontal: false, vertical: true)
+                                Button { onNavigate(.esfuerzo) } label: {
+                                    HStack(alignment: .top, spacing: 11) {
+                                        Image(systemName: "exclamationmark.shield.fill")
+                                            .font(.system(size: 18, weight: .semibold))
+                                            .foregroundColor(BevelColors.coralHigh)
+                                            .frame(width: 36, height: 36)
+                                            .background(Circle().fill(BevelColors.coralSoftBg))
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(vitalAlert.headline)
+                                                .font(ImprovingFont.cardTitle(14))
+                                                .foregroundColor(BevelColors.coralHigh)
+                                            Text(vitalAlert.advice)
+                                                .font(ImprovingFont.caption(11.5))
+                                                .foregroundColor(BevelColors.textSecondary)
+                                                .multilineTextAlignment(.leading)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
+                                        Spacer(minLength: 4)
+                                    }
                                 }
-                                Spacer(minLength: 4)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 12, weight: .bold))
-                                    .foregroundColor(BevelColors.coralHigh.opacity(0.8))
-                                    .padding(.top, 4)
+                                .buttonStyle(.plain)
+                                Button {
+                                    AppHaptics.selection()
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        dismissedAlertDateIso = store.selectedDateIso
+                                    }
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(BevelColors.textMuted)
+                                        .frame(width: 26, height: 26)
+                                        .background(Circle().fill(BevelColors.cardSubtle))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Quitar aviso")
                             }
                             .padding(14)
                         }
@@ -307,7 +327,6 @@ struct HoyScreen: View {
                                 .strokeBorder(BevelColors.coralHigh.opacity(0.38), lineWidth: 1.0)
                         )
                     }
-                    .buttonStyle(.plain)
                 }
 
                 // Customizable Ordered Home Sections (N2!)
@@ -372,8 +391,12 @@ struct HoyScreen: View {
         .coordinateSpace(name: "hoyScrollSpace")
         .background(BevelColors.canvas)
         .overlay(alignment: .top) {
-            SyncStatusBubbleOverlay(state: store.syncBannerState)
-                .padding(.top, 10)
+            SyncStatusBubbleOverlay(state: store.syncBannerState) {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    store.syncBannerState = .hidden
+                }
+            }
+            .padding(.top, 10)
         }
         .sheet(isPresented: $showCalendarSheet) {
             DatePickerSheetView(
@@ -483,14 +506,19 @@ struct HoyScreen: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, compact ? 12 : 18)
 
-                    Divider().background(BevelColors.divider)
+                    if store.isAIEnabled && !store.isCoachingMessageDismissed(for: .hoy) {
+                        Divider().background(BevelColors.divider)
 
-                    LiveAiCoachingCard(
-                        section: .hoy,
-                        store: store,
-                        embedded: true,
-                        onAskMore: { onNavigate(.askBevel) }
-                    )
+                        LiveAiCoachingCard(
+                            section: .hoy,
+                            store: store,
+                            embedded: true,
+                            onAskMore: {
+                                store.startNewCleanChat()
+                                onNavigate(.askBevel)
+                            }
+                        )
+                    }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             }
@@ -920,12 +948,16 @@ struct HoyScreen: View {
 
 private struct SyncStatusBubbleOverlay: View {
     let state: SyncBannerState
+    var onDismiss: (() -> Void)? = nil
     @State private var spinRotation: Double = 0
 
     var body: some View {
         ZStack {
             if state != .hidden {
                 pillContent
+                    .onTapGesture {
+                        onDismiss?()
+                    }
                     .transition(
                         .asymmetric(
                             insertion: .move(edge: .top).combined(with: .opacity).combined(with: .scale(scale: 0.86, anchor: .top)),
@@ -935,7 +967,7 @@ private struct SyncStatusBubbleOverlay: View {
             }
         }
         .animation(.spring(response: 0.44, dampingFraction: 0.80), value: state)
-        .allowsHitTesting(false)
+        .allowsHitTesting(state != .hidden)
     }
 
     @ViewBuilder

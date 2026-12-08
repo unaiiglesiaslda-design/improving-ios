@@ -1668,6 +1668,27 @@ struct DispositivosScreen: View {
                                 }
                                 .tint(BevelColors.amberStart)
                             }
+
+                            Divider().background(BevelColors.divider)
+
+                            Toggle(isOn: Binding(
+                                get: { store.notificationSettings.workoutFinishedNotificationEnabled },
+                                set: { val in
+                                    var cfg = store.notificationSettings
+                                    cfg.workoutFinishedNotificationEnabled = val
+                                    store.updateNotificationSettings(cfg, promptPermission: val)
+                                }
+                            )) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("Resumen personalizado al terminar entreno")
+                                        .font(ImprovingFont.body(13.5))
+                                        .foregroundColor(BevelColors.textPrimary)
+                                    Text("Recibe al instante tu esfuerzo, energía restante y recomendación de recuperación; al tocarla abre el entreno.")
+                                        .font(ImprovingFont.caption(11))
+                                        .foregroundColor(BevelColors.textSecondary)
+                                }
+                            }
+                            .tint(BevelColors.emeraldEnd)
                         }
 
                         Divider().background(BevelColors.divider)
@@ -2117,6 +2138,48 @@ private struct WhoopDualSensorHubCard: View {
                 .foregroundColor(BevelColors.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
+            VStack(alignment: .leading, spacing: 7) {
+                Toggle(isOn: Binding(
+                    get: { store.autoSensorModeSwitchingEnabled },
+                    set: { store.setAutoSensorModeSwitching($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Cambio automático al quitar dispositivo")
+                            .font(ImprovingFont.caption(12.5))
+                            .fontWeight(.semibold)
+                            .foregroundColor(BevelColors.textPrimary)
+                        Text("Si te quitas el Apple Watch pasa a Solo WHOOP y al llevar ambos vuelve a Fusión Dual.")
+                            .font(ImprovingFont.caption(10.5))
+                            .foregroundColor(BevelColors.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .tint(BevelColors.emeraldEnd)
+
+                HStack(spacing: 6) {
+                    wearStatusPill(
+                        icon: "applewatch",
+                        label: "Watch: \(store.currentSensorWearSnapshot.watchStatus.displayLabel)",
+                        status: store.currentSensorWearSnapshot.watchStatus
+                    )
+                    wearStatusPill(
+                        icon: "waveform.path.ecg",
+                        label: "WHOOP: \(store.currentSensorWearSnapshot.whoopStatus.feminineLabel)",
+                        status: store.currentSensorWearSnapshot.whoopStatus
+                    )
+                }
+
+                if store.autoSensorModeSwitchingEnabled {
+                    Text(store.currentSensorWearSnapshot.reason)
+                        .font(ImprovingFont.caption(10.5))
+                        .foregroundColor(BevelColors.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.cardSubtle))
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.6))
+
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
                 ForEach(fusionMatrixRows) { row in
                     VStack(alignment: .leading, spacing: 2) {
@@ -2220,6 +2283,36 @@ private struct WhoopDualSensorHubCard: View {
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.6))
             }
         }
+    }
+
+    private func wearStatusPill(icon: String, label: String, status: DeviceWearStatus) -> some View {
+        let fg: Color = {
+            switch status {
+            case .worn: return BevelColors.emeraldEnd
+            case .offWrist: return BevelColors.amberStart
+            case .unknown: return BevelColors.textMuted
+            }
+        }()
+        let bg: Color = {
+            switch status {
+            case .worn: return BevelColors.greenSoftBg
+            case .offWrist: return BevelColors.amberSoftBg
+            case .unknown: return BevelColors.card
+            }
+        }()
+        return HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 10.5, weight: .semibold))
+            Text(label)
+                .font(ImprovingFont.microLabel(9.5))
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+        }
+        .foregroundColor(fg)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(bg))
     }
 
     private func fusionAuditRow(_ label: String, source: String, detail: String?) -> some View {

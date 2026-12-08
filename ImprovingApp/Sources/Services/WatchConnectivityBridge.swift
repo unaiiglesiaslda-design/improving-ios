@@ -106,6 +106,7 @@ final class WatchConnectivityBridge: NSObject {
             return true
 
         case .completeStrengthSession:
+            activeStore.recordWatchWornSignal(at: event.createdAt)
             let title = (event.workoutTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                 ? event.workoutTitle!
                 : "Fuerza · Apple Watch"
@@ -129,12 +130,14 @@ final class WatchConnectivityBridge: NSObject {
                 durationMin: dur,
                 kcal: kcal,
                 sets: loggedSets,
-                rpe: event.rpe
+                rpe: event.rpe,
+                notifyIfFresh: true
             )
             activeStore.pushWatchSnapshotNow(force: true)
             return true
 
         case .logCardioWorkout:
+            activeStore.recordWatchWornSignal(at: event.createdAt)
             let title = (event.workoutTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                 ? event.workoutTitle!
                 : "Entreno · Apple Watch"
@@ -162,6 +165,11 @@ final class WatchConnectivityBridge: NSObject {
                 sourceName: "Apple Watch"
             )
             activeStore.updateWorkout(wk, originalDateIso: iso)
+            if let saved = activeStore.realHistory[iso]?.workouts.first(where: { $0.id == wk.id }) {
+                activeStore.notifySingleFinishedWorkoutIfEligible(saved, dateIso: iso)
+            } else {
+                activeStore.notifySingleFinishedWorkoutIfEligible(wk, dateIso: iso)
+            }
             activeStore.pushWatchSnapshotNow(force: true)
             return true
 

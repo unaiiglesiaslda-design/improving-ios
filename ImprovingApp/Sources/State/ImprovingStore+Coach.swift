@@ -2028,6 +2028,11 @@ extension ImprovingStore {
     }
 
     func startNewCleanChat() {
+        // Preserve any active messages inside chat history before opening a fresh conversation
+        if !coachMessages.isEmpty {
+            let lastTs = coachMessages.last?.timestampLabel ?? AppFormatters.hhmmString(from: Date())
+            syncCurrentChatIntoThreads(updatedAtLabel: lastTs)
+        }
         coachReplyTask?.cancel()
         coachReplyTask = nil
         coachMessages = []
@@ -2036,6 +2041,32 @@ extension ImprovingStore {
         isCoachThinking = false
         lastCoachErrorMessage = nil
         persistState()
+    }
+
+    func deleteCoachMessage(id: String) {
+        guard let idx = coachMessages.firstIndex(where: { $0.id == id }) else { return }
+        let removed = coachMessages.remove(at: idx)
+        if let fn = removed.attachedPhotoFilename {
+            MealPhotoStorage.deletePhoto(filename: fn)
+        }
+        if coachMessages.isEmpty {
+            if let tid = activeCoachThreadId {
+                coachThreads.removeAll { $0.id == tid }
+                activeCoachThreadId = nil
+            }
+        } else {
+            let ts = coachMessages.last?.timestampLabel ?? AppFormatters.hhmmString(from: Date())
+            syncCurrentChatIntoThreads(updatedAtLabel: ts)
+        }
+        persistState()
+    }
+
+    func dismissCoachingMessage(for section: CoachingSection) {
+        dismissedCoachingSlotKeys.insert(coachingSlotKey(for: section))
+    }
+
+    func isCoachingMessageDismissed(for section: CoachingSection) -> Bool {
+        dismissedCoachingSlotKeys.contains(coachingSlotKey(for: section))
     }
 
     // MARK: - Persistent Long-Term Coach Memory (Apartado 1.4)

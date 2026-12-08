@@ -659,6 +659,7 @@ final class CoachVoiceSynthesizer: NSObject, ObservableObject, AVSpeechSynthesiz
 
 struct ProactiveImmunityRadarCard: View {
     var store: ImprovingStore
+    var onDismiss: (() -> Void)? = nil
 
     var body: some View {
         let radar = store.proactiveImmunityRadarSnapshot
@@ -691,6 +692,20 @@ struct ProactiveImmunityRadarCard: View {
                                 .foregroundColor(BevelColors.textPrimary)
                         }
                         Spacer()
+                        if let onDismiss {
+                            Button {
+                                AppHaptics.selection()
+                                onDismiss()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(BevelColors.textMuted)
+                                    .frame(width: 26, height: 26)
+                                    .background(Circle().fill(BevelColors.cardSubtle))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Quitar aviso")
+                        }
                     }
 
                     Text(radar.summary)
