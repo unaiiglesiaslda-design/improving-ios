@@ -471,6 +471,8 @@ extension ImprovingStore {
             dest = .nutricion
         case "esfuerzo", "strain":
             dest = .esfuerzo
+        case "liveworkout", "directo", "vbt", "live":
+            dest = .liveWorkout
         case "fitness", "workout", "entrenamiento":
             dest = .fitness
         case "biologia", "biología", "biology":
@@ -508,7 +510,7 @@ extension ImprovingStore {
             handleDeepLinkRoute("esfuerzo")
             return
         }
-        if ["hoy", "home", "diario", "journal", "sleep", "sueno", "nutrition", "nutricion", "esfuerzo", "strain", "fitness", "biologia", "biology", "settings", "dispositivos", "ask", "coach"].contains(host) {
+        if ["hoy", "home", "diario", "journal", "sleep", "sueno", "nutrition", "nutricion", "esfuerzo", "strain", "liveworkout", "directo", "vbt", "fitness", "biologia", "biology", "settings", "dispositivos", "ask", "coach"].contains(host) {
             handleDeepLinkRoute(host)
             return
         }
@@ -895,6 +897,7 @@ extension ImprovingStore {
             config: config
         )
         realHistory = reconciled
+        _ = liveStrengthSession.attachPendingLiveExercisesIfMatched(into: &realHistory)
         physiologyCalibrationVersion = Self.currentPhysiologyCalibrationVersion
         hasImportedOrPairedRealData = true
         clearPreviewSeededArtifactsOnRealData()
@@ -1523,6 +1526,9 @@ extension ImprovingStore {
                         self.whoopBleReader.setBroadcastHR(enabled: true)
                     }
                     self.syncWhoopFirmwareAlarmIfConnected()
+                    if self.liveStrengthSession.isSessionActive {
+                        self.liveStrengthSession.ensureWhoopImuStreamingIfConnected(store: self)
+                    }
                 }
                 self.evaluateAutoSensorFusionModeIfNeeded(force: true)
             }
@@ -1638,6 +1644,9 @@ extension ImprovingStore {
                         self.evaluateAutoSensorFusionModeIfNeeded(now: ts, force: true)
                     }
                     self.whoopLiveHrBpm = bpm
+                    if self.liveStrengthSession.isSessionActive {
+                        self.liveStrengthSession.ingestExternalLiveHr(bpm)
+                    }
                     // Buffer clean RR intervals (300..2000 ms) without clobbering overnight sleeping HRV!
                     let validRr = rrMs.map(Double.init).filter { (300.0...2000.0).contains($0) }
                     if !validRr.isEmpty {
@@ -1714,6 +1723,8 @@ extension ImprovingStore {
                             isHistoricalOffload: false
                         )
                     }
+                case .rawImu(let batch, _):
+                    self.liveStrengthSession.ingestWhoopImuBatch(batch, store: self)
                 case .historicalChunk(_, _, let endData, let streams):
                     self.ingestWhoopHistoricalChunk(streams: streams, endData: endData)
                 case .historicalComplete:
@@ -1847,6 +1858,7 @@ extension ImprovingStore {
             let previousWorkoutIds = Set(self.realHistory.values.flatMap { $0.workouts.map(\.id) })
             let wasAlreadyInitialized = self.hasImportedOrPairedRealData
             self.realHistory = reconciled
+            _ = self.liveStrengthSession.attachPendingLiveExercisesIfMatched(into: &self.realHistory)
             self.physiologyCalibrationVersion = Self.currentPhysiologyCalibrationVersion
             self.dataRevision += 1
             self.notifyPendingNapsIfNeeded()

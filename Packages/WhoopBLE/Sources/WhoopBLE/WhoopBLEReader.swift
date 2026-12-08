@@ -14,6 +14,9 @@ public enum WhoopReading: @unchecked Sendable {
     case chargingState(isCharging: Bool, packPercent: Int?, timestamp: Date)
     /// Decoded live WHOOP custom-service frame (`parseFrame` + `extractStreams`).
     case liveFrame(frame: ParsedFrame, streams: Streams)
+    /// Live 100 Hz 6-axis raw IMU batch (accelerometer in g + gyroscope in deg/s + optional HR/RR)
+    /// decoded from WHOOP 4.0 (`1917`) or WHOOP 5.0/MG (`1244`) during active Strength VBT sessions.
+    case rawImu(batch: WhoopImuBatch, timestamp: Date)
     /// One historical offload chunk collected between `HISTORY_START` and `HISTORY_END`.
     /// Call `ackHistoricalChunk(endData:)` after consuming/saving this chunk so the strap
     /// advances its trim pointer safely.
@@ -77,6 +80,7 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
     @Published public private(set) var isCharging: Bool = false
     @Published public private(set) var batteryPackPercent: Int? = nil
     @Published public private(set) var isOffloadingHistory: Bool = false
+    @Published public private(set) var isLiveImuStreaming: Bool = false
     @Published public private(set) var firmwareVersion: String?
     @Published public private(set) var strapClockDriftSeconds: Int?
     @Published public private(set) var backlogPagesBehind: Int?
@@ -211,6 +215,17 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         core.setRealtimeHR(enabled: enabled)
     }
 
+    /// Start live 100 Hz 6-axis raw IMU streaming (WHOOP 4.0 `1917` & WHOOP 5.0/MG `1244`)
+    /// for real-time Strength VBT phase/velocity/depth tracking.
+    public func startLiveImuStream() {
+        core.setLiveImuStream(enabled: true)
+    }
+
+    /// Stop live 100 Hz raw IMU streaming and restore normal low-power heart rate telemetry.
+    public func stopLiveImuStream() {
+        core.setLiveImuStream(enabled: false)
+    }
+
     /// Ask the strap for its stored historical record range (`GET_DATA_RANGE`).
     public func requestDataRange() {
         core.sendCommand(.getDataRange, payload: [0x00], withResponse: true)
@@ -273,6 +288,7 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         if let v = diff.isCharging, v != isCharging { isCharging = v }
         if diff.updateBatteryPackPercent, diff.batteryPackPercent != batteryPackPercent { batteryPackPercent = diff.batteryPackPercent }
         if let v = diff.isOffloadingHistory, v != isOffloadingHistory { isOffloadingHistory = v }
+        if let v = diff.isLiveImuStreaming, v != isLiveImuStreaming { isLiveImuStreaming = v }
         if diff.updateFirmwareVersion, diff.firmwareVersion != firmwareVersion { firmwareVersion = diff.firmwareVersion }
         if diff.updateStrapClockDriftSeconds, diff.strapClockDriftSeconds != strapClockDriftSeconds { strapClockDriftSeconds = diff.strapClockDriftSeconds }
         if diff.updateBacklogPagesBehind, diff.backlogPagesBehind != backlogPagesBehind { backlogPagesBehind = diff.backlogPagesBehind }
@@ -298,6 +314,7 @@ private struct BleStateDiff: Sendable {
     var updateBatteryPackPercent: Bool = false
     var batteryPackPercent: Int? = nil
     var isOffloadingHistory: Bool? = nil
+    var isLiveImuStreaming: Bool? = nil
     var updateFirmwareVersion: Bool = false
     var firmwareVersion: String? = nil
     var updateStrapClockDriftSeconds: Bool = false
@@ -385,6 +402,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private var gotDataRangeReplyThisLink: Bool = false
     private var autoOffloadDispatchedThisLink: Bool = false
     private var isOffloadingHistory: Bool = false
+    private var liveImuStreamingEnabled: Bool = false
     private var pendingHistoryFrames: [ParsedFrame] = []
     private var commandQueue: [QueuedWrite] = []
     private var isWriteInFlight: Bool = false
@@ -605,6 +623,60 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     func setRealtimeHR(enabled: Bool) {
         bleQueue.async { [weak self] in
             self?.sendCommandOnQueue(.toggleRealtimeHR, payload: [enabled ? 0x01 : 0x00], withResponse: true)
+        }
+    }
+
+    func setLiveImuStream(enabled: Bool) {
+        bleQueue.async { [weak self] in
+            guard let self else { return }
+            guard self.peripheral != nil, self.commandCharacteristic != nil else {
+                self.liveImuStreamingEnabled = false
+                var diff = BleStateDiff()
+                diff.isLiveImuStreaming = false
+                self.pushDiff(diff)
+                return
+            }
+            if enabled {
+                if self.isOffloadingHistory {
+                    self.isOffloadingHistory = false
+                    self.pendingHistoryFrames.removeAll()
+                    self.offloadStallWatchdogWorkItem?.cancel()
+                    self.sendCommandOnQueue(.abortHistoricalTransmits, payload: [0x00], withResponse: true)
+                }
+                self.liveImuStreamingEnabled = true
+                var diff = BleStateDiff()
+                diff.isOffloadingHistory = false
+                diff.isLiveImuStreaming = true
+                self.pushDiff(diff)
+                switch self.activeFamily {
+                case .whoop4:
+                    self.sendCommandOnQueue(.startRawData, payload: [0x01], withResponse: true)
+                    self.sendCommandOnQueue(.toggleIMUMode, payload: [0x01], withResponse: true)
+                case .whoop5:
+                    self.sendCommandOnQueue(.startRawData, payload: [0x01], withResponse: true)
+                    self.sendCommandOnQueue(.toggleIMUMode, payload: [0x01, 0x01], withResponse: true)
+                }
+                self.emit(.log("IMU 100 Hz (6 ejes) activado en \(self.connectedModel?.displayName ?? "WHOOP")"))
+            } else {
+                let wasEnabled = self.liveImuStreamingEnabled
+                self.liveImuStreamingEnabled = false
+                var diff = BleStateDiff()
+                diff.isLiveImuStreaming = false
+                self.pushDiff(diff)
+                guard wasEnabled else { return }
+                switch self.activeFamily {
+                case .whoop4:
+                    self.sendCommandOnQueue(.toggleIMUMode, payload: [0x00], withResponse: true)
+                    self.sendCommandOnQueue(.stopRawData, payload: [0x00], withResponse: true)
+                case .whoop5:
+                    self.sendCommandOnQueue(.toggleIMUMode, payload: [0x00, 0x00], withResponse: true)
+                    self.sendCommandOnQueue(.stopRawData, payload: [0x00], withResponse: true)
+                }
+                if !self.isAppInBackground {
+                    self.sendCommandOnQueue(.toggleRealtimeHR, payload: [0x01], withResponse: true)
+                }
+                self.emit(.log("IMU 100 Hz detenido en \(self.connectedModel?.displayName ?? "WHOOP")"))
+            }
         }
     }
 
@@ -991,7 +1063,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     }
 
     private func triggerBackfillOnQueue(trigger: BackfillTrigger) {
-        guard connectionState == .ready, connectHandshakeDone, commandCharacteristic != nil, !isOffloadingHistory else { return }
+        guard connectionState == .ready, connectHandshakeDone, commandCharacteristic != nil, !isOffloadingHistory, !liveImuStreamingEnabled else { return }
         let now = Date().timeIntervalSince1970
         let clockUntrusted = (strapClockDriftSeconds.map { abs($0) > 86_400 } ?? false)
         guard BackfillPolicy.shouldRun(
@@ -1080,6 +1152,10 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         gotClockReplyThisLink = false
         gotDataRangeReplyThisLink = false
         autoOffloadDispatchedThisLink = false
+        liveImuStreamingEnabled = false
+        var imuDiff = BleStateDiff()
+        imuDiff.isLiveImuStreaming = false
+        pushDiff(imuDiff)
         pendingHistoryFrames.removeAll()
         disModel = nil
         disSerial = nil
@@ -1115,6 +1191,14 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private func handleCompleteFrame(_ raw: [UInt8]) {
         let parsed = parseFrame(raw, family: activeFamily)
         guard parsed.ok else { return }
+
+        if liveImuStreamingEnabled, let imuBatch = WhoopRawImuDecoder.decode(rawFrame: raw, family: activeFamily) {
+            if let hr = imuBatch.hrBpm {
+                publishThrottledHr(hr)
+            }
+            emit(.rawImu(batch: imuBatch, timestamp: Date()))
+            return
+        }
 
         let nowUnix = Int(Date().timeIntervalSince1970)
 

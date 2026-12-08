@@ -32,6 +32,7 @@ struct ImprovingWatchApp: App {
                 }
                 .onAppear {
                     alarmManager.watchStore = store
+                    workoutManager.watchStore = store
                     store.refreshOnForeground()
                     liveHr.start()
                 }
@@ -39,6 +40,7 @@ struct ImprovingWatchApp: App {
                     switch newPhase {
                     case .active:
                         alarmManager.watchStore = store
+                        workoutManager.watchStore = store
                         store.refreshOnForeground()
                         liveHr.start()
                     case .background, .inactive:

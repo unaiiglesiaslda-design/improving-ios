@@ -1,5 +1,8 @@
 import WidgetKit
 import SwiftUI
+#if canImport(ActivityKit)
+import ActivityKit
+#endif
 
 // MARK: - Timeline Provider
 
@@ -537,10 +540,179 @@ struct ImprovingNutricionWidget: Widget {
     }
 }
 
+#if canImport(ActivityKit)
+@available(iOS 16.2, *)
+struct ImprovingWorkoutLiveActivityWidget: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: WorkoutLiveActivityAttributes.self) { context in
+            let s = context.state
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "figure.strengthtraining.functional")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(WidgetPalette.strain)
+                    Text(s.workoutTitle)
+                        .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                    Spacer()
+                    if s.dualWristActive {
+                        Text("12 EJES")
+                            .font(.system(size: 9, weight: .heavy, design: .rounded))
+                            .foregroundColor(WidgetPalette.recovery)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(WidgetPalette.recovery.opacity(0.18)))
+                    }
+                    Text(context.attributes.startedAt, style: .timer)
+                        .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(s.isPaused ? WidgetPalette.strain : .white)
+                }
+
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(s.exerciseName)
+                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(.white.opacity(0.92))
+                            .lineLimit(1)
+                        Text(s.weightKg > 0 ? String(format: "%.1f kg · %d series", s.weightKg, s.completedSetsCount) : "\(s.completedSetsCount) series")
+                            .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                            .foregroundColor(.white.opacity(0.65))
+                    }
+                    Spacer()
+                    if s.isResting {
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(s.restIsReady ? "✓ CORAZÓN LISTO" : "DESCANSO HRR")
+                                .font(.system(size: 9.5, weight: .heavy, design: .rounded))
+                                .foregroundColor(s.restIsReady ? WidgetPalette.recovery : WidgetPalette.sleep)
+                            if let tgt = s.restTargetHrBpm {
+                                Text("\(s.liveHrBpm > 0 ? "\(s.liveHrBpm)" : "--") → \(tgt) lpm")
+                                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(.white)
+                            }
+                        }
+                    } else {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .trailing, spacing: 1) {
+                                Text("\(s.currentRepCount) reps")
+                                    .font(.system(size: 14, weight: .heavy, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(WidgetPalette.recovery)
+                                Text(s.lastConcentricVelMs > 0 ? String(format: "%.2f m/s", s.lastConcentricVelMs) : s.currentPhaseLabel)
+                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(.white.opacity(0.75))
+                            }
+                            if let rir = s.estimatedRir {
+                                Text("RIR \(rir)")
+                                    .font(.system(size: 11, weight: .heavy, design: .rounded))
+                                    .foregroundColor(.black)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 4)
+                                    .background(Capsule().fill(WidgetPalette.strain))
+                            }
+                        }
+                    }
+                }
+
+                HStack(spacing: 12) {
+                    Label(s.liveHrBpm > 0 ? "\(s.liveHrBpm) lpm · Z\(s.zoneIndex)" : "-- lpm", systemImage: "heart.fill")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundColor(Color(red: 0.96, green: 0.36, blue: 0.42))
+                    Label("\(s.activeKcal) kcal", systemImage: "flame.fill")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundColor(WidgetPalette.strain)
+                    Spacer()
+                    if let d = s.avgDepthPct {
+                        Text("ROM \(d)%")
+                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .foregroundColor(WidgetPalette.sleep)
+                    }
+                }
+            }
+            .padding(14)
+            .widgetURL(URL(string: "improving://liveworkout"))
+            .activityBackgroundTint(WidgetPalette.bgBottom)
+            .activitySystemActionForegroundColor(.white)
+        } dynamicIsland: { context in
+            let s = context.state
+            return DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label(s.liveHrBpm > 0 ? "\(s.liveHrBpm)" : "--", systemImage: "heart.fill")
+                            .font(.system(size: 13, weight: .bold, design: .rounded))
+                            .foregroundColor(Color(red: 0.96, green: 0.36, blue: 0.42))
+                        Text("Z\(s.zoneIndex) · \(s.activeKcal) kcal")
+                            .font(.system(size: 10, weight: .medium, design: .rounded))
+                            .foregroundColor(.white.opacity(0.7))
+                    }
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(context.attributes.startedAt, style: .timer)
+                            .font(.system(size: 13, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(.white)
+                        Text(s.isResting ? (s.restIsReady ? "✓ Listo" : "Descanso") : "\(s.currentRepCount) reps")
+                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .foregroundColor(s.restIsReady ? WidgetPalette.recovery : WidgetPalette.strain)
+                    }
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    HStack {
+                        Text(s.exerciseName)
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                        Spacer()
+                        if s.lastConcentricVelMs > 0 {
+                            Text(String(format: "%.2f m/s", s.lastConcentricVelMs))
+                                .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(WidgetPalette.recovery)
+                        }
+                        if let rir = s.estimatedRir {
+                            Text("RIR \(rir)")
+                                .font(.system(size: 10.5, weight: .heavy, design: .rounded))
+                                .foregroundColor(WidgetPalette.strain)
+                        }
+                    }
+                }
+            } compactLeading: {
+                HStack(spacing: 4) {
+                    Image(systemName: "figure.strengthtraining.functional")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(WidgetPalette.strain)
+                    Text(s.liveHrBpm > 0 ? "\(s.liveHrBpm)" : "--")
+                        .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(.white)
+                }
+            } compactTrailing: {
+                Text(s.isResting ? (s.restIsReady ? "✓" : "HRR") : "\(s.currentRepCount)r")
+                    .font(.system(size: 11.5, weight: .heavy, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(s.restIsReady ? WidgetPalette.recovery : WidgetPalette.strain)
+            } minimal: {
+                Image(systemName: "figure.strengthtraining.functional")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(WidgetPalette.strain)
+            }
+            .widgetURL(URL(string: "improving://liveworkout"))
+        }
+    }
+}
+#endif
+
 @main
 struct ImprovingWidgetsBundle: WidgetBundle {
     var body: some Widget {
         ImprovingResumenWidget()
         ImprovingNutricionWidget()
+        #if canImport(ActivityKit)
+        ImprovingWorkoutLiveActivityWidget()
+        #endif
     }
 }

@@ -397,6 +397,42 @@ final class WatchStore: NSObject, ObservableObject {
         sendEventToPhone(event)
     }
 
+    func sendLiveWorkoutStarted(_ payload: WatchLiveWorkoutPayload) {
+        let event = WatchInboundEvent(
+            kind: .liveWorkoutStarted,
+            dateIso: currentIsoDay(),
+            workoutTitle: payload.workoutTitle,
+            liveWorkout: payload
+        )
+        sendEventToPhone(event)
+    }
+
+    /// High-frequency (~2 Hz) live telemetry + 20 Hz IMU batch sent ONLY via `sendMessage` when reachable
+    /// so it never clogs background `transferUserInfo` queues.
+    func sendLiveWorkoutTelemetry(_ payload: WatchLiveWorkoutPayload) {
+        guard WCSession.isSupported() else { return }
+        let session = WCSession.default
+        guard session.activationState == .activated, session.isReachable else { return }
+        let event = WatchInboundEvent(
+            kind: .liveWorkoutTelemetry,
+            dateIso: currentIsoDay(),
+            workoutTitle: payload.workoutTitle,
+            liveWorkout: payload
+        )
+        guard let dict = event.encodedUserInfo() else { return }
+        session.sendMessage(dict, replyHandler: nil, errorHandler: nil)
+    }
+
+    func sendLiveWorkoutEnded(_ payload: WatchLiveWorkoutPayload) {
+        let event = WatchInboundEvent(
+            kind: .liveWorkoutEnded,
+            dateIso: currentIsoDay(),
+            workoutTitle: payload.workoutTitle,
+            liveWorkout: payload
+        )
+        sendEventToPhone(event)
+    }
+
     private func sendEventToPhone(_ event: WatchInboundEvent) {
         guard WCSession.isSupported(), let payload = event.encodedUserInfo() else { return }
         let session = WCSession.default

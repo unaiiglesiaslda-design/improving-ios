@@ -210,6 +210,10 @@ struct ImprovingRootView: View {
                             },
                             onOpenDevices: {
                                 push(.dispositivos)
+                            },
+                            onOpenLiveWorkout: {
+                                quickMenuOpen = false
+                                store.openLiveWorkout()
                             }
                         )
                         .zIndex(15)
@@ -333,6 +337,12 @@ struct ImprovingRootView: View {
         }
         .sheet(isPresented: $showQuickWorkoutSheet) {
             StrengthSessionLoggerSheet(store: store, routine: nil, onClose: { showQuickWorkoutSheet = false })
+        }
+        .fullScreenCover(isPresented: Binding(
+            get: { store.showLiveWorkoutModal },
+            set: { store.showLiveWorkoutModal = $0 }
+        )) {
+            LiveStrengthVbtScreen(store: store, onClose: { store.showLiveWorkoutModal = false })
         }
     }
 
@@ -554,6 +564,8 @@ struct ImprovingRootView: View {
                 if let iso = req.dateIso { store.selectDate(iso: iso) } else { store.selectDayOffset(0) }
                 hoyPath = [.esfuerzo]
             }
+        case .liveWorkout:
+            store.openLiveWorkout()
         case .dispositivos:
             setActivePath([.dispositivos])
         case .askBevel:

@@ -70,8 +70,18 @@ final class WatchConnectivityBridge: NSObject {
     /// Returns `true` if applied, `false` if duplicate or invalid.
     @discardableResult
     func handleInboundEvent(_ event: WatchInboundEvent, into targetStore: ImprovingStore? = nil) -> Bool {
-        guard !processedEventIds.contains(event.eventId) else { return false }
         guard let activeStore = targetStore ?? store ?? ImprovingStore.activeSharedStore else { return false }
+
+        // Fast-path high-rate 2 Hz live telemetry so it NEVER evicts durable action IDs from `processedEventIds`!
+        if event.kind == .liveWorkoutTelemetry {
+            if let live = event.liveWorkout {
+                activeStore.recordWatchWornSignal(at: event.createdAt)
+                activeStore.liveStrengthSession.handleWatchLiveTelemetry(live, store: activeStore)
+            }
+            return true
+        }
+
+        guard !processedEventIds.contains(event.eventId) else { return false }
 
         processedEventIds.insert(event.eventId)
         processedEventOrder.append(event.eventId)
@@ -219,6 +229,25 @@ final class WatchConnectivityBridge: NSObject {
                 return true
             }
             return false
+
+        case .liveWorkoutStarted:
+            activeStore.recordWatchWornSignal(at: event.createdAt)
+            if let live = event.liveWorkout {
+                activeStore.liveStrengthSession.handleWatchLiveStarted(live, store: activeStore)
+            }
+            return true
+
+        case .liveWorkoutTelemetry:
+            if let live = event.liveWorkout {
+                activeStore.liveStrengthSession.handleWatchLiveTelemetry(live, store: activeStore)
+            }
+            return true
+
+        case .liveWorkoutEnded:
+            if let live = event.liveWorkout {
+                activeStore.liveStrengthSession.handleWatchLiveEnded(live, store: activeStore)
+            }
+            return true
         }
     }
 

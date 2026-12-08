@@ -240,6 +240,43 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         return (title: title, subtitle: subtitle, body: "\(lead)\(contextClause)\(advice)")
     }
 
+    /// Fires an instant time-sensitive notification when a workout (e.g. Fuerza funcional) starts on Apple Watch,
+    /// routing directly to the Live Exercise VBT screen when tapped.
+    func deliverWorkoutStartedNotification(
+        title: String,
+        isFunctionalStrength: Bool,
+        userName: String
+    ) async {
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        let allowed = settings.authorizationStatus == .authorized
+            || settings.authorizationStatus == .provisional
+            || settings.authorizationStatus == .ephemeral
+        guard allowed else { return }
+
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = cleanTitle.isEmpty ? (isFunctionalStrength ? "Fuerza funcional" : "Entrenamiento") : cleanTitle
+        let cleanName = userName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lead = cleanName.isEmpty ? "" : "\(cleanName), "
+
+        let content = UNMutableNotificationContent()
+        content.sound = .default
+        content.interruptionLevel = .timeSensitive
+        content.title = "🏋️ Entreno iniciado · \(label)"
+        content.subtitle = "Actividad en directo lista (WHOOP 4.0 + Apple Watch)"
+        content.body = "\(lead)tu sesión de \(label) ha comenzado. Toca para abrir métricas en vivo, gráfico de fases, reps y descanso inteligente."
+        content.userInfo = [
+            "route": "liveworkout"
+        ]
+
+        let req = UNNotificationRequest(
+            identifier: "com.improving.notif.workout.started.live",
+            content: content,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 0.4, repeats: false)
+        )
+        try? await center.add(req)
+    }
+
     /// Fires a personalized local notification right after a finished workout syncs from Apple Watch, HealthKit, or WHOOP.
     func deliverWorkoutFinishedNotification(
         workout: EffortEventItem,

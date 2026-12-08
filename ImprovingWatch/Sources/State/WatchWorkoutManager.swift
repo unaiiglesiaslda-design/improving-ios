@@ -1,8 +1,55 @@
 import Foundation
 import HealthKit
 import WatchKit
+import CoreMotion
+
+private final class WatchMotionRingBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var samples: [WatchLiveMotionSample] = []
+    private var decimationCounter: Int = 0
+
+    func appendFrom50Hz(_ dm: CMDeviceMotion) {
+        lock.lock()
+        decimationCounter += 1
+        // 50 Hz -> ~20 Hz compact batch (keeps BLE/WCSession payload tiny while preserving all rep harmonics <= 6 Hz)
+        let take = (decimationCounter % 5 == 0) || (decimationCounter % 5 == 2)
+        if take {
+            let radToDeg = 180.0 / Double.pi
+            let sample = WatchLiveMotionSample(
+                t: Date().timeIntervalSince1970,
+                ax: dm.gravity.x + dm.userAcceleration.x,
+                ay: dm.gravity.y + dm.userAcceleration.y,
+                az: dm.gravity.z + dm.userAcceleration.z,
+                gx: dm.rotationRate.x * radToDeg,
+                gy: dm.rotationRate.y * radToDeg,
+                gz: dm.rotationRate.z * radToDeg
+            )
+            samples.append(sample)
+            if samples.count > 40 {
+                samples.removeFirst(samples.count - 40)
+            }
+        }
+        lock.unlock()
+    }
+
+    func drain() -> [WatchLiveMotionSample] {
+        lock.lock()
+        let out = samples
+        samples.removeAll(keepingCapacity: true)
+        lock.unlock()
+        return out
+    }
+
+    func clear() {
+        lock.lock()
+        samples.removeAll()
+        decimationCounter = 0
+        lock.unlock()
+    }
+}
 
 enum WatchWorkoutPreset: String, CaseIterable, Identifiable {
+    case functionalStrength = "Fuerza funcional"
     case strengthFree = "Fuerza libre"
     case running = "Carrera"
     case cycling = "Ciclismo"
@@ -13,6 +60,7 @@ enum WatchWorkoutPreset: String, CaseIterable, Identifiable {
 
     var iconName: String {
         switch self {
+        case .functionalStrength: return "figure.strengthtraining.functional"
         case .strengthFree: return "dumbbell.fill"
         case .running: return "figure.run"
         case .cycling: return "figure.outdoor.cycle"
@@ -23,6 +71,7 @@ enum WatchWorkoutPreset: String, CaseIterable, Identifiable {
 
     var activityType: HKWorkoutActivityType {
         switch self {
+        case .functionalStrength: return .functionalStrengthTraining
         case .strengthFree: return .traditionalStrengthTraining
         case .running: return .running
         case .cycling: return .cycling
@@ -33,12 +82,14 @@ enum WatchWorkoutPreset: String, CaseIterable, Identifiable {
 
     var locationType: HKWorkoutSessionLocationType {
         switch self {
-        case .strengthFree, .hiit: return .indoor
+        case .functionalStrength, .strengthFree, .hiit: return .indoor
         case .running, .cycling, .walking: return .outdoor
         }
     }
 
-    var isStrength: Bool { self == .strengthFree }
+    var isStrength: Bool {
+        self == .functionalStrength || self == .strengthFree
+    }
 }
 
 /// Live watchOS workout engine (`HKWorkoutSession` + `HKLiveWorkoutBuilder`):
@@ -86,6 +137,20 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     private var builder: HKLiveWorkoutBuilder? = nil
     private var startedAt: Date? = nil
 
+    // Live iPhone handoff & Phase 3 50 Hz CoreMotion streaming
+    weak var watchStore: WatchStore? = nil
+    private var activeSessionId: String = ""
+    private var isFunctionalStrengthSession: Bool = false
+    private let motionManager = CMMotionManager()
+    private let motionQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "com.improving.watch.vbt.motion"
+        q.maxConcurrentOperationCount = 1
+        return q
+    }()
+    private let motionBuffer = WatchMotionRingBuffer()
+    private var telemetryBroadcastTask: Task<Void, Never>? = nil
+
     var currentExercise: WatchRoutineExerciseSummary? {
         guard currentExerciseIndex >= 0 && currentExerciseIndex < routineExercises.count else { return nil }
         return routineExercises[currentExerciseIndex]
@@ -110,6 +175,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         configurePhysiology(from: snapshot)
         workoutTitle = routine.name
         isStrengthMode = true
+        isFunctionalStrengthSession = false
         routineExercises = routine.exercises
         currentExerciseIndex = 0
         completedSets = []
@@ -121,15 +187,16 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         configurePhysiology(from: snapshot)
         workoutTitle = preset.rawValue
         isStrengthMode = preset.isStrength
+        isFunctionalStrengthSession = (preset == .functionalStrength)
         if preset.isStrength {
             routineExercises = [
                 WatchRoutineExerciseSummary(
                     id: "free_ex",
-                    name: "Serie libre",
+                    name: preset == .functionalStrength ? "Fuerza funcional" : "Serie libre",
                     targetSets: 4,
                     targetReps: 10,
-                    defaultWeightKg: 40.0,
-                    primaryMuscleRawValues: ["Pectorales"]
+                    defaultWeightKg: 20.0,
+                    primaryMuscleRawValues: ["Dorsales"]
                 )
             ]
             currentExerciseIndex = 0
@@ -220,7 +287,9 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                     self.isStarting = false
                     if ok {
                         self.isActive = true
+                        self.activeSessionId = UUID().uuidString
                         WKInterfaceDevice.current().play(.start)
+                        self.startLivePhoneStreaming()
                     } else {
                         newSession.end()
                         self.session = nil
@@ -373,6 +442,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
 
     func discardWorkout() {
         stopRestTimer()
+        stopLivePhoneStreaming(notifyEnded: true)
         showRpeSheet = false
         session?.end()
         builder?.discardWorkout()
@@ -396,6 +466,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         sets: [WatchCompletedSetPayload],
         store: WatchStore?
     ) {
+        stopLivePhoneStreaming(notifyEnded: true)
         if let store {
             if sendStrength {
                 store.submitCompletedStrengthSession(
@@ -424,6 +495,65 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         isStarting = false
         isPaused = false
         isFinishing = false
+    }
+
+    private func buildCurrentLivePayload(motionBatch: [WatchLiveMotionSample]? = nil) -> WatchLiveWorkoutPayload {
+        WatchLiveWorkoutPayload(
+            sessionId: activeSessionId.isEmpty ? UUID().uuidString : activeSessionId,
+            workoutTitle: workoutTitle,
+            isFunctionalStrength: isFunctionalStrengthSession,
+            isStrength: isStrengthMode,
+            startedAtEpoch: (startedAt ?? Date()).timeIntervalSince1970,
+            elapsedSec: max(Int(elapsedSeconds.rounded()), 0),
+            liveHrBpm: liveHrBpm,
+            activeKcal: activeKcal,
+            liveZoneIndex: liveZoneIndex,
+            isPaused: isPaused,
+            currentExerciseName: currentExercise?.name,
+            completedSetsCount: completedSets.count,
+            motionBatch: motionBatch
+        )
+    }
+
+    private func startLivePhoneStreaming() {
+        stopLivePhoneStreaming(notifyEnded: false)
+        // 1. Immediate start notification to iPhone (triggers Live Activity + time-sensitive notification!)
+        watchStore?.sendLiveWorkoutStarted(buildCurrentLivePayload())
+
+        // 2. Start 50 Hz CoreMotion IMU capture for Phase 3 Bi-Wrist Fusion when in Strength mode
+        if isStrengthMode && motionManager.isDeviceMotionAvailable {
+            motionBuffer.clear()
+            motionManager.deviceMotionUpdateInterval = 1.0 / 50.0
+            let ring = motionBuffer
+            motionManager.startDeviceMotionUpdates(to: motionQueue) { dm, _ in
+                guard let dm else { return }
+                ring.appendFrom50Hz(dm)
+            }
+        }
+
+        // 3. Stream live HR/Kcal/Zone + 20 Hz motion batches every 0.5 s while iPhone is reachable
+        telemetryBroadcastTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard let self, self.isActive else { break }
+                let batch = self.isStrengthMode ? self.motionBuffer.drain() : []
+                let payload = self.buildCurrentLivePayload(motionBatch: batch.isEmpty ? nil : batch)
+                self.watchStore?.sendLiveWorkoutTelemetry(payload)
+            }
+        }
+    }
+
+    private func stopLivePhoneStreaming(notifyEnded: Bool) {
+        telemetryBroadcastTask?.cancel()
+        telemetryBroadcastTask = nil
+        if motionManager.isDeviceMotionActive {
+            motionManager.stopDeviceMotionUpdates()
+        }
+        motionBuffer.clear()
+        if notifyEnded && !activeSessionId.isEmpty {
+            watchStore?.sendLiveWorkoutEnded(buildCurrentLivePayload())
+            activeSessionId = ""
+        }
     }
 
     private func computeZoneIndex(bpm: Int) -> Int {

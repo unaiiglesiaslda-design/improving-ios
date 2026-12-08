@@ -168,9 +168,32 @@ final class ImprovingStore {
     @ObservationIgnored var _dayOffsetMirror: Int = 0
     @ObservationIgnored var _dataRevMirror: Int = 0
 
-    // Isolated high-frequency observables (1 Hz timer / BLE stream) — forwarding properties never trigger unrelated view redraws!
+    // Isolated high-frequency observables (1 Hz timer / BLE stream / 20 Hz VBT motion) — never trigger unrelated view redraws!
     let restTimer = RestTimerState()
     let liveBleTelemetry = LiveBleTelemetryState()
+    let liveStrengthSession = LiveStrengthSessionController()
+    var showLiveWorkoutModal: Bool = false
+
+    func openLiveWorkout(attachTo workout: EffortEventItem? = nil) {
+        if let w = workout {
+            liveStrengthSession.startSession(
+                title: w.title,
+                fromWatch: false,
+                attachToWorkoutId: w.id,
+                attachDateIso: w.dateIso ?? selectedDateIso,
+                store: self
+            )
+        } else if !liveStrengthSession.isSessionActive {
+            liveStrengthSession.startSession(
+                title: "Fuerza funcional",
+                fromWatch: false,
+                store: self
+            )
+        } else {
+            liveStrengthSession.ensureWhoopImuStreamingIfConnected(store: self)
+        }
+        showLiveWorkoutModal = true
+    }
 
     var whoopLiveHrBpm: Int? {
         get { liveBleTelemetry.liveHrBpm }

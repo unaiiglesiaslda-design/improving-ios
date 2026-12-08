@@ -29,8 +29,13 @@ struct WorkoutAIExerciseLoggerSheet: View {
     let onClose: () -> Void
 
     enum EntryTab: String, CaseIterable {
-        case guided = "Por ejercicio (IA)"
-        case freeText = "Texto libre (IA)"
+        case guided = "Por ejercicio"
+        case live = "En directo"
+        case freeText = "Texto libre IA"
+    }
+
+    private var availableTabs: [EntryTab] {
+        store.isAIEnabled ? [.guided, .live, .freeText] : [.guided, .live]
     }
 
     @State private var selectedTab: EntryTab = .guided
@@ -60,17 +65,19 @@ struct WorkoutAIExerciseLoggerSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if !isEditingExisting && store.isAIEnabled {
+                    if !isEditingExisting {
                         Picker("Modo", selection: $selectedTab) {
-                            ForEach(EntryTab.allCases, id: \.self) { t in
+                            ForEach(availableTabs, id: \.self) { t in
                                 Text(t.rawValue).tag(t)
                             }
                         }
                         .pickerStyle(.segmented)
                     }
 
-                    if selectedTab == .guided || isEditingExisting || !store.isAIEnabled {
+                    if isEditingExisting || selectedTab == .guided {
                         guidedExerciseForm
+                    } else if selectedTab == .live {
+                        liveExerciseLaunchCard
                     } else {
                         freeTextAIForm
                     }
@@ -98,6 +105,74 @@ struct WorkoutAIExerciseLoggerSheet: View {
                     aiNote = ex.aiExplanation
                     detectedByLiveAI = ex.detectedByAI
                 }
+            }
+        }
+    }
+
+    // MARK: - Mode Live: Real-Time VBT Sensor Exercise (WHOOP 4.0 100 Hz + Apple Watch 50 Hz)
+
+    private var liveExerciseLaunchCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            BevelCard(cornerRadius: 18) {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "waveform.path.ecg")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(BevelColors.emeraldEnd)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("EJERCICIO EN DIRECTO · FASE 1 + FASE 3")
+                                .font(ImprovingFont.microLabel(10))
+                                .foregroundColor(BevelColors.emeraldEnd)
+                            Text("Sensor de movimiento WHOOP 4.0 + Apple Watch")
+                                .font(ImprovingFont.cardTitle(15))
+                                .foregroundColor(BevelColors.textPrimary)
+                        }
+                    }
+
+                    Text("Introduce solo el nombre del ejercicio y el peso. La app dibuja en tiempo real las fases concéntrica y excéntrica, cuenta repeticiones, mide profundidad/ROM, estima RIR/intensidad, detecta asimetría IZQ/DER y guarda cada serie con su minuto exacto en este entrenamiento.")
+                        .font(ImprovingFont.body(13))
+                        .foregroundColor(BevelColors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 8) {
+                        Label(store.whoopConnected ? "WHOOP 100 Hz lista" : "WHOOP sin conectar", systemImage: "waveform.path.ecg")
+                            .font(ImprovingFont.caption(11.5))
+                            .fontWeight(.semibold)
+                            .foregroundColor(store.whoopConnected ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(store.whoopConnected ? BevelColors.greenSoftBg : BevelColors.amberSoftBg))
+
+                        Label(store.liveStrengthSession.startedFromWatch ? "Watch en directo" : "Bi-muñeca lista", systemImage: "applewatch")
+                            .font(ImprovingFont.caption(11.5))
+                            .fontWeight(.semibold)
+                            .foregroundColor(BevelColors.skyBlue)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(BevelColors.skySoftBg))
+                    }
+
+                    Button {
+                        AppHaptics.success()
+                        onClose()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            store.openLiveWorkout(attachTo: workout)
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 13, weight: .bold))
+                            Text("Abrir Ejercicio en directo")
+                                .font(ImprovingFont.cardTitle(15))
+                        }
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(Capsule().fill(BevelColors.emeraldEnd))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(16)
             }
         }
     }

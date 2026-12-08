@@ -16,6 +16,7 @@ struct WorkoutDetailScreen: View {
     @State private var showFullMapSheet: Bool = false
     @State private var showExerciseLoggerSheet: Bool = false
     @State private var editingExercise: WorkoutExerciseEntry? = nil
+    @State private var inspectedFinishedSet: InspectedFinishedSetContext? = nil
     @State private var scrollOffset: CGFloat = 0
 
     private var liveWorkout: EffortEventItem {
@@ -253,6 +254,14 @@ struct WorkoutDetailScreen: View {
                 workout: w,
                 initialExerciseToEdit: nil,
                 onClose: { showExerciseLoggerSheet = false }
+            )
+        }
+        .sheet(item: $inspectedFinishedSet) { ctx in
+            CompletedSetVbtDetailSheet(
+                exerciseName: ctx.exerciseName,
+                setNumber: ctx.setNumber,
+                setEntry: ctx.setEntry,
+                onClose: { inspectedFinishedSet = nil }
             )
         }
         .sheet(item: $editingExercise) { ex in
@@ -1082,6 +1091,74 @@ struct WorkoutDetailScreen: View {
                         }
                     }
 
+                    // Workout Timeline Strip showing exact moments when live VBT sets were recorded!
+                    let timedSets: [(exerciseName: String, setNumber: Int, set: WorkoutExerciseSetEntry, offsetSec: Int)] = exercises.flatMap { ex in
+                        ex.sets.enumerated().compactMap { idx, s in
+                            guard let off = s.workoutOffsetStartSec else { return nil }
+                            return (ex.name, idx + 1, s, off)
+                        }
+                    }.sorted { $0.offsetSec < $1.offsetSec }
+
+                    if !timedSets.isEmpty {
+                        let totalDurSec = max(w.totalDurationSec ?? (w.durationMin * 60), (timedSets.last?.offsetSec ?? 60) + 60, 60)
+                        BevelCard(cornerRadius: 16) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Image(systemName: "timeline.selection")
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundColor(BevelColors.skyBlue)
+                                    Text("LÍNEA TEMPORAL DE SERIES EN EL ENTRENO")
+                                        .font(ImprovingFont.microLabel(9.5))
+                                        .foregroundColor(BevelColors.textMuted)
+                                    Spacer()
+                                    Text("Toca una serie")
+                                        .font(ImprovingFont.caption(10.5))
+                                        .foregroundColor(BevelColors.textMuted)
+                                }
+
+                                GeometryReader { geo in
+                                    ZStack(alignment: .leading) {
+                                        Capsule()
+                                            .fill(BevelColors.cardSubtle)
+                                            .frame(height: 10)
+                                        ForEach(timedSets, id: \.set.id) { item in
+                                            let frac = min(max(Double(item.offsetSec) / Double(totalDurSec), 0.0), 0.96)
+                                            let rir = item.set.vbtTelemetry?.estimatedRir ?? 2
+                                            let dotColor: Color = rir <= 1 ? BevelColors.coralHigh : (rir == 2 ? BevelColors.amberStart : BevelColors.emeraldEnd)
+                                            Button {
+                                                AppHaptics.selection()
+                                                inspectedFinishedSet = InspectedFinishedSetContext(
+                                                    exerciseName: item.exerciseName,
+                                                    setNumber: item.setNumber,
+                                                    setEntry: item.set
+                                                )
+                                            } label: {
+                                                RoundedRectangle(cornerRadius: 3)
+                                                    .fill(dotColor)
+                                                    .frame(width: 8, height: 18)
+                                            }
+                                            .buttonStyle(.plain)
+                                            .offset(x: CGFloat(frac) * max(geo.size.width - 10, 1))
+                                        }
+                                    }
+                                }
+                                .frame(height: 20)
+
+                                HStack {
+                                    Text("00:00")
+                                    Spacer()
+                                    Text(formatClockDuration(seconds: totalDurSec / 2))
+                                    Spacer()
+                                    Text(formatClockDuration(seconds: totalDurSec))
+                                }
+                                .font(ImprovingFont.microLabel(9))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textMuted)
+                            }
+                            .padding(12)
+                        }
+                    }
+
                     ForEach(exercises) { ex in
                         BevelCard(cornerRadius: 18) {
                             VStack(alignment: .leading, spacing: 10) {
@@ -1145,22 +1222,74 @@ struct WorkoutDetailScreen: View {
                                     }
                                 }
 
-                                // Individual sets list (weight + reps OR time)
+                                // Individual sets list (weight + reps OR time — clickable for full VBT set telemetry!)
                                 VStack(spacing: 5) {
                                     ForEach(Array(ex.sets.enumerated()), id: \.element.id) { idx, s in
-                                        HStack {
-                                            Text("Serie \(idx + 1)")
-                                                .font(ImprovingFont.caption(12))
-                                                .foregroundColor(BevelColors.textMuted)
-                                            Spacer()
-                                            Text(formatSetDisplay(set: s, mode: ex.trackingMode))
-                                                .font(ImprovingFont.cardTitle(13.5))
-                                                .monospacedDigit()
-                                                .foregroundColor(BevelColors.textPrimary)
+                                        Button {
+                                            AppHaptics.selection()
+                                            inspectedFinishedSet = InspectedFinishedSetContext(
+                                                exerciseName: ex.name,
+                                                setNumber: idx + 1,
+                                                setEntry: s
+                                            )
+                                        } label: {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                HStack(spacing: 6) {
+                                                    Text("Serie \(idx + 1)")
+                                                        .font(ImprovingFont.caption(12))
+                                                        .fontWeight(.semibold)
+                                                        .foregroundColor(BevelColors.textPrimary)
+                                                    if let off = s.workoutOffsetRangeLabel {
+                                                        Text("Min \(off)")
+                                                            .font(ImprovingFont.microLabel(9))
+                                                            .monospacedDigit()
+                                                            .foregroundColor(BevelColors.skyBlue)
+                                                            .padding(.horizontal, 6)
+                                                            .padding(.vertical, 1.5)
+                                                            .background(Capsule().fill(BevelColors.skySoftBg))
+                                                    } else if let clk = s.clockTimeLabel {
+                                                        Text(clk)
+                                                            .font(ImprovingFont.microLabel(9))
+                                                            .monospacedDigit()
+                                                            .foregroundColor(BevelColors.textMuted)
+                                                    }
+                                                    Spacer()
+                                                    Text(formatSetDisplay(set: s, mode: ex.trackingMode))
+                                                        .font(ImprovingFont.cardTitle(13.5))
+                                                        .monospacedDigit()
+                                                        .foregroundColor(BevelColors.textPrimary)
+                                                    if s.completed {
+                                                        Image(systemName: "chevron.right")
+                                                            .font(.system(size: 10, weight: .bold))
+                                                            .foregroundColor(s.hasVbtDetails ? BevelColors.emeraldEnd : BevelColors.textMuted)
+                                                    }
+                                                }
+                                                if let vbt = s.vbtTelemetry {
+                                                    HStack(spacing: 8) {
+                                                        Text(String(format: "%.2f m/s", vbt.meanConcentricVelMs))
+                                                            .foregroundColor(BevelColors.emeraldEnd)
+                                                        Text("ROM \(vbt.avgDepthPct)%")
+                                                            .foregroundColor(vbt.partialRepsCount > 0 ? BevelColors.amberStart : BevelColors.periwinkleStart)
+                                                        Text("RIR \(vbt.estimatedRir)")
+                                                            .foregroundColor(BevelColors.amberStart)
+                                                        if vbt.dualWristFusionUsed, let asym = vbt.avgAsymmetryPct {
+                                                            Text(String(format: "Asim %.0f%%", abs(asym)))
+                                                                .foregroundColor(abs(asym) >= 10 ? BevelColors.coralHigh : BevelColors.skyBlue)
+                                                        }
+                                                        Spacer()
+                                                        Text(vbt.stimulusLabel)
+                                                            .foregroundColor(BevelColors.textMuted)
+                                                            .lineLimit(1)
+                                                    }
+                                                    .font(ImprovingFont.caption(10.5))
+                                                    .monospacedDigit()
+                                                }
+                                            }
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 7)
+                                            .background(RoundedRectangle(cornerRadius: 9).fill(BevelColors.cardSubtle))
                                         }
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(RoundedRectangle(cornerRadius: 9).fill(BevelColors.cardSubtle))
+                                        .buttonStyle(.plain)
                                     }
                                 }
                             }

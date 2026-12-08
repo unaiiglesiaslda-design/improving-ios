@@ -492,6 +492,98 @@ enum ExerciseTrackingMode: String, Codable, CaseIterable, Identifiable, Hashable
     }
 }
 
+enum StrengthRepPhase: String, Codable, Equatable, Hashable, Sendable {
+    case rest
+    case eccentric
+    case pause
+    case concentric
+
+    var displayLabel: String {
+        switch self {
+        case .rest: return "Reposo"
+        case .eccentric: return "Excéntrica"
+        case .pause: return "Pausa"
+        case .concentric: return "Concéntrica"
+        }
+    }
+}
+
+/// Compact ~12 Hz waveform point saved inside a completed set so clicking any finished set
+/// replays its exact concentric/eccentric/pause motion curve in full color.
+struct VbtSavedWavePoint: Identifiable, Codable, Equatable, Hashable, Sendable {
+    var id: Int { idx }
+    var idx: Int
+    var timeSec: Double
+    var displacementCm: Double
+    var velocityMs: Double
+    var phase: StrengthRepPhase
+}
+
+/// Complete biomechanical & dual-wrist telemetry for one individual repetition inside a set.
+struct VbtRepMetric: Identifiable, Codable, Equatable, Hashable, Sendable {
+    var id: Int { repNumber }
+    var repNumber: Int
+    var offsetSecInSet: Double
+    var concentricMeanVelMs: Double
+    var concentricPeakVelMs: Double
+    var eccentricDurationSec: Double
+    var pauseDurationSec: Double
+    var concentricDurationSec: Double
+    var romCm: Double
+    var romArcDeg: Double
+    var depthPct: Int
+    var peakPowerW: Double
+    var meanPowerW: Double
+    var velocityLossPct: Double
+    var isPartialRep: Bool
+    var hadBounceOrImpulse: Bool
+    // Phase 3: Bi-wrist fusion (WHOOP left + Apple Watch right)
+    var watchPairedVelMs: Double? = nil
+    var watchPairedRomCm: Double? = nil
+    var asymmetryPct: Double? = nil // + = derecha más rápida, - = izquierda más rápida
+}
+
+/// Full persisted VBT + Phase 3 bi-wrist + cardiac HRR telemetry attached to a completed set.
+struct VbtSetTelemetry: Codable, Equatable, Hashable, Sendable {
+    var sensorsUsedLabel: String
+    var meanConcentricVelMs: Double
+    var peakConcentricVelMs: Double
+    var firstRepVelMs: Double
+    var lastRepVelMs: Double
+    var velocityLossPct: Double
+    var estimatedRir: Int
+    var estimatedRpe: Int
+    var avgRomCm: Double
+    var avgRomArcDeg: Double
+    var avgDepthPct: Int
+    var partialRepsCount: Int
+    var totalTutSec: Double
+    var eccentricTutSec: Double
+    var concentricTutSec: Double
+    var peakPowerW: Double
+    var meanPowerW: Double
+    var totalWorkJ: Double
+    var formQualityScore: Int
+    var stimulusLabel: String
+    var interpretationSummary: String
+    // Cardiac telemetry during & right after the set (Phase 3 HRR)
+    var startHrBpm: Int? = nil
+    var peakHrBpm: Int? = nil
+    var hrrDropBpm: Int? = nil
+    var restBeforeSec: Int? = nil
+    // Bi-wrist asymmetry summary (Phase 3)
+    var dualWristFusionUsed: Bool = false
+    var avgAsymmetryPct: Double? = nil
+    var dominantSideLabel: String? = nil
+    var leftMeanVelMs: Double? = nil
+    var rightMeanVelMs: Double? = nil
+    var leftAvgRomCm: Double? = nil
+    var rightAvgRomCm: Double? = nil
+    // Per-rep breakdown & saved phase wave for replay on set click
+    var reps: [VbtRepMetric] = []
+    var waveSamples: [VbtSavedWavePoint] = []
+}
+
 struct WorkoutExerciseSetEntry: Identifiable, Codable, Equatable, Hashable {
     let id: String
     var weightKg: Double
@@ -499,9 +591,20 @@ struct WorkoutExerciseSetEntry: Identifiable, Codable, Equatable, Hashable {
     var durationSeconds: Int?
     var setKind: StrengthSetKind = .effective
     var completed: Bool = true
+    /// Exact wall-clock timestamps & relative workout timeline offsets so every finished set knows
+    /// exactly when during the workout it was performed and overlays on the HR timeline.
+    var startedAtEpochSec: Int64? = nil
+    var endedAtEpochSec: Int64? = nil
+    var workoutOffsetStartSec: Int? = nil
+    var workoutOffsetEndSec: Int? = nil
+    var restBeforeSec: Int? = nil
+    /// Full persisted VBT motion + bi-wrist + HRR telemetry (clickable in live & workout history!).
+    var vbtTelemetry: VbtSetTelemetry? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, weightKg, reps, durationSeconds, setKind, completed
+        case startedAtEpochSec, endedAtEpochSec, workoutOffsetStartSec, workoutOffsetEndSec, restBeforeSec
+        case vbtTelemetry
     }
 
     init(
@@ -510,7 +613,13 @@ struct WorkoutExerciseSetEntry: Identifiable, Codable, Equatable, Hashable {
         reps: Int? = nil,
         durationSeconds: Int? = nil,
         setKind: StrengthSetKind = .effective,
-        completed: Bool = true
+        completed: Bool = true,
+        startedAtEpochSec: Int64? = nil,
+        endedAtEpochSec: Int64? = nil,
+        workoutOffsetStartSec: Int? = nil,
+        workoutOffsetEndSec: Int? = nil,
+        restBeforeSec: Int? = nil,
+        vbtTelemetry: VbtSetTelemetry? = nil
     ) {
         self.id = id
         self.weightKg = weightKg
@@ -518,6 +627,12 @@ struct WorkoutExerciseSetEntry: Identifiable, Codable, Equatable, Hashable {
         self.durationSeconds = durationSeconds
         self.setKind = setKind
         self.completed = completed
+        self.startedAtEpochSec = startedAtEpochSec
+        self.endedAtEpochSec = endedAtEpochSec
+        self.workoutOffsetStartSec = workoutOffsetStartSec
+        self.workoutOffsetEndSec = workoutOffsetEndSec
+        self.restBeforeSec = restBeforeSec
+        self.vbtTelemetry = vbtTelemetry
     }
 
     init(from decoder: Decoder) throws {
@@ -528,6 +643,31 @@ struct WorkoutExerciseSetEntry: Identifiable, Codable, Equatable, Hashable {
         durationSeconds = try c.decodeIfPresent(Int.self, forKey: .durationSeconds)
         setKind = try c.decodeIfPresent(StrengthSetKind.self, forKey: .setKind) ?? .effective
         completed = try c.decodeIfPresent(Bool.self, forKey: .completed) ?? true
+        startedAtEpochSec = try c.decodeIfPresent(Int64.self, forKey: .startedAtEpochSec)
+        endedAtEpochSec = try c.decodeIfPresent(Int64.self, forKey: .endedAtEpochSec)
+        workoutOffsetStartSec = try c.decodeIfPresent(Int.self, forKey: .workoutOffsetStartSec)
+        workoutOffsetEndSec = try c.decodeIfPresent(Int.self, forKey: .workoutOffsetEndSec)
+        restBeforeSec = try c.decodeIfPresent(Int.self, forKey: .restBeforeSec)
+        vbtTelemetry = try c.decodeIfPresent(VbtSetTelemetry.self, forKey: .vbtTelemetry)
+    }
+
+    var hasVbtDetails: Bool {
+        vbtTelemetry != nil
+    }
+
+    var workoutOffsetRangeLabel: String? {
+        guard let s = workoutOffsetStartSec, s >= 0 else { return nil }
+        let sTxt = String(format: "%02d:%02d", s / 60, s % 60)
+        if let e = workoutOffsetEndSec, e >= s {
+            let eTxt = String(format: "%02d:%02d", e / 60, e % 60)
+            return "\(sTxt)–\(eTxt)"
+        }
+        return sTxt
+    }
+
+    var clockTimeLabel: String? {
+        guard let ep = startedAtEpochSec else { return nil }
+        return AppFormatters.hhmmString(from: Date(timeIntervalSince1970: Double(ep)))
     }
 }
 
@@ -2935,6 +3075,7 @@ struct DeepLinkRequest: Equatable {
         case sueno
         case esfuerzo
         case workoutDetail
+        case liveWorkout
         case dispositivos
         case askBevel
     }

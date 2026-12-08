@@ -145,6 +145,7 @@ struct FitnessScreen: View {
                                 .foregroundColor(BevelColors.textPrimary)
                             Spacer()
                             Menu {
+                                Button("Ejercicio en directo (VBT)", systemImage: "waveform.path.ecg") { store.openLiveWorkout() }
                                 Button("Registrar entrenamiento", systemImage: "plus.circle") { showWorkoutLoggerSheet = true }
                                 Button("Gestionar rutinas", systemImage: "list.bullet.rectangle") { showRoutinesLibrarySheet = true }
                                 Button("Grupos musculares", systemImage: "figure.strengthtraining.traditional") { onOpenCardioMetric(.muscleGroups) }
@@ -233,6 +234,10 @@ struct FitnessScreen: View {
                 }
 
                 LazyVStack(alignment: .leading, spacing: 22) {
+                    LiveWorkoutFloatingBanner(store: store) {
+                        store.openLiveWorkout()
+                    }
+
                     // 2. 4-Hour Time-Aware Fitness-Focused Live AI Coaching Card
                     LiveAiCoachingCard(
                         section: .fitness,
@@ -911,6 +916,39 @@ struct StrengthSessionLoggerSheet: View {
                         }
                         .padding(14)
                     }
+
+                    // Live VBT Strength Mode shortcut (WHOOP 4.0 100 Hz + Apple Watch 50 Hz)
+                    Button {
+                        AppHaptics.selection()
+                        onClose()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            store.openLiveWorkout()
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "waveform.path.ecg")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(width: 34, height: 34)
+                                .background(Circle().fill(BevelColors.emeraldEnd))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Ejercicio en directo (VBT)")
+                                    .font(ImprovingFont.cardTitle(14))
+                                    .foregroundColor(BevelColors.textPrimary)
+                                Text("Gráfico concéntrica/excéntrica, reps, profundidad, RIR y descanso por FC.")
+                                    .font(ImprovingFont.caption(11))
+                                    .foregroundColor(BevelColors.textSecondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(BevelColors.emeraldEnd)
+                        }
+                        .padding(12)
+                        .background(RoundedRectangle(cornerRadius: 16).fill(BevelColors.card))
+                        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(BevelColors.emeraldEnd.opacity(0.45), lineWidth: 1.0))
+                    }
+                    .buttonStyle(.plain)
 
                     // Rest timer card (observes isolated RestTimerState so 1 Hz ticks never redraw the whole app)
                     RestTimerCardView(timer: store.restTimer) {

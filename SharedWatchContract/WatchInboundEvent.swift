@@ -8,7 +8,36 @@ struct WatchCompletedSetPayload: Codable, Equatable, Sendable {
     var primaryMuscleRawValues: [String]
 }
 
-/// Idempotent event transferred from Apple Watch -> iPhone via `WCSession.transferUserInfo`.
+/// Compact 6-axis motion sample streamed from Apple Watch (`CMDeviceMotion`) to iPhone
+/// during live Strength sessions for Phase 3 Bi-Wrist Fusion (WHOOP left + Watch right).
+struct WatchLiveMotionSample: Codable, Equatable, Sendable {
+    var t: Double  // unix timestamp seconds
+    var ax: Double // total/user accel X in g
+    var ay: Double // Y in g
+    var az: Double // Z in g
+    var gx: Double // rotation rate X in deg/s
+    var gy: Double // Y in deg/s
+    var gz: Double // Z in deg/s
+}
+
+/// Real-time live workout state + optional 20 Hz IMU batch streamed from Apple Watch -> iPhone.
+struct WatchLiveWorkoutPayload: Codable, Equatable, Sendable {
+    var sessionId: String
+    var workoutTitle: String
+    var isFunctionalStrength: Bool
+    var isStrength: Bool
+    var startedAtEpoch: Double
+    var elapsedSec: Int
+    var liveHrBpm: Int
+    var activeKcal: Int
+    var liveZoneIndex: Int
+    var isPaused: Bool
+    var currentExerciseName: String?
+    var completedSetsCount: Int
+    var motionBatch: [WatchLiveMotionSample]?
+}
+
+/// Idempotent event transferred from Apple Watch -> iPhone via `WCSession.sendMessage` / `transferUserInfo`.
 /// Every event carries a unique `eventId` so retries never create duplicate workouts, water glasses, or wake records.
 struct WatchInboundEvent: Codable, Equatable, Sendable {
     static let userInfoKey = "improving_watch_event_json"
@@ -24,6 +53,9 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
         case lightsOutCancelled
         case updateWorkoutRpe
         case logCardioWorkout
+        case liveWorkoutStarted
+        case liveWorkoutTelemetry
+        case liveWorkoutEnded
     }
 
     var eventId: String
@@ -46,6 +78,7 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
     var alarmTargetDate: Date?
     var wakeRecord: WatchSmartAlarmWakeRecord?
     var lightsOutDate: Date?
+    var liveWorkout: WatchLiveWorkoutPayload?
 
     init(
         eventId: String = UUID().uuidString,
@@ -67,7 +100,8 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
         alarmWindowStartDate: Date? = nil,
         alarmTargetDate: Date? = nil,
         wakeRecord: WatchSmartAlarmWakeRecord? = nil,
-        lightsOutDate: Date? = nil
+        lightsOutDate: Date? = nil,
+        liveWorkout: WatchLiveWorkoutPayload? = nil
     ) {
         self.eventId = eventId
         self.kind = kind
@@ -89,6 +123,7 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
         self.alarmTargetDate = alarmTargetDate
         self.wakeRecord = wakeRecord
         self.lightsOutDate = lightsOutDate
+        self.liveWorkout = liveWorkout
     }
 
     func encodedUserInfo() -> [String: Any]? {

@@ -243,6 +243,11 @@ struct HoyScreen: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
+                // Actividad en vivo (Fuerza funcional / VBT) visible siempre que haya un entreno activo
+                LiveWorkoutFloatingBanner(store: store) {
+                    store.openLiveWorkout()
+                }
+
                 // Clean HealthKit connection CTA when no real data has been synced yet (strict zero-fabrication!)
                 if !store.hasImportedOrPairedRealData && store.realHistory.isEmpty {
                     Button { onNavigate(.dispositivos) } label: {

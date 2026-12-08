@@ -1867,6 +1867,7 @@ extension ImprovingStore {
         }
 
         realHistory[targetIso] = d
+        _ = liveStrengthSession.attachPendingLiveExercisesIfMatched(into: &realHistory)
         if !hasImportedOrPairedRealData {
             simulatedHistory[targetIso] = d
         }
@@ -1965,8 +1966,8 @@ extension ImprovingStore {
                         secondaryMuscles: secondaries,
                         completed: true,
                         setKind: set.setKind,
-                        rpe: w.rpe,
-                        rir: nil,
+                        rpe: set.vbtTelemetry?.estimatedRpe ?? w.rpe,
+                        rir: set.vbtTelemetry?.estimatedRir,
                         durationSeconds: ex.trackingMode == .time ? set.durationSeconds : nil,
                         workoutId: workoutId
                     )
@@ -2242,6 +2243,7 @@ extension ImprovingStore {
         }
 
         realHistory[targetIso] = d
+        _ = liveStrengthSession.attachPendingLiveExercisesIfMatched(into: &realHistory)
         if !hasImportedOrPairedRealData {
             simulatedHistory[targetIso] = d
         }

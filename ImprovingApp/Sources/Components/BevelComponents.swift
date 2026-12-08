@@ -1301,6 +1301,7 @@ struct QuickActionsOverlaySheet: View {
     let onLogWorkout: () -> Void
     let onOpenWeeklyReview: () -> Void
     let onOpenDevices: () -> Void
+    var onOpenLiveWorkout: (() -> Void)? = nil
 
     @State private var waterAddedFlash: Bool = false
 
@@ -1398,6 +1399,25 @@ struct QuickActionsOverlaySheet: View {
                         quickActionTile("Registrar entreno", icon: "dumbbell.fill", action: onLogWorkout)
                         Spacer()
                         quickActionTile("Resumen 7 días", icon: "calendar.badge.checkmark", action: onOpenWeeklyReview)
+                    }
+
+                    if let onOpenLiveWorkout {
+                        Button(action: onOpenLiveWorkout) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "waveform.path.ecg")
+                                    .font(.system(size: 13.5, weight: .bold))
+                                Text("Ejercicio en directo (WHOOP 4.0 + Watch)")
+                                    .font(ImprovingFont.cardTitle(13))
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .bold))
+                            }
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(Capsule().fill(BevelColors.emeraldEnd))
+                        }
+                        .buttonStyle(.plain)
                     }
 
                     Button(action: onOpenDevices) {

@@ -179,6 +179,20 @@ struct WatchActiveWorkoutView: View {
                 }
 
                 // Active Haptic Rest Timer Banner
+                if wm.isStrengthMode && store.isPhoneReachable {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(WatchPalette.recoveryGreen)
+                            .frame(width: 6, height: 6)
+                        Text("iPhone en directo · IMU activo")
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(WatchPalette.recoveryGreen)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(WatchPalette.recoveryGreen.opacity(0.14)))
+                }
+
                 if wm.restRunning {
                     HStack {
                         Label(
