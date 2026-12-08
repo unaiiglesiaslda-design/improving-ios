@@ -1,0 +1,714 @@
+import XCTest
+import Foundation
+import AppleWatchReader
+import WhoopProtocol
+import WhoopBLE
+@testable import Improving
+
+final class MasterplanM1ToM4Tests: XCTestCase {
+
+    private var utcCalendar: Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        return cal
+    }
+
+    private func makeWhoopBin(
+        dayStartEp: Int64,
+        minute: Int,
+        bpm: Double,
+        rmssd: Double? = nil,
+        rrBeats: Int = 0,
+        motion: Double? = nil,
+        steps: Int? = nil,
+        rsaResp: Double? = nil
+    ) -> WhoopBleFiveMinBin {
+        WhoopBleFiveMinBin(
+            minuteOfDay: minute,
+            epochSec: dayStartEp + Int64(minute * 60),
+            avgHrBpm: bpm,
+            minHrBpm: bpm - 2,
+            maxHrBpm: bpm + 2,
+            hrSampleCount: 120,
+            rmssdMs: rmssd,
+            rrBeatCount: rrBeats,
+            rsaRespRpm: rsaResp,
+            motionDeltaG: motion,
+            stepDelta: steps,
+            isHistoricalAuthoritative: true
+        )
+    }
+
+    // MARK: - M1: Multi-Sensor Automatic Nap Detection & Confirmation
+
+    func testM1WhoopNapDetectionMicroTurnBridgeStepVetoAndCouchRejection() throws {
+        let cal = utcCalendar
+        let iso = "2026-12-05"
+        let dayDt = try XCTUnwrap(AppFormatters.parseIsoDay(iso, calendar: cal))
+        let dayStart = Int64(cal.startOfDay(for: dayDt).timeIntervalSince1970)
+
+        var bins: [WhoopBleFiveMinBin] = []
+        // Daytime awake baseline: 10:00-14:00 at 68 bpm, 0.08g
+        for m in stride(from: 10 * 60, to: 14 * 60, by: 5) {
+            bins.append(makeWhoopBin(dayStartEp: dayStart, minute: m, bpm: 68, rmssd: 44, rrBeats: 240, motion: 0.08))
+        }
+        // Real 40-min afternoon nap 15:00-15:40 (with 1-bin micro-turn at 15:20!)
+        for m in stride(from: 15 * 60, to: 15 * 60 + 40, by: 5) {
+            let isMicroTurn = (m == 15 * 60 + 20)
+            bins.append(makeWhoopBin(
+                dayStartEp: dayStart,
+                minute: m,
+                bpm: isMicroTurn ? 59 : 51,
+                rmssd: isMicroTurn ? 55 : 74,
+                rrBeats: 220,
+                motion: isMicroTurn ? 0.07 : 0.012
+            ))
+        }
+        // Movie on sofa 18:00-19:30: still-ish (0.04g) but elevated HR 67 bpm -> MUST NOT trigger false nap!
+        for m in stride(from: 18 * 60, to: 19 * 60 + 30, by: 5) {
+            bins.append(makeWhoopBin(dayStartEp: dayStart, minute: m, bpm: 67, rmssd: 42, rrBeats: 220, motion: 0.04))
+        }
+
+        // 1. Without walking steps -> detects the 40-min afternoon nap cleanly as pendingConfirmation (couch ignored!)
+        let detected = NapDetectionEngine.detectAndReconcileNaps(
+            dateIso: iso,
+            watchRaw: nil,
+            whoopDayBins: bins,
+            primarySleepStartEpoch: dayStart - 3600,
+            primarySleepEndEpoch: dayStart + 7 * 3600,
+            workouts: [],
+            restingHrHint: 50.0,
+            daytimeHrRef: 68.0,
+            existingNaps: [],
+            autoDetectionEnabled: true,
+            requireConfirmation: true,
+            calendar: cal
+        )
+        XCTAssertEqual(detected.count, 1, "Must detect exactly the real afternoon nap and ignore the sofa movie")
+        let nap = try XCTUnwrap(detected.first)
+        XCTAssertEqual(nap.status, .pendingConfirmation)
+        XCTAssertGreaterThanOrEqual(nap.durationMinutes, 35)
+        XCTAssertLessThanOrEqual(nap.durationMinutes, 45)
+        XCTAssertEqual(nap.source, .whoopBLE)
+
+        // 2. Apple Watch step veto during 15:00-15:40 blocks false nap detection
+        var watchSteps: [Int: Int] = [:]
+        for m in stride(from: 15 * 60, to: 15 * 60 + 40, by: 5) {
+            watchSteps[m / 5] = 65
+        }
+        let watchWithSteps = WatchRawDaySnapshot(
+            dateIso: iso,
+            capturedAtEpoch: Double(dayStart + 20 * 3600),
+            stepBuckets5m: watchSteps
+        )
+        let vetoed = NapDetectionEngine.detectAndReconcileNaps(
+            dateIso: iso,
+            watchRaw: watchWithSteps,
+            whoopDayBins: bins,
+            primarySleepStartEpoch: dayStart - 3600,
+            primarySleepEndEpoch: dayStart + 7 * 3600,
+            workouts: [],
+            restingHrHint: 50.0,
+            daytimeHrRef: 68.0,
+            existingNaps: [],
+            autoDetectionEnabled: true,
+            requireConfirmation: true,
+            calendar: cal
+        )
+        XCTAssertTrue(vetoed.isEmpty, "Watch steps during candidate window must veto false nap detection")
+
+        // 3. Dismissed nap stays dismissed across re-reconciliations (never nags again!)
+        var dismissedNap = nap
+        dismissedNap.status = .dismissed
+        let afterDismiss = NapDetectionEngine.detectAndReconcileNaps(
+            dateIso: iso,
+            watchRaw: nil,
+            whoopDayBins: bins,
+            primarySleepStartEpoch: dayStart - 3600,
+            primarySleepEndEpoch: dayStart + 7 * 3600,
+            workouts: [],
+            restingHrHint: 50.0,
+            daytimeHrRef: 68.0,
+            existingNaps: [dismissedNap],
+            autoDetectionEnabled: true,
+            requireConfirmation: true,
+            calendar: cal
+        )
+        XCTAssertEqual(afterDismiss.count, 1)
+        XCTAssertEqual(afterDismiss.first?.status, .dismissed)
+    }
+
+    func testM1DualSensorNapDeduplicationAndWatchInferredTier3() throws {
+        let cal = utcCalendar
+        let iso = "2026-12-06"
+        let dayDt = try XCTUnwrap(AppFormatters.parseIsoDay(iso, calendar: cal))
+        let dayStart = Int64(cal.startOfDay(for: dayDt).timeIntervalSince1970)
+        let napStart = dayStart + 15 * 3600
+        let napEnd = napStart + 35 * 60
+
+        // Both Apple Watch HealthKit AND WHOOP BLE record overlapping 15:00-15:35 nap
+        let watchRaw = WatchRawDaySnapshot(
+            dateIso: iso,
+            capturedAtEpoch: Double(dayStart + 18 * 3600),
+            healthKitNaps: [
+                WatchRawNapSpan(startEpochSec: napStart, endEpochSec: napEnd, asleepMinutes: 35, sourceName: "Apple Watch")
+            ],
+            stepBuckets5m: [:]
+        )
+        var whoopBins: [WhoopBleFiveMinBin] = []
+        for m in stride(from: 10 * 60, to: 14 * 60, by: 5) {
+            whoopBins.append(makeWhoopBin(dayStartEp: dayStart, minute: m, bpm: 70, motion: 0.08))
+        }
+        for m in stride(from: 15 * 60, to: 15 * 60 + 35, by: 5) {
+            whoopBins.append(makeWhoopBin(dayStartEp: dayStart, minute: m, bpm: 51, rmssd: 72, rrBeats: 210, motion: 0.012))
+        }
+
+        let fusedNaps = NapDetectionEngine.detectAndReconcileNaps(
+            dateIso: iso,
+            watchRaw: watchRaw,
+            whoopDayBins: whoopBins,
+            primarySleepStartEpoch: dayStart - 3600,
+            primarySleepEndEpoch: dayStart + 7 * 3600,
+            workouts: [],
+            restingHrHint: 50.0,
+            daytimeHrRef: 70.0,
+            existingNaps: [],
+            autoDetectionEnabled: true,
+            requireConfirmation: true,
+            calendar: cal
+        )
+        XCTAssertEqual(fusedNaps.count, 1, "Overlapping Watch + WHOOP nap must fuse into ONE Dual Fusion session, never double-counted")
+        XCTAssertEqual(fusedNaps.first?.source, .dualFusion)
+        XCTAssertGreaterThanOrEqual(fusedNaps.first?.confidencePct ?? 0, 90)
+
+        // Tier 3 Watch-only inferred nap (no HealthKit nap, no WHOOP bins: pure HR dip + 0 steps + basal kcal)
+        var watchHr: [TimedBiometricPoint] = []
+        var watchSteps: [Int: Int] = [:]
+        var watchKcal: [Int: Double] = [:]
+        for m in stride(from: 10 * 60, to: 13 * 60, by: 5) {
+            watchHr.append(TimedBiometricPoint(minuteOfDay: m, value: 72.0, epochSec: dayStart + Int64(m * 60)))
+            watchSteps[m / 5] = 45
+            watchKcal[m / 5] = 8.0
+        }
+        for m in stride(from: 14 * 60, to: 14 * 60 + 40, by: 5) {
+            watchHr.append(TimedBiometricPoint(minuteOfDay: m, value: 52.0, epochSec: dayStart + Int64(m * 60)))
+            watchSteps[m / 5] = 0
+            watchKcal[m / 5] = 0.2
+        }
+        let watchOnlyRaw = WatchRawDaySnapshot(
+            dateIso: iso,
+            capturedAtEpoch: Double(dayStart + 18 * 3600),
+            restingHrBpm: 51.0,
+            intradayHr5m: watchHr,
+            stepBuckets5m: watchSteps,
+            activeKcalBuckets5m: watchKcal
+        )
+        let inferred = NapDetectionEngine.detectAndReconcileNaps(
+            dateIso: iso,
+            watchRaw: watchOnlyRaw,
+            whoopDayBins: [],
+            primarySleepStartEpoch: dayStart - 3600,
+            primarySleepEndEpoch: dayStart + 7 * 3600,
+            workouts: [],
+            restingHrHint: 51.0,
+            daytimeHrRef: 72.0,
+            existingNaps: [],
+            autoDetectionEnabled: true,
+            requireConfirmation: true,
+            calendar: cal
+        )
+        XCTAssertEqual(inferred.count, 1, "Watch-only Tier 3 quiet HR dip + 0 steps should infer a candidate nap")
+        XCTAssertEqual(inferred.first?.source, .watchInferred)
+        XCTAssertEqual(inferred.first?.status, .pendingConfirmation)
+    }
+
+    // MARK: - M2: Bulletproof Immutable Dual-Sensor Fusion (Morning Bug, Commutativity, Idempotence, Mode Switching)
+
+    func testM2MorningAppleHealthBugFixedCommutativeIdempotentAndLossless() throws {
+        let cal = utcCalendar
+        let prevIso = "2026-12-07"
+        let wakeIso = "2026-12-08"
+        let prevDt = try XCTUnwrap(AppFormatters.parseIsoDay(prevIso, calendar: cal))
+        let wakeDt = try XCTUnwrap(AppFormatters.parseIsoDay(wakeIso, calendar: cal))
+        let prevStart = Int64(cal.startOfDay(for: prevDt).timeIntervalSince1970)
+        let wakeStart = Int64(cal.startOfDay(for: wakeDt).timeIntervalSince1970)
+
+        // Build complete WHOOP overnight cache (23:00 -> 07:00, 8h): HRV ~78 ms, RHR ~49 bpm
+        var prevBins: [Int: WhoopBleFiveMinBin] = [:]
+        var wakeBins: [Int: WhoopBleFiveMinBin] = [:]
+        for m in stride(from: 23 * 60, to: 24 * 60, by: 5) {
+            prevBins[m] = makeWhoopBin(dayStartEp: prevStart, minute: m, bpm: 50, rmssd: 76, rrBeats: 240, motion: 0.01, rsaResp: 14.2)
+        }
+        for m in stride(from: 0, to: 7 * 60, by: 5) {
+            let isLateSws = (m >= 4 * 60 && m < 4 * 60 + 20)
+            wakeBins[m] = makeWhoopBin(
+                dayStartEp: wakeStart,
+                minute: m,
+                bpm: isLateSws ? 48 : 50,
+                rmssd: isLateSws ? 82 : 76,
+                rrBeats: 240,
+                motion: 0.01,
+                rsaResp: 14.3
+            )
+        }
+        for m in stride(from: 8 * 60, to: 12 * 60, by: 5) {
+            wakeBins[m] = makeWhoopBin(dayStartEp: wakeStart, minute: m, bpm: 68, rmssd: 48, rrBeats: 220, motion: 0.09)
+        }
+        let whoopCache: [String: WhoopBleDailySensorCache] = [
+            prevIso: WhoopBleDailySensorCache(dateIso: prevIso, deviceFamilyRaw: "whoop4", binsByMinute: prevBins, lastUpdatedEpoch: Double(wakeStart)),
+            wakeIso: WhoopBleDailySensorCache(dateIso: wakeIso, deviceFamilyRaw: "whoop4", binsByMinute: wakeBins, lastUpdatedEpoch: Double(wakeStart + 12 * 3600))
+        ]
+
+        // Build Apple Watch HealthKit snapshot arriving AFTER waking up (e.g. user opens Apple Health):
+        // Watch reports DIFFERENT HRV (54 ms), DIFFERENT RHR (56 bpm), and a short 10-min final Deep block (only 2 bins!)
+        let slStart = prevStart + 23 * 3600 + 5 * 60
+        let slEnd = wakeStart + 7 * 3600
+        let watchSleep = SleepSessionDetail(
+            startEpochSec: slStart,
+            endEpochSec: slEnd,
+            startTimeLabel: "23:05",
+            endTimeLabel: "07:00",
+            sourceName: "Apple Watch",
+            awakeSeconds: 20 * 60,
+            remSeconds: 110 * 60,
+            coreSeconds: 265 * 60,
+            deepSeconds: 80 * 60,
+            efficiencyPct: 96,
+            stages: [
+                SleepStageBlock(id: "s1", stage: .deep, startEpochSec: wakeStart + 3600, endEpochSec: wakeStart + 3600 + 70 * 60),
+                SleepStageBlock(id: "s2", stage: .core, startEpochSec: wakeStart + 2 * 3600 + 10 * 60, endEpochSec: wakeStart + 4 * 3600),
+                // Only 10 min (2 bins) in final SWS block — previously starved RHR (< 3 bins) and dropped to Watch!
+                SleepStageBlock(id: "s3", stage: .deep, startEpochSec: wakeStart + 4 * 3600, endEpochSec: wakeStart + 4 * 3600 + 10 * 60),
+                SleepStageBlock(id: "s4", stage: .rem, startEpochSec: wakeStart + 4 * 3600 + 10 * 60, endEpochSec: wakeStart + 6 * 3600),
+                SleepStageBlock(id: "s5", stage: .core, startEpochSec: wakeStart + 6 * 3600, endEpochSec: slEnd)
+            ]
+        )
+        let watchRaw = WatchRawDaySnapshot(
+            dateIso: wakeIso,
+            capturedAtEpoch: Double(wakeStart + 8 * 3600),
+            asleepMinutes: 455,
+            inBedMinutes: 475,
+            deepMinutes: 80,
+            remMinutes: 110,
+            coreMinutes: 265,
+            awakeMinutes: 20,
+            sleepSession: watchSleep,
+            hrvMs: 54.0,
+            hrvMethodLabel: "Apple Watch SDNN",
+            hrvSampleCount: 4,
+            restingHrBpm: 56.0,
+            spo2Percent: 98.0,
+            wristTempAbsoluteC: 36.4,
+            stepsCount: 6420
+        )
+
+        let profile = UserPhysiologyProfile(ageYears: 29, sex: .male, weightKg: 75, heightCm: 178)
+
+        // SCENARIO A: `.whoopPrimary` — Morning WHOOP readout BEFORE vs AFTER opening Apple Health!
+        let cfgWhoopPrimary = DualSensorFusionEngine.ReconcileConfig(
+            profile: profile, fusionMode: .whoopPrimary, hrvMethod: .whoop, calendar: cal
+        )
+        let morningWhoopOnly = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: [:],
+            whoopCacheByDate: whoopCache,
+            existingHistory: [:],
+            config: cfgWhoopPrimary
+        )
+        let afterHealthOpenWhoopPrimary = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: [wakeIso: watchRaw],
+            whoopCacheByDate: whoopCache,
+            existingHistory: morningWhoopOnly,
+            config: cfgWhoopPrimary
+        )
+        let beforeW = try XCTUnwrap(morningWhoopOnly[wakeIso])
+        let afterW = try XCTUnwrap(afterHealthOpenWhoopPrimary[wakeIso])
+        XCTAssertEqual(afterW.hrvMs ?? 0, beforeW.hrvMs ?? 0, accuracy: 0.01, "WHOOP Primary HRV MUST NOT change when Apple Health opens")
+        XCTAssertEqual(afterW.restingHrBpm ?? 0, beforeW.restingHrBpm ?? 0, accuracy: 0.01, "WHOOP Primary RHR MUST NOT change when Apple Health opens")
+        XCTAssertEqual(afterW.asleepMinutes, beforeW.asleepMinutes, "WHOOP Primary Sleep MUST stay locked to WHOOP")
+        XCTAssertEqual(afterW.recoveryPct, beforeW.recoveryPct, "WHOOP Primary Recovery MUST have 0 drift when Apple Health opens")
+        XCTAssertEqual(afterW.spo2Percent, 98.0, "Apple Watch SpO2 complement must still enrich WHOOP Primary")
+        XCTAssertEqual(afterW.stepsCount, 6420, "Apple Watch steps complement must still enrich WHOOP Primary")
+
+        // SCENARIO B: `.autoBestOfBoth` (User's confirmed preference!) — Sleep from Apple Watch, HRV & RHR 100% locked to WHOOP!
+        let cfgAuto = DualSensorFusionEngine.ReconcileConfig(
+            profile: profile, fusionMode: .autoBestOfBoth, hrvMethod: .whoop, calendar: cal
+        )
+        let orderWhoopThenWatch = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: [wakeIso: watchRaw],
+            whoopCacheByDate: whoopCache,
+            existingHistory: morningWhoopOnly,
+            config: cfgAuto
+        )
+        let watchOnlyFirst = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: [wakeIso: watchRaw],
+            whoopCacheByDate: [:],
+            existingHistory: [:],
+            config: cfgAuto
+        )
+        let orderWatchThenWhoop = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: [wakeIso: watchRaw],
+            whoopCacheByDate: whoopCache,
+            existingHistory: watchOnlyFirst,
+            config: cfgAuto
+        )
+        let a1 = try XCTUnwrap(orderWhoopThenWatch[wakeIso])
+        let a2 = try XCTUnwrap(orderWatchThenWhoop[wakeIso])
+
+        // Sleep comes from Apple Watch; HRV & RHR stay 100% locked to WHOOP (NEVER 54 ms / 56 bpm!)
+        XCTAssertEqual(a1.sleepSourceLabel, "Apple Watch")
+        XCTAssertEqual(a1.asleepMinutes, 455)
+        XCTAssertEqual(a1.deepMinutes, 80)
+        XCTAssertEqual(a1.remMinutes, 110)
+        XCTAssertEqual(a1.hrvSourceDeviceLabel, "WHOOP 4.0 BLE")
+        XCTAssertGreaterThan(a1.hrvMs ?? 0, 74.0, "Auto mode MUST keep WHOOP HRV even when final Watch SWS block only has 2 bins")
+        XCTAssertLessThan(a1.restingHrBpm ?? 99, 51.5, "Decoupled WHOOP RHR MUST NEVER fall back to Apple Watch 56 bpm")
+        XCTAssertNotNil(a1.fusionProvenance)
+        XCTAssertEqual(a1.fusionProvenance?.sleepSource, "Apple Watch")
+
+        // Exact Commutativity: WHOOP->Watch == Watch->WHOOP
+        XCTAssertEqual(a1.asleepMinutes, a2.asleepMinutes)
+        XCTAssertEqual(a1.hrvMs ?? 0, a2.hrvMs ?? 0, accuracy: 0.01)
+        XCTAssertEqual(a1.restingHrBpm ?? 0, a2.restingHrBpm ?? 0, accuracy: 0.01)
+        XCTAssertEqual(a1.recoveryPct, a2.recoveryPct)
+
+        // Exact Idempotence across repeated Apple Health syncs
+        var repeated = orderWhoopThenWatch
+        for _ in 0..<5 {
+            repeated = DualSensorFusionEngine.reconcileHistory(
+                watchRawByDate: [wakeIso: watchRaw],
+                whoopCacheByDate: whoopCache,
+                existingHistory: repeated,
+                config: cfgAuto
+            )
+        }
+        let a5 = try XCTUnwrap(repeated[wakeIso])
+        XCTAssertEqual(a5.hrvMs ?? 0, a1.hrvMs ?? 0, accuracy: 0.001)
+        XCTAssertEqual(a5.restingHrBpm ?? 0, a1.restingHrBpm ?? 0, accuracy: 0.001)
+        XCTAssertEqual(a5.recoveryPct, a1.recoveryPct)
+        XCTAssertEqual(a5.energyPercent, a1.energyPercent)
+
+        // Non-regressive partial Watch snapshot (e.g. locked screen returns only steps, nil sleep/HRV) NEVER wipes Watch sleep!
+        let partialBurst = WatchRawDaySnapshot(
+            dateIso: wakeIso,
+            capturedAtEpoch: Double(wakeStart + 9 * 3600),
+            stepsCount: 7100
+        )
+        let mergedRaw = WatchRawDaySnapshot.mergeNonRegressively(existing: watchRaw, incoming: partialBurst)
+        XCTAssertEqual(mergedRaw.asleepMinutes, 455, "Partial HealthKit burst must NEVER erase captured Watch sleep")
+        XCTAssertEqual(mergedRaw.hrvMs, 54.0, "Partial HealthKit burst must NEVER erase captured Watch HRV")
+        XCTAssertEqual(mergedRaw.stepsCount, 7100, "Newer higher steps must update cleanly")
+
+        // Lossless offline mode switching round-trip: .whoopPrimary -> .appleWatchPrimary -> .autoBestOfBoth -> .whoopPrimary
+        let cfgWatch = DualSensorFusionEngine.ReconcileConfig(profile: profile, fusionMode: .appleWatchPrimary, hrvMethod: .bevel, calendar: cal)
+        let switchedWatch = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: [wakeIso: watchRaw], whoopCacheByDate: whoopCache, existingHistory: afterHealthOpenWhoopPrimary, config: cfgWatch
+        )
+        XCTAssertEqual(switchedWatch[wakeIso]?.hrvMs, 54.0)
+        XCTAssertEqual(switchedWatch[wakeIso]?.restingHrBpm, 56.0)
+
+        let backToWhoop = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: [wakeIso: watchRaw], whoopCacheByDate: whoopCache, existingHistory: switchedWatch, config: cfgWhoopPrimary
+        )
+        XCTAssertEqual(backToWhoop[wakeIso]?.hrvMs ?? 0, afterW.hrvMs ?? 0, accuracy: 0.01)
+        XCTAssertEqual(backToWhoop[wakeIso]?.restingHrBpm ?? 0, afterW.restingHrBpm ?? 0, accuracy: 0.01)
+        XCTAssertEqual(backToWhoop[wakeIso]?.asleepMinutes, afterW.asleepMinutes)
+    }
+
+    // MARK: - M3: Real Calibrated Stress v3 & Body Battery v3 (Bevel / Firstbeat Parity)
+
+    func testM3CalibratedStressAndRealisticEndOfDayBodyBattery() throws {
+        let dayStart: Int64 = 1_765_000_000
+
+        // 1. Winsorized Baevsky SI (P95 - P05) resists a single ectopic outlier beat
+        var cleanRr = Array(repeating: 950.0, count: 80)
+        for i in cleanRr.indices { cleanRr[i] += Double((i % 5) - 2) * 18.0 }
+        var withOutlier = cleanRr
+        withOutlier[0] = 1480.0 // single artifact beat
+        let siClean = try XCTUnwrap(WhoopPhysiologyEngine.computeBaevskyStressIndex(cleanRrMs: cleanRr))
+        let siOutlier = try XCTUnwrap(WhoopPhysiologyEngine.computeBaevskyStressIndex(cleanRrMs: withOutlier))
+        XCTAssertEqual(siClean, siOutlier, accuracy: siClean * 0.25, "Winsorized P95-P05 Baevsky SI must stay stable against 1 ectopic beat")
+
+        // 2. Seated mental stress (calm 66 bpm HR + dropped daytime RMSSD -1.6 sigma) elevates stress via additive vagal axis
+        let t1100 = dayStart + 11 * 3600
+        let calmSeatedHr: [(Int64, Int, Double)] = [(t1100, 11 * 60, 66.0)]
+        let stressedVagal = AppleHealthExportImporter.buildFiveMinuteStressSamples(
+            hrSamples: calmSeatedHr,
+            rhrRef: 52.0,
+            maxHr: 190.0,
+            hrvFactor: 1.0,
+            sleepStartEpoch: nil,
+            sleepEndEpoch: nil,
+            daytimeHrvSamples: [(t1100, 26.0)],
+            daytimeLnHrvBaselineMean: log(52.0),
+            method: .bevel,
+            daytimeLnHrvSigma: 0.35
+        ).first?.value ?? 0
+        let relaxedVagal = AppleHealthExportImporter.buildFiveMinuteStressSamples(
+            hrSamples: calmSeatedHr,
+            rhrRef: 52.0,
+            maxHr: 190.0,
+            hrvFactor: 1.0,
+            sleepStartEpoch: nil,
+            sleepEndEpoch: nil,
+            daytimeHrvSamples: [(t1100, 74.0)],
+            daytimeLnHrvBaselineMean: log(52.0),
+            method: .bevel,
+            daytimeLnHrvSigma: 0.35
+        ).first?.value ?? 0
+        XCTAssertGreaterThan(stressedVagal, 42.0, "Additive vagal withdrawal must surface real mental stress even at 66 bpm")
+        XCTAssertGreaterThan(stressedVagal, relaxedVagal + 15.0)
+
+        // 3. Brisk walk (105 bpm + 300 steps/5m) reads realistic moderate stress (35..65) AND drains Body Battery (never recharges!)
+        var walkHr: [(Int64, Int, Double)] = []
+        var walkSteps: [Int: Int] = [:]
+        for m in stride(from: 10 * 60, to: 11 * 60, by: 5) {
+            walkHr.append((dayStart + Int64(m * 60), m, 105.0))
+            walkSteps[m / 5] = 300
+        }
+        let walkStress = AppleHealthExportImporter.buildFiveMinuteStressSamples(
+            hrSamples: walkHr,
+            rhrRef: 52.0,
+            maxHr: 190.0,
+            hrvFactor: 1.0,
+            sleepStartEpoch: nil,
+            sleepEndEpoch: nil,
+            stepBuckets5m: walkSteps,
+            method: .bevel
+        )
+        let avgWalkStress = walkStress.map(\.value).reduce(0, +) / Double(max(walkStress.count, 1))
+        XCTAssertGreaterThanOrEqual(avgWalkStress, 35.0, "Brisk walking must NOT drop to fake rest (< 35)")
+        XCTAssertLessThanOrEqual(avgWalkStress, 65.0)
+
+        let walkEnergy = AppleHealthExportImporter.buildContinuousFiveMinuteEnergySamples(
+            stressSamples: walkStress,
+            startingEnergy: 80.0,
+            recoveryPct: 80,
+            sleepPct: 82,
+            sleepStartEpoch: nil,
+            sleepEndEpoch: nil,
+            dayStartEpoch: dayStart,
+            stepBuckets5m: walkSteps
+        )
+        XCTAssertLessThan(walkEnergy.last?.value ?? 99, 77.5, "1 hour of brisk walking MUST drain Body Battery, never recharge it")
+
+        // 4. Full-day 3 archetypes (07:30 -> 23:30) produce Bevel-realistic bedtime Body Battery (no longer ending at 75–85%!)
+        func runFullDay(awakeStressVal: Double, stepsPer5m: Int, workoutStrain: Int?) -> Double {
+            var sPts: [TimedBiometricPoint] = []
+            var stepMap: [Int: Int] = [:]
+            for m in stride(from: 7 * 60 + 30, through: 23 * 60 + 30, by: 5) {
+                let isWk = workoutStrain != nil && (m >= 18 * 60 && m < 19 * 60)
+                sPts.append(TimedBiometricPoint(minuteOfDay: m, value: isWk ? 82.0 : awakeStressVal, epochSec: dayStart + Int64(m * 60), isWorkout: isWk))
+                if !isWk && stepsPer5m > 0 { stepMap[m / 5] = stepsPer5m }
+            }
+            let wkSpans: [(span: ClosedRange<Int64>, strainPct: Int)] = workoutStrain.map {
+                [((dayStart + 18 * 3600)...(dayStart + 19 * 3600), $0)]
+            } ?? []
+            let curve = AppleHealthExportImporter.buildContinuousFiveMinuteEnergySamples(
+                stressSamples: sPts,
+                startingEnergy: 88.0,
+                recoveryPct: 82,
+                sleepPct: 84,
+                sleepStartEpoch: nil,
+                sleepEndEpoch: nil,
+                dayStartEpoch: dayStart,
+                workoutLoadSpans: wkSpans,
+                stepBuckets5m: stepMap
+            )
+            return curve.last?.value ?? 100.0
+        }
+
+        let calmDeskBedtime = runFullDay(awakeStressVal: 26.0, stepsPer5m: 25, workoutStrain: nil)
+        let normalWorkoutBedtime = runFullDay(awakeStressVal: 36.0, stepsPer5m: 45, workoutStrain: 58)
+        let hardDayBedtime = runFullDay(awakeStressVal: 54.0, stepsPer5m: 55, workoutStrain: 84)
+
+        XCTAssertLessThanOrEqual(calmDeskBedtime, 52.0, "Even a calm 16h desk day must spend realistic homeostatic energy by 23:30")
+        XCTAssertGreaterThanOrEqual(calmDeskBedtime, 20.0)
+        XCTAssertLessThan(normalWorkoutBedtime, calmDeskBedtime - 10.0)
+        XCTAssertLessThanOrEqual(normalWorkoutBedtime, 34.0)
+        XCTAssertLessThan(hardDayBedtime, normalWorkoutBedtime - 5.0)
+        XCTAssertGreaterThanOrEqual(hardDayBedtime, 5.0)
+
+        // 5. Elevated nocturnal stress (alcohol/late meal: HR +14 bpm above RHR) breaks old 26 cap and reduces sleep recharge
+        let sleepS = dayStart
+        let sleepE = dayStart + 7 * 3600
+        var calmSleepHr: [(Int64, Int, Double)] = []
+        var alcoholSleepHr: [(Int64, Int, Double)] = []
+        for m in stride(from: 0, to: 7 * 60, by: 5) {
+            calmSleepHr.append((dayStart + Int64(m * 60), m, 51.0))
+            alcoholSleepHr.append((dayStart + Int64(m * 60), m, 66.0))
+        }
+        let calmSleepStress = AppleHealthExportImporter.buildFiveMinuteStressSamples(
+            hrSamples: calmSleepHr, rhrRef: 50.0, maxHr: 190.0, hrvFactor: 1.0,
+            sleepStartEpoch: sleepS, sleepEndEpoch: sleepE
+        )
+        let alcoholSleepStress = AppleHealthExportImporter.buildFiveMinuteStressSamples(
+            hrSamples: alcoholSleepHr, rhrRef: 50.0, maxHr: 190.0, hrvFactor: 1.18,
+            sleepStartEpoch: sleepS, sleepEndEpoch: sleepE
+        )
+        let avgAlcSleepStress = alcoholSleepStress.map(\.value).reduce(0, +) / Double(alcoholSleepStress.count)
+        XCTAssertGreaterThan(avgAlcSleepStress, 30.0, "Elevated nocturnal HR must exceed old artificial 26 ceiling")
+
+        let calmWakeEnergy = AppleHealthExportImporter.buildContinuousFiveMinuteEnergySamples(
+            stressSamples: calmSleepStress, startingEnergy: 20.0, recoveryPct: 80, sleepPct: 82,
+            sleepStartEpoch: sleepS, sleepEndEpoch: sleepE, dayStartEpoch: dayStart
+        ).last?.value ?? 0
+        let alcWakeEnergy = AppleHealthExportImporter.buildContinuousFiveMinuteEnergySamples(
+            stressSamples: alcoholSleepStress, startingEnergy: 20.0, recoveryPct: 80, sleepPct: 82,
+            sleepStartEpoch: sleepS, sleepEndEpoch: sleepE, dayStartEpoch: dayStart
+        ).last?.value ?? 0
+        XCTAssertGreaterThan(calmWakeEnergy, alcWakeEnergy + 5.0, "High nocturnal stress must blunt overnight Body Battery recharge")
+    }
+
+    // MARK: - M4: AI Coach Conscious Memory (Filter, Dedup, Resolve, TTL, Ranking & Persistence)
+
+    func testM4ConsciousMemoryFilterDedupResolveTTLAndRanking() throws {
+        // 1. Instant zero-token anti-noise filter
+        XCTAssertFalse(CoachConsciousnessEngine.shouldDistill(userPrompt: "hola"))
+        XCTAssertFalse(CoachConsciousnessEngine.shouldDistill(userPrompt: "gracias!"))
+        XCTAssertFalse(CoachConsciousnessEngine.shouldDistill(userPrompt: "qué tal mi sueño hoy?"))
+        XCTAssertTrue(CoachConsciousnessEngine.shouldDistill(userPrompt: "Me duele la rodilla derecha al correr y estoy preparando una media maratón en octubre"))
+        XCTAssertTrue(CoachConsciousnessEngine.shouldDistill(userPrompt: "Soy intolerante a la lactosa y esta semana estoy con catarro"))
+
+        let nowEp: Double = 1_765_000_000
+
+        // 2. Apply operations: add permanent + temporary + Jaccard dedup + resolve contradiction
+        let op1 = CoachMemoryOperation(
+            action: .add,
+            content: "Dolor en rodilla derecha al correr",
+            category: .healthInjury,
+            importance: .high,
+            ttlDays: nil,
+            matchText: nil
+        )
+        let op2 = CoachMemoryOperation(
+            action: .add,
+            content: "Resfriado leve esta semana",
+            category: .temporaryContext,
+            importance: .normal,
+            ttlDays: 7,
+            matchText: nil
+        )
+        let firstPass = CoachConsciousnessEngine.applyOperations([op1, op2], to: [], threadId: "t1", autoSave: true, nowEpoch: nowEp)
+        XCTAssertEqual(firstPass.memories.count, 2)
+        XCTAssertEqual(firstPass.events.count, 2)
+        XCTAssertEqual(firstPass.events.first?.kind, .added)
+
+        // Near-duplicate must update existing instead of creating duplicate row
+        let dupOp = CoachMemoryOperation(
+            action: .add,
+            content: "Dolor en rodilla derecha al correr en bajadas",
+            category: .healthInjury,
+            importance: .high,
+            ttlDays: nil,
+            matchText: nil
+        )
+        let afterDup = CoachConsciousnessEngine.applyOperations([dupOp], to: firstPass.memories, threadId: "t2", autoSave: true, nowEpoch: nowEp + 3600)
+        XCTAssertEqual(afterDup.memories.filter { !$0.isArchived }.count, 2, "Similar memory must merge/update rather than duplicate")
+
+        // Resolve archives the knee injury cleanly
+        let resolveOp = CoachMemoryOperation(
+            action: .resolve,
+            content: "Rodilla derecha recuperada",
+            category: .healthInjury,
+            importance: .normal,
+            ttlDays: nil,
+            matchText: "rodilla derecha"
+        )
+        let afterResolve = CoachConsciousnessEngine.applyOperations([resolveOp], to: afterDup.memories, threadId: "t3", autoSave: true, nowEpoch: nowEp + 7200)
+        XCTAssertEqual(afterResolve.memories.filter { !$0.isArchived }.count, 1)
+        XCTAssertEqual(afterResolve.events.first?.kind, .resolved)
+
+        // 3. Automatic TTL expiration archives expired temporary memory while preserving pinned ones
+        var pinnedTemp = CoachMemoryRecord(
+            content: "Viaje largo fijado",
+            category: .temporaryContext,
+            importance: .high,
+            origin: .userManual,
+            createdAtEpoch: nowEp,
+            updatedAtEpoch: nowEp,
+            expiresAtEpoch: nowEp + 3 * 86_400,
+            isPinned: true
+        )
+        pinnedTemp.isPinned = true
+        let listBeforeExpire = afterResolve.memories + [pinnedTemp]
+        let pruned = CoachConsciousnessEngine.pruneAndExpire(memories: listBeforeExpire, nowEpoch: nowEp + 10 * 86_400)
+        XCTAssertTrue(pruned.changed)
+        XCTAssertTrue(pruned.memories.first(where: { $0.content.contains("Resfriado") })?.isArchived == true, "Expired temporary memory must auto-archive")
+        XCTAssertTrue(pruned.memories.first(where: { $0.content.contains("Viaje largo fijado") })?.isArchived == false, "Pinned memory must never auto-expire")
+
+        // 4. Context ranking prioritizes relevant categories & keywords
+        let memAllergy = CoachMemoryRecord(content: "Intolerante a la lactosa y sin gluten", category: .nutrition, importance: .critical, updatedAtEpoch: nowEp)
+        let memRun = CoachMemoryRecord(content: "Prepara maratón de Valencia", category: .goals, importance: .high, updatedAtEpoch: nowEp)
+        let memCoach = CoachMemoryRecord(content: "Prefiere respuestas directas", category: .coachPreferences, importance: .normal, updatedAtEpoch: nowEp)
+        let rankedFood = CoachConsciousnessEngine.rankForContext(
+            memories: [memCoach, memRun, memAllergy],
+            query: "qué desayuno rico en proteína sin lactosa?",
+            section: .diario,
+            maxCount: 2,
+            nowEpoch: nowEp
+        )
+        XCTAssertEqual(rankedFood.count, 2)
+        XCTAssertEqual(rankedFood.first?.id, memAllergy.id, "Nutrition allergy matching query must rank #1")
+    }
+
+    @MainActor
+    func testM1ToM4CloudMergeAndSqliteWalPersistence() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("improving_m1m4_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let iso = "2026-12-08"
+        let localNap = NapSessionRecord(
+            id: "nap_1", startEpochSec: 1_765_054_000, endEpochSec: 1_765_056_100,
+            durationMinutes: 35, source: .whoopBLE, confidencePct: 88, status: .dismissed
+        )
+        let remoteNap = NapSessionRecord(
+            id: "nap_1", startEpochSec: 1_765_054_000, endEpochSec: 1_765_056_100,
+            durationMinutes: 35, source: .whoopBLE, confidencePct: 88, status: .pendingConfirmation
+        )
+        let localMem = CoachMemoryRecord(id: "m1", content: "Sin lactosa", category: .nutrition, importance: .high, updatedAtEpoch: 2000)
+        let remoteMem = CoachMemoryRecord(id: "m2", content: "Entreno fuerza 4 días", category: .training, importance: .high, updatedAtEpoch: 2500)
+        let epLocal = CoachEpisodeSummary(id: "th1", dateIso: iso, summary: "Plan de semana de descarga", topics: [.training], updatedAtEpoch: 2000)
+        let rawLocal = WatchRawDaySnapshot(dateIso: iso, capturedAtEpoch: 2000, asleepMinutes: 440, hrvMs: 60, stepsCount: 5000)
+        let rawRemote = WatchRawDaySnapshot(dateIso: iso, capturedAtEpoch: 2600, stepsCount: 8200)
+
+        let localUrl = tmpDir.appendingPathComponent("local.json")
+        let localStore = ImprovingStore(persistenceURL: localUrl)
+        localStore.hasImportedOrPairedRealData = true
+        localStore.realHistory[iso] = RealBiometricDaySummary(dateIso: iso, napSessions: [localNap])
+        localStore.watchRawByDate[iso] = rawLocal
+        localStore.watchRawRevision &+= 1
+        localStore.coachMemories = [localMem]
+        localStore.coachEpisodes = [epLocal]
+        localStore.coachAutoMemoryMode = .automatic
+        localStore.physiologyCalibrationVersion = ImprovingStore.currentPhysiologyCalibrationVersion
+        localStore.persistState(immediate: true)
+
+        // 1. SQLite WAL cold-boot persistence round-trip preserves watch_raw_days, napSessions, coachMemories & coachEpisodes!
+        let reloadedStore = ImprovingStore(persistenceURL: localUrl)
+        XCTAssertEqual(reloadedStore.watchRawByDate[iso]?.asleepMinutes, 440)
+        XCTAssertEqual(reloadedStore.realHistory[iso]?.napSessions?.first?.status, .dismissed)
+        XCTAssertEqual(reloadedStore.coachMemories.count, 1)
+        XCTAssertEqual(reloadedStore.coachMemories.first?.content, "Sin lactosa")
+        XCTAssertEqual(reloadedStore.coachEpisodes.count, 1)
+        XCTAssertEqual(reloadedStore.coachAutoMemoryMode, .automatic)
+
+        // 2. Encrypted iCloud merge preserves dismissed nap status, non-regressive WatchRaw, and both memory records!
+        let remoteStore = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("remote.json"))
+        remoteStore.hasImportedOrPairedRealData = true
+        remoteStore.realHistory[iso] = RealBiometricDaySummary(dateIso: iso, napSessions: [remoteNap])
+        remoteStore.watchRawByDate[iso] = rawRemote
+        remoteStore.coachMemories = [remoteMem]
+        remoteStore.coachEpisodes = []
+
+        let merged = ImprovingCloudBackupService.mergeSnapshots(
+            local: localStore.buildPersistedSnapshot(),
+            remote: remoteStore.buildPersistedSnapshot()
+        )
+        XCTAssertEqual(merged.realHistory[iso]?.napSessions?.first?.status, .dismissed)
+        XCTAssertEqual(merged.watchRawByDate?[iso]?.asleepMinutes, 440)
+        XCTAssertEqual(merged.watchRawByDate?[iso]?.stepsCount, 8200)
+        XCTAssertEqual(merged.coachMemories?.count, 2)
+        XCTAssertEqual(merged.coachEpisodes?.count, 1)
+    }
+}

@@ -495,6 +495,32 @@ struct HoyScreen: View {
                 .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             }
 
+            // M1: Compact 1-tap pending nap confirmation banner (never shifts hero rings when empty!)
+            let pendingNaps = store.pendingNapSessionsToday
+            if !pendingNaps.isEmpty {
+                VStack(spacing: 10) {
+                    ForEach(pendingNaps) { nap in
+                        PendingNapConfirmationCard(
+                            nap: nap,
+                            onConfirm: {
+                                AppHaptics.success()
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                    store.confirmNapSession(id: nap.id)
+                                }
+                            },
+                            onDismiss: {
+                                AppHaptics.selection()
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                    store.dismissNapSession(id: nap.id)
+                                }
+                            }
+                        )
+                    }
+                }
+                .padding(.top, 2)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
         case .stressEnergy:
             VStack(alignment: .leading, spacing: 14) {
                 Text("Estrés y Energía")

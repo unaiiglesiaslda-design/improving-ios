@@ -185,6 +185,7 @@ extension ImprovingStore {
         let dayChanged = !lastActiveCalendarDayIso.isEmpty && lastActiveCalendarDayIso != todayIso
         lastActiveCalendarDayIso = todayIso
         if dayChanged {
+            pruneExpiredCoachMemoriesIfNeeded()
             dataRevision += 1
             refreshSmartNotificationSchedules(promptPermission: false)
             publishWidgetSnapshot(triggerReload: true, forceReload: true)
@@ -799,7 +800,7 @@ extension ImprovingStore {
         #endif
     }
 
-    static func mergeWorkoutPreservingUserAnnotations(fresh: EffortEventItem, existing: EffortEventItem) -> EffortEventItem {
+    nonisolated static func mergeWorkoutPreservingUserAnnotations(fresh: EffortEventItem, existing: EffortEventItem) -> EffortEventItem {
         var merged = fresh
         if let note = existing.reflectionNote, !note.isEmpty {
             merged.reflectionNote = note
@@ -833,17 +834,376 @@ extension ImprovingStore {
 
     func bindHealthKit() {
         #if os(iOS)
-        HealthKitReader.shared.$latestSnapshot
+        HealthKitReader.shared.$latestObserverBatch
             .receive(on: RunLoop.main)
-            .sink { [weak self] snap in
-                guard let self, let snap else { return }
-                self.ingestHealthKitSnapshots([snap])
+            .sink { [weak self] batch in
+                guard let self, !batch.isEmpty else { return }
+                self.ingestHealthKitSnapshots(batch)
             }
             .store(in: &cancellables)
         #endif
     }
 
+    /// Builds a unified `DualSensorFusionEngine.ReconcileConfig` capturing current store physiology settings.
+    func makeReconcileConfig(calendar: Calendar = .current) -> DualSensorFusionEngine.ReconcileConfig {
+        DualSensorFusionEngine.ReconcileConfig(
+            profile: userProfile,
+            fusionMode: dualSensorFusionMode,
+            hrvMethod: hrvCalculationMethod,
+            cycleSettings: cycleTrackingSettings,
+            strengthLogs: strengthLogs,
+            manualNapMinutesByDate: napMinutesByDate,
+            lightsOutByWakeDate: notificationSettings.bedtimeLightsOutEpochByWakeDate,
+            autoNapDetectionEnabled: notificationSettings.autoNapDetectionEnabled,
+            requireNapConfirmation: notificationSettings.requireNapConfirmation,
+            todayHeatStressLevel: weatherSnapshot?.heatStressLevel ?? 0,
+            clockDriftSeconds: whoopClockDriftSeconds ?? 0,
+            calendar: calendar
+        )
+    }
+
+    /// **Single Authoritative Commutative Reconciler** (M1 + M2 + M3):
+    /// Rebuilds `realHistory` deterministically from immutable `watchRawByDate` + `whoopSensorCacheByDate`,
+    /// guaranteeing `WHOOP -> Apple Health == Apple Health -> WHOOP` and zero overwrites on opening Apple Health!
+    func reconcileAllHistoryFromRawLayers(triggerNapNotifications: Bool = true, persist: Bool = true) {
+        guard !watchRawByDate.isEmpty || !whoopSensorCacheByDate.isEmpty else { return }
+        let config = makeReconcileConfig()
+        let reconciled = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: watchRawByDate,
+            whoopCacheByDate: whoopSensorCacheByDate,
+            existingHistory: realHistory,
+            config: config
+        )
+        realHistory = reconciled
+        physiologyCalibrationVersion = Self.currentPhysiologyCalibrationVersion
+        hasImportedOrPairedRealData = true
+        clearPreviewSeededArtifactsOnRealData()
+        dataRevision += 1
+        if triggerNapNotifications {
+            notifyPendingNapsIfNeeded()
+        }
+        if persist {
+            persistState()
+        }
+        refreshSmartNotificationSchedules(promptPermission: false)
+        publishWidgetSnapshot(triggerReload: true, forceReload: false)
+    }
+
     #if os(iOS)
+    /// Converts a live `DailyHealthSnapshot` into an immutable `WatchRawDaySnapshot` (NEVER mutates `realHistory` directly!).
+    private func buildWatchRawDaySnapshot(
+        from snap: DailyHealthSnapshot,
+        priorDaytimeHrRef: Double?,
+        observedPeak: Int,
+        maxHr: Double,
+        rhrFallback: Double,
+        histBest1RM: [String: Double],
+        cal: Calendar
+    ) -> WatchRawDaySnapshot {
+        let iso = isoFormatter.string(from: snap.day)
+        let timeFmt = AppFormatters.hhmm
+        let fullFmt = DateFormatter()
+        fullFmt.locale = Locale(identifier: "es_ES")
+        fullFmt.dateFormat = "dd/MM/yy 'a las' H:mm"
+
+        let toTimed: ([TimedHealthSample]) -> [TimedBiometricPoint] = { arr in
+            arr.map { s in
+                let c = cal.dateComponents([.hour, .minute], from: s.date)
+                return TimedBiometricPoint(
+                    minuteOfDay: (c.hour ?? 0) * 60 + (c.minute ?? 0),
+                    value: AppleHealthExportImporter.round1(s.value),
+                    epochSec: Int64(s.date.timeIntervalSince1970)
+                )
+            }
+        }
+
+        let hrvMs: Double? = (snap.hrv.sampleCount > 0 && snap.hrv.weightedHRV > 2.0)
+            ? AppleHealthExportImporter.round1(snap.hrv.weightedHRV)
+            : nil
+        let rhrVal: Double? = snap.heartRate.restingHR > 25.0
+            ? AppleHealthExportImporter.round1(snap.heartRate.restingHR)
+            : (snap.heartRate.sleepingMeanHR > 25.0 ? AppleHealthExportImporter.round1(snap.heartRate.sleepingMeanHR) : nil)
+        let sleepMeanHr: Double? = snap.heartRate.sleepingMeanHR > 25.0
+            ? AppleHealthExportImporter.round1(snap.heartRate.sleepingMeanHR)
+            : nil
+        let rhrRef = rhrVal ?? rhrFallback
+
+        // Primary Apple Watch sleep session (>= 120 min)
+        var asleepMin: Int? = nil
+        var inBedMin: Int? = nil
+        var deepMin: Int? = nil
+        var remMin: Int? = nil
+        var coreMin: Int? = nil
+        var awakeMin: Int? = nil
+        var sleepSession: SleepSessionDetail? = nil
+        if let sl = snap.sleep, sl.isPrimary, sl.totalAsleepMinutes >= Double(RealBiometricDaySummary.minimumPrimarySleepMinutes) {
+            let aMin = Int(sl.totalAsleepMinutes.rounded())
+            let ibMin = Int(sl.inBedMinutes.rounded())
+            let dMin = sl.deepMinutes > 0 ? Int(sl.deepMinutes.rounded()) : nil
+            let rMin = sl.remMinutes > 0 ? Int(sl.remMinutes.rounded()) : nil
+            let cMin = sl.coreMinutes > 0 ? Int(sl.coreMinutes.rounded()) : nil
+            let awMin = sl.awakeMinutes > 0 ? Int(sl.awakeMinutes.rounded()) : nil
+            let sEp = Int64(sl.startDate.timeIntervalSince1970)
+            let eEp = Int64(sl.endDate.timeIntervalSince1970)
+            let awakeBlocks = sl.stages.filter { $0.stageCode == 0 }.count
+            let continuityPct: Int? = awakeBlocks > 0
+                ? max(20, min(100, 100 - awakeBlocks * 7 - Int(sl.awakeMinutes * 0.8)))
+                : nil
+            let hrDipPct: Double? = {
+                let refDayHr = priorDaytimeHrRef ?? snap.liveHeartRate
+                guard let dayHr = refDayHr, dayHr > 35.0, snap.heartRate.sleepingMeanHR > 25.0 else { return nil }
+                return AppleHealthExportImporter.round1(max(-10.0, min(40.0, (dayHr - snap.heartRate.sleepingMeanHR) / dayHr * 100.0)))
+            }()
+            let stageBlocks: [SleepStageBlock] = sl.stages.enumerated().map { idx, st in
+                let kind: SleepStageKind = switch st.stageCode {
+                case 0: .awake
+                case 1: .rem
+                case 3: .deep
+                default: .core
+                }
+                return SleepStageBlock(
+                    id: "hk_st_\(iso)_\(idx)",
+                    stage: kind,
+                    startEpochSec: Int64(st.startDate.timeIntervalSince1970),
+                    endEpochSec: Int64(st.endDate.timeIntervalSince1970)
+                )
+            }
+            let realAsleepStart = sl.asleepIntervals.map(\.0).min() ?? sl.startDate
+            let explicitLO = notificationSettings.bedtimeLightsOutEpochByWakeDate[iso].map { Date(timeIntervalSince1970: $0) }
+            let resolvedLat = SmartWakeEngine.resolveSleepLatency(
+                explicitLightsOutDate: explicitLO,
+                asleepStartDate: realAsleepStart,
+                healthKitInBedStartDate: sl.startDate < realAsleepStart ? sl.startDate : nil,
+                healthKitFallbackLatencyMinutes: sl.latencyMinutes
+            )
+            let effInBed = (resolvedLat?.isExplicitLightsOut == true)
+                ? max(ibMin, aMin + (awMin ?? 0) + (resolvedLat?.latencyMinutes ?? 0))
+                : ibMin
+            let effPct = effInBed > 0
+                ? min(100, max(1, Int((Double(aMin) / Double(effInBed) * 100.0).rounded())))
+                : Int(sl.efficiencyPct.rounded())
+
+            asleepMin = aMin
+            inBedMin = effInBed
+            deepMin = dMin
+            remMin = rMin
+            coreMin = cMin
+            awakeMin = awMin
+            sleepSession = SleepSessionDetail(
+                startEpochSec: sEp,
+                endEpochSec: eEp,
+                startTimeLabel: timeFmt.string(from: sl.startDate),
+                endTimeLabel: timeFmt.string(from: sl.endDate),
+                startDateTimeLabel: fullFmt.string(from: sl.startDate),
+                sourceName: sl.sourceName ?? "Apple Watch",
+                awakeSeconds: awMin.map { $0 * 60 },
+                remSeconds: rMin.map { $0 * 60 },
+                coreSeconds: cMin.map { $0 * 60 },
+                deepSeconds: dMin.map { $0 * 60 },
+                latencyMinutes: resolvedLat?.latencyMinutes ?? sl.latencyMinutes,
+                lightsOutEpochSec: resolvedLat.map { Int64($0.lightsOutDate.timeIntervalSince1970) },
+                lightsOutTimeLabel: resolvedLat.map { timeFmt.string(from: $0.lightsOutDate) },
+                asleepStartTimeLabel: timeFmt.string(from: realAsleepStart),
+                latencySourceLabel: resolvedLat?.sourceLabel,
+                efficiencyPct: effPct,
+                hrDipPct: hrDipPct,
+                continuityPct: continuityPct,
+                stages: stageBlocks,
+                sleepHrSamples: toTimed(snap.sleepHrSamples),
+                sleepHrvSamples: toTimed(snap.sleepHrvSamples),
+                sleepRespSamples: toTimed(snap.sleepRespSamples),
+                sleepSpo2Samples: toTimed(snap.sleepSpo2Samples)
+            )
+        }
+
+        // Native HealthKit naps
+        let hkNaps: [WatchRawNapSpan] = snap.naps.map { n in
+            let sEp = Int64(n.startDate.timeIntervalSince1970)
+            let eEp = max(Int64(n.endDate.timeIntervalSince1970), sEp + Int64(max(n.asleepMinutes, 10) * 60))
+            return WatchRawNapSpan(startEpochSec: sEp, endEpochSec: eEp, asleepMinutes: n.asleepMinutes, sourceName: n.sourceName)
+        }
+
+        // Convert HealthKit workouts preserving exact Karvonen zones, GPS routes, splits & HR samples
+        var workoutSpans: [ClosedRange<Int64>] = []
+        let workouts: [EffortEventItem] = snap.workouts.map { w in
+            let sEp = Int64(w.startDate.timeIntervalSince1970)
+            let eEp = max(Int64(w.endDate.timeIntervalSince1970), sEp + Int64(w.durationMinutes * 60))
+            workoutSpans.append(sEp...eEp)
+            let zSec6: [Int]? = (w.zoneSeconds6.count == 6 && w.zoneSeconds6.reduce(0, +) > 0) ? w.zoneSeconds6 : nil
+            let zMin6: [Int]? = zSec6.map { arr in arr.map { Int((Double($0) / 60.0).rounded()) } }
+            let hrPts: [TimedBiometricPoint]? = w.hrSamples.isEmpty ? nil : toTimed(w.hrSamples)
+            let ws = WhoopPhysiologyEngine.computeWorkoutStrain(
+                durationMin: w.durationMinutes,
+                kcal: w.activeCalories,
+                avgHrBpm: w.avgHeartRate,
+                rhrBpm: rhrRef,
+                maxHrBpm: maxHr,
+                banisterB: userProfile.sex.banisterB,
+                hrSamples: hrPts,
+                hrZoneSeconds6: zSec6
+            )
+            let rPts: [WorkoutRoutePoint]? = w.routePoints.isEmpty ? nil : w.routePoints.map {
+                WorkoutRoutePoint(latitude: $0.latitude, longitude: $0.longitude, altitudeM: $0.altitudeM, speedMps: $0.speedMps, epochSec: $0.epochSec)
+            }
+            let splitItems: [WorkoutSplitItem]? = w.splits.isEmpty ? nil : w.splits.map {
+                WorkoutSplitItem(index: $0.index, segmentKm: $0.segmentKm, cumulativeKm: $0.cumulativeKm, durationSec: $0.durationSec, avgSpeedKmh: $0.avgSpeedKmh, avgHrBpm: $0.avgHrBpm)
+            }
+            var wkItem = EffortEventItem(
+                id: w.id.uuidString,
+                title: w.name,
+                timeRange: "\(timeFmt.string(from: w.startDate)) - \(timeFmt.string(from: w.endDate))",
+                durationMin: w.durationMinutes,
+                avgHrBpm: w.avgHeartRate,
+                strainScore: ws.strain21,
+                strainPct: ws.strainPct,
+                categoryLabel: w.categoryLabel,
+                kcal: w.activeCalories,
+                distanceKm: w.distanceKm,
+                elevationM: w.elevationAscendedM,
+                dateIso: iso,
+                startEpochSec: sEp,
+                avgPowerW: w.avgPowerW,
+                hrZoneMinutes6: zMin6,
+                hrRecovery1MinBpm: w.hrRecovery1MinBpm,
+                activeDurationSec: w.activeDurationSeconds,
+                totalDurationSec: w.totalDurationSeconds,
+                totalKcal: w.totalCalories,
+                minHrBpm: w.minHeartRate,
+                maxHrBpm: w.maxHeartRate > 0 ? w.maxHeartRate : nil,
+                sourceName: (w.sourceName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? w.sourceName : "Apple Salud",
+                hrZoneSeconds6: zSec6,
+                hrSamples: hrPts,
+                routePoints: rPts,
+                splits: splitItems,
+                avgGroundContactTimeMs: w.avgGroundContactTimeMs,
+                avgVerticalOscillationCm: w.avgVerticalOscillationCm,
+                avgStrideLengthM: w.avgStrideLengthM
+            )
+            if let pRes = WhoopPhysiologyEngine.computePowerTssAndDecoupling(workout: wkItem, ftpW: nil, rhrBpm: rhrRef, maxHrBpm: maxHr) {
+                if pRes.tss > 0 { wkItem.powerTss = pRes.tss }
+                if let dec = pRes.aerobicDecouplingPct { wkItem.aerobicDecouplingPct = dec }
+            }
+            return wkItem
+        }
+
+        // Compute daily Watch HR zones Z0..Z5 cleanly from workouts + residual intraday HR
+        var coveredWorkoutSpans: [ClosedRange<Int64>] = []
+        var exactWorkoutZoneSec6 = [0, 0, 0, 0, 0, 0]
+        for wk in workouts {
+            if let z6 = wk.hrZoneSeconds6, z6.count == 6, z6.reduce(0, +) > 0 {
+                for i in 0..<6 { exactWorkoutZoneSec6[i] += max(z6[i], 0) }
+                if let sEp = wk.startEpochSec {
+                    let spanSec = Int64(max(wk.totalDurationSec ?? (wk.durationMin * 60), 60))
+                    coveredWorkoutSpans.append(sEp...(sEp + spanSec))
+                }
+            }
+        }
+        var dailyZones6 = exactWorkoutZoneSec6.map { Int((Double($0) / 60.0).rounded()) }
+        if !snap.intradayHrSamples.isEmpty {
+            let residualSamples: [(Int64, Double)] = snap.intradayHrSamples.compactMap { s in
+                let ep = Int64(s.date.timeIntervalSince1970)
+                if coveredWorkoutSpans.contains(where: { $0.contains(ep) }) { return nil }
+                return (ep, s.value)
+            }
+            let uncoveredSpans = workoutSpans.filter { sp in !coveredWorkoutSpans.contains(where: { $0.overlaps(sp) }) }
+            if residualSamples.count >= 2 {
+                let resMin6 = AppleHealthExportImporter.computeHrZoneMinutes6(
+                    samples: residualSamples,
+                    workoutSpans: uncoveredSpans,
+                    maxHr: maxHr,
+                    rhr: rhrRef
+                )
+                for i in 0..<6 { dailyZones6[i] += resMin6[i] }
+            }
+        }
+
+        // Compact intraday HR (including workout HR) into 5-min averages (<= 288 points/day) for lossless offline Stress & Energy v3!
+        let dayStartEp = Int64(cal.startOfDay(for: snap.day).timeIntervalSince1970)
+        var hrBinSums: [Int: (sum: Double, count: Int, ep: Int64)] = [:]
+        for s in snap.intradayHrSamples where (30.0...235.0).contains(s.value) {
+            let c = cal.dateComponents([.hour, .minute], from: s.date)
+            let mod = (c.hour ?? 0) * 60 + (c.minute ?? 0)
+            let bin = min(max(mod / 5, 0), 287)
+            let ep = dayStartEp + Int64(bin * 5 * 60)
+            if var ex = hrBinSums[bin] {
+                ex.sum += s.value
+                ex.count += 1
+                hrBinSums[bin] = ex
+            } else {
+                hrBinSums[bin] = (s.value, 1, ep)
+            }
+        }
+        for wk in workouts {
+            for pt in (wk.hrSamples ?? []) where (30.0...235.0).contains(pt.value) {
+                let bin = min(max(pt.minuteOfDay / 5, 0), 287)
+                let ep = dayStartEp + Int64(bin * 5 * 60)
+                if var ex = hrBinSums[bin] {
+                    ex.sum += pt.value
+                    ex.count += 1
+                    hrBinSums[bin] = ex
+                } else {
+                    hrBinSums[bin] = (pt.value, 1, ep)
+                }
+            }
+        }
+        let compactHr5m: [TimedBiometricPoint] = hrBinSums.keys.sorted().compactMap { bin in
+            guard let item = hrBinSums[bin], item.count > 0 else { return nil }
+            return TimedBiometricPoint(
+                minuteOfDay: bin * 5,
+                value: AppleHealthExportImporter.round1(item.sum / Double(item.count)),
+                epochSec: item.ep
+            )
+        }
+
+        let compactDayHrv: [TimedBiometricPoint] = toTimed(snap.intradayHrvSamples)
+
+        return WatchRawDaySnapshot(
+            dateIso: iso,
+            capturedAtEpoch: Date().timeIntervalSince1970,
+            asleepMinutes: asleepMin,
+            inBedMinutes: inBedMin,
+            deepMinutes: deepMin,
+            remMinutes: remMin,
+            coreMinutes: coreMin,
+            awakeMinutes: awakeMin,
+            sleepSession: sleepSession,
+            healthKitNaps: hkNaps,
+            hrvMs: hrvMs,
+            hrvMethodLabel: hrvMs != nil ? snap.hrv.method : nil,
+            hrvSampleCount: hrvMs != nil ? snap.hrv.sampleCount : nil,
+            restingHrBpm: rhrVal,
+            sleepingMeanHrBpm: sleepMeanHr,
+            liveHrBpm: snap.liveHeartRate.flatMap { $0 > 28.0 ? Int($0.rounded()) : nil },
+            respRateRpm: snap.vitals.meanRespiratoryRate.flatMap { $0 > 5.0 ? AppleHealthExportImporter.round1($0) : nil },
+            spo2Percent: snap.vitals.meanSpO2.flatMap { $0 >= 60.0 ? AppleHealthExportImporter.round1($0) : nil },
+            wristTempAbsoluteC: snap.vitals.tempAbsoluteCelsius.map { AppleHealthExportImporter.round1($0) },
+            wristTempDeltaC: snap.vitals.tempDeltaCelsius.map { AppleHealthExportImporter.round1($0) },
+            sleepNoiseOver50Db: snap.sleepNoiseOver50Db,
+            stepsCount: snap.steps,
+            activeKcal: snap.activeCalories.map { Int($0.rounded()) },
+            basalKcal: snap.basalCalories.flatMap { $0 > 100 ? Int($0.rounded()) : nil },
+            daylightMinutes: snap.daylightMinutes,
+            vo2MaxMlKgMin: snap.vo2Max.map { AppleHealthExportImporter.round1($0) },
+            hrRecoveryBpm: snap.hrRecoveryBpm.map { AppleHealthExportImporter.round1($0) },
+            bodyWeightKg: snap.bodyWeightKg.map { AppleHealthExportImporter.round1($0) },
+            bodyFatPct: snap.bodyFatPct.map { AppleHealthExportImporter.round1($0) },
+            leanMassKg: snap.leanMassKg.map { AppleHealthExportImporter.round1($0) },
+            systolicBp: snap.systolicBp,
+            diastolicBp: snap.diastolicBp,
+            workouts: workouts,
+            intradayHr5m: compactHr5m,
+            stepBuckets5m: snap.intradayStepBuckets5m,
+            activeKcalBuckets5m: snap.intradayActiveKcalBuckets5m,
+            daytimeHrvSamples: compactDayHrv,
+            hrZoneMinutes: Array(dailyZones6.dropFirst()),
+            hrZone0Minutes: dailyZones6[0] > 0 ? dailyZones6[0] : nil
+        )
+    }
+
+    /// **M2 Non-Destructive HealthKit Ingestion**:
+    /// ONLY writes incoming Apple Watch snapshots into immutable `watchRawByDate` via `mergeNonRegressively`,
+    /// then invokes the single pure commutative reconciler (`reconcileAllHistoryFromRawLayers`) so opening
+    /// Apple Health can NEVER overwrite WHOOP Sleep, HRV, RHR, Recovery, or Naps!
     func ingestHealthKitSnapshots(_ snapshots: [DailyHealthSnapshot]) {
         guard !snapshots.isEmpty else { return }
         let sorted = snapshots.sorted { $0.day < $1.day }
@@ -857,102 +1217,6 @@ extension ImprovingStore {
             observedPeakHrBpm: observedPeak
         )
         let maxHr = Double(norms.maxHrBpm)
-        let popLnHrv = log(max(norms.hrvExpectedMs, 15.0))
-        let popRhr = norms.restingHrExpected
-        let popResp = (norms.respLowRpm + norms.respHighRpm) / 2.0
-
-        let timeFmt = AppFormatters.hhmm
-        let fullFmt = DateFormatter()
-        fullFmt.locale = Locale(identifier: "es_ES")
-        fullFmt.dateFormat = "dd/MM/yy 'a las' H:mm"
-
-        // Seed causal baselines from any existing realHistory strictly BEFORE the first synced snapshot
-        // Keep Bevel RMSSD, WHOOP SWS RMSSD, Bevel Mindfulness RMSSD, Apple Salud SDNN, and high-density AFib pools separated!
-        let activeMethod = hrvCalculationMethod
-        let firstIso = isoFormatter.string(from: sorted[0].day)
-        let learnedBaseSleepMin = WhoopPhysiologyEngine.computeLearnedBaseSleepMinutes(
-            history: Array(realHistory.values),
-            fallbackMinutes: Int((norms.sleepTargetHours * 60.0).rounded())
-        )
-        var priorLnHrvBevel: [Double] = []
-        var priorLnHrvBevelHighDensity: [Double] = []
-        var priorLnHrvWhoop: [Double] = []
-        var priorLnHrvWhoopHighDensity: [Double] = []
-        var priorLnHrvWhoopBle: [Double] = []
-        var priorLnHrvMindful: [Double] = []
-        var priorLnHrvSdnn: [Double] = []
-        var priorRhr: [Double] = []
-        var priorResp: [Double] = []
-        var priorTemp: [Double] = []
-        var priorWhoopSkinTempRaw: [Double] = []
-        let whoop4SkinTempAnchor = DualSensorFusionEngine.computePerDeviceWhoop4SkinTempAnchor(cache: whoopSensorCacheByDate)
-        let whoop4TempCal = WhoopPhysiologyEngine.calibrateWhoop4TempAgainstWatch(history: realHistory, cache: whoopSensorCacheByDate)
-        let whoopRhrBiasCal = WhoopPhysiologyEngine.calibrateWhoopRhrBiasAgainstWatch(history: realHistory, cache: whoopSensorCacheByDate)
-        var priorDaytimeHr: [Double] = []
-        var priorDaytimeLnHrv: [Double] = []
-        var priorSleepSchedules: [(startMinuteOfDay: Int, endMinuteOfDay: Int)] = []
-        var runningSleepDebtMin: Double = 0.0
-        var prevDayStrain21: Double = 0.0
-        var prevDayStrainPct: Int = 0
-        var prevDayNapCredit: Int = 0
-        var prevDayEndEnergy: Double? = nil
-        var prevDayIso: String? = nil
-
-        func sleepScheduleFromEpochs(_ sEp: Int64?, _ eEp: Int64?) -> (startMinuteOfDay: Int, endMinuteOfDay: Int)? {
-            guard let s = sEp, let e = eEp, e > s else { return nil }
-            let sc = cal.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(s)))
-            let ec = cal.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(e)))
-            return ((sc.hour ?? 0) * 60 + (sc.minute ?? 0), (ec.hour ?? 0) * 60 + (ec.minute ?? 0))
-        }
-
-        for iso in realHistory.keys.sorted() where iso < firstIso {
-            if let old = realHistory[iso] {
-                if let h = old.hrvMs, h > 2 {
-                    let isAfibDense = (old.hrvSampleCount ?? 0) >= 12
-                    if old.hrvMethodLabel?.uppercased().contains("MINDFULNESS") == true {
-                        priorLnHrvMindful.append(log(h))
-                    } else if Self.isWhoopBleHrvLabel(old.hrvMethodLabel) {
-                        priorLnHrvWhoopBle.append(log(h))
-                    } else {
-                        switch HRVCalculationMethod.inferFromLabel(old.hrvMethodLabel, fallback: .bevel) {
-                        case .appleHealth:
-                            priorLnHrvSdnn.append(log(h))
-                        case .whoop:
-                            priorLnHrvWhoop.append(log(h))
-                            if isAfibDense { priorLnHrvWhoopHighDensity.append(log(h)) }
-                        case .bevel:
-                            priorLnHrvBevel.append(log(h))
-                            if isAfibDense { priorLnHrvBevelHighDensity.append(log(h)) }
-                        }
-                    }
-                }
-                if let cachedNight = whoopSensorCacheByDate[iso] {
-                    let raws = cachedNight.sortedBins.compactMap(\.skinTempRawMedian)
-                    if raws.count >= 3 {
-                        let s = raws.sorted()
-                        priorWhoopSkinTempRaw.append(Double(s[s.count / 2]))
-                    }
-                }
-                if let r = old.restingHrBpm { priorRhr.append(r) }
-                if let rr = old.respRateRpm { priorResp.append(rr) }
-                if let t = old.wristTempAbsoluteC { priorTemp.append(t) }
-                if let live = old.liveHrBpm, live > 35 { priorDaytimeHr.append(Double(live)) }
-                if old.hasRecordedSleep, let sched = sleepScheduleFromEpochs(old.sleepSession?.startEpochSec, old.sleepSession?.endEpochSec) {
-                    priorSleepSchedules.append(sched)
-                }
-                if let debt = old.sleepDebtMinutes { runningSleepDebtMin = Double(debt) }
-                if let s21 = old.strain21 { prevDayStrain21 = s21 }
-                if let sPct = old.strainPct { prevDayStrainPct = sPct }
-                let oldNapMin = max(napMinutesByDate[iso] ?? 0, old.detectedNapMinutes ?? 0)
-                prevDayNapCredit = oldNapMin > 0 ? min(Int((Double(oldNapMin) * 0.85).rounded()), 90) : 0
-                if let lastE = old.energySamples5m.last?.value ?? old.energyBankPercent.map({ Double($0) }) {
-                    prevDayEndEnergy = lastE
-                    prevDayIso = iso
-                }
-            }
-        }
-
-        // Build historical best 1RM map from logged strength sets for Biomechanical Muscular Load
         var histBest1RM: [String: Double] = [:]
         for s in strengthLogs where s.completed && s.weightKg > 0 && s.reps > 0 {
             let k = s.exercise.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -960,880 +1224,36 @@ extension ImprovingStore {
             if e1rm > (histBest1RM[k] ?? 0) { histBest1RM[k] = e1rm }
         }
 
-        var updatedAny = false
+        let priorDayHrs = realHistory.keys.sorted().suffix(7).compactMap { realHistory[$0]?.liveHrBpm.map(Double.init) }.filter { $0 > 35.0 }
+        let dayHrRef = WhoopPhysiologyEngine.robustMedian(priorDayHrs)
 
+        var updatedRaw = watchRawByDate
+        var touchedAny = false
         for snap in sorted {
             let iso = isoFormatter.string(from: snap.day)
-            var d = realHistory[iso] ?? RealBiometricDaySummary(dateIso: iso)
-            var hasReal = false
-            let isHealthKitOwnedDay = (d.hrvMethodLabel != nil)
-                || (d.sleepSession?.sourceName != nil)
-                || (snap.sleep != nil)
-                || !snap.intradayHrSamples.isEmpty
-                || !snap.workouts.isEmpty
-                || d.workouts.contains(where: { Self.isHealthKitImportedWorkout($0) })
-
-            // 1. Sleeping HRV (Bevel All-Sleep/Mindfulness RMSSD / WHOOP SWS RMSSD / Apple Salud SDNN)
-            // Always preserve fresh Apple Watch values in `watchBaseline*` so Dual-Sensor Fusion stays lossless & reversible!
-            if snap.hrv.sampleCount > 0 && snap.hrv.weightedHRV > 2.0 {
-                let roundedHrv = AppleHealthExportImporter.round1(snap.hrv.weightedHRV)
-                d.hrvMs = roundedHrv
-                d.hrvMethodLabel = snap.hrv.method
-                d.hrvSampleCount = snap.hrv.sampleCount
-                d.hrvSourceDeviceLabel = "Apple Watch"
-                d.watchBaselineHrvMs = roundedHrv
-                d.watchBaselineHrvLabel = snap.hrv.method
-                d.watchBaselineHrvSampleCount = snap.hrv.sampleCount
-                hasReal = true
-            } else if isHealthKitOwnedDay && (d.hrvMs != nil || d.hrvMethodLabel != nil || d.hrvSampleCount != nil) {
-                d.hrvMs = nil
-                d.hrvMethodLabel = nil
-                d.hrvSampleCount = nil
-                d.hrvSourceDeviceLabel = nil
-                d.watchBaselineHrvMs = nil
-                d.watchBaselineHrvLabel = nil
-                d.watchBaselineHrvSampleCount = nil
-                hasReal = true
-            }
-
-            // 2. Method-calibrated RHR (prefer snap.heartRate.restingHR which honors Bevel / WHOOP SWS / Apple Salud)
-            if snap.heartRate.restingHR > 25.0 {
-                let roundedRhr = AppleHealthExportImporter.round1(snap.heartRate.restingHR)
-                d.restingHrBpm = roundedRhr
-                d.watchBaselineRhrBpm = roundedRhr
-                hasReal = true
-            } else if snap.heartRate.sleepingMeanHR > 25.0 {
-                let roundedRhr = AppleHealthExportImporter.round1(snap.heartRate.sleepingMeanHR)
-                d.restingHrBpm = roundedRhr
-                d.watchBaselineRhrBpm = roundedRhr
-                hasReal = true
-            } else if isHealthKitOwnedDay && d.restingHrBpm != nil {
-                d.restingHrBpm = nil
-                d.watchBaselineRhrBpm = nil
-                hasReal = true
-            }
-
-            // 3. Daytime HR (strictly outside sleep window)
-            if let live = snap.liveHeartRate, live > 28.0 {
-                d.liveHrBpm = Int(live.rounded())
-                hasReal = true
-            }
-
-            // 4. Vitals (strictly optional — zero fake 14.5 / 98.0 defaults; clear stale HK values on re-sync!)
-            if let resp = snap.vitals.meanRespiratoryRate, resp > 5.0 {
-                d.respRateRpm = AppleHealthExportImporter.round1(resp)
-                hasReal = true
-            } else if isHealthKitOwnedDay && d.respRateRpm != nil {
-                d.respRateRpm = nil
-                hasReal = true
-            }
-            if let spo2 = snap.vitals.meanSpO2, spo2 >= 60.0 {
-                d.spo2Percent = AppleHealthExportImporter.round1(spo2)
-                hasReal = true
-            } else if isHealthKitOwnedDay && d.spo2Percent != nil {
-                d.spo2Percent = nil
-                hasReal = true
-            }
-            if let tAbs = snap.vitals.tempAbsoluteCelsius {
-                d.wristTempAbsoluteC = AppleHealthExportImporter.round1(tAbs)
-                let tBase = WhoopPhysiologyEngine.robustMedian(Array(priorTemp.suffix(30))) ?? tAbs
-                d.wristTempDeltaC = AppleHealthExportImporter.round1(tAbs - tBase)
-                hasReal = true
-            } else if let tDelta = snap.vitals.tempDeltaCelsius {
-                d.wristTempDeltaC = AppleHealthExportImporter.round1(tDelta)
-                hasReal = true
-            } else if isHealthKitOwnedDay && (d.wristTempAbsoluteC != nil || d.wristTempDeltaC != nil) {
-                d.wristTempAbsoluteC = nil
-                d.wristTempDeltaC = nil
-                hasReal = true
-            }
-
-            // 5. Sleep session + hypnogram stages + overnight vitals + Bevel Sleep Score
-            // Strictly requires a genuine primary sleep session (>= 120 min) so early-night / couch micro-sleeps
-            // at ~01:00 AM NEVER unlock Sleep % or Recovery %!
-            let hadStaleSleepOrRecovery = (d.asleepMinutes != nil || d.sleepPct != nil || d.sleepPerformancePct != nil || d.recoveryPct != nil || d.sleepSession != nil)
-            // Snapshot causal pre-sleep debt & yesterday's nap credit so a WHOOP-rescued Watch-off night never double-decays debt!
-            let preSleepDebtMin = runningSleepDebtMin
-            let preDayNapCredit = prevDayNapCredit
-            var sleepStartEp: Int64? = nil
-            var sleepEndEp: Int64? = nil
-            if let sl = snap.sleep, sl.isPrimary, sl.totalAsleepMinutes >= Double(RealBiometricDaySummary.minimumPrimarySleepMinutes) {
-                let asleepMin = Int(sl.totalAsleepMinutes.rounded())
-                let inBedMin = Int(sl.inBedMinutes.rounded())
-                let deepMin = sl.deepMinutes > 0 ? Int(sl.deepMinutes.rounded()) : nil
-                let remMin = sl.remMinutes > 0 ? Int(sl.remMinutes.rounded()) : nil
-                let coreMin = sl.coreMinutes > 0 ? Int(sl.coreMinutes.rounded()) : nil
-                let awakeMin = sl.awakeMinutes > 0 ? Int(sl.awakeMinutes.rounded()) : nil
-
-                sleepStartEp = Int64(sl.startDate.timeIntervalSince1970)
-                sleepEndEp = Int64(sl.endDate.timeIntervalSince1970)
-
-                let awakeBlocks = sl.stages.filter { $0.stageCode == 0 }.count
-                let continuityPct: Int? = awakeBlocks > 0
-                    ? max(20, min(100, 100 - awakeBlocks * 7 - Int((sl.awakeMinutes) * 0.8)))
-                    : nil
-
-                // Stable 7-day daytime resting HR reference so HR Dip is accurate immediately on wake-up and doesn't drift during the day!
-                let hrDipPct: Double? = {
-                    let refDayHr = WhoopPhysiologyEngine.robustMedian(Array(priorDaytimeHr.suffix(7)))
-                        ?? d.liveHrBpm.map { Double($0) }
-                    guard let dayHr = refDayHr, dayHr > 35.0, snap.heartRate.sleepingMeanHR > 25 else { return nil }
-                    return AppleHealthExportImporter.round1(max(-10.0, min(40.0, (dayHr - snap.heartRate.sleepingMeanHR) / dayHr * 100.0)))
-                }()
-
-                let stageBlocks: [SleepStageBlock] = sl.stages.enumerated().map { idx, st in
-                    let kind: SleepStageKind = switch st.stageCode {
-                    case 0: .awake
-                    case 1: .rem
-                    case 3: .deep
-                    default: .core
-                    }
-                    return SleepStageBlock(
-                        id: "hk_st_\(iso)_\(idx)",
-                        stage: kind,
-                        startEpochSec: Int64(st.startDate.timeIntervalSince1970),
-                        endEpochSec: Int64(st.endDate.timeIntervalSince1970)
-                    )
-                }
-
-                let toTimed: ([TimedHealthSample]) -> [TimedBiometricPoint] = { arr in
-                    arr.map { s in
-                        let c = cal.dateComponents([.hour, .minute], from: s.date)
-                        let mod = (c.hour ?? 0) * 60 + (c.minute ?? 0)
-                        return TimedBiometricPoint(
-                            minuteOfDay: mod,
-                            value: AppleHealthExportImporter.round1(s.value),
-                            epochSec: Int64(s.date.timeIntervalSince1970)
-                        )
-                    }
-                }
-
-                // Capture automatic HealthKit daytime naps (if any) for Sleep Need, Sleep Debt & Energy Bank recharge
-                if !snap.naps.isEmpty {
-                    let autoNapMins = snap.naps.reduce(0) { $0 + $1.asleepMinutes }
-                    d.detectedNapMinutes = autoNapMins
-                    d.detectedNapSpans = snap.naps.enumerated().map { idx, n in
-                        let sEp = Int64(n.startDate.timeIntervalSince1970)
-                        let eEp = max(Int64(n.endDate.timeIntervalSince1970), sEp + Int64(max(n.asleepMinutes, 10) * 60))
-                        return SleepStageBlock(id: "hk_nap_\(iso)_\(idx)", stage: .core, startEpochSec: sEp, endEpochSec: eEp)
-                    }
-                } else {
-                    d.detectedNapMinutes = nil
-                    d.detectedNapSpans = nil
-                }
-
-                // Strictly causal Sleep Need for LAST night uses YESTERDAY's nap credit (prevDayNapCredit),
-                // NEVER today's afternoon nap! Today's nap pays down debt going into TONIGHT instead.
-                let todayNapMin = max(napMinutesByDate[iso] ?? 0, d.detectedNapMinutes ?? 0)
-                let todayNapCredit = todayNapMin > 0 ? min(Int((Double(todayNapMin) * 0.85).rounded()), 90) : 0
-                let sleepNeedToday = WhoopPhysiologyEngine.computeDynamicSleepNeed(
-                    baseTargetMinutes: learnedBaseSleepMin,
-                    accumulatedDebtMinutes: Int(runningSleepDebtMin.rounded()),
-                    strain21: prevDayStrain21,
-                    strainPct: prevDayStrainPct,
-                    napCreditMinutes: prevDayNapCredit,
-                    method: activeMethod,
-                    goalPct: 100
-                )
-
-                let realAsleepStartDate = sl.asleepIntervals.map { $0.0 }.min() ?? sl.startDate
-                let explicitLightsOutDate = notificationSettings.bedtimeLightsOutEpochByWakeDate[iso]
-                    .map { Date(timeIntervalSince1970: $0) }
-                let resolvedLatency = SmartWakeEngine.resolveSleepLatency(
-                    explicitLightsOutDate: explicitLightsOutDate,
-                    asleepStartDate: realAsleepStartDate,
-                    healthKitInBedStartDate: sl.startDate < realAsleepStartDate ? sl.startDate : nil,
-                    healthKitFallbackLatencyMinutes: sl.latencyMinutes
-                )
-                let effectiveInBedMin: Int = {
-                    if let lat = resolvedLatency, lat.isExplicitLightsOut {
-                        return max(inBedMin, asleepMin + (awakeMin ?? 0) + lat.latencyMinutes)
-                    }
-                    return inBedMin
-                }()
-                let effectiveEfficiencyPct: Int = {
-                    if effectiveInBedMin > 0 {
-                        return min(100, max(1, Int((Double(asleepMin) / Double(effectiveInBedMin) * 100.0).rounded())))
-                    }
-                    return Int(sl.efficiencyPct.rounded())
-                }()
-
-                d.asleepMinutes = asleepMin
-                d.inBedMinutes = effectiveInBedMin
-                d.deepMinutes = deepMin
-                d.remMinutes = remMin
-                d.coreMinutes = coreMin
-                d.awakeMinutes = awakeMin
-                let updatedDebt = WhoopPhysiologyEngine.updateCumulativeSleepDebt(
-                    previousDebtMinutes: runningSleepDebtMin,
-                    asleepMinutes: asleepMin,
-                    targetMinutes: Double(learnedBaseSleepMin),
-                    napMinutes: todayNapMin
-                )
-                runningSleepDebtMin = Double(updatedDebt)
-                prevDayNapCredit = todayNapCredit
-                d.sleepDebtMinutes = updatedDebt
-                d.sleepPerformancePct = WhoopPhysiologyEngine.computeWhoopSleepPerformancePercent(
-                    asleepMinutes: asleepMin,
-                    sleepNeedMinutes: sleepNeedToday.totalMin
-                )
-                let todaySched = sleepScheduleFromEpochs(sleepStartEp, sleepEndEp)
-                let trailingSchedules = todaySched.map { priorSleepSchedules + [$0] } ?? priorSleepSchedules
-                let consistencyToday = WhoopPhysiologyEngine.computeSleepConsistencyPercent(
-                    sessions: trailingSchedules,
-                    method: activeMethod
-                )
-                if let ts = todaySched { priorSleepSchedules.append(ts) }
-                d.sleepPct = WhoopPhysiologyEngine.computeBevelSleepScore(
-                    asleepMinutes: asleepMin,
-                    inBedMinutes: effectiveInBedMin > 0 ? effectiveInBedMin : nil,
-                    deepMinutes: deepMin,
-                    remMinutes: remMin,
-                    awakeMinutes: awakeMin,
-                    awakeCount: awakeBlocks,
-                    hrDipPct: hrDipPct,
-                    targetMinutes: Double(sleepNeedToday.totalMin),
-                    deepTargetPct: norms.deepTargetPct,
-                    remTargetPct: norms.remTargetPct,
-                    consistencyPct: consistencyToday
-                )
-                d.sleepSession = SleepSessionDetail(
-                    startEpochSec: sleepStartEp,
-                    endEpochSec: sleepEndEp,
-                    startTimeLabel: timeFmt.string(from: sl.startDate),
-                    endTimeLabel: timeFmt.string(from: sl.endDate),
-                    startDateTimeLabel: fullFmt.string(from: sl.startDate),
-                    sourceName: sl.sourceName,
-                    awakeSeconds: awakeMin.map { $0 * 60 },
-                    remSeconds: remMin.map { $0 * 60 },
-                    coreSeconds: coreMin.map { $0 * 60 },
-                    deepSeconds: deepMin.map { $0 * 60 },
-                    latencyMinutes: resolvedLatency?.latencyMinutes ?? sl.latencyMinutes,
-                    lightsOutEpochSec: resolvedLatency.map { Int64($0.lightsOutDate.timeIntervalSince1970) },
-                    lightsOutTimeLabel: resolvedLatency.map { timeFmt.string(from: $0.lightsOutDate) },
-                    asleepStartTimeLabel: timeFmt.string(from: realAsleepStartDate),
-                    latencySourceLabel: resolvedLatency?.sourceLabel,
-                    efficiencyPct: effectiveEfficiencyPct,
-                    hrDipPct: hrDipPct,
-                    continuityPct: continuityPct,
-                    stages: stageBlocks,
-                    sleepHrSamples: toTimed(snap.sleepHrSamples),
-                    sleepHrvSamples: toTimed(snap.sleepHrvSamples),
-                    sleepRespSamples: toTimed(snap.sleepRespSamples),
-                    sleepSpo2Samples: toTimed(snap.sleepSpo2Samples)
-                )
-                hasReal = true
-            } else {
-                // Strict real-sleep gating: when HealthKit reports NO real sleep for this date,
-                // never retain stale or fabricated sleep score / recovery!
-                d.asleepMinutes = nil
-                d.inBedMinutes = nil
-                d.deepMinutes = nil
-                d.remMinutes = nil
-                d.coreMinutes = nil
-                d.awakeMinutes = nil
-                d.sleepPct = nil
-                d.sleepPerformancePct = nil
-                d.sleepDebtMinutes = nil
-                d.sleepSession = nil
-                d.recoveryPct = nil
-                if hadStaleSleepOrRecovery {
-                    hasReal = true
-                }
-                // Decay carried sleep debt naturally across watch-off / unrecorded nights instead of freezing it
-                runningSleepDebtMin = WhoopPhysiologyEngine.decaySleepDebtAcrossUnrecordedDays(
-                    previousDebtMinutes: runningSleepDebtMin,
-                    missedDays: 1
-                )
-                if !snap.naps.isEmpty {
-                    let autoNaps = snap.naps.reduce(0) { $0 + $1.asleepMinutes }
-                    d.detectedNapMinutes = autoNaps
-                    d.detectedNapSpans = snap.naps.enumerated().map { idx, n in
-                        let sEp = Int64(n.startDate.timeIntervalSince1970)
-                        let eEp = max(Int64(n.endDate.timeIntervalSince1970), sEp + Int64(max(n.asleepMinutes, 10) * 60))
-                        return SleepStageBlock(id: "hk_nap_\(iso)_\(idx)", stage: .core, startEpochSec: sEp, endEpochSec: eEp)
-                    }
-                    let todayNapMin = max(napMinutesByDate[iso] ?? 0, autoNaps)
-                    prevDayNapCredit = todayNapMin > 0 ? min(Int((Double(todayNapMin) * 0.85).rounded()), 90) : 0
-                    hasReal = true
-                } else {
-                    let manualNap = napMinutesByDate[iso] ?? 0
-                    prevDayNapCredit = manualNap > 0 ? min(Int((Double(manualNap) * 0.85).rounded()), 90) : 0
-                }
-            }
-
-            // 6. Activity, Workouts, HR Zones & Bevel Strain
-            if let steps = snap.steps { d.stepsCount = steps; hasReal = true }
-            if let kcal = snap.activeCalories { d.activeKcal = Int(kcal.rounded()); hasReal = true }
-            if let basal = snap.basalCalories, basal > 100 { d.basalKcal = Int(basal.rounded()); hasReal = true }
-            if let v = snap.vo2Max { d.vo2MaxMlKgMin = AppleHealthExportImporter.round1(v); hasReal = true }
-            if let hrr = snap.hrRecoveryBpm { d.hrRecoveryBpm = AppleHealthExportImporter.round1(hrr); hasReal = true }
-            if let w = snap.bodyWeightKg { d.bodyWeightKg = AppleHealthExportImporter.round1(w); hasReal = true }
-            if let f = snap.bodyFatPct { d.bodyFatPct = AppleHealthExportImporter.round1(f); hasReal = true }
-            if let l = snap.leanMassKg { d.leanMassKg = AppleHealthExportImporter.round1(l); hasReal = true }
-            if let s = snap.systolicBp { d.systolicBp = s; hasReal = true }
-            if let dia = snap.diastolicBp { d.diastolicBp = dia; hasReal = true }
-            if let dl = snap.daylightMinutes { d.daylightMinutes = dl; hasReal = true }
-            if let noise = snap.sleepNoiseOver50Db { d.sleepNoiseOver50Db = noise; hasReal = true }
-
-            let dayIsMindful = (d.hrvMethodLabel?.uppercased().contains("MINDFULNESS") == true)
-            let dayIsAfibHighDensity = (d.hrvSampleCount ?? 0) >= 12
-            let poolMethod = HRVCalculationMethod.inferFromLabel(d.hrvMethodLabel, fallback: activeMethod)
-            let activePriorHrv: [Double] = {
-                if dayIsMindful { return priorLnHrvMindful }
-                switch poolMethod {
-                case .appleHealth:
-                    return priorLnHrvSdnn
-                case .whoop:
-                    return (dayIsAfibHighDensity && priorLnHrvWhoopHighDensity.count >= 7)
-                        ? priorLnHrvWhoopHighDensity
-                        : priorLnHrvWhoop
-                case .bevel:
-                    return (dayIsAfibHighDensity && priorLnHrvBevelHighDensity.count >= 7)
-                        ? priorLnHrvBevelHighDensity
-                        : priorLnHrvBevel
-                }
-            }()
-            let effectiveHrvScale = dayIsMindful ? 1.15 : poolMethod.hrvPopulationScale
-            let hrvPopMean = log(max(norms.hrvExpectedMs * effectiveHrvScale, 15.0))
-            let rhrBaseline = WhoopPhysiologyEngine.computeRollingBaseline(
-                priorValues: priorRhr,
-                populationMean: popRhr,
-                populationSigma: WhoopPhysiologyEngine.baselinePopulationRhrSigma,
-                floorSigma: WhoopPhysiologyEngine.baselineFloorRhrSigma,
-                windowDays: activeMethod.baselineWindowDays,
-                useEwmaDecay: activeMethod.usesEwmaBaselineDecay,
-                ewmaHalfLifeDays: activeMethod.ewmaHalfLifeDays
+            let incomingRaw = buildWatchRawDaySnapshot(
+                from: snap,
+                priorDaytimeHrRef: dayHrRef,
+                observedPeak: observedPeak,
+                maxHr: maxHr,
+                rhrFallback: norms.restingHrExpected,
+                histBest1RM: histBest1RM,
+                cal: cal
             )
-            let lnHrvBaseline = WhoopPhysiologyEngine.computeRollingBaseline(
-                priorValues: activePriorHrv,
-                populationMean: hrvPopMean,
-                populationSigma: poolMethod.hrvPopulationSigma,
-                floorSigma: poolMethod.hrvFloorSigma,
-                windowDays: activeMethod.baselineWindowDays,
-                useEwmaDecay: activeMethod.usesEwmaBaselineDecay,
-                ewmaHalfLifeDays: activeMethod.ewmaHalfLifeDays
-            )
-            let respBaseline = WhoopPhysiologyEngine.computeRollingBaseline(
-                priorValues: priorResp,
-                populationMean: popResp,
-                populationSigma: WhoopPhysiologyEngine.baselinePopulationRespSigma,
-                floorSigma: WhoopPhysiologyEngine.baselineFloorRespSigma,
-                windowDays: activeMethod.baselineWindowDays,
-                useEwmaDecay: activeMethod.usesEwmaBaselineDecay,
-                ewmaHalfLifeDays: activeMethod.ewmaHalfLifeDays
-            )
-            let rhrRef = d.restingHrBpm ?? rhrBaseline.mean
-
-            var workoutSpans: [ClosedRange<Int64>] = []
-            if !snap.workouts.isEmpty {
-                let importedWorkouts: [EffortEventItem] = snap.workouts.map { w in
-                    let sEp = Int64(w.startDate.timeIntervalSince1970)
-                    let eEp = max(Int64(w.endDate.timeIntervalSince1970), sEp + Int64(w.durationMinutes * 60))
-                    workoutSpans.append(sEp...eEp)
-                    let zSec6: [Int]? = (w.zoneSeconds6.count == 6 && w.zoneSeconds6.reduce(0, +) > 0) ? w.zoneSeconds6 : nil
-                    let zMin6: [Int]? = zSec6.map { arr in arr.map { Int((Double($0) / 60.0).rounded()) } }
-                    let hrPts: [TimedBiometricPoint]? = w.hrSamples.isEmpty ? nil : w.hrSamples.map { s in
-                        let c = cal.dateComponents([.hour, .minute], from: s.date)
-                        return TimedBiometricPoint(
-                            minuteOfDay: (c.hour ?? 0) * 60 + (c.minute ?? 0),
-                            value: AppleHealthExportImporter.round1(s.value),
-                            epochSec: Int64(s.date.timeIntervalSince1970)
-                        )
-                    }
-                    let ws = WhoopPhysiologyEngine.computeWorkoutStrain(
-                        durationMin: w.durationMinutes,
-                        kcal: w.activeCalories,
-                        avgHrBpm: w.avgHeartRate,
-                        rhrBpm: rhrRef,
-                        maxHrBpm: maxHr,
-                        banisterB: userProfile.sex.banisterB,
-                        hrSamples: hrPts,
-                        hrZoneSeconds6: zSec6
-                    )
-                    let rPts: [WorkoutRoutePoint]? = w.routePoints.isEmpty ? nil : w.routePoints.map {
-                        WorkoutRoutePoint(latitude: $0.latitude, longitude: $0.longitude, altitudeM: $0.altitudeM, speedMps: $0.speedMps, epochSec: $0.epochSec)
-                    }
-                    let splitItems: [WorkoutSplitItem]? = w.splits.isEmpty ? nil : w.splits.map {
-                        WorkoutSplitItem(index: $0.index, segmentKm: $0.segmentKm, cumulativeKm: $0.cumulativeKm, durationSec: $0.durationSec, avgSpeedKmh: $0.avgSpeedKmh, avgHrBpm: $0.avgHrBpm)
-                    }
-                    var wkItem = EffortEventItem(
-                        id: w.id.uuidString,
-                        title: w.name,
-                        timeRange: "\(timeFmt.string(from: w.startDate)) - \(timeFmt.string(from: w.endDate))",
-                        durationMin: w.durationMinutes,
-                        avgHrBpm: w.avgHeartRate,
-                        strainScore: ws.strain21,
-                        strainPct: ws.strainPct,
-                        categoryLabel: w.categoryLabel,
-                        kcal: w.activeCalories,
-                        distanceKm: w.distanceKm,
-                        elevationM: w.elevationAscendedM,
-                        dateIso: iso,
-                        startEpochSec: sEp,
-                        avgPowerW: w.avgPowerW,
-                        hrZoneMinutes6: zMin6,
-                        hrRecovery1MinBpm: w.hrRecovery1MinBpm,
-                        activeDurationSec: w.activeDurationSeconds,
-                        totalDurationSec: w.totalDurationSeconds,
-                        totalKcal: w.totalCalories,
-                        minHrBpm: w.minHeartRate,
-                        maxHrBpm: w.maxHeartRate > 0 ? w.maxHeartRate : nil,
-                        sourceName: (w.sourceName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? w.sourceName : "Apple Salud",
-                        hrZoneSeconds6: zSec6,
-                        hrSamples: hrPts,
-                        routePoints: rPts,
-                        splits: splitItems,
-                        avgGroundContactTimeMs: w.avgGroundContactTimeMs,
-                        avgVerticalOscillationCm: w.avgVerticalOscillationCm,
-                        avgStrideLengthM: w.avgStrideLengthM
-                    )
-                    if let pRes = WhoopPhysiologyEngine.computePowerTssAndDecoupling(workout: wkItem, ftpW: nil, rhrBpm: rhrRef, maxHrBpm: maxHr) {
-                        if pRes.tss > 0 { wkItem.powerTss = pRes.tss }
-                        if let dec = pRes.aerobicDecouplingPct { wkItem.aerobicDecouplingPct = dec }
-                    }
-                    return wkItem
-                }
-                // Merge HealthKit workouts: preserve user annotations (RPE/exercises/notes) + manual/CSV workouts,
-                // while reconciling (removing) HealthKit workouts that were deleted in Apple Health!
-                var mergedWorkouts = importedWorkouts
-                for existingW in d.workouts {
-                    if let dupIdx = mergedWorkouts.firstIndex(where: { $0.id == existingW.id || WhoopExportImporter.workoutsOverlapOrMatch($0, existingW) }) {
-                        var combined = Self.mergeWorkoutPreservingUserAnnotations(fresh: mergedWorkouts[dupIdx], existing: existingW)
-                        if (combined.loggedExercises?.isEmpty == false) || (combined.totalSets ?? 0) > 0 || combined.rpe != nil {
-                            let bioLoad = WhoopPhysiologyEngine.computeBiomechanicalMuscularLoad(
-                                for: combined,
-                                userWeightKg: userProfile.weightKg,
-                                historicalBest1RMByExercise: histBest1RM
-                            )
-                            let updatedWs = WhoopPhysiologyEngine.computeWorkoutStrain(
-                                durationMin: combined.durationMin,
-                                kcal: combined.kcal,
-                                avgHrBpm: combined.avgHrBpm,
-                                rhrBpm: rhrRef,
-                                maxHrBpm: maxHr,
-                                banisterB: userProfile.sex.banisterB,
-                                totalSets: combined.totalSets ?? 0,
-                                totalVolumeKg: combined.totalVolumeKg ?? 0,
-                                rpe: combined.rpe,
-                                hrSamples: combined.hrSamples,
-                                hrZoneSeconds6: combined.hrZoneSeconds6,
-                                muscularLoadOverride: bioLoad > 0 ? bioLoad : nil
-                            )
-                            combined.strainScore = updatedWs.strain21
-                            combined.strainPct = updatedWs.strainPct
-                        }
-                        mergedWorkouts[dupIdx] = combined
-                    } else if !Self.isHealthKitImportedWorkout(existingW) {
-                        // Keep manual Improving sessions (sourceName == nil) and Shortcuts/WHOOP/XML imports
-                        mergedWorkouts.append(existingW)
-                        if let sEp = existingW.startEpochSec {
-                            workoutSpans.append(sEp...(sEp + Int64(max(existingW.durationMin, 1) * 60)))
-                        }
-                    }
-                }
-                d.workouts = mergedWorkouts
-                d.strengthMinutes = mergedWorkouts.filter { $0.categoryLabel == "Fuerza" }.reduce(0) { $0 + $1.durationMin }
-                // Sum real Z0 minutes from workouts if present
-                let wkZ0Sec = mergedWorkouts.compactMap { $0.hrZoneSeconds6?.first }.reduce(0, +)
-                d.hrZone0Minutes = wkZ0Sec > 0 ? Int((Double(wkZ0Sec) / 60.0).rounded()) : nil
-                hasReal = true
-            } else {
-                // Reconcile when all HealthKit workouts for this day were deleted in Apple Health (preserve manual/CSV!)
-                if d.workouts.contains(where: { Self.isHealthKitImportedWorkout($0) }) {
-                    let preserved = d.workouts.filter { !Self.isHealthKitImportedWorkout($0) }
-                    d.workouts = preserved
-                    d.strengthMinutes = preserved.filter { $0.categoryLabel == "Fuerza" }.reduce(0) { $0 + $1.durationMin }
-                    let wkZ0Sec = preserved.compactMap { $0.hrZoneSeconds6?.first }.reduce(0, +)
-                    d.hrZone0Minutes = wkZ0Sec > 0 ? Int((Double(wkZ0Sec) / 60.0).rounded()) : nil
-                    hasReal = true
-                }
-                for existingW in d.workouts {
-                    if let sEp = existingW.startEpochSec {
-                        workoutSpans.append(sEp...(sEp + Int64(max(existingW.durationMin, 1) * 60)))
-                    }
-                }
-            }
-
-            // Unify daily Z0..Z5 from pause-filtered workout hrZoneSeconds6 + strictly non-workout intraday HR samples
-            // so workout tables and daily HR zone totals use the exact same source of truth without double counting!
-            var coveredWorkoutSpans: [ClosedRange<Int64>] = []
-            var exactWorkoutZoneSec6 = [0, 0, 0, 0, 0, 0]
-            for wk in d.workouts {
-                if let z6 = wk.hrZoneSeconds6, z6.count == 6, z6.reduce(0, +) > 0 {
-                    for i in 0..<6 { exactWorkoutZoneSec6[i] += max(z6[i], 0) }
-                    if let sEp = wk.startEpochSec {
-                        let spanSec = Int64(max(wk.totalDurationSec ?? (wk.durationMin * 60), 60))
-                        coveredWorkoutSpans.append(sEp...(sEp + spanSec))
-                    }
-                }
-            }
-            let hasExactWorkoutZones = exactWorkoutZoneSec6.reduce(0, +) > 0
-
-            if !snap.intradayHrSamples.isEmpty || hasExactWorkoutZones {
-                var dailyZones6 = exactWorkoutZoneSec6.map { Int((Double($0) / 60.0).rounded()) }
-                if !snap.intradayHrSamples.isEmpty {
-                    let residualSamples: [(Int64, Double)] = snap.intradayHrSamples.compactMap { s in
-                        let ep = Int64(s.date.timeIntervalSince1970)
-                        if coveredWorkoutSpans.contains(where: { $0.contains(ep) }) { return nil }
-                        return (ep, s.value)
-                    }
-                    let uncoveredWorkoutSpans = workoutSpans.filter { sp in
-                        !coveredWorkoutSpans.contains(where: { $0.overlaps(sp) })
-                    }
-                    if residualSamples.count >= 2 {
-                        let residualMin6 = AppleHealthExportImporter.computeHrZoneMinutes6(
-                            samples: residualSamples,
-                            workoutSpans: uncoveredWorkoutSpans,
-                            maxHr: maxHr,
-                            rhr: rhrRef
-                        )
-                        for i in 0..<6 { dailyZones6[i] += residualMin6[i] }
-                    }
-                }
-                d.hrZone0Minutes = dailyZones6[0] > 0 ? dailyZones6[0] : nil
-                d.hrZoneMinutes = Array(dailyZones6.dropFirst())
-                hasReal = true
-            }
-
-            // 6.5 Non-Destructive Dual-Sensor Fusion (WHOOP 4.0 / 5.0 Direct BLE + Apple Watch HealthKit)
-            let dayStartEpToday = Int64(cal.startOfDay(for: snap.day).timeIntervalSince1970)
-            let daytimeHrvTuples: [(Int64, Double)] = snap.intradayHrvSamples.map { (Int64($0.date.timeIntervalSince1970), $0.value) }
-            let daytimeHrvPopMean = log(max(norms.hrvExpectedMs * poolMethod.hrvPopulationScale * 0.72, 12.0))
-            let daytimeLnHrvBaseline = WhoopPhysiologyEngine.computeRollingBaseline(
-                priorValues: priorDaytimeLnHrv,
-                populationMean: daytimeHrvPopMean,
-                populationSigma: poolMethod.hrvPopulationSigma,
-                floorSigma: poolMethod.hrvFloorSigma,
-                windowDays: 14,
-                useEwmaDecay: true,
-                ewmaHalfLifeDays: 6.0
-            )
-            var hrTuples: [(Int64, Int, Double)] = snap.intradayHrSamples.map { s in
-                let ep = Int64(s.date.timeIntervalSince1970)
-                let c = cal.dateComponents([.hour, .minute], from: s.date)
-                return (ep, (c.hour ?? 0) * 60 + (c.minute ?? 0), s.value)
-            }
-            for wk in d.workouts {
-                guard let wkPts = wk.hrSamples, !wkPts.isEmpty else { continue }
-                for pt in wkPts where (35.0...235.0).contains(pt.value) {
-                    let ep = pt.epochSec ?? (dayStartEpToday + Int64(pt.minuteOfDay * 60))
-                    hrTuples.append((ep, min(max(pt.minuteOfDay, 0), 1439), pt.value))
-                }
-            }
-
-            let prevDayIsoForWhoop: String? = cal.date(byAdding: .day, value: -1, to: snap.day).map { isoFormatter.string(from: $0) }
-            let hasWhoopCacheForToday = (whoopSensorCacheByDate[iso] != nil)
-                || (prevDayIsoForWhoop.flatMap { whoopSensorCacheByDate[$0] } != nil)
-            let hasDayWhoopBins = (whoopSensorCacheByDate[iso]?.binsByMinute.isEmpty == false)
-            var fusedStressAlreadyComputed = false
-            if hasWhoopCacheForToday {
-                let hadWatchSleepBeforeFusion = d.hasRecordedSleep
-                let priorWhoopTempMed = WhoopPhysiologyEngine.robustMedian(Array(priorWhoopSkinTempRaw.suffix(30)))
-                let dayHrRef7d = WhoopPhysiologyEngine.robustMedian(Array(priorDaytimeHr.suffix(7)))
-                let lightsOutForIso = notificationSettings.bedtimeLightsOutEpochByWakeDate[iso].map { Date(timeIntervalSince1970: $0) }
-                d = DualSensorFusionEngine.fuseDayWithWhoopCache(
-                    day: d,
-                    cache: whoopSensorCacheByDate,
-                    fusionMode: dualSensorFusionMode,
-                    hrvMethod: activeMethod,
-                    profile: userProfile,
-                    observedPeakHrBpm: observedPeak,
-                    priorWhoopSkinTempRawBaseline: priorWhoopTempMed,
-                    whoop4AnchorRaw: whoop4TempCal?.anchorRaw ?? whoop4SkinTempAnchor,
-                    restingHrHint: rhrRef,
-                    lnHrvBaselineMean: lnHrvBaseline.mean,
-                    daytimeLnHrvBaselineMean: daytimeLnHrvBaseline.mean,
-                    stepBuckets5m: snap.intradayStepBuckets5m,
-                    activeKcalBuckets5m: snap.intradayActiveKcalBuckets5m,
-                    healthKitIntradayHr: hrTuples,
-                    healthKitDaytimeHrv: daytimeHrvTuples,
-                    daytimeHrRef: dayHrRef7d,
-                    explicitLightsOutDate: lightsOutForIso,
-                    calendar: cal,
-                    whoop4TempSlopeCPerRaw: whoop4TempCal?.slopeCPerRaw,
-                    whoopRhrBiasOffsetBpm: whoopRhrBiasCal?.offsetBpm ?? 0.0
+            if incomingRaw.hasAnyTelemetry || updatedRaw[iso] != nil {
+                updatedRaw[iso] = WatchRawDaySnapshot.mergeNonRegressively(
+                    existing: updatedRaw[iso],
+                    incoming: incomingRaw,
+                    allowExplicitClear: false
                 )
-                hasReal = true
-                if hasDayWhoopBins && !d.stressSamples5m.isEmpty {
-                    fusedStressAlreadyComputed = true
-                }
-                sleepStartEp = d.sleepSession?.startEpochSec
-                sleepEndEp = d.sleepSession?.endEpochSec
-
-                // If WHOOP 4.0 rescued a Watch-off night (>= 120 min), score sleep & sleep debt cleanly from pre-decay causal priors!
-                if !hadWatchSleepBeforeFusion, d.hasRecordedSleep, let asleepMin = d.asleepMinutes {
-                    let todayNapMin = max(napMinutesByDate[iso] ?? 0, d.detectedNapMinutes ?? 0)
-                    let sleepNeedToday = WhoopPhysiologyEngine.computeDynamicSleepNeed(
-                        baseTargetMinutes: learnedBaseSleepMin,
-                        accumulatedDebtMinutes: Int(preSleepDebtMin.rounded()),
-                        strain21: prevDayStrain21,
-                        strainPct: prevDayStrainPct,
-                        napCreditMinutes: preDayNapCredit,
-                        method: activeMethod,
-                        goalPct: 100
-                    )
-                    let updatedDebt = WhoopPhysiologyEngine.updateCumulativeSleepDebt(
-                        previousDebtMinutes: preSleepDebtMin,
-                        asleepMinutes: asleepMin,
-                        targetMinutes: Double(learnedBaseSleepMin),
-                        napMinutes: todayNapMin
-                    )
-                    runningSleepDebtMin = Double(updatedDebt)
-                    prevDayNapCredit = todayNapMin > 0 ? min(Int((Double(todayNapMin) * 0.85).rounded()), 90) : 0
-                    d.sleepDebtMinutes = updatedDebt
-                    d.sleepPerformancePct = WhoopPhysiologyEngine.computeWhoopSleepPerformancePercent(
-                        asleepMinutes: asleepMin,
-                        sleepNeedMinutes: sleepNeedToday.totalMin
-                    )
-                    let todaySched = sleepScheduleFromEpochs(sleepStartEp, sleepEndEp)
-                    let trailingSchedules = todaySched.map { priorSleepSchedules + [$0] } ?? priorSleepSchedules
-                    let consistencyToday = WhoopPhysiologyEngine.computeSleepConsistencyPercent(
-                        sessions: trailingSchedules,
-                        method: activeMethod
-                    )
-                    if let ts = todaySched { priorSleepSchedules.append(ts) }
-                    d.sleepPct = WhoopPhysiologyEngine.computeBevelSleepScore(
-                        asleepMinutes: asleepMin,
-                        inBedMinutes: d.inBedMinutes,
-                        deepMinutes: d.deepMinutes,
-                        remMinutes: d.remMinutes,
-                        awakeMinutes: d.awakeMinutes,
-                        awakeCount: d.sleepSession?.stages.filter { $0.stage == .awake }.count ?? 0,
-                        hrDipPct: d.sleepSession?.hrDipPct,
-                        targetMinutes: Double(sleepNeedToday.totalMin),
-                        deepTargetPct: norms.deepTargetPct,
-                        remTargetPct: norms.remTargetPct,
-                        consistencyPct: consistencyToday
-                    )
-                } else if let whoopNap = d.detectedNapMinutes, whoopNap > 0 {
-                    let todayNapMin = max(napMinutesByDate[iso] ?? 0, whoopNap)
-                    prevDayNapCredit = min(Int((Double(todayNapMin) * 0.85).rounded()), 90)
-                }
-            }
-
-            // Re-evaluate active HRV baseline pool after Dual-Sensor Fusion (so WHOOP 4.0 BLE stays in its own clean baseline pool!)
-            let finalDayIsMindful = (d.hrvMethodLabel?.uppercased().contains("MINDFULNESS") == true)
-            let finalDayIsWhoopBle = Self.isWhoopBleHrvLabel(d.hrvMethodLabel)
-            let finalDayIsAfibDense = (d.hrvSampleCount ?? 0) >= 12
-            let finalPoolMethod = HRVCalculationMethod.inferFromLabel(d.hrvMethodLabel, fallback: activeMethod)
-            let finalPriorHrv: [Double] = {
-                if finalDayIsMindful { return priorLnHrvMindful }
-                if finalDayIsWhoopBle {
-                    return priorLnHrvWhoopBle.count >= 7 ? priorLnHrvWhoopBle : (!priorLnHrvWhoopBle.isEmpty ? priorLnHrvWhoopBle : priorLnHrvWhoop)
-                }
-                switch finalPoolMethod {
-                case .appleHealth:
-                    return priorLnHrvSdnn
-                case .whoop:
-                    return (finalDayIsAfibDense && priorLnHrvWhoopHighDensity.count >= 7)
-                        ? priorLnHrvWhoopHighDensity
-                        : priorLnHrvWhoop
-                case .bevel:
-                    return (finalDayIsAfibDense && priorLnHrvBevelHighDensity.count >= 7)
-                        ? priorLnHrvBevelHighDensity
-                        : priorLnHrvBevel
-                }
-            }()
-            let finalHrvScale = finalDayIsMindful ? 1.15 : finalPoolMethod.hrvPopulationScale
-            let finalHrvPopMean = log(max(norms.hrvExpectedMs * finalHrvScale, 15.0))
-            let finalLnHrvBaseline = WhoopPhysiologyEngine.computeRollingBaseline(
-                priorValues: finalPriorHrv,
-                populationMean: finalHrvPopMean,
-                populationSigma: finalPoolMethod.hrvPopulationSigma,
-                floorSigma: finalPoolMethod.hrvFloorSigma,
-                windowDays: activeMethod.baselineWindowDays,
-                useEwmaDecay: activeMethod.usesEwmaBaselineDecay,
-                ewmaHalfLifeDays: activeMethod.ewmaHalfLifeDays
-            )
-            let finalRhrRef = d.restingHrBpm ?? rhrBaseline.mean
-
-            // 7. Method-Calibrated Adaptive Recovery % (strictly requires recorded sleep + luteal phase calibration + WHOOP Sleep Performance)
-            let hasSleepForRecovery = d.hasRecordedSleep
-            let lutealActive = WhoopPhysiologyEngine.computeCyclePhase(
-                settings: cycleTrackingSettings,
-                referenceDate: snap.day
-            )?.isLutealCalibrationActive == true
-            let recoverySleepMetric = (activeMethod == .whoop) ? (d.sleepPerformancePct ?? d.sleepPct) : d.sleepPct
-            d.recoveryPct = hasSleepForRecovery ? WhoopPhysiologyEngine.computeBevelRecoveryPercent(
-                hrvMs: d.hrvMs,
-                rhrBpm: d.restingHrBpm,
-                respRpm: d.respRateRpm,
-                spo2Pct: d.spo2Percent,
-                wristTempDeltaC: d.wristTempDeltaC,
-                lnHrvBaseline: finalLnHrvBaseline,
-                rhrBaseline: rhrBaseline,
-                respBaseline: respBaseline,
-                profile: userProfile,
-                sleepPct: recoverySleepMetric,
-                method: activeMethod,
-                hrvScaleOverride: finalHrvScale,
-                lutealPhaseActive: lutealActive
-            ) : nil
-            let confEval = WhoopPhysiologyEngine.evaluateDayConfidence(day: d, baselineNights: finalLnHrvBaseline.count)
-            d.confidenceTierRaw = confEval.tier.rawValue
-            if hasSleepForRecovery, let hVal = d.hrvMs, hVal > 2.0, let rVal = d.restingHrBpm, rVal > 25.0 {
-                let zH = (log(hVal) - finalLnHrvBaseline.mean) / max(finalLnHrvBaseline.sigma, activeMethod.hrvFloorSigma)
-                let zR = (rhrBaseline.mean - rVal) / max(rhrBaseline.sigma, 1.8)
-                d.parasympatheticSaturationFlag = (zH <= -0.80 && zR >= 0.80) ? true : nil
-            }
-
-            // 8. High-Resolution Cardio & Biomechanical Muscular Strain
-            if let strainPair = WhoopPhysiologyEngine.computeBevelStrain(
-                profile: userProfile,
-                rhrBpm: finalRhrRef,
-                hrZoneMinutes: d.hrZoneMinutes,
-                workouts: d.workouts,
-                activeKcal: d.activeKcal.map { Double($0) },
-                historicalBest1RMByExercise: histBest1RM,
-                observedPeakHrBpm: observedPeak
-            ) {
-                d.strain21 = strainPair.strain21
-                d.strainPct = strainPair.strainPct
-                prevDayStrain21 = strainPair.strain21
-                prevDayStrainPct = strainPair.strainPct
-                hasReal = true
-            } else {
-                if d.strain21 != nil || d.strainPct != nil {
-                    d.strain21 = nil
-                    d.strainPct = nil
-                    hasReal = true
-                }
-                // Explicitly reset rest-day carryover so 2-day-old strain never inflates tomorrow's Sleep Need!
-                prevDayStrain21 = 0.0
-                prevDayStrainPct = 0
-            }
-
-            // 9. Continuous 5-Minute Stress (Resting Autonomic + Active Workout Stress + EPOC Recovery + ±20m AFib Daytime HRV) + Strain-Scaled Energy Bank!
-            let workoutLoadSpans: [(span: ClosedRange<Int64>, strainPct: Int)] = d.workouts.compactMap { w in
-                guard let sp = Self.workoutSpanEpochs(for: w, dayStartEpoch: dayStartEpToday) else { return nil }
-                return (sp, max(w.strainPct, 1))
-            }
-            var stress5m: [TimedBiometricPoint] = fusedStressAlreadyComputed ? d.stressSamples5m : []
-            if !fusedStressAlreadyComputed && !hrTuples.isEmpty {
-                let hrvFactor = WhoopPhysiologyEngine.computeStressHrvFactor(
-                    hrvMs: d.hrvMs,
-                    lnHrvBaselineMean: finalLnHrvBaseline.mean,
-                    method: activeMethod
-                )
-                stress5m = AppleHealthExportImporter.buildFiveMinuteStressSamples(
-                    hrSamples: hrTuples,
-                    rhrRef: finalRhrRef,
-                    maxHr: maxHr,
-                    hrvFactor: hrvFactor,
-                    sleepStartEpoch: sleepStartEp,
-                    sleepEndEpoch: sleepEndEp,
-                    workoutSpans: workoutLoadSpans.isEmpty ? workoutSpans : [],
-                    stepBuckets5m: snap.intradayStepBuckets5m,
-                    daytimeHrvSamples: daytimeHrvTuples,
-                    daytimeLnHrvBaselineMean: daytimeLnHrvBaseline.mean,
-                    method: activeMethod,
-                    workoutLoadSpans: workoutLoadSpans,
-                    activeKcalBuckets5m: snap.intradayActiveKcalBuckets5m,
-                    includeWorkoutStress: true
-                )
-                if !stress5m.isEmpty {
-                    d.stressSamples5m = stress5m
-                    d.stressScore = WhoopPhysiologyEngine.computeAwakeDailyStressScore(
-                        stressSamples5m: stress5m,
-                        sleepStartEpoch: sleepStartEp,
-                        sleepEndEpoch: sleepEndEp
-                    )
-                    hasReal = true
-                }
-            }
-            if !snap.intradayHrvSamples.isEmpty {
-                let dayMeanHrv = snap.intradayHrvSamples.map(\.value).reduce(0, +) / Double(snap.intradayHrvSamples.count)
-                if dayMeanHrv > 2.0 { priorDaytimeLnHrv.append(log(dayMeanHrv)) }
-            }
-
-            let napSpansToday: [ClosedRange<Int64>] = (d.detectedNapSpans ?? []).map { $0.startEpochSec...$0.endEpochSec }
-            let hasRecordedSleepToday = (sleepStartEp != nil && sleepEndEp != nil) || ((d.asleepMinutes ?? 0) > 0)
-            if !stress5m.isEmpty || hasRecordedSleepToday || !napSpansToday.isEmpty {
-                let isConsecutiveDay: Bool = {
-                    guard let prevIso = prevDayIso,
-                          let prevDt = isoFormatter.date(from: prevIso),
-                          let diff = cal.dateComponents([.day], from: prevDt, to: snap.day).day else { return false }
-                    return diff == 1
-                }()
-                let startingEnergy: Double = {
-                    if isConsecutiveDay, let carried = prevDayEndEnergy {
-                        return carried
-                    }
-                    if hasRecordedSleepToday {
-                        return Double(max(min((d.recoveryPct ?? d.sleepPct ?? 65) - 34, 48), 22))
-                    }
-                    return Double(d.recoveryPct ?? d.sleepPct ?? 58)
-                }()
-
-                let heatLevelToday = cal.isDateInToday(snap.day) ? (weatherSnapshot?.heatStressLevel ?? 0) : 0
-                let energy5m = AppleHealthExportImporter.buildContinuousFiveMinuteEnergySamples(
-                    stressSamples: stress5m,
-                    startingEnergy: startingEnergy,
-                    recoveryPct: d.recoveryPct,
-                    sleepPct: d.sleepPct,
-                    sleepStartEpoch: sleepStartEp,
-                    sleepEndEpoch: sleepEndEp,
-                    workoutSpans: workoutLoadSpans.isEmpty ? workoutSpans : [],
-                    asleepMinutes: d.asleepMinutes,
-                    dayStartEpoch: Int64(cal.startOfDay(for: snap.day).timeIntervalSince1970),
-                    napSpans: napSpansToday,
-                    workoutLoadSpans: workoutLoadSpans,
-                    heatStressLevel: heatLevelToday
-                )
-                if let lastPt = energy5m.last {
-                    d.energySamples5m = energy5m
-                    d.energyBankPercent = Int(lastPt.value.rounded())
-                    prevDayEndEnergy = lastPt.value
-                    prevDayIso = iso
-                    hasReal = true
-                }
-            }
-
-            // Advance causal baselines AFTER computing today (strictly keep Mindfulness, WHOOP BLE & high-density AFib pools separate)
-            if let h = d.hrvMs, h > 2 {
-                if finalDayIsMindful {
-                    priorLnHrvMindful.append(log(h))
-                } else if finalDayIsWhoopBle {
-                    priorLnHrvWhoopBle.append(log(h))
-                } else {
-                    switch finalPoolMethod {
-                    case .appleHealth:
-                        priorLnHrvSdnn.append(log(h))
-                    case .whoop:
-                        priorLnHrvWhoop.append(log(h))
-                        if finalDayIsAfibDense { priorLnHrvWhoopHighDensity.append(log(h)) }
-                    case .bevel:
-                        priorLnHrvBevel.append(log(h))
-                        if finalDayIsAfibDense { priorLnHrvBevelHighDensity.append(log(h)) }
-                    }
-                }
-            }
-            if let cachedNight = whoopSensorCacheByDate[iso] {
-                let raws = cachedNight.sortedBins.compactMap(\.skinTempRawMedian)
-                if raws.count >= 3 {
-                    let s = raws.sorted()
-                    priorWhoopSkinTempRaw.append(Double(s[s.count / 2]))
-                }
-            }
-            if let r = d.restingHrBpm { priorRhr.append(r) }
-            if let rr = d.respRateRpm { priorResp.append(rr) }
-            if let t = d.wristTempAbsoluteC { priorTemp.append(t) }
-            if let live = d.liveHrBpm, live > 35 { priorDaytimeHr.append(Double(live)) }
-
-            if hasReal {
-                realHistory[iso] = d
-                updatedAny = true
+                touchedAny = true
             }
         }
 
-        if updatedAny {
-            hasImportedOrPairedRealData = true
-            clearPreviewSeededArtifactsOnRealData()
+        if touchedAny {
+            watchRawByDate = updatedRaw
             healthKitAuthorized = true
-            dataRevision += 1
-            persistState()
-            refreshSmartNotificationSchedules(promptPermission: false)
+            reconcileAllHistoryFromRawLayers(triggerNapNotifications: true, persist: true)
         }
     }
 
@@ -1867,8 +1287,8 @@ extension ImprovingStore {
     func setDualSensorFusionMode(_ mode: DualSensorFusionMode) {
         guard dualSensorFusionMode != mode else { return }
         dualSensorFusionMode = mode
-        if !whoopSensorCacheByDate.isEmpty {
-            fuseWhoopCacheIntoHistory(forDates: nil)
+        if !whoopSensorCacheByDate.isEmpty || !watchRawByDate.isEmpty {
+            reconcileAllHistoryFromRawLayers()
         }
         invalidateSectionCoachingCache(sections: [.hoy, .recuperacion, .sueno, .estres, .energia, .esfuerzo])
         dataRevision += 1
@@ -2263,179 +1683,43 @@ extension ImprovingStore {
         }
     }
 
-    /// Runs the heavy DualSensorFusionEngine calibration & fusion completely OFF `@MainActor`,
-    /// then swaps the fused `realHistory` cleanly in one single UI update!
+    /// Runs the unified commutative Dual-Sensor Reconciler completely OFF `@MainActor`,
+    /// then swaps the reconciled `realHistory` cleanly in one single UI update!
     private func runOffMainWhoopFusionAndPersist(forDates subset: Set<String>?, announceCompletion: Bool) {
-        let historySnap = realHistory
+        let watchRawSnap = watchRawByDate
         let cacheSnap = whoopSensorCacheByDate
-        let profileSnap = userProfile
-        let fusionModeSnap = dualSensorFusionMode
-        let hrvMethodSnap = hrvCalculationMethod
-        let lightsOutSnap = notificationSettings.bedtimeLightsOutEpochByWakeDate
-        let cal = Calendar.current
+        let historySnap = realHistory
+        let config = makeReconcileConfig()
 
         Task.detached(priority: .utility) { [weak self] in
-            let fusedMap = Self.computeFusedHistorySnapshot(
-                baseHistory: historySnap,
-                cache: cacheSnap,
-                subset: subset,
-                profile: profileSnap,
-                fusionMode: fusionModeSnap,
-                hrvMethod: hrvMethodSnap,
-                lightsOutByWakeDate: lightsOutSnap,
-                calendar: cal
+            let reconciled = DualSensorFusionEngine.reconcileHistory(
+                watchRawByDate: watchRawSnap,
+                whoopCacheByDate: cacheSnap,
+                existingHistory: historySnap,
+                config: config
             )
             await MainActor.run {
                 guard let self else { return }
-                if let fusedMap {
-                    // Merge only fused days so any concurrent live edits on other keys are preserved
-                    var merged = self.realHistory
-                    for (iso, day) in fusedMap {
-                        merged[iso] = day
-                    }
-                    self.realHistory = merged
-                    self.recomputeMetricsForCurrentProfile()
-                    self.persistState(immediate: false)
-                    self.publishWidgetSnapshot(triggerReload: true, forceReload: false)
-                }
+                self.realHistory = reconciled
+                self.physiologyCalibrationVersion = Self.currentPhysiologyCalibrationVersion
+                self.dataRevision += 1
+                self.notifyPendingNapsIfNeeded()
+                self.persistState(immediate: false)
+                self.refreshSmartNotificationSchedules(promptPermission: false)
+                self.publishWidgetSnapshot(triggerReload: true, forceReload: false)
                 if announceCompletion {
-                    self.appendBleLog("✓ Descarga histórica WHOOP completada y fusionada con Apple Watch")
+                    self.appendBleLog("✓ Descarga histórica WHOOP completada y reconciliada con Apple Watch")
                     self.presentSyncBanner(.synced("WHOOP sincronizada"), autoDismissAfter: 2.0)
                 }
             }
         }
     }
 
-    nonisolated static func computeFusedHistorySnapshot(
-        baseHistory: [String: RealBiometricDaySummary],
-        cache: [String: WhoopBleDailySensorCache],
-        subset: Set<String>?,
-        profile: UserPhysiologyProfile,
-        fusionMode: DualSensorFusionMode,
-        hrvMethod: HRVCalculationMethod,
-        lightsOutByWakeDate: [String: TimeInterval],
-        calendar cal: Calendar
-    ) -> [String: RealBiometricDaySummary]? {
-        let targetIsos: [String] = {
-            var all = Set(cache.keys)
-            for iso in cache.keys {
-                if let dt = AppFormatters.parseIsoDay(iso, calendar: cal),
-                   let nextDt = cal.date(byAdding: .day, value: 1, to: dt),
-                   cache[iso]?.binsByMinute.keys.contains(where: { $0 >= 19 * 60 }) == true {
-                    all.insert(AppFormatters.isoDayString(from: nextDt, calendar: cal))
-                }
-            }
-            if let sub = subset {
-                var expandedSub = sub
-                for iso in sub {
-                    if let dt = AppFormatters.parseIsoDay(iso, calendar: cal),
-                       let nextDt = cal.date(byAdding: .day, value: 1, to: dt),
-                       cache[iso]?.binsByMinute.keys.contains(where: { $0 >= 19 * 60 }) == true {
-                        expandedSub.insert(AppFormatters.isoDayString(from: nextDt, calendar: cal))
-                    }
-                }
-                all = all.intersection(expandedSub)
-            }
-            return all.sorted()
-        }()
-        guard !targetIsos.isEmpty else { return nil }
-
-        let observedPeak = WhoopPhysiologyEngine.computeObservedPeakHrBpm(
-            history: Array(baseHistory.values),
-            profile: profile
-        )
-        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(
-            profile: profile,
-            observedPeakHrBpm: observedPeak
-        )
-        let whoop4Anchor = DualSensorFusionEngine.computePerDeviceWhoop4SkinTempAnchor(cache: cache)
-        let whoop4TempCal = WhoopPhysiologyEngine.calibrateWhoop4TempAgainstWatch(history: baseHistory, cache: cache)
-        let whoopRhrBiasCal = WhoopPhysiologyEngine.calibrateWhoopRhrBiasAgainstWatch(history: baseHistory, cache: cache)
-
-        var priorWhoopRaws: [Double] = []
-        var priorRhrs: [Double] = []
-        var priorLnHrvs: [Double] = []
-        var priorDayHrs: [Double] = []
-        let firstIso = targetIsos[0]
-        for iso in baseHistory.keys.sorted() where iso < firstIso {
-            if let old = baseHistory[iso] {
-                if let r = old.restingHrBpm { priorRhrs.append(r) }
-                if let h = old.hrvMs, h > 2.0 { priorLnHrvs.append(log(h)) }
-                if let l = old.liveHrBpm, l > 35 { priorDayHrs.append(Double(l)) }
-            }
-            if let c = cache[iso] {
-                let raws = c.sortedBins.compactMap(\.skinTempRawMedian)
-                if raws.count >= 3 {
-                    let s = raws.sorted()
-                    priorWhoopRaws.append(Double(s[s.count / 2]))
-                }
-            }
-        }
-
-        var fusedDays: [String: RealBiometricDaySummary] = [:]
-        fusedDays.reserveCapacity(targetIsos.count)
-        for iso in targetIsos {
-            let baseDay = baseHistory[iso] ?? RealBiometricDaySummary(dateIso: iso)
-            let rhrHint = WhoopPhysiologyEngine.robustMedian(Array(priorRhrs.suffix(30))) ?? norms.restingHrExpected
-            let lnHrvMean = WhoopPhysiologyEngine.robustMedian(Array(priorLnHrvs.suffix(30))) ?? log(max(norms.hrvExpectedMs, 15.0))
-            let tempBaseRaw = WhoopPhysiologyEngine.robustMedian(Array(priorWhoopRaws.suffix(30)))
-            let dayHrRef7d = WhoopPhysiologyEngine.robustMedian(Array(priorDayHrs.suffix(7)))
-            let lightsOutForIso = lightsOutByWakeDate[iso].map { Date(timeIntervalSince1970: $0) }
-
-            let fused = DualSensorFusionEngine.fuseDayWithWhoopCache(
-                day: baseDay,
-                cache: cache,
-                fusionMode: fusionMode,
-                hrvMethod: hrvMethod,
-                profile: profile,
-                observedPeakHrBpm: observedPeak,
-                priorWhoopSkinTempRawBaseline: tempBaseRaw,
-                whoop4AnchorRaw: whoop4TempCal?.anchorRaw ?? whoop4Anchor,
-                restingHrHint: rhrHint,
-                lnHrvBaselineMean: lnHrvMean,
-                daytimeLnHrvBaselineMean: log(max(norms.hrvExpectedMs * 0.72, 12.0)),
-                daytimeHrRef: dayHrRef7d,
-                explicitLightsOutDate: lightsOutForIso,
-                calendar: cal,
-                whoop4TempSlopeCPerRaw: whoop4TempCal?.slopeCPerRaw,
-                whoopRhrBiasOffsetBpm: whoopRhrBiasCal?.offsetBpm ?? 0.0
-            )
-            fusedDays[iso] = fused
-            if let r = fused.restingHrBpm { priorRhrs.append(r) }
-            if let h = fused.hrvMs, h > 2.0 { priorLnHrvs.append(log(h)) }
-            if let l = fused.liveHrBpm, l > 35 { priorDayHrs.append(Double(l)) }
-            if let c = cache[iso] {
-                let raws = c.sortedBins.compactMap(\.skinTempRawMedian)
-                if raws.count >= 3 {
-                    let s = raws.sorted()
-                    priorWhoopRaws.append(Double(s[s.count / 2]))
-                }
-            }
-        }
-        return fusedDays
-    }
-
-    /// Order-independent, non-destructive Dual-Sensor Fusion pass over `whoopSensorCacheByDate` -> `realHistory`.
-    /// Safe to invoke synchronously (e.g. mode toggle, background flush, or tests).
+    /// Order-independent, non-destructive Dual-Sensor Fusion pass using the single unified reconciler.
+    /// Safe to invoke synchronously (e.g. mode toggle, background flush, or unit tests).
     func fuseWhoopCacheIntoHistory(forDates subset: Set<String>? = nil) {
-        guard let fusedDays = Self.computeFusedHistorySnapshot(
-            baseHistory: realHistory,
-            cache: whoopSensorCacheByDate,
-            subset: subset,
-            profile: userProfile,
-            fusionMode: dualSensorFusionMode,
-            hrvMethod: hrvCalculationMethod,
-            lightsOutByWakeDate: notificationSettings.bedtimeLightsOutEpochByWakeDate,
-            calendar: Calendar.current
-        ) else { return }
-
-        var updatedHistory = realHistory
-        for (iso, day) in fusedDays {
-            updatedHistory[iso] = day
-        }
-        realHistory = updatedHistory
-        recomputeMetricsForCurrentProfile()
-        publishWidgetSnapshot(triggerReload: true, forceReload: false)
+        guard !whoopSensorCacheByDate.isEmpty || !watchRawByDate.isEmpty else { return }
+        reconcileAllHistoryFromRawLayers(triggerNapNotifications: true, persist: false)
     }
 
 }

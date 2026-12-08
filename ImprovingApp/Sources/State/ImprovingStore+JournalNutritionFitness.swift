@@ -436,6 +436,20 @@ extension ImprovingStore {
     /// Recalculates Sleep Score, Sleep Debt, Recovery %, Strain % / Strain 21, Workout Strain,
     /// and Energy Bank across stored days immediately whenever age/birthDate, sex, height, or weight changes!
     func recomputeMetricsForCurrentProfile() {
+        // When immutable dual-layer raw sources exist, delegate to the single unified commutative reconciler (M1 + M2 + M3)!
+        if !watchRawByDate.isEmpty || !whoopSensorCacheByDate.isEmpty {
+            let config = makeReconcileConfig()
+            realHistory = DualSensorFusionEngine.reconcileHistory(
+                watchRawByDate: watchRawByDate,
+                whoopCacheByDate: whoopSensorCacheByDate,
+                existingHistory: realHistory,
+                config: config
+            )
+            physiologyCalibrationVersion = Self.currentPhysiologyCalibrationVersion
+            sectionCoachingCache.removeAll()
+            dataRevision += 1
+            return
+        }
         let profile = userProfile
         let observedPeak = WhoopPhysiologyEngine.computeObservedPeakHrBpm(
             history: Array(realHistory.values),
@@ -798,7 +812,20 @@ extension ImprovingStore {
             }
             let heatLevelToday = (curDate.map { cal.isDateInToday($0) } == true) ? (weatherSnapshot?.heatStressLevel ?? 0) : 0
 
-            let napSpans: [ClosedRange<Int64>] = (day.detectedNapSpans ?? []).map { $0.startEpochSec...$0.endEpochSec }
+            let napSpans: [ClosedRange<Int64>] = {
+                if let sessions = day.napSessions {
+                    return sessions.filter { $0.status == .confirmed }.map { $0.startEpochSec...$0.endEpochSec }
+                }
+                return (day.detectedNapSpans ?? []).map { $0.startEpochSec...$0.endEpochSec }
+            }()
+            let stepB = watchRawByDate[iso]?.stepBuckets5m ?? [:]
+            let kcalB = watchRawByDate[iso]?.activeKcalBuckets5m ?? [:]
+            var motionB: [Int: Double] = [:]
+            if let wc = whoopSensorCacheByDate[iso] {
+                for b in wc.sortedBins {
+                    if let m = b.motionDeltaG { motionB[min(max(b.minuteOfDay / 5, 0), 287)] = m }
+                }
+            }
             let energy5m = AppleHealthExportImporter.buildContinuousFiveMinuteEnergySamples(
                 stressSamples: day.stressSamples5m,
                 startingEnergy: initialEnergy,
@@ -812,7 +839,10 @@ extension ImprovingStore {
                 nextSleepStartEpoch: nextSleepStartEp,
                 napSpans: napSpans,
                 workoutLoadSpans: workoutLoadSpans,
-                heatStressLevel: heatLevelToday
+                heatStressLevel: heatLevelToday,
+                stepBuckets5m: stepB,
+                activeKcalBuckets5m: kcalB,
+                motionBuckets5m: motionB
             )
 
             if let lastE = energy5m.last {
@@ -1126,7 +1156,37 @@ extension ImprovingStore {
         napMinutes(for: selectedDateIso)
     }
 
+    func napSessions(for dateIso: String) -> [NapSessionRecord] {
+        (activeHistory[dateIso]?.napSessions ?? []).sorted { $0.startEpochSec < $1.startEpochSec }
+    }
+
+    func confirmedNapSessions(for dateIso: String) -> [NapSessionRecord] {
+        napSessions(for: dateIso).filter { $0.status == .confirmed }
+    }
+
+    func pendingNapSessions(for dateIso: String) -> [NapSessionRecord] {
+        napSessions(for: dateIso).filter { $0.status == .pendingConfirmation }
+    }
+
+    var pendingNapSessionsToday: [NapSessionRecord] {
+        pendingNapSessions(for: selectedDateIso)
+    }
+
+    var confirmedNapSessionsToday: [NapSessionRecord] {
+        confirmedNapSessions(for: selectedDateIso)
+    }
+
     func napMinutes(for dateIso: String) -> Int {
+        let sessions = activeHistory[dateIso]?.napSessions
+        if let sessions, !sessions.isEmpty {
+            let confirmedSum = sessions.filter { $0.status == .confirmed }.reduce(0) { $0 + $1.durationMinutes }
+            let hasManualSession = sessions.contains { $0.source == .manual }
+            if hasManualSession {
+                return confirmedSum
+            }
+            let legacyManual = napMinutesByDate[dateIso] ?? 0
+            return confirmedSum > 0 ? max(confirmedSum, legacyManual) : legacyManual
+        }
         let manual = napMinutesByDate[dateIso] ?? 0
         let auto = activeHistory[dateIso]?.detectedNapMinutes ?? 0
         return max(manual, auto)
@@ -1139,18 +1199,190 @@ extension ImprovingStore {
         return min(Int((Double(mins) * 0.85).rounded()), 90)
     }
 
+    private func syncConfirmedNapAggregates(in day: inout RealBiometricDaySummary) {
+        let confirmed = (day.napSessions ?? []).filter { $0.status == .confirmed }
+        if confirmed.isEmpty {
+            day.detectedNapMinutes = nil
+            day.detectedNapSpans = nil
+        } else {
+            day.detectedNapMinutes = confirmed.reduce(0) { $0 + $1.durationMinutes }
+            day.detectedNapSpans = confirmed.map {
+                SleepStageBlock(id: "nap_\($0.id)", stage: .core, startEpochSec: $0.startEpochSec, endEpochSec: $0.endEpochSec)
+            }
+        }
+    }
+
+    func confirmNapSession(id: String, for dateIso: String? = nil) {
+        let iso = dateIso ?? selectedDateIso
+        guard var day = realHistory[iso], var sessions = day.napSessions,
+              let idx = sessions.firstIndex(where: { $0.id == id }) else { return }
+        sessions[idx].status = .confirmed
+        sessions[idx].didNotify = true
+        day.napSessions = sessions
+        syncConfirmedNapAggregates(in: &day)
+        realHistory[iso] = day
+        LocalNotificationManager.shared.removeDeliveredNapNotification(napId: id)
+        if !watchRawByDate.isEmpty || !whoopSensorCacheByDate.isEmpty {
+            reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: true)
+        } else {
+            recomputeContinuousEnergy(in: &realHistory)
+            dataRevision += 1
+            persistState()
+            refreshSmartNotificationSchedules(promptPermission: false)
+            publishWidgetSnapshot(triggerReload: true, forceReload: false)
+        }
+        invalidateSectionCoachingCache(sections: [.hoy, .sueno, .energia])
+    }
+
+    func dismissNapSession(id: String, for dateIso: String? = nil) {
+        let iso = dateIso ?? selectedDateIso
+        guard var day = realHistory[iso], var sessions = day.napSessions,
+              let idx = sessions.firstIndex(where: { $0.id == id }) else { return }
+        if sessions[idx].source == .manual {
+            sessions.remove(at: idx)
+        } else {
+            sessions[idx].status = .dismissed
+            sessions[idx].didNotify = true
+        }
+        day.napSessions = sessions
+        syncConfirmedNapAggregates(in: &day)
+        realHistory[iso] = day
+        LocalNotificationManager.shared.removeDeliveredNapNotification(napId: id)
+        if !watchRawByDate.isEmpty || !whoopSensorCacheByDate.isEmpty {
+            reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: true)
+        } else {
+            recomputeContinuousEnergy(in: &realHistory)
+            dataRevision += 1
+            persistState()
+            refreshSmartNotificationSchedules(promptPermission: false)
+            publishWidgetSnapshot(triggerReload: true, forceReload: false)
+        }
+        invalidateSectionCoachingCache(sections: [.hoy, .sueno, .energia])
+    }
+
+    func updateNapSession(id: String, startEpochSec: Int64, endEpochSec: Int64, for dateIso: String? = nil) {
+        let iso = dateIso ?? selectedDateIso
+        guard endEpochSec > startEpochSec,
+              var day = realHistory[iso], var sessions = day.napSessions,
+              let idx = sessions.firstIndex(where: { $0.id == id }) else { return }
+        let durMin = min(max(Int((endEpochSec - startEpochSec) / 60), 10), 180)
+        sessions[idx].startEpochSec = startEpochSec
+        sessions[idx].endEpochSec = endEpochSec
+        sessions[idx].durationMinutes = durMin
+        sessions[idx].status = .confirmed
+        day.napSessions = sessions.sorted { $0.startEpochSec < $1.startEpochSec }
+        syncConfirmedNapAggregates(in: &day)
+        realHistory[iso] = day
+        if !watchRawByDate.isEmpty || !whoopSensorCacheByDate.isEmpty {
+            reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: true)
+        } else {
+            recomputeContinuousEnergy(in: &realHistory)
+            dataRevision += 1
+            persistState()
+            refreshSmartNotificationSchedules(promptPermission: false)
+        }
+        invalidateSectionCoachingCache(sections: [.hoy, .sueno, .energia])
+    }
+
+    func addManualNapSession(startEpochSec: Int64, endEpochSec: Int64, for dateIso: String? = nil) {
+        let iso = dateIso ?? selectedDateIso
+        guard endEpochSec > startEpochSec else { return }
+        let durMin = min(max(Int((endEpochSec - startEpochSec) / 60), 10), 180)
+        var day = realHistory[iso] ?? RealBiometricDaySummary(dateIso: iso)
+        var sessions = day.napSessions ?? []
+        let record = NapSessionRecord(
+            id: "nap_manual_\(UUID().uuidString.prefix(8))",
+            startEpochSec: startEpochSec,
+            endEpochSec: endEpochSec,
+            durationMinutes: durMin,
+            source: .manual,
+            confidencePct: 100,
+            status: .confirmed,
+            didNotify: true
+        )
+        sessions.append(record)
+        day.napSessions = sessions.sorted { $0.startEpochSec < $1.startEpochSec }
+        syncConfirmedNapAggregates(in: &day)
+        realHistory[iso] = day
+        napMinutesByDate.removeValue(forKey: iso)
+        if !watchRawByDate.isEmpty || !whoopSensorCacheByDate.isEmpty {
+            reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: true)
+        } else {
+            recomputeContinuousEnergy(in: &realHistory)
+            dataRevision += 1
+            persistState()
+            refreshSmartNotificationSchedules(promptPermission: false)
+        }
+        invalidateSectionCoachingCache(sections: [.hoy, .sueno, .energia])
+    }
+
+    /// Fires a discreet interactive iOS local notification once for any newly detected nap that finished >= 10 min ago (09:00–22:00).
+    func notifyPendingNapsIfNeeded(now: Date = Date(), calendar: Calendar = .current) {
+        guard customPersistenceURL == nil else { return }
+        guard notificationSettings.autoNapDetectionEnabled && notificationSettings.napDetectionNotificationEnabled else { return }
+        let hour = calendar.component(.hour, from: now)
+        guard (9..<22).contains(hour) else { return }
+        let todayIso = isoFormatter.string(from: now)
+        guard var day = realHistory[todayIso], var sessions = day.napSessions else { return }
+        let nowEp = Int64(now.timeIntervalSince1970)
+        var mutated = false
+        var toNotify: [NapSessionRecord] = []
+        for idx in sessions.indices {
+            if sessions[idx].status == .pendingConfirmation && !sessions[idx].didNotify {
+                // Only notify once the user has been awake for >= 10 minutes after nap end (never interrupt sleep!)
+                if nowEp - sessions[idx].endEpochSec >= 10 * 60 {
+                    sessions[idx].didNotify = true
+                    toNotify.append(sessions[idx])
+                    mutated = true
+                }
+            }
+        }
+        if mutated {
+            day.napSessions = sessions
+            realHistory[todayIso] = day
+            let uName = userProfile.displayFirstName
+            for nap in toNotify {
+                Task {
+                    await LocalNotificationManager.shared.deliverDetectedNapNotification(
+                        nap: nap,
+                        dateIso: todayIso,
+                        userName: uName
+                    )
+                }
+            }
+        }
+    }
+
     func logNap(minutes: Int, for dateIso: String? = nil) {
         let iso = dateIso ?? selectedDateIso
         let clamped = min(max(minutes, 0), 180)
         if clamped == 0 {
             napMinutesByDate.removeValue(forKey: iso)
+            // Also dismiss any active automatic naps / remove manual naps so «Sin siesta» truly sets 0 min!
+            if var day = realHistory[iso], var sessions = day.napSessions {
+                sessions = sessions.compactMap { s in
+                    if s.source == .manual { return nil }
+                    var copy = s
+                    copy.status = .dismissed
+                    copy.didNotify = true
+                    return copy
+                }
+                day.napSessions = sessions
+                syncConfirmedNapAggregates(in: &day)
+                realHistory[iso] = day
+            }
         } else {
             napMinutesByDate[iso] = clamped
         }
+        if !watchRawByDate.isEmpty || !whoopSensorCacheByDate.isEmpty {
+            reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: true)
+        } else {
+            recomputeContinuousEnergy(in: &realHistory)
+            dataRevision += 1
+            persistState()
+            refreshSmartNotificationSchedules(promptPermission: false)
+        }
         invalidateSectionCoachingCache(sections: [.hoy, .sueno, .energia])
-        dataRevision += 1
-        persistState()
-        refreshSmartNotificationSchedules(promptPermission: false)
     }
 
     func clearNap(for dateIso: String? = nil) {

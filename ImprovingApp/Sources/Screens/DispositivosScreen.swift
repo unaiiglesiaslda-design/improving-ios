@@ -58,6 +58,7 @@ struct DispositivosScreen: View {
     @State private var showingICloudFolderPicker: Bool = false
     @State private var exportedBackupURL: URL? = nil
     @State private var backupStatusToast: (ok: Bool, text: String)? = nil
+    @State private var showCoachMemorySheet: Bool = false
 
     private var minBirthDate: Date {
         Calendar.current.date(byAdding: .year, value: -95, to: Date()) ?? Date()
@@ -1261,10 +1262,68 @@ struct DispositivosScreen: View {
                                 .tint(BevelColors.amberStart)
                             }
                         }
+
+                        if store.coachAIEngine != .disabled {
+                            Divider().background(BevelColors.divider)
+
+                            VStack(alignment: .leading, spacing: 9) {
+                                HStack(spacing: 7) {
+                                    Image(systemName: "brain.head.profile")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundColor(BevelColors.skyBlue)
+                                    Text("CONCIENCIA DEL COACH IA")
+                                        .font(ImprovingFont.microLabel(10.5))
+                                        .foregroundColor(BevelColors.skyBlue)
+                                    Spacer()
+                                    Text("\(store.activeCoachMemories.count) activos")
+                                        .font(ImprovingFont.caption(11))
+                                        .fontWeight(.semibold)
+                                        .foregroundColor(BevelColors.textMuted)
+                                }
+
+                                Picker("Modo de memoria automática", selection: Binding(
+                                    get: { store.coachAutoMemoryMode },
+                                    set: { store.setCoachAutoMemoryMode($0) }
+                                )) {
+                                    ForEach(CoachAutoMemoryMode.allCases) { mode in
+                                        Text(mode.displayName).tag(mode)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+
+                                Text(store.coachAutoMemoryMode.subtitle)
+                                    .font(ImprovingFont.caption(11))
+                                    .foregroundColor(BevelColors.textSecondary)
+
+                                Button {
+                                    AppHaptics.selection()
+                                    showCoachMemorySheet = true
+                                } label: {
+                                    HStack {
+                                        Text("Ver y gestionar conciencia del Coach")
+                                            .font(ImprovingFont.caption(12.5))
+                                            .fontWeight(.semibold)
+                                            .foregroundColor(BevelColors.textPrimary)
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundColor(BevelColors.textMuted)
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 10)
+                                    .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.cardSubtle))
+                                    .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
                     .padding(16)
                 }
                 .padding(.horizontal, 16)
+                .sheet(isPresented: $showCoachMemorySheet) {
+                    CoachLongTermMemorySheet(store: store, onClose: { showCoachMemorySheet = false })
+                }
     }
 
     @ViewBuilder
@@ -1536,6 +1595,82 @@ struct DispositivosScreen: View {
                                 .labelsHidden()
                             }
                         }
+
+                        Divider().background(BevelColors.divider)
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "powersleep")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(BevelColors.greenPrimary)
+                                Text("DETECCIÓN AUTOMÁTICA DE SIESTAS")
+                                    .font(ImprovingFont.microLabel(10.5))
+                                    .foregroundColor(BevelColors.greenPrimary)
+                            }
+
+                            Toggle(isOn: Binding(
+                                get: { store.notificationSettings.autoNapDetectionEnabled },
+                                set: { val in
+                                    var cfg = store.notificationSettings
+                                    cfg.autoNapDetectionEnabled = val
+                                    store.updateNotificationSettings(cfg, promptPermission: false)
+                                    store.reconcileAllHistoryFromRawLayers()
+                                }
+                            )) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("Detectar siestas automáticamente")
+                                        .font(ImprovingFont.body(13.5))
+                                        .foregroundColor(BevelColors.textPrimary)
+                                    Text("Combina WHOOP BLE y Apple Watch para identificar descansos diurnos reales de ≥ 20 min.")
+                                        .font(ImprovingFont.caption(11))
+                                        .foregroundColor(BevelColors.textSecondary)
+                                }
+                            }
+                            .tint(BevelColors.emeraldEnd)
+
+                            if store.notificationSettings.autoNapDetectionEnabled {
+                                Toggle(isOn: Binding(
+                                    get: { store.notificationSettings.requireNapConfirmation },
+                                    set: { val in
+                                        var cfg = store.notificationSettings
+                                        cfg.requireNapConfirmation = val
+                                        store.updateNotificationSettings(cfg, promptPermission: false)
+                                        store.reconcileAllHistoryFromRawLayers()
+                                    }
+                                )) {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text("Pedir confirmación en 1 toque")
+                                            .font(ImprovingFont.body(13.5))
+                                            .foregroundColor(BevelColors.textPrimary)
+                                        Text("Muestra una tarjeta rápida para confirmar o descartar antes de sumar la siesta a tu energía y sueño.")
+                                            .font(ImprovingFont.caption(11))
+                                            .foregroundColor(BevelColors.textSecondary)
+                                    }
+                                }
+                                .tint(BevelColors.skyBlue)
+
+                                Toggle(isOn: Binding(
+                                    get: { store.notificationSettings.napDetectionNotificationEnabled },
+                                    set: { val in
+                                        var cfg = store.notificationSettings
+                                        cfg.napDetectionNotificationEnabled = val
+                                        store.updateNotificationSettings(cfg, promptPermission: val)
+                                    }
+                                )) {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text("Aviso interactivo al detectar siesta")
+                                            .font(ImprovingFont.body(13.5))
+                                            .foregroundColor(BevelColors.textPrimary)
+                                        Text("Notificación local discreta con botones «Confirmar siesta» y «No era siesta» en pantalla bloqueada.")
+                                            .font(ImprovingFont.caption(11))
+                                            .foregroundColor(BevelColors.textSecondary)
+                                    }
+                                }
+                                .tint(BevelColors.amberStart)
+                            }
+                        }
+
+                        Divider().background(BevelColors.divider)
 
                         HStack {
                             Text(store.notificationStatusText)
@@ -1828,6 +1963,7 @@ private struct ShortcutsAutomationGuideSheet: View {
 private struct WhoopDualSensorHubCard: View {
     var store: ImprovingStore
     @State private var diagnosticCopied = false
+    @State private var showFusionAudit = false
 
     private struct FusionMatrixRow: Identifiable {
         var id: String { title }
@@ -1841,17 +1977,17 @@ private struct WhoopDualSensorHubCard: View {
         switch store.dualSensorFusionMode {
         case .autoBestOfBoth:
             return [
-                FusionMatrixRow(title: "VFC RMSSD y FCR", source: "\(label) (en sueño Watch)", accent: BevelColors.emeraldEnd),
-                FusionMatrixRow(title: "Fases de sueño", source: "Apple Watch (respaldo \(label))", accent: BevelColors.periwinkleStart),
+                FusionMatrixRow(title: "VFC RMSSD y FCR", source: "\(label) blindado 100 %", accent: BevelColors.emeraldEnd),
+                FusionMatrixRow(title: "Fases y duración sueño", source: "Apple Watch (respaldo \(label))", accent: BevelColors.periwinkleStart),
                 FusionMatrixRow(title: "Estrés y Batería 24/7", source: "\(label) + Watch sin huecos", accent: BevelColors.skyBlue),
-                FusionMatrixRow(title: "GPS, VO₂ y Fuerza", source: "Apple Watch (+ sin reloj)", accent: BevelColors.amberStart)
+                FusionMatrixRow(title: "GPS, VO₂ y Constantes", source: "Apple Watch + Salud", accent: BevelColors.amberStart)
             ]
         case .whoopPrimary:
             return [
-                FusionMatrixRow(title: "VFC RMSSD y FCR", source: "\(label) continuo", accent: BevelColors.emeraldEnd),
-                FusionMatrixRow(title: "Sueño", source: "Watch fases / \(label) sin reloj", accent: BevelColors.periwinkleStart),
+                FusionMatrixRow(title: "VFC RMSSD y FCR", source: "\(label) blindado 100 %", accent: BevelColors.emeraldEnd),
+                FusionMatrixRow(title: "Sueño y Recuperación", source: "\(label) 100 % estable", accent: BevelColors.periwinkleStart),
                 FusionMatrixRow(title: "Estrés y Batería 24/7", source: "\(label) prioridad 24/7", accent: BevelColors.skyBlue),
-                FusionMatrixRow(title: "GPS, VO₂ y Pasos", source: "Apple Watch + Salud", accent: BevelColors.amberStart)
+                FusionMatrixRow(title: "SpO₂, Temp, GPS y Pasos", source: "Apple Watch complemento", accent: BevelColors.amberStart)
             ]
         case .appleWatchPrimary:
             return [
@@ -2017,7 +2153,115 @@ private struct WhoopDualSensorHubCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.greenSoftBg))
             }
+
+            if let prov = store.currentDaySummary?.fusionProvenance {
+                DisclosureGroup(isExpanded: $showFusionAudit) {
+                    VStack(alignment: .leading, spacing: 7) {
+                        fusionAuditRow("Sueño", source: prov.sleepSource, detail: fusionSleepDetail(prov))
+                        fusionAuditRow("VFC", source: prov.hrvSource, detail: fusionHrvDetail(prov))
+                        if let lvlDesc = prov.hrvCascadeDescription {
+                            Text(lvlDesc)
+                                .font(ImprovingFont.caption(10))
+                                .foregroundColor(BevelColors.emeraldEnd)
+                        }
+                        fusionAuditRow("FC reposo", source: prov.rhrSource, detail: fusionRhrDetail(prov))
+                        fusionAuditRow("Recuperación", source: prov.recoverySource, detail: prov.whoopNightCoveragePct.map { "Cobertura WHOOP \($0)% (\(prov.whoopOvernightRrBins) bin R-R)" })
+                        fusionAuditRow("Constantes", source: prov.vitalsSource, detail: nil)
+                        fusionAuditRow("Estrés 24/7", source: prov.stressSource, detail: nil)
+
+                        if prov.hasDivergenceWarning, let div = prov.divergenceSummary {
+                            HStack(alignment: .top, spacing: 6) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(BevelColors.amberStart)
+                                Text(div)
+                                    .font(ImprovingFont.caption(10.5))
+                                    .foregroundColor(BevelColors.amberStart)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(8)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(BevelColors.amberSoftBg))
+                        }
+
+                        Button {
+                            AppHaptics.selection()
+                            store.reconcileAllHistoryFromRawLayers()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                                    .font(.system(size: 11, weight: .bold))
+                                Text("Reconciliar capas ahora")
+                                    .font(ImprovingFont.caption(11.5))
+                                    .fontWeight(.semibold)
+                            }
+                            .foregroundColor(BevelColors.skyBlue)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(RoundedRectangle(cornerRadius: 9).fill(BevelColors.skySoftBg))
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 2)
+                    }
+                    .padding(.top, 6)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checklist.checked")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(BevelColors.skyBlue)
+                        Text("Auditoría de fusión de hoy (WHOOP vs Watch)")
+                            .font(ImprovingFont.caption(11.5))
+                            .fontWeight(.semibold)
+                            .foregroundColor(BevelColors.textPrimary)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.cardSubtle))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.6))
+            }
         }
+    }
+
+    private func fusionAuditRow(_ label: String, source: String, detail: String?) -> some View {
+        VStack(alignment: .leading, spacing: 1.5) {
+            HStack {
+                Text(label)
+                    .font(ImprovingFont.caption(11))
+                    .foregroundColor(BevelColors.textMuted)
+                Spacer()
+                Text(source)
+                    .font(ImprovingFont.caption(11))
+                    .fontWeight(.semibold)
+                    .foregroundColor(BevelColors.textPrimary)
+            }
+            if let detail, !detail.isEmpty {
+                Text(detail)
+                    .font(ImprovingFont.caption(10))
+                    .monospacedDigit()
+                    .foregroundColor(BevelColors.textSecondary)
+            }
+        }
+    }
+
+    private func fusionSleepDetail(_ p: DayFusionProvenance) -> String? {
+        var parts: [String] = []
+        if let w = p.watchSleepMinutes { parts.append("Watch \(w / 60)h \(String(format: "%02d", w % 60))m") }
+        if let wh = p.whoopSleepMinutes { parts.append("WHOOP \(wh / 60)h \(String(format: "%02d", wh % 60))m") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func fusionHrvDetail(_ p: DayFusionProvenance) -> String? {
+        var parts: [String] = []
+        if let wh = p.whoopHrvMs { parts.append(String(format: "WHOOP %.1f ms", locale: Locale(identifier: "es_ES"), wh)) }
+        if let w = p.watchHrvMs { parts.append(String(format: "Watch %.1f ms", locale: Locale(identifier: "es_ES"), w)) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func fusionRhrDetail(_ p: DayFusionProvenance) -> String? {
+        var parts: [String] = []
+        if let wh = p.whoopRhrBpm { parts.append(String(format: "WHOOP %.1f ppm", locale: Locale(identifier: "es_ES"), wh)) }
+        if let w = p.watchRhrBpm { parts.append(String(format: "Watch %.1f ppm", locale: Locale(identifier: "es_ES"), w)) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private var hardwareTogglesSection: some View {

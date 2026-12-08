@@ -22,6 +22,7 @@ struct ScheduledBedtimeEntry: Equatable {
 
 extension Notification.Name {
     static let improvingDeepLinkRequested = Notification.Name("com.improving.deepLinkRequested")
+    static let improvingNapActionRequested = Notification.Name("com.improving.napActionRequested")
 }
 
 @MainActor
@@ -35,6 +36,9 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
     private let smartAlarmDayPrefix = "com.improving.notif.sleep.smartalarm.d"
     private let testId = "com.improving.notif.test"
     private let journalDayPrefix = "com.improving.notif.journal.d"
+    private let napCategoryId = "com.improving.category.napDetected"
+    private let napConfirmActionId = "com.improving.action.nap.confirm"
+    private let napDismissActionId = "com.improving.action.nap.dismiss"
     private var isSyncingSchedules = false
     private var pendingScheduleArgs: (() async -> String)? = nil
 
@@ -57,7 +61,68 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
     }
 
     func registerDelegate() {
-        UNUserNotificationCenter.current().delegate = self
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        let confirmAction = UNNotificationAction(
+            identifier: napConfirmActionId,
+            title: "Confirmar siesta",
+            options: []
+        )
+        let dismissAction = UNNotificationAction(
+            identifier: napDismissActionId,
+            title: "No era siesta",
+            options: [.destructive]
+        )
+        let napCategory = UNNotificationCategory(
+            identifier: napCategoryId,
+            actions: [confirmAction, dismissAction],
+            intentIdentifiers: [],
+            options: []
+        )
+        center.setNotificationCategories([napCategory])
+    }
+
+    /// Fires a discreet interactive local notification once a detected nap has ended (M1).
+    /// Includes native iOS Lock Screen buttons: «Confirmar siesta» and «No era siesta».
+    func deliverDetectedNapNotification(
+        nap: NapSessionRecord,
+        dateIso: String,
+        userName: String
+    ) async {
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        let allowed = settings.authorizationStatus == .authorized
+            || settings.authorizationStatus == .provisional
+            || settings.authorizationStatus == .ephemeral
+        guard allowed else { return }
+
+        let content = UNMutableNotificationContent()
+        content.categoryIdentifier = napCategoryId
+        content.sound = .default
+        content.title = "😴 Posible siesta detectada (\(nap.durationMinutes) min)"
+        let range = nap.timeRangeLabel()
+        let credit = nap.sleepCreditMinutes
+        let recharge = nap.estimatedEnergyRechargePct
+        let cleanName = userName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lead = cleanName.isEmpty ? "" : "\(cleanName), "
+        content.body = "\(lead)detectamos descanso de \(range) (\(nap.source.displayBadge)). Si la confirmas sumará +\(recharge)% Energía y −\(credit) min de sueño esta noche."
+        content.userInfo = [
+            "route": "sueno",
+            "napId": nap.id,
+            "dateIso": dateIso
+        ]
+
+        let reqId = "com.improving.notif.nap.\(nap.id)"
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1.0, repeats: false)
+        let req = UNNotificationRequest(identifier: reqId, content: content, trigger: trigger)
+        try? await center.add(req)
+    }
+
+    func removeDeliveredNapNotification(napId: String) {
+        let reqId = "com.improving.notif.nap.\(napId)"
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [reqId])
+        center.removeDeliveredNotifications(withIdentifiers: [reqId])
     }
 
     nonisolated func userNotificationCenter(
@@ -71,7 +136,26 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let route = (response.notification.request.content.userInfo["route"] as? String) ?? "hoy"
+        let info = response.notification.request.content.userInfo
+        let actionId = response.actionIdentifier
+        if actionId == "com.improving.action.nap.confirm" || actionId == "com.improving.action.nap.dismiss",
+           let napId = info["napId"] as? String,
+           let dateIso = info["dateIso"] as? String {
+            let decision = (actionId == "com.improving.action.nap.confirm") ? "confirm" : "dismiss"
+            await MainActor.run {
+                NotificationCenter.default.post(
+                    name: .improvingNapActionRequested,
+                    object: nil,
+                    userInfo: [
+                        "napId": napId,
+                        "dateIso": dateIso,
+                        "decision": decision
+                    ]
+                )
+            }
+            return
+        }
+        let route = (info["route"] as? String) ?? "hoy"
         await MainActor.run {
             NotificationCenter.default.post(
                 name: .improvingDeepLinkRequested,

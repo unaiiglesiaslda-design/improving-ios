@@ -471,6 +471,8 @@ public final class HealthKitReader: ObservableObject {
     @Published public private(set) var isSyncing: Bool = false
     @Published public private(set) var currentLiveHR: Double? = nil
     @Published public private(set) var latestSnapshot: DailyHealthSnapshot? = nil
+    /// Coalesced multi-day observer batch (e.g. `[yesterday, today]`) emitted after watchOS finishes flushing overnight samples.
+    @Published public private(set) var latestObserverBatch: [DailyHealthSnapshot] = []
 
     /// Real user physiological parameters configured from `ImprovingStore.userProfile`
     /// so HR-zone computation uses the user's true age, resting HR & max HR override.
@@ -482,6 +484,8 @@ public final class HealthKitReader: ObservableObject {
 
     private var activeObserverQueries: [HKObserverQuery] = []
     private var lastObserverSyncAt: Date = .distantPast
+    private var observerDebounceTask: Task<Void, Never>? = nil
+    private var pendingObserverIncludesSleep: Bool = false
 
     public init() {}
 
@@ -589,6 +593,7 @@ public final class HealthKitReader: ObservableObject {
         }
 
         for sampleType in observedTypes {
+            let isSleepTrigger = (sampleType.identifier == HKCategoryTypeIdentifier.sleepAnalysis.rawValue)
             let query = HKObserverQuery(sampleType: sampleType, predicate: nil) { [weak self] _, completionHandler, error in
                 guard error == nil else {
                     completionHandler()
@@ -599,17 +604,45 @@ public final class HealthKitReader: ObservableObject {
                         completionHandler()
                         return
                     }
-                    // Coalesce burst observer notifications (e.g. Watch syncing 8 sample types simultaneously)
-                    let now = Date()
-                    if !self.isSyncing && now.timeIntervalSince(self.lastObserverSyncAt) >= 8.0 {
-                        self.lastObserverSyncAt = now
-                        await self.syncLatestMetrics()
+                    // M2: Trailing 3.0s debounce coalesces multi-type watchOS flushes (e.g. opening Apple Health)
+                    // instead of dropping late types like `heartbeatSeries` or `sleepAnalysis`!
+                    if isSleepTrigger {
+                        self.pendingObserverIncludesSleep = true
                     }
+                    self.scheduleTrailingObserverSync()
                     completionHandler()
                 }
             }
             healthStore.execute(query)
             activeObserverQueries.append(query)
+        }
+    }
+
+    private func scheduleTrailingObserverSync() {
+        observerDebounceTask?.cancel()
+        observerDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            if self.isSyncing {
+                // Retry once current sync finishes so the trailing HealthKit flush is never lost
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                guard !Task.isCancelled else { return }
+            }
+            guard !self.isSyncing else { return }
+            let needsTwoDays = self.pendingObserverIncludesSleep
+            self.pendingObserverIncludesSleep = false
+            self.lastObserverSyncAt = Date()
+            if needsTwoDays {
+                let batch = await self.syncRecentDays(days: 2)
+                if !batch.isEmpty {
+                    self.latestObserverBatch = batch
+                    self.latestSnapshot = batch.last
+                }
+            } else {
+                if let snap = await self.syncLatestMetrics() {
+                    self.latestObserverBatch = [snap]
+                }
+            }
         }
     }
 
@@ -820,7 +853,14 @@ public final class HealthKitReader: ObservableObject {
               let nextNightCutoff = cal.date(byAdding: .minute, value: 21 * 60 + 30, to: targetDate),
               let napMinStart = cal.date(byAdding: .hour, value: 9, to: targetDate),
               let primaryNextNightCutoff = cal.date(byAdding: .minute, value: 19 * 60 + 30, to: targetDate) else { return (nil, []) }
-        let daySamples = samples.filter { $0.endDate >= prevEveningCutoff && $0.startDate < nextNightCutoff }
+        // M2 defensive hygiene: exclude samples written into Apple Health by the official WHOOP app (`com.whoop.*`)
+        // so Apple Watch raw snapshots NEVER mix with indirect WHOOP-via-HealthKit records!
+        let daySamples = samples.filter {
+            guard $0.endDate >= prevEveningCutoff && $0.startDate < nextNightCutoff else { return false }
+            let bundle = $0.sourceRevision.source.bundleIdentifier.lowercased()
+            let srcName = $0.sourceRevision.source.name.lowercased()
+            return !bundle.contains("whoop") && !srcName.contains("whoop")
+        }
         guard !daySamples.isEmpty else { return (nil, []) }
 
         let isRealAsleepValue: (Int) -> Bool = { v in

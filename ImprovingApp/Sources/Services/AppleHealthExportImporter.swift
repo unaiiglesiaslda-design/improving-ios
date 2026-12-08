@@ -1018,7 +1018,8 @@ enum AppleHealthExportImporter {
         activeKcalBuckets5m: [Int: Double] = [:],
         includeWorkoutStress: Bool = true,
         daytimeHrP10: Double? = nil,
-        baevskySiBuckets5m: [Int: Double] = [:]
+        baevskySiBuckets5m: [Int: Double] = [:],
+        daytimeLnHrvSigma: Double = 0.28
     ) -> [TimedBiometricPoint] {
         guard !hrSamples.isEmpty else { return [] }
         var buckets: [Int: (sumBpm: Double, count: Int, epoch: Int64)] = [:]
@@ -1100,73 +1101,104 @@ enum AppleHealthExportImporter {
                 return TimedBiometricPoint(minuteOfDay: bin * 5, value: round1(exStress), epochSec: item.epoch, isWorkout: true)
             }
 
-            // 2. Dual Motion/Exertion filtering (5-min steps + 5-min active kcal): catches stairs, carrying weight, chores & unlogged cycling
+            // 2. Calibrated Motion/Exertion filtering (M3 Bevel/Firstbeat parity):
+            // - Stationary/office/everyday light movement (<130 steps/5m & <14 kcal): ZERO HR subtraction so real awake stress shows honestly!
+            // - Brisk unlogged walking/stairs (>=130 steps/5m or >=14 kcal): gentle partial offset (capped at 22 bpm, NO hard 32 ceiling)
+            //   so brisk walking reads realistically (~42–58 moderate physiological load) instead of dropping to 8 and recharging Body Battery!
             var effectiveBpm = avgBpm
             let steps5m = stepBuckets5m[bin] ?? 0
             let kcal5m = activeKcalBuckets5m[bin] ?? 0.0
             if !isSleeping {
-                let locomotionHrOffset = steps5m >= 80 ? min(Double(steps5m - 75) * 0.14, 34.0) : 0.0
-                let activeEnergyHrOffset = kcal5m >= 12.0 ? min((kcal5m - 10.0) * 1.15, 36.0) : 0.0
+                let locomotionHrOffset = steps5m >= 130 ? min(Double(steps5m - 130) * 0.14, 22.0) : 0.0
+                let activeEnergyHrOffset = kcal5m >= 12.0 ? min((kcal5m - 12.0) * 1.75, 24.0) : 0.0
                 let motionOffset = max(locomotionHrOffset, activeEnergyHrOffset)
                 if motionOffset > 0 {
-                    effectiveBpm = max(rhrRef, avgBpm - motionOffset)
+                    effectiveBpm = max(rhrRef + 4.0, avgBpm - motionOffset)
                 }
-                // Smooth post-workout EPOC recovery dampening so residual cardiac drift transitions gently without fake mental stress spikes
+                // Concave post-workout EPOC decay: keeps real post-exercise cardiac load visible while tapering transient cooldown
                 if let epocProg = epocRecoveryProgress {
                     let residualExcess = max(effectiveBpm - rhrRef, 0.0)
-                    let epocAttenuation = 0.45 * (1.0 - min(max(epocProg, 0.0), 1.0))
+                    let rem = max(1.0 - min(max(epocProg, 0.0), 1.0), 0.0)
+                    let epocAttenuation = 0.45 * sqrt(rem)
                     effectiveBpm = rhrRef + residualExcess * (1.0 - epocAttenuation)
                 }
             }
 
-            // 3. Proximity-weighted local intraday daytime HRV coupling (±20m AFib / ±45m standard) vs 14d daytime HRV baseline
-            var localHrvFactor = hrvFactor
-            if !isSleeping && !sortedDayHrv.isEmpty {
-                var bestHrv: Double? = nil
-                var bestDist: Int64 = hrvMaxDistSec + 1
-                for (hEp, hVal) in sortedDayHrv where hVal > 2.0 {
-                    let dist = abs(item.epoch - hEp)
-                    if dist < bestDist {
-                        bestDist = dist
-                        bestHrv = hVal
-                    }
-                }
-                if let nearHrv = bestHrv, bestDist <= hrvMaxDistSec {
-                    let refLnMean = daytimeLnHrvBaselineMean ?? log(max(nearHrv, 15.0))
-                    let localGain = WhoopPhysiologyEngine.computeStressHrvFactor(
-                        hrvMs: nearHrv,
-                        lnHrvBaselineMean: refLnMean,
-                        method: method
-                    )
-                    // Decay local weight smoothly by distance so closer readings dominate
-                    let proximity = 1.0 - 0.35 * (Double(bestDist) / Double(max(hrvMaxDistSec, 60)))
-                    let localWeight = 0.65 * proximity
-                    localHrvFactor = localWeight * localGain + (1.0 - localWeight) * hrvFactor
-                }
-            }
-
-            // Anchor awake non-workout resting floor to stationary daytime p10 HR when available (removes orthostatic lying->sitting bias)
+            // 3. Dual-Axis Autonomic Stress (M3):
+            //    Axis A: Nonlinear Cardiovascular Reserve arousal (soft orthostatic floor max +5 bpm, never erasing 14 bpm!)
+            //    Axis B: Additive Beat-to-Beat Vagal Withdrawal from personal daytime RMSSD/HRV baseline (catches seated mental stress!)
+            //    Axis C: Winsorized Baevsky Stress Index (P95 - P05) sympathetic specificity
             let awakeFloorHr: Double = {
                 guard !isSleeping, let p10 = daytimeHrP10, p10 > rhrRef else { return rhrRef }
-                return min(p10, rhrRef + 14.0)
+                return rhrRef + min((p10 - rhrRef) * 0.35, 5.0)
             }()
-            let awakeHrr = max(maxHr - awakeFloorHr, 42.0)
-            let excess = max(effectiveBpm - awakeFloorHr, 0.0)
-            var stress = (excess / (awakeHrr * 0.56)) * 86.0 * localHrvFactor
-            if !isSleeping, steps5m < 280 && kcal5m < 28.0, let si = baevskySiBuckets5m[bin], si > 5.0 {
-                // Blend beat-to-beat Baevsky Stress Index (50->15, 150->44, 400->70, 900->92) for sympathetic specificity
-                let siStress = min(max(12.0 + 26.5 * max(log(si / 45.0), 0.0), 8.0), 96.0)
-                stress = 0.72 * stress + 0.28 * siStress
-            }
-            if !isSleeping && (steps5m >= 280 || kcal5m >= 28.0) {
-                // High unlogged ambulation/exertion (brisk walk, stairs, chores) capped so physical motion never fakes high autonomic stress
-                stress = min(stress, 32.0)
-            }
+            let effHrr = max(maxHr - awakeFloorHr, 45.0)
+            let hrFrac = max(effectiveBpm - awakeFloorHr, 0.0) / effHrr
+
+            var stress: Double
             if isSleeping {
-                stress = min(stress * 0.40 + 2.0, 26.0)
+                // Realistic nocturnal stress anchored to sleeping RHR (no artificial 26 cap so alcohol/late-meal/fever nights show!)
+                let sleepExcess = max(avgBpm - rhrRef, 0.0)
+                let sleepHrStress = 7.0 + 88.0 * (1.0 - exp(-3.10 * (sleepExcess / max(maxHr - rhrRef, 45.0))))
+                var sleepCombined = sleepHrStress * (0.85 + 0.15 * min(max(hrvFactor, 0.72), 1.35))
+                if let si = baevskySiBuckets5m[bin], si > 5.0 {
+                    let siStress = min(max(8.0 + 25.0 * max(log(si / 40.0), 0.0), 6.0), 92.0)
+                    sleepCombined = 0.68 * sleepCombined + 0.32 * siStress
+                }
+                stress = min(max(sleepCombined, 4.0), 88.0)
                 prevAwakeBin = nil
                 prevAwakeStress = nil
             } else {
+                // Bevel-calibrated awake cardiovascular curve:
+                // +2 bpm -> ~12 (Rest), +12 bpm -> ~31 (Low), +22 bpm -> ~48 (Moderate), +34 bpm -> ~64 (Mod-High), +48 bpm -> ~78 (High)
+                let hrStress = min(max(8.0 + 92.0 * (1.0 - exp(-3.45 * hrFrac)), 8.0), 99.0)
+
+                // Find nearest daytime HRV reading (±20m high-density / ±45m sparse) for ADDITIVE vagal stress score
+                var localHrvStress: Double? = nil
+                var localHrvProximity: Double = 0.0
+                if !sortedDayHrv.isEmpty {
+                    var bestHrv: Double? = nil
+                    var bestDist: Int64 = hrvMaxDistSec + 1
+                    for (hEp, hVal) in sortedDayHrv where hVal > 2.0 {
+                        let dist = abs(item.epoch - hEp)
+                        if dist < bestDist {
+                            bestDist = dist
+                            bestHrv = hVal
+                        }
+                    }
+                    if let nearHrv = bestHrv, bestDist <= hrvMaxDistSec {
+                        let refLnMean = daytimeLnHrvBaselineMean ?? log(max(nearHrv, 15.0))
+                        let sigma = max(daytimeLnHrvSigma, 0.28)
+                        let zDay = (log(max(nearHrv, 2.0)) - refLnMean) / sigma
+                        // z = +1.0 -> 10 (very relaxed), z = 0.0 -> 34 (normal awake), z = -1.0 -> 58 (stressed), z = -2.0 -> 82 (high stress)
+                        localHrvStress = min(max(34.0 - 24.0 * zDay, 8.0), 96.0)
+                        localHrvProximity = 1.0 - 0.35 * (Double(bestDist) / Double(max(hrvMaxDistSec, 60)))
+                    }
+                }
+
+                let localSiStress: Double? = {
+                    guard steps5m < 240 && kcal5m < 24.0, let si = baevskySiBuckets5m[bin], si > 5.0 else { return nil }
+                    return min(max(12.0 + 26.5 * max(log(si / 42.0), 0.0), 8.0), 96.0)
+                }()
+
+                let morningTonicGain = 0.88 + 0.12 * min(max(hrvFactor, 0.72), 1.32)
+                let baseHrAxis = min(hrStress * morningTonicGain, 99.0)
+
+                switch (localHrvStress, localSiStress) {
+                case let (hS?, siS?):
+                    let wHrv = 0.34 * localHrvProximity
+                    let wSi = 0.16
+                    let wHr = max(1.0 - wHrv - wSi, 0.45)
+                    stress = (wHr * baseHrAxis + wHrv * hS + wSi * siS) / (wHr + wHrv + wSi)
+                case let (hS?, nil):
+                    let wHrv = 0.36 * localHrvProximity
+                    stress = (1.0 - wHrv) * baseHrAxis + wHrv * hS
+                case let (nil, siS?):
+                    stress = 0.78 * baseHrAxis + 0.22 * siS
+                case (nil, nil):
+                    stress = baseHrAxis
+                }
+
                 // Gentle EWMA smoothing across contiguous awake 5-min bins (<= 10m apart) eliminates single-sample PPG spikes
                 if let pb = prevAwakeBin, let ps = prevAwakeStress, (bin - pb) <= 2 {
                     stress = 0.72 * stress + 0.28 * ps
@@ -1174,7 +1206,7 @@ enum AppleHealthExportImporter {
                 prevAwakeBin = bin
                 prevAwakeStress = stress
             }
-            stress = min(max(stress, 1.0), 99.0)
+            stress = min(max(stress, 4.0), 99.0)
             return TimedBiometricPoint(minuteOfDay: bin * 5, value: round1(stress), epochSec: item.epoch)
         }
     }
@@ -1196,7 +1228,10 @@ enum AppleHealthExportImporter {
         nextSleepStartEpoch: Int64? = nil,
         napSpans: [ClosedRange<Int64>] = [],
         workoutLoadSpans: [(span: ClosedRange<Int64>, strainPct: Int)] = [],
-        heatStressLevel: Int = 0
+        heatStressLevel: Int = 0,
+        stepBuckets5m: [Int: Int] = [:],
+        activeKcalBuckets5m: [Int: Double] = [:],
+        motionBuckets5m: [Int: Double] = [:]
     ) -> [TimedBiometricPoint] {
         let hasRecordedSleepSpan: Bool = {
             if let s = sleepStartEpoch, let e = sleepEndEpoch, e > s { return true }
@@ -1219,11 +1254,11 @@ enum AppleHealthExportImporter {
             }
         }()
         let clampedQuality = min(max(qualityFactor, 0.15), 1.0)
-        // Calibrated Garmin Body Battery / Bevel Energy Bank sleep recharge:
-        // 8h (96 x 5m steps) at 90% quality -> up to +70% recharge capacity, ceiling ~95%
-        // 5h (60 x 5m steps) at 45% quality -> ~+32% recharge capacity, ceiling ~76%
-        let baseSleepChargePer5m = 0.34 + clampedQuality * 0.44
-        let maxSleepCeiling = min(99.0, 58.0 + clampedQuality * 41.0)
+        // M3 Calibrated Bevel / Firstbeat Body Battery sleep recharge:
+        // Spreads recharge smoothly across the true sleep duration so 8h quality sleep charges +65%..+74% peaking at wake-up
+        // (instead of slamming into the ceiling at 3 AM!), while stressed/short nights recharge proportionally less!
+        let baseSleepChargePer5m = 0.30 + clampedQuality * 0.44
+        let maxSleepCeiling = min(99.0, 52.0 + clampedQuality * 47.0)
 
         // Resolve local midnight epoch for today so we can clip sleep sessions that started before 00:00
         let resolvedDayStartEp: Int64? = {
@@ -1495,56 +1530,87 @@ enum AppleHealthExportImporter {
             let heatDrainMult: Double = 1.0 + Double(min(max(heatStressLevel, 0), 2)) * 0.07
 
             if segmentIsSleeping {
-                // Exponential Bevel recharge curve: fast refill when depleted, asymptotically smooth near maxSleepCeiling
+                // M3 Exponential Bevel recharge modulated smoothly by real nocturnal stress (alcohol/illness blunts recharge!)
                 let steps = rawDtMin / 5.0
-                let baseRate = (ev.measuredStress ?? 8.0) > 22.0 ? sleepChargePer5m * 0.60 : sleepChargePer5m
+                let sleepStress = ev.measuredStress ?? 12.0
+                let stressPenaltyFactor: Double = {
+                    if sleepStress <= 18.0 { return 1.0 }
+                    if sleepStress <= 28.0 { return 0.72 }
+                    if sleepStress <= 40.0 { return 0.42 }
+                    return 0.18
+                }()
+                let baseRate = sleepChargePer5m * stressPenaltyFactor
                 if cur < maxSleepCeiling {
                     let headroom = max(0.0, (maxSleepCeiling - cur) / max(maxSleepCeiling, 1.0))
-                    let expGain = baseRate * pow(max(headroom, 0.08), 0.38) * 1.28 * steps
+                    let expGain = baseRate * pow(max(headroom, 0.12), 0.36) * 1.24 * steps
                     cur = min(maxSleepCeiling, cur + expGain)
                 }
             } else if segmentIsNap {
-                // Daytime nap recharge (exponential headroom, realistic ~+6%..+15% for 30-60 min nap)
+                // Confirmed daytime nap recharge (realistic ~+6%..+15% for 25–75 min nap)
                 let steps = min(rawDtMin, 180.0) / 5.0
-                let napRate = (0.34 + 0.24 * clampedQuality)
+                let napRate = (0.36 + 0.24 * clampedQuality)
                 if cur < maxSleepCeiling {
                     let headroom = max(0.0, (maxSleepCeiling - cur) / max(maxSleepCeiling, 1.0))
-                    let napGain = napRate * pow(max(headroom, 0.10), 0.42) * 1.20 * steps
+                    let napGain = napRate * pow(max(headroom, 0.12), 0.40) * 1.22 * steps
                     cur = min(maxSleepCeiling, cur + napGain)
                 }
             } else if isWorkout {
                 // Exponential workout drain scaled by real physiological Strain % AND instantaneous 5-min exercise intensity + thermal load
                 let dtMin = min(rawDtMin, 90.0)
                 let steps = dtMin / 5.0
-                let reserveFactor = pow(max(cur / 100.0, 0.08), 0.32)
+                let reserveFactor = 0.45 + 0.55 * pow(max(cur / 100.0, 0.05), 0.40)
                 let stressMod: Double = {
                     guard let ms = ev.measuredStress else { return 1.0 }
-                    return min(max(0.72 + (ms / 100.0) * 0.56, 0.75), 1.28)
+                    return min(max(0.76 + (ms / 100.0) * 0.48, 0.78), 1.26)
                 }()
                 let drainRate: Double
                 if let wkStrain = matchedWorkoutStrainPct, wkStrain > 0 {
-                    let intensityFactor = 0.50 + min(max(Double(wkStrain) / 100.0, 0.10), 1.35) * 1.35
-                    drainRate = 1.22 * intensityFactor * stressMod
+                    let intensityFactor = 0.54 + min(max(Double(wkStrain) / 100.0, 0.10), 1.35) * 1.32
+                    drainRate = 1.26 * intensityFactor * stressMod
                 } else {
-                    let stressVal = ev.measuredStress ?? 62.0
-                    drainRate = 0.65 + (stressVal / 100.0) * 1.25
+                    let stressVal = ev.measuredStress ?? 64.0
+                    drainRate = 0.72 + (stressVal / 100.0) * 1.28
                 }
                 let drain = drainRate * reserveFactor * heatDrainMult * steps
                 cur = max(5.0, cur - drain)
             } else {
-                // Cap unmeasured daytime gaps (e.g. watch on charger) so energy never cliff-drops
+                // M3 Four-Factor Awake Drain (Bevel / Firstbeat parity):
+                // 1) Homeostatic wakefulness cost (adenosine pressure grows smoothly past 13h awake)
+                // 2) Nonlinear physiological stress drain
+                // 3) Real non-exercise physical activity (NEAT: steps, active kcal, WHOOP motion)
+                // 4) Strict supine micro-recovery ONLY in verified deep calm stillness (0 steps, <4 kcal, stress <=16)
                 let dtMin = min(rawDtMin, 60.0)
                 let steps = dtMin / 5.0
-                let stressVal = ev.measuredStress ?? 22.0
-                if stressVal <= 14.0 {
-                    // Deep calm awake rest gently micro-recovers with exponential headroom
+                let stressVal = ev.measuredStress ?? 32.0
+                let binIdx = min(max(ev.minuteOfDay / 5, 0), 287)
+                let binSteps = stepBuckets5m[binIdx] ?? 0
+                let binKcal = activeKcalBuckets5m[binIdx] ?? 0.0
+                let binMotion = motionBuckets5m[binIdx] ?? 0.0
+
+                let wakeRefMin = todaySleepEndMin ?? 450
+                let awakeHours = max(Double(ev.minuteOfDay - wakeRefMin) / 60.0, 0.0)
+
+                let isVerifiedDeepCalmRest = (stressVal <= 16.0)
+                    && (binSteps == 0)
+                    && (binKcal < 4.0)
+                    && (binMotion <= 0.035)
+                    && (awakeHours < 14.0)
+
+                if isVerifiedDeepCalmRest {
                     let headroom = max(0.0, (99.0 - cur) / 99.0)
-                    cur = min(99.0, cur + 0.10 * pow(max(headroom, 0.10), 0.45) * steps)
+                    cur = min(99.0, cur + 0.04 * pow(max(headroom, 0.10), 0.45) * steps)
                 } else {
-                    // Exponential awake drain proportional to motion-filtered physiological stress + thermal load
-                    let reserveFactor = pow(max(cur / 100.0, 0.08), 0.35)
-                    let drain = (0.06 + (stressVal / 100.0) * 0.72) * reserveFactor * heatDrainMult * steps
-                    cur = max(5.0, cur - drain)
+                    let reserveFactor = 0.45 + 0.55 * pow(max(cur / 100.0, 0.05), 0.40)
+                    let basalWakePer5m: Double = awakeHours >= 13.5 ? 0.175 : 0.142
+                    let stressDrainPer5m = 0.85 * pow(max(stressVal - 14.0, 0.0) / 86.0, 1.25)
+                    var neatDrainPer5m = Double(binSteps) / 2200.0 + max(binKcal - 4.0, 0.0) * 0.0085
+                    if binSteps == 0 && binKcal <= 0.1 && binMotion >= 0.16 {
+                        // Watch-off WHOOP locomotion NEAT estimate
+                        neatDrainPer5m += min((binMotion - 0.14) * 0.35, 0.22)
+                    }
+                    neatDrainPer5m = min(neatDrainPer5m, 0.36)
+                    let totalDrain = (basalWakePer5m + stressDrainPer5m + neatDrainPer5m) * reserveFactor * heatDrainMult * steps
+                    cur = max(5.0, cur - totalDrain)
                 }
             }
 

@@ -1672,6 +1672,10 @@ struct SmartNotificationSettings: Codable, Equatable {
     /// Explicit "Lights Out / Getting into bed" timestamps keyed by wake-up date (`yyyy-MM-dd`)
     /// so we calculate exact Time to Fall Asleep (`asleepStart - lightsOut`) even when iOS 18 omits `inBed`!
     var bedtimeLightsOutEpochByWakeDate: [String: Double] = [:]
+    /// M1: Multi-sensor automatic nap detection + interactive push notifications (backward-compatible defaults).
+    var autoNapDetectionEnabled: Bool = true
+    var napDetectionNotificationEnabled: Bool = true
+    var requireNapConfirmation: Bool = true
 
     enum CodingKeys: String, CodingKey {
         case journalReminderEnabled, journalReminderHour, journalReminderMinute
@@ -1682,6 +1686,7 @@ struct SmartNotificationSettings: Codable, Equatable {
         case smartAlarmWatchArmedTargetEpoch, smartAlarmWatchArmedWindowStartEpoch
         case smartAlarmWatchArmedConfigSignature, smartAlarmWakeHistory
         case bedtimeLightsOutEpochByWakeDate
+        case autoNapDetectionEnabled, napDetectionNotificationEnabled, requireNapConfirmation
     }
 
     init(
@@ -1702,7 +1707,10 @@ struct SmartNotificationSettings: Codable, Equatable {
         smartAlarmWatchArmedWindowStartEpoch: Double? = nil,
         smartAlarmWatchArmedConfigSignature: String? = nil,
         smartAlarmWakeHistory: [WatchSmartAlarmWakeRecord] = [],
-        bedtimeLightsOutEpochByWakeDate: [String: Double] = [:]
+        bedtimeLightsOutEpochByWakeDate: [String: Double] = [:],
+        autoNapDetectionEnabled: Bool = true,
+        napDetectionNotificationEnabled: Bool = true,
+        requireNapConfirmation: Bool = true
     ) {
         self.journalReminderEnabled = journalReminderEnabled
         self.journalReminderHour = journalReminderHour
@@ -1722,6 +1730,9 @@ struct SmartNotificationSettings: Codable, Equatable {
         self.smartAlarmWatchArmedConfigSignature = smartAlarmWatchArmedConfigSignature
         self.smartAlarmWakeHistory = smartAlarmWakeHistory
         self.bedtimeLightsOutEpochByWakeDate = bedtimeLightsOutEpochByWakeDate
+        self.autoNapDetectionEnabled = autoNapDetectionEnabled
+        self.napDetectionNotificationEnabled = napDetectionNotificationEnabled
+        self.requireNapConfirmation = requireNapConfirmation
     }
 
     init(from decoder: Decoder) throws {
@@ -1744,6 +1755,9 @@ struct SmartNotificationSettings: Codable, Equatable {
         smartAlarmWatchArmedConfigSignature = try c.decodeIfPresent(String.self, forKey: .smartAlarmWatchArmedConfigSignature)
         smartAlarmWakeHistory = try c.decodeIfPresent([WatchSmartAlarmWakeRecord].self, forKey: .smartAlarmWakeHistory) ?? []
         bedtimeLightsOutEpochByWakeDate = try c.decodeIfPresent([String: Double].self, forKey: .bedtimeLightsOutEpochByWakeDate) ?? [:]
+        autoNapDetectionEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoNapDetectionEnabled) ?? true
+        napDetectionNotificationEnabled = try c.decodeIfPresent(Bool.self, forKey: .napDetectionNotificationEnabled) ?? true
+        requireNapConfirmation = try c.decodeIfPresent(Bool.self, forKey: .requireNapConfirmation) ?? true
     }
 
     func toWatchConfig(enabled: Bool, sleepNeedMinutes: Int) -> WatchSmartAlarmConfig {
@@ -1915,10 +1929,11 @@ struct CoachChatMessage: Identifiable, Codable, Hashable {
     var attachedPhotoFilename: String? = nil
     var appliedActions: [CoachAppliedAction] = []
     var followUpChips: [String] = []
+    var memoryEvents: [CoachMemoryChatEvent] = []
     var isStreaming: Bool = false
 
     enum CodingKeys: String, CodingKey {
-        case id, isUser, verdictTitle, text, bullets, timestampLabel, isSuggestionChip, modelUsed, attachedPhotoFilename, appliedActions, followUpChips
+        case id, isUser, verdictTitle, text, bullets, timestampLabel, isSuggestionChip, modelUsed, attachedPhotoFilename, appliedActions, followUpChips, memoryEvents
     }
 
     init(
@@ -1933,6 +1948,7 @@ struct CoachChatMessage: Identifiable, Codable, Hashable {
         attachedPhotoFilename: String? = nil,
         appliedActions: [CoachAppliedAction] = [],
         followUpChips: [String] = [],
+        memoryEvents: [CoachMemoryChatEvent] = [],
         isStreaming: Bool = false
     ) {
         self.id = id
@@ -1946,6 +1962,7 @@ struct CoachChatMessage: Identifiable, Codable, Hashable {
         self.attachedPhotoFilename = attachedPhotoFilename
         self.appliedActions = appliedActions
         self.followUpChips = followUpChips
+        self.memoryEvents = memoryEvents
         self.isStreaming = isStreaming
     }
 
@@ -1962,6 +1979,7 @@ struct CoachChatMessage: Identifiable, Codable, Hashable {
         attachedPhotoFilename = try c.decodeIfPresent(String.self, forKey: .attachedPhotoFilename)
         appliedActions = try c.decodeIfPresent([CoachAppliedAction].self, forKey: .appliedActions) ?? []
         followUpChips = try c.decodeIfPresent([String].self, forKey: .followUpChips) ?? []
+        memoryEvents = try c.decodeIfPresent([CoachMemoryChatEvent].self, forKey: .memoryEvents) ?? []
         isStreaming = false
     }
 }
@@ -2221,6 +2239,10 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
     var overnightLfHfRatio: Double? = nil
     var parasympatheticSaturationFlag: Bool? = nil
     var daytimeHrP10Bpm: Double? = nil
+    /// M1–M3 backward-compatible masterplan fields (all optional via `decodeIfPresent`).
+    var napSessions: [NapSessionRecord]? = nil
+    var fusionProvenance: DayFusionProvenance? = nil
+    var physiologyCalibrationVersion: Int? = nil
 
     /// Minimum real asleep duration (2 hours) required for a session to qualify as a genuine primary sleep
     /// rather than a short couch doze, sensor glitch, or partial early-night fragment at ~01:00 AM.
@@ -2256,6 +2278,7 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         case watchBaselineHrvMs, watchBaselineHrvLabel, watchBaselineHrvSampleCount, watchBaselineRhrBpm
         case dualSensorConcordanceLabel, whoopNightCoveragePct
         case confidenceTierRaw, baevskySiMean, overnightLfHfRatio, parasympatheticSaturationFlag, daytimeHrP10Bpm
+        case napSessions, fusionProvenance, physiologyCalibrationVersion
     }
 
     init(
@@ -2325,7 +2348,10 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         baevskySiMean: Double? = nil,
         overnightLfHfRatio: Double? = nil,
         parasympatheticSaturationFlag: Bool? = nil,
-        daytimeHrP10Bpm: Double? = nil
+        daytimeHrP10Bpm: Double? = nil,
+        napSessions: [NapSessionRecord]? = nil,
+        fusionProvenance: DayFusionProvenance? = nil,
+        physiologyCalibrationVersion: Int? = nil
     ) {
         self.dateIso = dateIso
         self.liveHrBpm = liveHrBpm
@@ -2394,6 +2420,9 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         self.overnightLfHfRatio = overnightLfHfRatio
         self.parasympatheticSaturationFlag = parasympatheticSaturationFlag
         self.daytimeHrP10Bpm = daytimeHrP10Bpm
+        self.napSessions = napSessions
+        self.fusionProvenance = fusionProvenance
+        self.physiologyCalibrationVersion = physiologyCalibrationVersion
     }
 
     init(from decoder: Decoder) throws {
@@ -2466,6 +2495,9 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         overnightLfHfRatio = try c.decodeIfPresent(Double.self, forKey: .overnightLfHfRatio)
         parasympatheticSaturationFlag = try c.decodeIfPresent(Bool.self, forKey: .parasympatheticSaturationFlag)
         daytimeHrP10Bpm = try c.decodeIfPresent(Double.self, forKey: .daytimeHrP10Bpm)
+        napSessions = try c.decodeIfPresent([NapSessionRecord].self, forKey: .napSessions)
+        fusionProvenance = try c.decodeIfPresent(DayFusionProvenance.self, forKey: .fusionProvenance)
+        physiologyCalibrationVersion = try c.decodeIfPresent(Int.self, forKey: .physiologyCalibrationVersion)
     }
 }
 
@@ -2497,9 +2529,9 @@ enum DualSensorFusionMode: String, Codable, CaseIterable, Identifiable, Hashable
     var explanation: String {
         switch self {
         case .autoBestOfBoth:
-            return "Entrelaza ambos sensores: Apple Watch aporta fases de sueño, GPS, VO₂ máx., temperatura absoluta, SpO₂ y calorías; WHOOP 4.0 aporta VFC RMSSD continua latido a latido dentro del sueño del reloj, FCR nocturna continua, cobertura 24/7 sin huecos de carga y entrenamientos o noches sin reloj."
+            return "Fusión dual blindada: Apple Watch aporta fases y duración del sueño, GPS, VO₂ máx., temperatura absoluta, SpO₂ y pasos; WHOOP bloquea VFC RMSSD latido a latido, FCR nocturna continua, cobertura 24/7 y entrenos o noches sin reloj (nunca cae al Watch si dormiste con WHOOP)."
         case .whoopPrimary:
-            return "WHOOP 4.0 lidera VFC, FCR nocturna, estrés y batería 24/7; Apple Watch complementa con fases de sueño detalladas, rutas GPS, VO₂ máx., pasos y rutinas de fuerza."
+            return "Estabilidad total WHOOP: Sueño, VFC, FCR nocturna, Recuperación y Estrés 24/7 pertenecen 100% a WHOOP siempre que la lleves puesta (0 cambios al abrir Apple Salud); Apple Watch suma SpO₂, temperatura absoluta, rutas GPS, VO₂ máx. y pasos."
         case .appleWatchPrimary:
             return "Apple Watch lidera todas las métricas principales; WHOOP 4.0 actúa como respaldo automático en noches o entrenos sin reloj y rellena los huecos de FC mientras cargas el Watch."
         }

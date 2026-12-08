@@ -310,6 +310,64 @@ actor GeminiCoachService {
         return "HTTP \(statusCode)"
     }
 
+    /// Ultra-lightweight JSON-mode Gemini call used in the background by M4 `CoachConsciousnessEngine`
+    /// (zero latency impact on chat replies; strictly skips if no API key or network error).
+    func runLightweightJsonPrompt(
+        apiKey: String,
+        selectedModel: String,
+        prompt: String
+    ) async -> String? {
+        let cleanKey = Self.sanitizeApiKey(apiKey)
+        guard !cleanKey.isEmpty else { return nil }
+        let candidates = await resolveCandidateModels(apiKey: cleanKey, selectedModel: selectedModel, forceDiscovery: false)
+        // Prefer fastest lite/flash variant for cheap background memory extraction
+        let ordered = candidates.sorted { a, b in
+            let aLite = a.lowercased().contains("lite")
+            let bLite = b.lowercased().contains("lite")
+            if aLite != bLite { return aLite }
+            return false
+        }
+        for model in ordered.prefix(2) {
+            guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent") else {
+                continue
+            }
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 14
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue(cleanKey, forHTTPHeaderField: "x-goog-api-key")
+            let body: [String: Any] = [
+                "contents": [
+                    ["role": "user", "parts": [["text": prompt]]]
+                ],
+                "generationConfig": [
+                    "temperature": 0.1,
+                    "maxOutputTokens": 320,
+                    "responseMimeType": "application/json"
+                ]
+            ]
+            guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+            req.httpBody = bodyData
+            do {
+                let (data, resp) = try await session.data(for: req)
+                guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                      let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let cands = root["candidates"] as? [[String: Any]],
+                      let first = cands.first,
+                      let content = first["content"] as? [String: Any],
+                      let parts = content["parts"] as? [[String: Any]],
+                      let text = parts.compactMap({ $0["text"] as? String }).first,
+                      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    continue
+                }
+                return text
+            } catch {
+                continue
+            }
+        }
+        return nil
+    }
+
     func testGeminiConnection(apiKey: String, selectedModel: String) async -> (ok: Bool, detail: String, resolvedModel: String?) {
         let cleanKey = Self.sanitizeApiKey(apiKey)
         let trimmedModel = selectedModel.trimmingCharacters(in: .whitespacesAndNewlines)

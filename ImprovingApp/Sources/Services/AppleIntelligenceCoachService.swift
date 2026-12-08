@@ -76,7 +76,7 @@ actor AppleIntelligenceCoachService {
         let displayName = userName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "el usuario" : userName
         lines.append("Atleta: \(displayName)")
 
-        if let today = root["hoy"] as? [String: Any] {
+        if let today = (root["metricas_hoy"] as? [String: Any]) ?? (root["hoy"] as? [String: Any]) {
             var kpis: [String] = []
             func addMetric(_ keys: [String], label: String, suffix: String = "") {
                 for k in keys {
@@ -94,25 +94,28 @@ actor AppleIntelligenceCoachService {
             addMetric(["recuperacion_pct", "recovery_pct"], label: "Rec", suffix: "%")
             addMetric(["esfuerzo_pct", "strain_pct"], label: "Esf", suffix: "%")
             addMetric(["sueno_pct", "sleep_pct"], label: "Sueño", suffix: "%")
-            addMetric(["sueno_min", "sleep_minutes"], label: "Dormido", suffix: " min")
+            addMetric(["sueno_duracion", "sueno_min", "sleep_minutes"], label: "Dormido")
             addMetric(["vfc_ms", "hrv_ms"], label: "VFC", suffix: " ms")
-            addMetric(["fcr_ppm", "rhr_bpm"], label: "FCR", suffix: " ppm")
+            addMetric(["fc_reposo_ppm", "fcr_ppm", "rhr_bpm"], label: "FCR", suffix: " ppm")
             addMetric(["energia_pct", "energy_pct"], label: "Energía", suffix: "%")
-            addMetric(["estres_score", "stress_score"], label: "Estrés", suffix: "/100")
+            addMetric(["estres_actual", "estres_medio", "estres_score", "stress_score"], label: "Estrés", suffix: "/100")
             addMetric(["pasos", "steps"], label: "Pasos")
-            addMetric(["calorias_consumidas", "kcal_hoy"], label: "Kcal")
-            addMetric(["proteina_g"], label: "Prot", suffix: "g")
-            addMetric(["vasos_agua", "hydration_glasses"], label: "Agua", suffix: " vasos")
             if !kpis.isEmpty {
                 lines.append("Hoy: " + kpis.joined(separator: " · "))
             }
         }
 
-        if let base = root["medias_7d"] as? [String: Any] ?? root["tendencias_7d"] as? [String: Any] {
+        if let nut = root["nutricion_hoy"] as? [String: Any],
+           let kcal = (nut["kcal_ingeridas"] as? NSNumber)?.intValue, kcal > 0 {
+            let prot = (nut["proteina_g"] as? NSNumber)?.intValue ?? 0
+            lines.append("Nutrición hoy: \(kcal) kcal · \(prot)g P")
+        }
+
+        if let base = (root["lineas_base_7d_30d"] as? [String: Any]) ?? (root["medias_7d"] as? [String: Any]) ?? (root["tendencias_7d"] as? [String: Any]) {
             var bParts: [String] = []
             for (k, v) in base.sorted(by: { $0.key < $1.key }).prefix(6) {
                 let s = "\(v)"
-                if !s.isEmpty && s != "NO_DISPONIBLE" {
+                if !s.isEmpty && s != "NO_DISPONIBLE" && s != "SIN_DATOS" {
                     bParts.append("\(k)=\(s)")
                 }
             }
@@ -121,21 +124,24 @@ actor AppleIntelligenceCoachService {
             }
         }
 
-        if let workouts = root["entrenos_recientes"] as? [[String: Any]], !workouts.isEmpty {
+        if let workouts = (root["entrenamientos_ultimos_7d"] as? [[String: Any]]) ?? (root["entrenos_recientes"] as? [[String: Any]]), !workouts.isEmpty {
             let wStr = workouts.prefix(3).compactMap { w -> String? in
                 guard let t = w["titulo"] as? String ?? w["title"] as? String else { return nil }
-                let min = (w["minutos"] as? NSNumber)?.intValue ?? (w["duration_min"] as? NSNumber)?.intValue ?? 0
+                let min = (w["duracion_min"] as? NSNumber)?.intValue ?? (w["minutos"] as? NSNumber)?.intValue ?? 0
                 return min > 0 ? "\(t) (\(min)m)" : t
             }.joined(separator: ", ")
             if !wStr.isEmpty { lines.append("Entrenos: \(wStr)") }
         }
 
-        if let habits = root["habitos_hoy"] as? [String], !habits.isEmpty {
+        if let diario = root["diario_hoy"] as? [String: Any], let yesH = diario["marcados_si"] as? [String], !yesH.isEmpty {
+            lines.append("Hábitos hoy: " + yesH.prefix(6).joined(separator: ", "))
+        } else if let habits = root["habitos_hoy"] as? [String], !habits.isEmpty {
             lines.append("Hábitos hoy: " + habits.prefix(6).joined(separator: ", "))
         }
 
         if !memoryNotes.isEmpty {
-            lines.append("Memoria: " + memoryNotes.prefix(4).joined(separator: " | "))
+            // M4: Ranked memories & episodic continuity (top 8 prioritized for current prompt/section)
+            lines.append("Conciencia del usuario: " + memoryNotes.prefix(8).joined(separator: " | "))
         }
 
         let built = lines.joined(separator: "\n")
@@ -221,8 +227,8 @@ actor AppleIntelligenceCoachService {
                 followUpChips: Self.defaultFollowUpChips(for: prompt)
             )
         } catch LanguageModelSession.GenerationError.exceededContextWindowSize {
-            // Automatic 4K recovery: retry once with minimal today-only context and zero old history
-            let tinyBio = Self.buildCompactBiometricSummary(from: fullContextJson, userName: userName, memoryNotes: [], maxChars: 900)
+            // Automatic 4K recovery: retry once with minimal today-only context + top 3 critical memories
+            let tinyBio = Self.buildCompactBiometricSummary(from: fullContextJson, userName: userName, memoryNotes: Array(memoryNotes.prefix(3)), maxChars: 950)
             let minInstructions = "Eres el Coach deportivo de Improving en español, directo y sin asteriscos ni paréntesis. Datos de hoy:\n\(tinyBio)"
             let retrySession = LanguageModelSession(model: SystemLanguageModel.default) {
                 minInstructions

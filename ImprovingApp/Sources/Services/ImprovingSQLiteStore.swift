@@ -111,6 +111,11 @@ struct SQLiteCoreStatePayload: Codable {
     var whoopBroadcastHrEnabled: Bool
     var whoopFirmwareAlarmSyncEnabled: Bool
     var coachAIEngine: CoachAIEngine
+    /// M1–M4 optional backward-compatible fields (nil when reading older SQLite core_v4 blobs).
+    var coachMemories: [CoachMemoryRecord]? = nil
+    var coachEpisodes: [CoachEpisodeSummary]? = nil
+    var coachAutoMemoryMode: CoachAutoMemoryMode? = nil
+    var physiologyCalibrationVersion: Int? = nil
 }
 
 /// Incremental write delta dispatched to `ImprovingSQLiteStore` on a serial background queue.
@@ -120,6 +125,8 @@ struct SQLiteWriteBatch {
     var deleteBiometricDates: Set<String> = []
     var upsertWhoopDays: [String: WhoopBleDailySensorCache] = [:]
     var deleteWhoopDates: Set<String> = []
+    var upsertWatchRawDays: [String: WatchRawDaySnapshot] = [:]
+    var deleteWatchRawDates: Set<String> = []
     var upsertMealDays: [String: [NutritionMealItem]] = [:]
     var deleteMealDates: Set<String> = []
     var upsertJournalDays: [String: SQLiteJournalDayRecord] = [:]
@@ -132,6 +139,8 @@ struct SQLiteWriteBatch {
             && deleteBiometricDates.isEmpty
             && upsertWhoopDays.isEmpty
             && deleteWhoopDates.isEmpty
+            && upsertWatchRawDays.isEmpty
+            && deleteWatchRawDates.isEmpty
             && upsertMealDays.isEmpty
             && deleteMealDates.isEmpty
             && upsertJournalDays.isEmpty
@@ -337,6 +346,12 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             payload BLOB NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS watch_raw_days (
+            date_iso TEXT PRIMARY KEY NOT NULL,
+            updated_at REAL NOT NULL,
+            payload BLOB NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS meals_by_day (
             date_iso TEXT PRIMARY KEY NOT NULL,
             updated_at REAL NOT NULL,
@@ -430,6 +445,13 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             ok = deleteKeysLocked(db: db, table: "whoop_sensor_days", keyCol: "date_iso", keys: batch.deleteWhoopDates)
         }
 
+        if ok && !batch.upsertWatchRawDays.isEmpty {
+            ok = upsertRowDictLocked(db: db, table: "watch_raw_days", sql: "INSERT OR REPLACE INTO watch_raw_days (date_iso, updated_at, payload) VALUES (?, ?, ?);", dict: batch.upsertWatchRawDays, updatedAt: now, encoder: enc)
+        }
+        if ok && !batch.deleteWatchRawDates.isEmpty {
+            ok = deleteKeysLocked(db: db, table: "watch_raw_days", keyCol: "date_iso", keys: batch.deleteWatchRawDates)
+        }
+
         if ok && !batch.upsertMealDays.isEmpty {
             ok = upsertRowDictLocked(db: db, table: "meals_by_day", sql: "INSERT OR REPLACE INTO meals_by_day (date_iso, updated_at, payload) VALUES (?, ?, ?);", dict: batch.upsertMealDays, updatedAt: now, encoder: enc)
         }
@@ -504,6 +526,13 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             table: "whoop_sensor_days",
             sql: "SELECT date_iso, payload FROM whoop_sensor_days;",
             type: WhoopBleDailySensorCache.self,
+            decoder: dec
+        )
+        let watchRawDays: [String: WatchRawDaySnapshot] = loadAllRowsLocked(
+            db: db,
+            table: "watch_raw_days",
+            sql: "SELECT date_iso, payload FROM watch_raw_days;",
+            type: WatchRawDaySnapshot.self,
             decoder: dec
         )
         let mealDays: [String: [NutritionMealItem]] = loadAllRowsLocked(
@@ -604,7 +633,12 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             whoopBroadcastHrEnabled: core.whoopBroadcastHrEnabled,
             whoopFirmwareAlarmSyncEnabled: core.whoopFirmwareAlarmSyncEnabled,
             whoopSensorCacheByDate: whoopDays,
-            coachAIEngine: core.coachAIEngine
+            coachAIEngine: core.coachAIEngine,
+            watchRawByDate: watchRawDays.isEmpty ? nil : watchRawDays,
+            coachMemories: core.coachMemories,
+            coachEpisodes: core.coachEpisodes,
+            coachAutoMemoryMode: core.coachAutoMemoryMode,
+            physiologyCalibrationVersion: core.physiologyCalibrationVersion
         )
     }
 
@@ -625,7 +659,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         guard execLocked("BEGIN IMMEDIATE TRANSACTION;") else { return false }
         rowFingerprints.removeAll()
         var ok = true
-        for tbl in ["biometric_days", "whoop_sensor_days", "meals_by_day", "journal_by_day", "coach_threads"] {
+        for tbl in ["biometric_days", "whoop_sensor_days", "watch_raw_days", "meals_by_day", "journal_by_day", "coach_threads"] {
             ok = ok && execLocked("DELETE FROM \(tbl);")
         }
         if ok, let coreData = try? enc.encode(core) {
@@ -637,6 +671,9 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         }
         if ok, let wc = snap.whoopSensorCacheByDate, !wc.isEmpty {
             ok = upsertWhoopDictLocked(db: db, dict: wc, updatedAt: now, encoder: enc)
+        }
+        if ok, let wr = snap.watchRawByDate, !wr.isEmpty {
+            ok = upsertRowDictLocked(db: db, table: "watch_raw_days", sql: "INSERT OR REPLACE INTO watch_raw_days (date_iso, updated_at, payload) VALUES (?, ?, ?);", dict: wr, updatedAt: now, encoder: enc)
         }
         if ok && !snap.mealsByDate.isEmpty {
             ok = upsertRowDictLocked(db: db, table: "meals_by_day", sql: "INSERT OR REPLACE INTO meals_by_day (date_iso, updated_at, payload) VALUES (?, ?, ?);", dict: snap.mealsByDate, updatedAt: now, encoder: enc)
@@ -768,7 +805,11 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             preferredWhoopModelRaw: snap.preferredWhoopModelRaw ?? WhoopModel.whoop4.rawValue,
             whoopBroadcastHrEnabled: snap.whoopBroadcastHrEnabled ?? false,
             whoopFirmwareAlarmSyncEnabled: snap.whoopFirmwareAlarmSyncEnabled ?? true,
-            coachAIEngine: snap.coachAIEngine ?? .gemini
+            coachAIEngine: snap.coachAIEngine ?? .gemini,
+            coachMemories: snap.coachMemories,
+            coachEpisodes: snap.coachEpisodes,
+            coachAutoMemoryMode: snap.coachAutoMemoryMode,
+            physiologyCalibrationVersion: snap.physiologyCalibrationVersion
         )
     }
 

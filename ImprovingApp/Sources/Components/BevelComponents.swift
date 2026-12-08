@@ -321,7 +321,9 @@ struct StressRadialDial: View {
 
     var body: some View {
         let frac = hasData ? min(max(Double(score) / 100.0, 0), 1) : 0
-        let statusColor: Color = !hasData ? BevelColors.textMuted : (score < 30 ? BevelColors.greenPrimary : (score < 60 ? BevelColors.amberStart : BevelColors.coralHigh))
+        let statusColor: Color = !hasData
+            ? BevelColors.textMuted
+            : (score <= 25 ? BevelColors.skyBlue : (score <= 50 ? BevelColors.greenPrimary : (score <= 75 ? BevelColors.amberStart : BevelColors.coralHigh)))
 
         ZStack {
             Circle()
@@ -350,7 +352,7 @@ struct StressRadialDial: View {
                     let angleDeg = startDeg + (Double(i) * sweepTotal / Double(totalTicks))
                     let rad = angleDeg * .pi / 180.0
                     let ratio = Double(i) / Double(totalTicks)
-                    let baseColor: Color = ratio < 0.35 ? BevelColors.greenPrimary : (ratio < 0.65 ? BevelColors.amberStart : BevelColors.coralHigh)
+                    let baseColor: Color = ratio <= 0.25 ? BevelColors.skyBlue : (ratio <= 0.50 ? BevelColors.greenPrimary : (ratio <= 0.75 ? BevelColors.amberStart : BevelColors.coralHigh))
                     let tickColor = (hasData && i <= litTicks) ? baseColor : baseColor.opacity(0.22)
 
                     var line = Path()

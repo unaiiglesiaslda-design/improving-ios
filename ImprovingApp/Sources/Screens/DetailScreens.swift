@@ -99,7 +99,7 @@ enum PillarInfoKind: String, Identifiable {
         case .sleep:
             return "Combina tu duración neta frente a tu meta fisiológica personalizada, la proporción de fases reparadoras (Sueño profundo y REM), la eficiencia en cama, la continuidad y el descenso nocturno de la frecuencia cardíaca."
         case .stress:
-            return "Analiza tus muestras intradía de pulso y VFC en bloques de 5 minutos para estimar la activación del sistema nervioso simpático (0–34 bajo, 35–64 moderado, 65–100 alto), diferenciando descanso y carga."
+            return "Analiza tus muestras intradía de pulso, movimiento y VFC en bloques de 5 minutos para estimar la activación del sistema nervioso simpático en 4 bandas (0–25 descanso, 26–50 bajo, 51–75 moderado, 76–100 alto)."
         case .energy:
             return "Integra una curva continua de 24 horas entre días: se recarga durante el sueño reparador (incluso si el Apple Watch está en modo ahorro) y se descarga en función del estrés sostenido, el esfuerzo y los entrenamientos."
         case .biologicalAge:
@@ -555,6 +555,7 @@ struct SuenoDetailScreen: View {
     var onOpenTrend: ((EffortTrendItem) -> Void)? = nil
 
     @State private var showShareSheet: Bool = false
+    @State private var editingNap: NapSessionRecord? = nil
 
     var body: some View {
         let avail = store.dataAvailability
@@ -564,6 +565,9 @@ struct SuenoDetailScreen: View {
         let needText = "\(needMin / 60) h \(String(format: "%02d", needMin % 60)) min"
         let consistencyOpt = store.sleepConsistencyPct
         let napMinToday = store.napMinutesToday
+        let pendingNaps = store.pendingNapSessionsToday
+        let confirmedNaps = store.confirmedNapSessionsToday
+        let sleepEventCount = (avail.hasSleepData ? 1 : 0) + confirmedNaps.count
 
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -593,6 +597,26 @@ struct SuenoDetailScreen: View {
                 }
 
                 VStack(alignment: .leading, spacing: 14) {
+                    if !pendingNaps.isEmpty {
+                        ForEach(pendingNaps) { nap in
+                            PendingNapConfirmationCard(
+                                nap: nap,
+                                onConfirm: {
+                                    AppHaptics.success()
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                        store.confirmNapSession(id: nap.id)
+                                    }
+                                },
+                                onDismiss: {
+                                    AppHaptics.selection()
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                        store.dismissNapSession(id: nap.id)
+                                    }
+                                }
+                            )
+                        }
+                    }
+
                     HStack(spacing: 12) {
                         HeaderedMetricCard(icon: "bed.double.fill", title: "Tiempo en la cama", value: store.sleepInBedText)
                         HeaderedMetricCard(icon: "clock.fill", title: "Duración del sueño", value: store.sleepDurationText)
@@ -627,10 +651,12 @@ struct SuenoDetailScreen: View {
                         backgroundColor: BevelColors.isDarkMode ? Color(hex: 0x202741) : BevelColors.card
                     )
 
-                    // Cronología del sueño -> Taps directly into Sueño principal!
+                    // Cronología del sueño -> Sueño principal + Siestas confirmadas
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Cronología del sueño").font(ImprovingFont.sectionTitle(18)).foregroundColor(BevelColors.textPrimary)
-                        Text(avail.hasSleepData ? "1 evento · Toca para ver detalle completo" : "0 eventos").font(ImprovingFont.caption(12.5)).foregroundColor(BevelColors.textMuted)
+                        Text(sleepEventCount > 0 ? "\(sleepEventCount) evento(s) · Toca para ver o editar" : "0 eventos")
+                            .font(ImprovingFont.caption(12.5))
+                            .foregroundColor(BevelColors.textMuted)
                     }
 
                     if avail.hasSleepData {
@@ -666,7 +692,7 @@ struct SuenoDetailScreen: View {
                                 .padding(16)
                             }
                         }
-                    } else {
+                    } else if confirmedNaps.isEmpty {
                         BevelCard(cornerRadius: 20) {
                             Text("No se registró ningún bloque de sueño en esta fecha.")
                                 .font(ImprovingFont.body(13.5))
@@ -674,6 +700,65 @@ struct SuenoDetailScreen: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(16)
                         }
+                    }
+
+                    ForEach(confirmedNaps) { nap in
+                        Button {
+                            AppHaptics.selection()
+                            editingNap = nap
+                        } label: {
+                            BevelCard(cornerRadius: 20) {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: "powersleep")
+                                            .font(.system(size: 17, weight: .semibold))
+                                            .foregroundColor(BevelColors.greenPrimary)
+                                            .frame(width: 42, height: 42)
+                                            .background(Circle().fill(BevelColors.greenSoftBg))
+
+                                        VStack(alignment: .leading, spacing: 2.5) {
+                                            HStack(spacing: 6) {
+                                                Text(nap.timeRangeLabel())
+                                                    .font(ImprovingFont.caption(12))
+                                                    .monospacedDigit()
+                                                    .foregroundColor(BevelColors.textMuted)
+                                                Text(nap.source.displayBadge)
+                                                    .font(ImprovingFont.microLabel(9))
+                                                    .foregroundColor(BevelColors.skyBlue)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(Capsule().fill(BevelColors.skySoftBg))
+                                            }
+                                            Text("Siesta · \(nap.durationMinutes) min")
+                                                .font(ImprovingFont.cardTitle(15))
+                                                .foregroundColor(BevelColors.textPrimary)
+                                            let hrPart = nap.avgHrBpm.map { "♡ \(Int($0.rounded())) ppm · " } ?? ""
+                                            Text("\(hrPart)+\(nap.estimatedEnergyRechargePct)% Energía · −\(nap.sleepCreditMinutes) min esta noche")
+                                                .font(ImprovingFont.caption(12))
+                                                .foregroundColor(BevelColors.textSecondary)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "slider.horizontal.3")
+                                            .font(.system(size: 12))
+                                            .foregroundColor(BevelColors.textMuted)
+                                    }
+
+                                    if nap.isLateOrLongCircadianWarning() {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "clock.badge.exclamationmark")
+                                                .font(.system(size: 11))
+                                                .foregroundColor(BevelColors.amberStart)
+                                            Text("Siesta tardía o larga: puede suavizar ligeramente la presión de sueño nocturna.")
+                                                .font(ImprovingFont.caption(11))
+                                                .foregroundColor(BevelColors.amberStart)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
+                                    }
+                                }
+                                .padding(15)
+                            }
+                        }
+                        .buttonStyle(.plain)
                     }
 
                     // 24h Sleep Schedule (ONLY shown from user's real recorded sleep schedule — zero hardcoded times!)
@@ -708,6 +793,20 @@ struct SuenoDetailScreen: View {
         .background(BevelColors.canvas)
         .sheet(isPresented: $showShareSheet) {
             ShareSummaryCardSheet(store: store, kind: .sleep, onClose: { showShareSheet = false })
+        }
+        .sheet(item: $editingNap) { nap in
+            NapEditModalSheet(
+                nap: nap,
+                onSave: { newStart, newEnd in
+                    store.updateNapSession(id: nap.id, startEpochSec: newStart, endEpochSec: newEnd)
+                    editingNap = nil
+                },
+                onDelete: {
+                    store.dismissNapSession(id: nap.id)
+                    editingNap = nil
+                },
+                onClose: { editingNap = nil }
+            )
         }
     }
 }
@@ -1376,6 +1475,7 @@ struct SleepSessionDetailScreen: View {
 struct SleepNeedDetailScreen: View {
     var store: ImprovingStore
     let onBack: () -> Void
+    @State private var showExactNapSheet: Bool = false
 
     private var wakeTimeBinding: Binding<Date> {
         Binding(
@@ -1474,6 +1574,16 @@ struct SleepNeedDetailScreen: View {
             .padding(.bottom, 140)
         }
         .background(BevelColors.canvas)
+        .sheet(isPresented: $showExactNapSheet) {
+            AddManualNapTimeSheet(
+                dateIso: todayIso,
+                onSave: { startEp, endEp in
+                    store.addManualNapSession(startEpochSec: startEp, endEpochSec: endEp, for: todayIso)
+                    showExactNapSheet = false
+                },
+                onClose: { showExactNapSheet = false }
+            )
+        }
     }
 
     private func planRow(_ label: String, _ val: String, _ color: Color) -> some View {
@@ -1691,6 +1801,20 @@ struct SleepNeedDetailScreen: View {
                             }
                             .buttonStyle(.plain)
                         }
+                        Button {
+                            AppHaptics.selection()
+                            showExactNapSheet = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "clock.badge.plus").font(.system(size: 11, weight: .bold))
+                                Text("Horario exacto").font(ImprovingFont.caption(12)).fontWeight(.semibold)
+                            }
+                            .foregroundColor(BevelColors.skyBlue)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(BevelColors.skySoftBg))
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -2079,17 +2203,21 @@ struct EstresScreen: View {
         let workoutOverlays = store.workoutTimelineOverlaysToday
         let avail = store.dataAvailability
         let stepMin = samples.count > 40 ? 5 : (samples.isEmpty ? 0 : 60)
-        let highBins = samples.filter { $0.value >= 65 }.count
-        let medBins = samples.filter { $0.value >= 35 && $0.value < 65 }.count
-        let lowBins = samples.filter { $0.value < 35 }.count
+        // M3: 4 Bevel-calibrated stress bands in a single unified view (0–25 Descanso, 26–50 Bajo, 51–75 Moderado, 76–100 Alto)
+        let highBins = samples.filter { $0.value > 75 }.count
+        let modBins = samples.filter { $0.value > 50 && $0.value <= 75 }.count
+        let lowBins = samples.filter { $0.value > 25 && $0.value <= 50 }.count
+        let restBins = samples.filter { $0.value <= 25 }.count
         let totalBins = max(samples.count, 1)
         let highMin = highBins * stepMin
-        let medMin = medBins * stepMin
+        let modMin = modBins * stepMin
         let lowMin = lowBins * stepMin
+        let restMin = restBins * stepMin
         let totalMin = samples.count * stepMin
         let highPct = samples.isEmpty ? 0 : Int((Double(highBins) / Double(totalBins) * 100.0).rounded())
-        let medPct = samples.isEmpty ? 0 : Int((Double(medBins) / Double(totalBins) * 100.0).rounded())
-        let lowPct = samples.isEmpty ? 0 : max(0, 100 - highPct - medPct)
+        let modPct = samples.isEmpty ? 0 : Int((Double(modBins) / Double(totalBins) * 100.0).rounded())
+        let lowPct = samples.isEmpty ? 0 : Int((Double(lowBins) / Double(totalBins) * 100.0).rounded())
+        let restPct = samples.isEmpty ? 0 : max(0, 100 - highPct - modPct - lowPct)
 
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -2200,8 +2328,9 @@ struct EstresScreen: View {
                         }
 
                         stressZonePill(label: "Alto", pct: highPct, duration: formatHM(highMin), color: BevelColors.redAlert)
-                        stressZonePill(label: "Med.", pct: medPct, duration: formatHM(medMin), color: BevelColors.amberStart)
-                        stressZonePill(label: "Nivel bajo", pct: lowPct, duration: formatHM(lowMin), color: BevelColors.tealLow)
+                        stressZonePill(label: "Moderado", pct: modPct, duration: formatHM(modMin), color: BevelColors.amberStart)
+                        stressZonePill(label: "Bajo", pct: lowPct, duration: formatHM(lowMin), color: BevelColors.tealLow)
+                        stressZonePill(label: "Descanso", pct: restPct, duration: formatHM(restMin), color: BevelColors.skyBlue)
                     }
 
                     if !workoutOverlays.isEmpty {
@@ -2248,7 +2377,7 @@ struct EstresScreen: View {
                 Text(label)
                     .font(ImprovingFont.cardTitle(14))
                     .foregroundColor(BevelColors.textPrimary)
-                    .frame(width: 68, alignment: .leading)
+                    .frame(width: 76, alignment: .leading)
 
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
@@ -2374,6 +2503,21 @@ struct EnergiaScreen: View {
         let peakTimeLabel: String? = peakSample.map {
             String(format: "%02d:%02d", ($0.minuteOfDay / 60) % 24, $0.minuteOfDay % 60)
         }
+        let confirmedNaps = store.confirmedNapSessionsToday
+        let liveDrainForecast: (ratePerHour: Double, projectedBedtimePct: Int)? = {
+            guard store.dayOffset == 0,
+                  let pk = peakSample,
+                  let latest = energySamples.last,
+                  latest.minuteOfDay > pk.minuteOfDay + 90 else { return nil }
+            let elapsedH = Double(latest.minuteOfDay - pk.minuteOfDay) / 60.0
+            let netDrop = pk.value - latest.value
+            guard elapsedH >= 1.5, netDrop >= 1.5 else { return nil }
+            let rate = min(max(netDrop / elapsedH, 1.5), 8.5)
+            let bedtimeMin = 23 * 60 + 30
+            let remH = max(Double(bedtimeMin - latest.minuteOfDay) / 60.0, 0.0)
+            let projected = max(min(Int((latest.value - rate * remH).rounded()), 100), 5)
+            return (rate, projected)
+        }()
 
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -2486,6 +2630,23 @@ struct EnergiaScreen: View {
                         }
                     }
 
+                    if let fc = liveDrainForecast {
+                        HStack(spacing: 8) {
+                            Image(systemName: "chart.line.downtrend.xyaxis")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(BevelColors.skyBlue)
+                            Text(String(format: "Ritmo actual −%.1f %%/h · Estimación 23:30: ~%d %%", locale: Locale(identifier: "es_ES"), fc.ratePerHour, fc.projectedBedtimePct))
+                                .font(ImprovingFont.caption(12))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textSecondary)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.card))
+                        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+                    }
+
                     LiveAiCoachingCard(section: .energia, store: store)
 
                     VStack(alignment: .leading, spacing: 2) {
@@ -2537,8 +2698,8 @@ struct EnergiaScreen: View {
                         )
                     }
 
-                    // Uso de energía: Sueño (+recarga) + Entrenamientos (−gasto real)
-                    if avail.hasSleepData || !workoutOverlays.isEmpty {
+                    // Uso de energía: Sueño (+recarga) + Siestas (+recarga) + Entrenamientos (−gasto real)
+                    if avail.hasSleepData || !confirmedNaps.isEmpty || !workoutOverlays.isEmpty {
                         let totalWorkoutDrain = workoutOverlays.reduce(0) { acc, ov in
                             acc + abs(min(ov.energyDeltaPct ?? 0, 0))
                         }
@@ -2598,6 +2759,36 @@ struct EnergiaScreen: View {
                                 }
                             }
                             .buttonStyle(.plain)
+                        }
+
+                        ForEach(confirmedNaps) { nap in
+                            BevelCard(cornerRadius: 20) {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "powersleep")
+                                        .font(.system(size: 17, weight: .semibold))
+                                        .foregroundColor(BevelColors.greenPrimary)
+                                        .frame(width: 42, height: 42)
+                                        .background(Circle().fill(BevelColors.greenSoftBg))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(nap.timeRangeLabel())
+                                            .font(ImprovingFont.caption(12))
+                                            .monospacedDigit()
+                                            .foregroundColor(BevelColors.textMuted)
+                                        Text("Siesta · \(nap.durationMinutes) min")
+                                            .font(ImprovingFont.cardTitle(15))
+                                            .foregroundColor(BevelColors.textPrimary)
+                                        Text("\(nap.source.displayBadge) · −\(nap.sleepCreditMinutes) min deuda")
+                                            .font(ImprovingFont.caption(12))
+                                            .foregroundColor(BevelColors.textSecondary)
+                                    }
+                                    Spacer()
+                                    Text("+\(nap.estimatedEnergyRechargePct)%")
+                                        .font(ImprovingFont.cardTitle(16))
+                                        .monospacedDigit()
+                                        .foregroundColor(BevelColors.greenPrimary)
+                                }
+                                .padding(16)
+                            }
                         }
 
                         ForEach(workoutOverlays) { ov in
@@ -2728,5 +2919,208 @@ struct CircadianAndSleepLatencyCard: View {
             }
             .padding(16)
         }
+    }
+}
+
+// MARK: - M1: Pending Nap Confirmation Banner & Nap Edit / Manual Time Sheets
+
+struct PendingNapConfirmationCard: View {
+    let nap: NapSessionRecord
+    let onConfirm: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        BevelCard(cornerRadius: 20) {
+            VStack(alignment: .leading, spacing: 11) {
+                HStack(alignment: .top, spacing: 11) {
+                    Image(systemName: "powersleep")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundColor(BevelColors.periwinkleStart)
+                        .frame(width: 38, height: 38)
+                        .background(Circle().fill(BevelColors.indigoSoftBg))
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text("SIESTA DETECTADA")
+                                .font(ImprovingFont.microLabel(10))
+                                .foregroundColor(BevelColors.periwinkleStart)
+                            Text(nap.source.displayBadge)
+                                .font(ImprovingFont.microLabel(9))
+                                .foregroundColor(BevelColors.skyBlue)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(BevelColors.skySoftBg))
+                        }
+                        Text("¿Echaste una siesta de \(nap.timeRangeLabel()) (\(nap.durationMinutes) min)?")
+                            .font(ImprovingFont.cardTitle(14))
+                            .foregroundColor(BevelColors.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        let hrTxt = nap.avgHrBpm.map { "FC media \(Int($0.rounded())) ppm · " } ?? ""
+                        Text("\(hrTxt)+\(nap.estimatedEnergyRechargePct)% Batería · −\(nap.sleepCreditMinutes) min sueño esta noche")
+                            .font(ImprovingFont.caption(11.5))
+                            .foregroundColor(BevelColors.textSecondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+
+                HStack(spacing: 10) {
+                    Button(action: onConfirm) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "checkmark.circle.fill").font(.system(size: 13))
+                            Text("Confirmar siesta")
+                                .font(ImprovingFont.caption(12.5))
+                                .fontWeight(.bold)
+                        }
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(BevelColors.emeraldEnd))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button(action: onDismiss) {
+                        Text("No era siesta")
+                            .font(ImprovingFont.caption(12.5))
+                            .fontWeight(.semibold)
+                            .foregroundColor(BevelColors.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(Capsule().fill(BevelColors.cardSubtle))
+                            .overlay(Capsule().strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(14)
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(BevelColors.periwinkleStart.opacity(0.32), lineWidth: 0.9)
+        )
+    }
+}
+
+struct NapEditModalSheet: View {
+    let nap: NapSessionRecord
+    let onSave: (Int64, Int64) -> Void
+    let onDelete: () -> Void
+    let onClose: () -> Void
+
+    @State private var startDate: Date
+    @State private var endDate: Date
+
+    init(nap: NapSessionRecord, onSave: @escaping (Int64, Int64) -> Void, onDelete: @escaping () -> Void, onClose: @escaping () -> Void) {
+        self.nap = nap
+        self.onSave = onSave
+        self.onDelete = onDelete
+        self.onClose = onClose
+        _startDate = State(initialValue: Date(timeIntervalSince1970: TimeInterval(nap.startEpochSec)))
+        _endDate = State(initialValue: Date(timeIntervalSince1970: TimeInterval(nap.endEpochSec)))
+    }
+
+    private var durationMinutes: Int {
+        max(Int((endDate.timeIntervalSince(startDate) / 60.0).rounded()), 0)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Horario de la siesta") {
+                    DatePicker("Inicio", selection: $startDate, displayedComponents: .hourAndMinute)
+                    DatePicker("Fin", selection: $endDate, displayedComponents: .hourAndMinute)
+                    HStack {
+                        Text("Duración")
+                        Spacer()
+                        Text("\(durationMinutes) min")
+                            .monospacedDigit()
+                            .foregroundColor(durationMinutes >= 10 && durationMinutes <= 180 ? BevelColors.greenPrimary : BevelColors.coralHigh)
+                    }
+                }
+                Section {
+                    Button(role: .destructive) {
+                        onDelete()
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Label("No era siesta (eliminar)", systemImage: "trash")
+                            Spacer()
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Editar siesta")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Cancelar", action: onClose)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Guardar") {
+                        onSave(Int64(startDate.timeIntervalSince1970), Int64(endDate.timeIntervalSince1970))
+                    }
+                    .fontWeight(.bold)
+                    .disabled(durationMinutes < 10 || durationMinutes > 180)
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+struct AddManualNapTimeSheet: View {
+    let dateIso: String
+    let onSave: (Int64, Int64) -> Void
+    let onClose: () -> Void
+
+    @State private var startDate: Date
+    @State private var endDate: Date
+
+    init(dateIso: String, onSave: @escaping (Int64, Int64) -> Void, onClose: @escaping () -> Void) {
+        self.dateIso = dateIso
+        self.onSave = onSave
+        self.onClose = onClose
+        let cal = Calendar.current
+        let base = AppFormatters.parseIsoDay(dateIso, calendar: cal) ?? Date()
+        let start = cal.date(bySettingHour: 15, minute: 0, second: 0, of: base) ?? base
+        let end = cal.date(byAdding: .minute, value: 30, to: start) ?? start.addingTimeInterval(1800)
+        _startDate = State(initialValue: start)
+        _endDate = State(initialValue: end)
+    }
+
+    private var durationMinutes: Int {
+        max(Int((endDate.timeIntervalSince(startDate) / 60.0).rounded()), 0)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Registrar siesta con horario exacto") {
+                    DatePicker("Hora de inicio", selection: $startDate, displayedComponents: .hourAndMinute)
+                    DatePicker("Hora de fin", selection: $endDate, displayedComponents: .hourAndMinute)
+                    HStack {
+                        Text("Duración")
+                        Spacer()
+                        Text("\(durationMinutes) min")
+                            .monospacedDigit()
+                            .foregroundColor(durationMinutes >= 10 && durationMinutes <= 180 ? BevelColors.greenPrimary : BevelColors.coralHigh)
+                    }
+                }
+            }
+            .navigationTitle("Añadir siesta")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Cancelar", action: onClose)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Añadir") {
+                        onSave(Int64(startDate.timeIntervalSince1970), Int64(endDate.timeIntervalSince1970))
+                    }
+                    .fontWeight(.bold)
+                    .disabled(durationMinutes < 10 || durationMinutes > 180)
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 }

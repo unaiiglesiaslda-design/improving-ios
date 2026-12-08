@@ -89,8 +89,9 @@ struct AskBevelScreen: View {
                                 .frame(width: 40, height: 40)
                                 .background(Circle().fill(BevelColors.glassChromeFill))
                                 .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
-                            if !store.coachMemoryNotes.isEmpty {
-                                Text("\(min(store.coachMemoryNotes.count, 99))")
+                            let activeMemCount = store.activeCoachMemories.count
+                            if activeMemCount > 0 {
+                                Text("\(min(activeMemCount, 99))")
                                     .font(.system(size: 9, weight: .bold, design: .rounded))
                                     .foregroundColor(.white)
                                     .padding(.horizontal, 4.5)
@@ -100,7 +101,7 @@ struct AskBevelScreen: View {
                             }
                         }
                     }
-                    .accessibilityLabel("Memoria a largo plazo del Coach")
+                    .accessibilityLabel("Conciencia del Coach")
 
                     Spacer(minLength: 4)
 
@@ -570,6 +571,14 @@ struct AskBevelScreen: View {
         } else if !msg.isStreaming || !msg.text.isEmpty || !msg.appliedActions.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 assistantMessageBubble(msg)
+                if !msg.memoryEvents.isEmpty {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(msg.memoryEvents) { ev in
+                            memoryEventPill(ev, messageId: msg.id)
+                        }
+                    }
+                    .padding(.leading, 38)
+                }
                 if !msg.isStreaming, msg.id == store.coachMessages.last?.id, !msg.followUpChips.isEmpty, !store.isCoachThinking {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 7) {
@@ -598,6 +607,112 @@ struct AskBevelScreen: View {
                     }
                 }
             }
+        }
+    }
+
+    private func memoryEventPill(_ ev: CoachMemoryChatEvent, messageId: String) -> some View {
+        let catColor = Color(hex: ev.category.accentHex)
+        return HStack(spacing: 7) {
+            Image(systemName: ev.isUndone ? "brain" : "brain.head.profile")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(ev.isUndone ? BevelColors.textMuted : catColor)
+
+            VStack(alignment: .leading, spacing: 1.5) {
+                HStack(spacing: 4) {
+                    Text(memoryEventVerb(ev))
+                        .font(ImprovingFont.caption(10.5))
+                        .fontWeight(.bold)
+                        .foregroundColor(ev.isUndone ? BevelColors.textMuted : catColor)
+                    if let ttl = ev.ttlDays, ttl > 0, !ev.isUndone {
+                        Text("· \(ttl)d")
+                            .font(ImprovingFont.caption(10))
+                            .fontWeight(.semibold)
+                            .foregroundColor(BevelColors.amberStart)
+                    }
+                }
+                Text(ev.summaryText)
+                    .font(ImprovingFont.caption(11.5))
+                    .foregroundColor(ev.isUndone ? BevelColors.textMuted : BevelColors.textSecondary)
+                    .strikethrough(ev.isUndone)
+                    .lineLimit(2)
+            }
+            .onTapGesture {
+                showMemorySheet = true
+            }
+
+            Spacer(minLength: 4)
+
+            if ev.isUndone {
+                Text("Olvidado")
+                    .font(ImprovingFont.caption(10))
+                    .foregroundColor(BevelColors.textMuted)
+            } else if ev.kind == .proposed && !ev.isAccepted {
+                Button {
+                    AppHaptics.selection()
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        store.acceptProposedMemoryChatEvent(messageId: messageId, eventId: ev.id)
+                    }
+                } label: {
+                    Text("Guardar")
+                        .font(ImprovingFont.caption(10.5))
+                        .fontWeight(.bold)
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(BevelColors.greenPrimary))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        store.undoMemoryChatEvent(messageId: messageId, eventId: ev.id)
+                    }
+                } label: {
+                    Text("Ignorar")
+                        .font(ImprovingFont.caption(10.5))
+                        .foregroundColor(BevelColors.textMuted)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button {
+                    AppHaptics.selection()
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        store.undoMemoryChatEvent(messageId: messageId, eventId: ev.id)
+                    }
+                } label: {
+                    Text(ev.kind == .resolved ? "Restaurar" : "Olvidar")
+                        .font(ImprovingFont.caption(10.5))
+                        .fontWeight(.semibold)
+                        .foregroundColor(BevelColors.textSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(BevelColors.cardSubtle))
+                        .overlay(Capsule().strokeBorder(BevelColors.cardBorder, lineWidth: 0.6))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(BevelColors.cardSubtle.opacity(0.85))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder((ev.isUndone ? BevelColors.cardBorder : catColor.opacity(0.28)), lineWidth: 0.7)
+        )
+    }
+
+    private func memoryEventVerb(_ ev: CoachMemoryChatEvent) -> String {
+        if ev.isUndone { return "Descartado" }
+        switch ev.kind {
+        case .added: return "Guardado en conciencia · \(ev.category.shortName)"
+        case .updated: return "Actualizado en conciencia · \(ev.category.shortName)"
+        case .resolved: return "Resuelto · \(ev.category.shortName)"
+        case .proposed: return "¿Recordar? · \(ev.category.shortName)"
         }
     }
 
@@ -1044,41 +1159,100 @@ private struct CoachChatHistorySheet: View {
 struct CoachLongTermMemorySheet: View {
     var store: ImprovingStore
     let onClose: () -> Void
-    @State private var draftNote: String = ""
 
-    private let quickTemplates = [
-        "Entreno fuerza 4 días/semana por la mañana",
-        "Objetivo: bajar grasa manteniendo masa muscular",
-        "Molestia ocasional en hombro derecho al hacer press",
-        "Evito lactosa y cenas después de las 21:00",
-        "Priorizo ≥150 min/semana de Zona 2 y longevidad"
+    @State private var draftNote: String = ""
+    @State private var draftCategory: CoachMemoryCategory = .goals
+    @State private var draftIsTemporal: Bool = false
+    @State private var draftTtlDays: Int = 7
+    @State private var selectedFilter: CoachMemoryCategory? = nil
+    @State private var searchQuery: String = ""
+    @State private var showArchived: Bool = false
+    @State private var editingMemory: CoachMemoryRecord? = nil
+    @State private var editContent: String = ""
+    @State private var editCategory: CoachMemoryCategory = .lifestyle
+    @State private var editImportance: CoachMemoryImportance = .normal
+
+    private let quickTemplates: [(String, CoachMemoryCategory)] = [
+        ("Entreno fuerza 4 días/semana por la mañana", .training),
+        ("Objetivo: bajar grasa manteniendo masa muscular", .goals),
+        ("Molestia ocasional en hombro derecho al hacer press", .healthInjury),
+        ("Evito lactosa y cenas después de las 21:00", .nutrition),
+        ("Priorizo ≥150 min/semana de Zona 2 y longevidad", .goals)
     ]
 
+    private var filteredActiveMemories: [CoachMemoryRecord] {
+        let base = store.activeCoachMemories
+        let byCat = selectedFilter == nil ? base : base.filter { $0.category == selectedFilter }
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return byCat }
+        return byCat.filter {
+            $0.content.lowercased().contains(q) || $0.category.displayName.lowercased().contains(q)
+        }
+    }
+
     var body: some View {
+        let activeAll = store.activeCoachMemories
+        let archivedAll = store.archivedCoachMemories
+        let recentEpisodes = CoachConsciousnessEngine.recentValidEpisodes(store.coachEpisodes, maxCount: 6)
+
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    // 1. Automatic Consciousness Mode Selector
                     BevelCard(cornerRadius: 18) {
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 10) {
                             HStack(spacing: 8) {
                                 Image(systemName: "brain.head.profile")
                                     .foregroundColor(BevelColors.skyBlue)
-                                Text("MEMORIA PERMANENTE DEL COACH IA")
+                                Text("CONCIENCIA AUTOMÁTICA DEL COACH")
                                     .font(ImprovingFont.microLabel(10))
                                     .foregroundColor(BevelColors.textMuted)
+                                Spacer()
+                                Text("\(activeAll.count)/\(CoachConsciousnessEngine.maxActiveMemories)")
+                                    .font(ImprovingFont.caption(11))
+                                    .monospacedDigit()
+                                    .foregroundColor(BevelColors.textMuted)
                             }
-                            Text("Todo lo que guardes aquí (lesiones, objetivos deportivos, alergias, horarios) se recuerda en cada conversación y ajusta las recomendaciones diarias.")
-                                .font(ImprovingFont.caption(12.5))
+
+                            Picker("Modo de memoria", selection: Binding(
+                                get: { store.coachAutoMemoryMode },
+                                set: { store.setCoachAutoMemoryMode($0) }
+                            )) {
+                                ForEach(CoachAutoMemoryMode.allCases) { mode in
+                                    Text(mode.displayName).tag(mode)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+
+                            Text(store.coachAutoMemoryMode.subtitle)
+                                .font(ImprovingFont.caption(12))
                                 .foregroundColor(BevelColors.textSecondary)
+                        }
+                        .padding(14)
+                    }
+
+                    // 2. Manual Add Card with Category & Optional Expiration
+                    BevelCard(cornerRadius: 18) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("AÑADIR RECUERDO MANUALMENTE")
+                                .font(ImprovingFont.microLabel(10))
+                                .foregroundColor(BevelColors.textMuted)
 
                             HStack(spacing: 8) {
-                                TextField("Ej. Prepara media maratón en noviembre…", text: $draftNote)
+                                TextField("Ej. Preparo media maratón en noviembre…", text: $draftNote)
                                     .font(ImprovingFont.body(13.5))
                                     .foregroundColor(BevelColors.textPrimary)
                                     .padding(10)
                                     .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
                                 Button {
-                                    store.addCoachMemoryNote(draftNote)
+                                    let cat: CoachMemoryCategory = draftIsTemporal ? .temporaryContext : draftCategory
+                                    _ = store.addStructuredCoachMemory(
+                                        content: draftNote,
+                                        category: cat,
+                                        importance: (cat == .healthInjury || cat == .goals) ? .high : .normal,
+                                        origin: .userManual,
+                                        ttlDays: draftIsTemporal ? draftTtlDays : nil
+                                    )
                                     draftNote = ""
                                     AppHaptics.selection()
                                 } label: {
@@ -1092,82 +1266,424 @@ struct CoachLongTermMemorySheet: View {
                                 }
                                 .disabled(draftNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             }
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(CoachMemoryCategory.allCases.filter { $0 != .temporaryContext }) { cat in
+                                        let isSel = !draftIsTemporal && draftCategory == cat
+                                        Button {
+                                            draftIsTemporal = false
+                                            draftCategory = cat
+                                            AppHaptics.selection()
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: cat.icon).font(.system(size: 10))
+                                                Text(cat.shortName).font(ImprovingFont.caption(11)).fontWeight(.semibold)
+                                            }
+                                            .foregroundColor(isSel ? .white : BevelColors.textSecondary)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 5)
+                                            .background(Capsule().fill(isSel ? Color(hex: cat.accentHex) : BevelColors.cardSubtle))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    Button {
+                                        draftIsTemporal.toggle()
+                                        AppHaptics.selection()
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "hourglass").font(.system(size: 10))
+                                            Text(draftIsTemporal ? "Temporal (\(draftTtlDays)d)" : "Temporal")
+                                                .font(ImprovingFont.caption(11))
+                                                .fontWeight(.semibold)
+                                        }
+                                        .foregroundColor(draftIsTemporal ? .white : BevelColors.amberStart)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 5)
+                                        .background(Capsule().fill(draftIsTemporal ? BevelColors.amberStart : BevelColors.cardSubtle))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+
+                            if draftIsTemporal {
+                                HStack(spacing: 8) {
+                                    Text("Caduca automáticamente en:")
+                                        .font(ImprovingFont.caption(11.5))
+                                        .foregroundColor(BevelColors.textSecondary)
+                                    Spacer()
+                                    ForEach([3, 7, 14, 30], id: \.self) { d in
+                                        Button {
+                                            draftTtlDays = d
+                                        } label: {
+                                            Text("\(d)d")
+                                                .font(ImprovingFont.caption(11))
+                                                .fontWeight(.bold)
+                                                .foregroundColor(draftTtlDays == d ? .white : BevelColors.textPrimary)
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 4)
+                                                .background(Capsule().fill(draftTtlDays == d ? BevelColors.amberStart : BevelColors.cardSubtle))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
                         }
                         .padding(14)
                     }
 
-                    Text("Sugerencias rápidas")
-                        .font(ImprovingFont.caption(12))
-                        .foregroundColor(BevelColors.textMuted)
-
-                    ForEach(quickTemplates, id: \.self) { tpl in
-                        if !store.coachMemoryNotes.contains(tpl) {
-                            Button {
-                                store.addCoachMemoryNote(tpl)
-                                AppHaptics.selection()
-                            } label: {
-                                HStack {
-                                    Image(systemName: "plus.circle.fill")
-                                        .foregroundColor(BevelColors.skyBlue)
-                                    Text(tpl)
-                                        .font(ImprovingFont.caption(12.5))
-                                        .foregroundColor(BevelColors.textPrimary)
-                                    Spacer()
+                    // 3. Search & Category Filter Chips
+                    if !activeAll.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 12))
+                                .foregroundColor(BevelColors.textMuted)
+                            TextField("Buscar en la conciencia…", text: $searchQuery)
+                                .font(ImprovingFont.caption(13))
+                                .foregroundColor(BevelColors.textPrimary)
+                            if !searchQuery.isEmpty {
+                                Button { searchQuery = "" } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 13))
+                                        .foregroundColor(BevelColors.textMuted)
                                 }
-                                .padding(11)
-                                .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.card))
                             }
-                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.card))
+                        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(BevelColors.cardBorder, lineWidth: 0.6))
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                filterChip(title: "Todos (\(activeAll.count))", isSelected: selectedFilter == nil, tint: BevelColors.skyBlue) {
+                                    selectedFilter = nil
+                                }
+                                ForEach(CoachMemoryCategory.allCases) { cat in
+                                    let cnt = activeAll.filter { $0.category == cat }.count
+                                    if cnt > 0 {
+                                        filterChip(
+                                            title: "\(cat.shortName) (\(cnt))",
+                                            isSelected: selectedFilter == cat,
+                                            tint: Color(hex: cat.accentHex)
+                                        ) {
+                                            selectedFilter = (selectedFilter == cat) ? nil : cat
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
-                    Text("Recuerdos activos (\(store.coachMemoryNotes.count))")
+                    // 4. Active Memories List
+                    Text("Recuerdos activos (\(filteredActiveMemories.count))")
                         .font(ImprovingFont.sectionTitle(16))
                         .foregroundColor(BevelColors.textPrimary)
-                        .padding(.top, 6)
+                        .padding(.top, 2)
 
-                    if store.coachMemoryNotes.isEmpty {
+                    if filteredActiveMemories.isEmpty {
                         BevelCard(cornerRadius: 16) {
-                            Text("Todavía no has guardado notas permanentes en la memoria del Coach.")
+                            Text(activeAll.isEmpty
+                                 ? "Aún no hay recuerdos guardados. Habla con el Coach con normalidad: guardará automáticamente lesiones, objetivos, alergias o situaciones temporales relevantes."
+                                 : "Ningún recuerdo coincide con este filtro.")
                                 .font(ImprovingFont.caption(12.5))
                                 .foregroundColor(BevelColors.textSecondary)
                                 .padding(14)
                         }
                     } else {
-                        ForEach(Array(store.coachMemoryNotes.enumerated()), id: \.offset) { idx, note in
-                            BevelCard(cornerRadius: 16) {
-                                HStack {
-                                    Image(systemName: "checkmark.seal.fill")
-                                        .foregroundColor(BevelColors.greenPrimary)
-                                    Text(note)
-                                        .font(ImprovingFont.body(13.5))
-                                        .foregroundColor(BevelColors.textPrimary)
-                                    Spacer()
-                                    Button {
-                                        store.removeCoachMemoryNote(at: idx)
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .font(.system(size: 13))
-                                            .foregroundColor(BevelColors.coralHigh)
+                        ForEach(filteredActiveMemories) { mem in
+                            memoryRecordCard(mem)
+                        }
+                    }
+
+                    // 5. Quick Templates (only when few memories exist)
+                    if activeAll.count < 5 {
+                        Text("Sugerencias rápidas")
+                            .font(ImprovingFont.caption(12))
+                            .foregroundColor(BevelColors.textMuted)
+                            .padding(.top, 4)
+
+                        ForEach(quickTemplates, id: \.0) { tpl, cat in
+                            if !activeAll.contains(where: { CoachConsciousnessEngine.normalizeText($0.content) == CoachConsciousnessEngine.normalizeText(tpl) }) {
+                                Button {
+                                    _ = store.addStructuredCoachMemory(content: tpl, category: cat, importance: .high, origin: .userManual)
+                                    AppHaptics.selection()
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "plus.circle.fill")
+                                            .foregroundColor(Color(hex: cat.accentHex))
+                                        Text(tpl)
+                                            .font(ImprovingFont.caption(12.5))
+                                            .foregroundColor(BevelColors.textPrimary)
+                                            .multilineTextAlignment(.leading)
+                                        Spacer()
                                     }
+                                    .padding(11)
+                                    .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.card))
                                 }
-                                .padding(13)
+                                .buttonStyle(.plain)
                             }
                         }
+                    }
+
+                    // 6. Recent Episodic Continuity (Last Conversations)
+                    if !recentEpisodes.isEmpty {
+                        Text("Continuidad reciente (\(recentEpisodes.count))")
+                            .font(ImprovingFont.sectionTitle(15))
+                            .foregroundColor(BevelColors.textPrimary)
+                            .padding(.top, 6)
+
+                        ForEach(recentEpisodes) { ep in
+                            BevelCard(cornerRadius: 14) {
+                                HStack(alignment: .top, spacing: 10) {
+                                    Image(systemName: "clock.arrow.circlepath")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(BevelColors.skyBlue)
+                                        .padding(.top, 2)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(ep.dateIso)
+                                            .font(ImprovingFont.caption(10.5))
+                                            .foregroundColor(BevelColors.textMuted)
+                                        Text(ep.summary)
+                                            .font(ImprovingFont.caption(12.5))
+                                            .foregroundColor(BevelColors.textPrimary)
+                                    }
+                                    Spacer(minLength: 4)
+                                    Button {
+                                        store.deleteCoachEpisode(id: ep.id)
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundColor(BevelColors.textMuted)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(12)
+                            }
+                        }
+                    }
+
+                    // 7. Archived & Expired History (Collapsible)
+                    if !archivedAll.isEmpty {
+                        DisclosureGroup(isExpanded: $showArchived) {
+                            VStack(spacing: 8) {
+                                ForEach(archivedAll) { mem in
+                                    BevelCard(cornerRadius: 14) {
+                                        HStack(alignment: .top, spacing: 10) {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text(mem.content)
+                                                    .font(ImprovingFont.caption(12.5))
+                                                    .foregroundColor(BevelColors.textSecondary)
+                                                Text(mem.archivedReason ?? (mem.isExpired() ? "Caducado automáticamente" : "Archivado"))
+                                                    .font(ImprovingFont.caption(10.5))
+                                                    .foregroundColor(BevelColors.textMuted)
+                                            }
+                                            Spacer(minLength: 6)
+                                            Button {
+                                                store.restoreCoachMemory(id: mem.id)
+                                                AppHaptics.selection()
+                                            } label: {
+                                                Text("Restaurar")
+                                                    .font(ImprovingFont.caption(11))
+                                                    .fontWeight(.semibold)
+                                                    .foregroundColor(BevelColors.skyBlue)
+                                            }
+                                            .buttonStyle(.plain)
+                                            Button {
+                                                store.deleteCoachMemoryPermanently(id: mem.id)
+                                            } label: {
+                                                Image(systemName: "trash")
+                                                    .font(.system(size: 12))
+                                                    .foregroundColor(BevelColors.coralHigh)
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                        .padding(12)
+                                    }
+                                }
+                            }
+                            .padding(.top, 6)
+                        } label: {
+                            Text("Archivados y caducados (\(archivedAll.count))")
+                                .font(ImprovingFont.caption(12.5))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.textMuted)
+                        }
+                        .padding(.top, 4)
                     }
                 }
                 .padding(16)
             }
             .background(BevelColors.canvas)
-            .navigationTitle("Memoria del Coach")
+            .navigationTitle("Conciencia del Coach")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Cerrar", action: onClose)
                 }
             }
+            .sheet(item: $editingMemory) { target in
+                NavigationStack {
+                    Form {
+                        Section("Recuerdo") {
+                            TextField("Contenido", text: $editContent, axis: .vertical)
+                                .lineLimit(2...5)
+                        }
+                        Section("Categoría e importancia") {
+                            Picker("Categoría", selection: $editCategory) {
+                                ForEach(CoachMemoryCategory.allCases) { cat in
+                                    Label(cat.displayName, systemImage: cat.icon).tag(cat)
+                                }
+                            }
+                            Picker("Importancia", selection: $editImportance) {
+                                Text("Crítica").tag(CoachMemoryImportance.critical)
+                                Text("Alta").tag(CoachMemoryImportance.high)
+                                Text("Normal").tag(CoachMemoryImportance.normal)
+                            }
+                        }
+                    }
+                    .navigationTitle("Editar recuerdo")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("Cancelar") { editingMemory = nil }
+                        }
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Guardar") {
+                                store.updateCoachMemory(
+                                    id: target.id,
+                                    content: editContent,
+                                    category: editCategory,
+                                    importance: editImportance,
+                                    makePermanent: editCategory != .temporaryContext
+                                )
+                                editingMemory = nil
+                            }
+                            .fontWeight(.bold)
+                            .disabled(editContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                }
+                .presentationDetents([.medium])
+            }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private func filterChip(title: String, isSelected: Bool, tint: Color, action: @escaping () -> Void) -> some View {
+        Button {
+            AppHaptics.selection()
+            action()
+        } label: {
+            Text(title)
+                .font(ImprovingFont.caption(11.5))
+                .fontWeight(.semibold)
+                .foregroundColor(isSelected ? .white : BevelColors.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(isSelected ? tint : BevelColors.card))
+                .overlay(Capsule().strokeBorder(isSelected ? tint : BevelColors.cardBorder, lineWidth: 0.6))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func memoryRecordCard(_ mem: CoachMemoryRecord) -> some View {
+        let catColor = Color(hex: mem.category.accentHex)
+        let daysLeft = mem.daysRemaining()
+        return BevelCard(cornerRadius: 16) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 6) {
+                    HStack(spacing: 4) {
+                        Image(systemName: mem.category.icon)
+                            .font(.system(size: 10, weight: .bold))
+                        Text(mem.category.shortName)
+                            .font(ImprovingFont.caption(10.5))
+                            .fontWeight(.bold)
+                    }
+                    .foregroundColor(catColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(catColor.opacity(0.14)))
+
+                    Text(mem.origin.badgeText)
+                        .font(ImprovingFont.caption(10))
+                        .foregroundColor(BevelColors.textMuted)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2.5)
+                        .background(Capsule().fill(BevelColors.cardSubtle))
+
+                    if let days = daysLeft {
+                        HStack(spacing: 3) {
+                            Image(systemName: "hourglass")
+                                .font(.system(size: 9))
+                            Text("Caduca en \(days)d")
+                                .font(ImprovingFont.caption(10))
+                                .fontWeight(.semibold)
+                        }
+                        .foregroundColor(BevelColors.amberStart)
+                    }
+
+                    Spacer()
+
+                    Button {
+                        AppHaptics.selection()
+                        store.togglePinCoachMemory(id: mem.id)
+                    } label: {
+                        Image(systemName: mem.isPinned ? "pin.fill" : "pin")
+                            .font(.system(size: 12))
+                            .foregroundColor(mem.isPinned ? BevelColors.amberStart : BevelColors.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(mem.isPinned ? "Desfijar recuerdo" : "Fijar recuerdo")
+
+                    Button {
+                        editContent = mem.content
+                        editCategory = mem.category
+                        editImportance = mem.importance
+                        editingMemory = mem
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 12))
+                            .foregroundColor(BevelColors.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Editar recuerdo")
+
+                    Button {
+                        AppHaptics.selection()
+                        store.archiveCoachMemory(id: mem.id)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 12))
+                            .foregroundColor(BevelColors.coralHigh)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Archivar recuerdo")
+                }
+
+                Text(mem.content)
+                    .font(ImprovingFont.body(13.5))
+                    .foregroundColor(BevelColors.textPrimary)
+
+                if daysLeft != nil {
+                    Button {
+                        AppHaptics.selection()
+                        store.makeCoachMemoryPermanent(id: mem.id)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "infinity")
+                                .font(.system(size: 10, weight: .bold))
+                            Text("Hacer permanente")
+                                .font(ImprovingFont.caption(11))
+                                .fontWeight(.semibold)
+                        }
+                        .foregroundColor(BevelColors.skyBlue)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(13)
+        }
     }
 }
 

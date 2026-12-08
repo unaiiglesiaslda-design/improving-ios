@@ -280,7 +280,13 @@ extension ImprovingStore {
         let tone = coachPersonalityTone
         let detail = coachDetailLevel
         let gMode = globalGoalMode
-        let memories = redactPIIFromAI ? [] : coachMemoryNotes
+        pruneExpiredCoachMemoriesIfNeeded()
+        let memories = redactPIIFromAI ? [] : CoachConsciousnessEngine.formatCompactDigestForPrompt(
+            memories: coachMemories,
+            episodes: coachEpisodes,
+            section: section,
+            maxMemories: 6
+        )
         let userName = redactPIIFromAI ? "Usuario" : userProfile.userName
         let selIso = selectedDateIso
         let isToday = dayOffset == 0

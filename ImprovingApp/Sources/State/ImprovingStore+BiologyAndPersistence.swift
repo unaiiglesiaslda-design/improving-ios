@@ -451,7 +451,13 @@ extension ImprovingStore {
         let uName = redactPIIFromAI ? "Usuario" : userProfile.displayFirstName
         let tone = coachPersonalityTone
         let detail = coachDetailLevel
-        let memories = redactPIIFromAI ? [] : coachMemoryNotes
+        pruneExpiredCoachMemoriesIfNeeded()
+        let memories = redactPIIFromAI ? [] : CoachConsciousnessEngine.formatCompactDigestForPrompt(
+            memories: coachMemories,
+            episodes: coachEpisodes,
+            section: .hoy,
+            maxMemories: 8
+        )
         let gMode = globalGoalMode
 
         Task { [weak self] in
@@ -819,7 +825,7 @@ extension ImprovingStore {
                     ))
                 }
             } else {
-                let nMin = max(napMinutesByDate[todayIso] ?? 0, d.detectedNapMinutes ?? 0)
+                let nMin = napMinutes(for: todayIso)
                 if nMin > 0 {
                     napItems.append(WatchNapItem(id: "nap_0", title: "Siesta", timeRange: "\(nMin) min", durationMin: nMin))
                 }
@@ -1439,7 +1445,12 @@ extension ImprovingStore {
             whoopBroadcastHrEnabled: whoopBroadcastHrEnabled,
             whoopFirmwareAlarmSyncEnabled: whoopFirmwareAlarmSyncEnabled,
             whoopSensorCacheByDate: includeWhoopCache ? whoopSensorCacheByDate : nil,
-            coachAIEngine: coachAIEngine
+            coachAIEngine: coachAIEngine,
+            watchRawByDate: includeBiometrics ? watchRawByDate : nil,
+            coachMemories: coachMemories,
+            coachEpisodes: Array(coachEpisodes.prefix(12)),
+            coachAutoMemoryMode: coachAutoMemoryMode,
+            physiologyCalibrationVersion: physiologyCalibrationVersion
         )
     }
 
@@ -1533,10 +1544,12 @@ extension ImprovingStore {
         persistedBiometricsRevision = biometricsRevision
         persistedCoachRevision = coachRevision
         persistedWhoopCacheRevision = whoopCacheRevision
+        persistedWatchRawRevision = watchRawRevision
         persistedMealsRevision = mealsRevision
         persistedJournalRevision = journalRevision
         previousRealHistoryKeys = Set(realHistory.keys)
         previousWhoopCacheKeys = Set(whoopSensorCacheByDate.keys)
+        previousWatchRawKeys = Set(watchRawByDate.keys)
         previousMealKeys = Set(mealsByDate.keys)
         previousJournalKeys = allCurrentJournalDates()
     }
@@ -1545,12 +1558,14 @@ extension ImprovingStore {
         includeBio: Bool,
         includeCoach: Bool,
         includeWhoop: Bool,
+        includeWatchRaw: Bool,
         includeMeals: Bool,
         includeJournal: Bool
     ) -> (
         batch: SQLiteWriteBatch,
         bioKeys: Set<String>?,
         whoopKeys: Set<String>?,
+        watchRawKeys: Set<String>?,
         mealKeys: Set<String>?,
         journalKeys: Set<String>?
     ) {
@@ -1564,6 +1579,7 @@ extension ImprovingStore {
 
         var nextBioKeys: Set<String>? = nil
         var nextWhoopKeys: Set<String>? = nil
+        var nextWatchRawKeys: Set<String>? = nil
         var nextMealKeys: Set<String>? = nil
         var nextJournalKeys: Set<String>? = nil
 
@@ -1578,6 +1594,12 @@ extension ImprovingStore {
             batch.upsertWhoopDays = whoopSensorCacheByDate
             batch.deleteWhoopDates = previousWhoopCacheKeys.subtracting(curKeys)
             nextWhoopKeys = curKeys
+        }
+        if includeWatchRaw {
+            let curKeys = Set(watchRawByDate.keys)
+            batch.upsertWatchRawDays = watchRawByDate
+            batch.deleteWatchRawDates = previousWatchRawKeys.subtracting(curKeys)
+            nextWatchRawKeys = curKeys
         }
         if includeMeals {
             let curKeys = Set(mealsByDate.keys)
@@ -1595,7 +1617,7 @@ extension ImprovingStore {
         if includeCoach {
             batch.replaceCoachThreads = Array(coachThreads.prefix(30))
         }
-        return (batch, nextBioKeys, nextWhoopKeys, nextMealKeys, nextJournalKeys)
+        return (batch, nextBioKeys, nextWhoopKeys, nextWatchRawKeys, nextMealKeys, nextJournalKeys)
     }
 
     func persistState(immediate: Bool = false) {
@@ -1603,12 +1625,14 @@ extension ImprovingStore {
         let bioRev = biometricsRevision
         let coachRev = coachRevision
         let whoopRev = whoopCacheRevision
+        let watchRawRev = watchRawRevision
         let mealRev = mealsRevision
         let jRev = journalRevision
 
         let includeBio = (bioRev != persistedBiometricsRevision)
         let includeCoach = (coachRev != persistedCoachRevision)
         let includeWhoop = (whoopRev != persistedWhoopCacheRevision)
+        let includeWatchRaw = (watchRawRev != persistedWatchRawRevision)
         let includeMeals = (mealRev != persistedMealsRevision)
         let includeJournal = (jRev != persistedJournalRevision)
 
@@ -1616,6 +1640,7 @@ extension ImprovingStore {
             includeBio: includeBio,
             includeCoach: includeCoach,
             includeWhoop: includeWhoop,
+            includeWatchRaw: includeWatchRaw,
             includeMeals: includeMeals,
             includeJournal: includeJournal
         )
@@ -1643,6 +1668,10 @@ extension ImprovingStore {
                 if includeWhoop {
                     persistedWhoopCacheRevision = whoopRev
                     if let k = built.whoopKeys { previousWhoopCacheKeys = k }
+                }
+                if includeWatchRaw {
+                    persistedWatchRawRevision = watchRawRev
+                    if let k = built.watchRawKeys { previousWatchRawKeys = k }
                 }
                 if includeMeals {
                     persistedMealsRevision = mealRev
@@ -1677,6 +1706,10 @@ extension ImprovingStore {
                     if includeWhoop && self.persistedWhoopCacheRevision < whoopRev {
                         self.persistedWhoopCacheRevision = whoopRev
                         if let k = built.whoopKeys { self.previousWhoopCacheKeys = k }
+                    }
+                    if includeWatchRaw && self.persistedWatchRawRevision < watchRawRev {
+                        self.persistedWatchRawRevision = watchRawRev
+                        if let k = built.watchRawKeys { self.previousWatchRawKeys = k }
                     }
                     if includeMeals && self.persistedMealsRevision < mealRev {
                         self.persistedMealsRevision = mealRev
@@ -2047,6 +2080,38 @@ extension ImprovingStore {
         if let naps = snap.napMinutesByDate { napMinutesByDate = naps }
         if let jQuants = snap.journalQuantitiesByDate { journalQuantitiesByDate = jQuants }
         if let cMem = snap.coachMemoryNotes { coachMemoryNotes = cMem }
+        if let structuredMems = snap.coachMemories, !structuredMems.isEmpty {
+            coachMemories = structuredMems
+            coachMemoryNotes = structuredMems.filter { !$0.isArchived && !$0.isExpired() }.map(\.content)
+        } else if !coachMemoryNotes.isEmpty {
+            // One-time lossless migration from legacy `[String]` notes -> categorized `CoachMemoryRecord`
+            let nowEp = Date().timeIntervalSince1970
+            coachMemories = coachMemoryNotes.map { note in
+                CoachMemoryRecord(
+                    content: note,
+                    category: Self.inferCoachMemoryCategory(for: note),
+                    importance: .high,
+                    origin: .userManual,
+                    createdAtEpoch: nowEp,
+                    updatedAtEpoch: nowEp
+                )
+            }
+        }
+        if let eps = snap.coachEpisodes { coachEpisodes = eps }
+        if let autoMem = snap.coachAutoMemoryMode { coachAutoMemoryMode = autoMem }
+        if let calVer = snap.physiologyCalibrationVersion { physiologyCalibrationVersion = calVer }
+        if let wr = snap.watchRawByDate, !wr.isEmpty {
+            watchRawByDate = wr
+        } else if !realHistory.isEmpty {
+            // Seed WatchRaw layer from existing Watch-owned days so offline mode switching & M3 calibration are lossless
+            var seeded: [String: WatchRawDaySnapshot] = [:]
+            for (iso, day) in realHistory {
+                if let raw = WatchRawDaySnapshot.seedFromLegacyDay(day) {
+                    seeded[iso] = raw
+                }
+            }
+            watchRawByDate = seeded
+        }
         if let gMode = snap.globalGoalMode { globalGoalMode = gMode }
         if let nRecs = snap.nutritionRecipes { nutritionRecipes = nRecs }
         if let cSet = snap.cycleTrackingSettings { cycleTrackingSettings = cSet }
@@ -2129,6 +2194,7 @@ extension ImprovingStore {
             isRestoringPersistedState = false
             previousRealHistoryKeys = Set(realHistory.keys)
             previousWhoopCacheKeys = Set(whoopSensorCacheByDate.keys)
+            previousWatchRawKeys = Set(watchRawByDate.keys)
             previousMealKeys = Set(mealsByDate.keys)
             previousJournalKeys = allCurrentJournalDates()
             if !didSanitizeSleepGate {
@@ -2136,6 +2202,7 @@ extension ImprovingStore {
             }
             persistedCoachRevision = coachRevision
             persistedWhoopCacheRevision = whoopCacheRevision
+            persistedWatchRawRevision = watchRawRevision
             persistedMealsRevision = mealsRevision
             persistedJournalRevision = journalRevision
         }
@@ -2180,7 +2247,16 @@ extension ImprovingStore {
             }
             return false
         }
-        if needsLowPowerEnergyHeal {
+        // M3 One-Time Retroactive Calibration Migration (recomputes saved days with calibrated Stress v3 & Body Battery v3!)
+        if physiologyCalibrationVersion < Self.currentPhysiologyCalibrationVersion && !realHistory.isEmpty {
+            if !watchRawByDate.isEmpty || !whoopSensorCacheByDate.isEmpty {
+                reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: true)
+            } else {
+                recomputeMetricsForCurrentProfile()
+                physiologyCalibrationVersion = Self.currentPhysiologyCalibrationVersion
+                persistState()
+            }
+        } else if needsLowPowerEnergyHeal {
             recomputeMetricsForCurrentProfile()
             persistState()
         }

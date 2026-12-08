@@ -278,6 +278,13 @@ enum ImprovingCloudBackupService {
         }
         merged.whoopSensorCacheByDate = wCache
 
+        // 2b. Merge immutable WatchRaw snapshots non-regressively
+        var watchRaw = local.watchRawByDate ?? [:]
+        for (iso, rRaw) in (remote.watchRawByDate ?? [:]) {
+            watchRaw[iso] = WatchRawDaySnapshot.mergeNonRegressively(existing: watchRaw[iso], incoming: rRaw)
+        }
+        merged.watchRawByDate = watchRaw.isEmpty ? nil : watchRaw
+
         // 3. Merge meals per day deduplicated by id
         var meals = local.mealsByDate
         for (iso, rMeals) in remote.mealsByDate {
@@ -331,6 +338,37 @@ enum ImprovingCloudBackupService {
         }
         merged.coachMemoryNotes = mems
 
+        // 5b. Merge structured Coach Conscious Memories by id (newest `updatedAtEpoch` wins, preserving archives/pins)
+        var memById: [String: CoachMemoryRecord] = [:]
+        for m in (local.coachMemories ?? []) { memById[m.id] = m }
+        for r in (remote.coachMemories ?? []) {
+            if let existing = memById[r.id] {
+                if r.updatedAtEpoch > existing.updatedAtEpoch {
+                    memById[r.id] = r
+                }
+            } else {
+                memById[r.id] = r
+            }
+        }
+        if !memById.isEmpty {
+            merged.coachMemories = memById.values.sorted { $0.updatedAtEpoch > $1.updatedAtEpoch }
+            merged.coachMemoryNotes = merged.coachMemories!.filter { !$0.isArchived && !$0.isExpired() }.map(\.content)
+        }
+
+        // 5c. Merge Coach Episodic Summaries by thread id
+        var epById: [String: CoachEpisodeSummary] = [:]
+        for e in (local.coachEpisodes ?? []) { epById[e.id] = e }
+        for r in (remote.coachEpisodes ?? []) {
+            if let existing = epById[r.id] {
+                if r.updatedAtEpoch > existing.updatedAtEpoch { epById[r.id] = r }
+            } else {
+                epById[r.id] = r
+            }
+        }
+        if !epById.isEmpty {
+            merged.coachEpisodes = Array(epById.values.sorted { $0.updatedAtEpoch > $1.updatedAtEpoch }.prefix(12))
+        }
+
         // If local profile never completed onboarding, inherit remote profile cleanly
         if !local.userProfile.onboardingCompleted && remote.userProfile.onboardingCompleted {
             merged.userProfile = remote.userProfile
@@ -374,6 +412,29 @@ enum ImprovingCloudBackupService {
         if out.stressSamples5m.count < remote.stressSamples5m.count { out.stressSamples5m = remote.stressSamples5m }
         if out.energySamples5m.count < remote.energySamples5m.count { out.energySamples5m = remote.energySamples5m }
         out.workouts = unionById(out.workouts, remote.workouts, id: \.id)
+        // Merge automatic/manual nap sessions honoring explicit user `.dismissed` and `.confirmed` states
+        let localNaps = out.napSessions ?? []
+        let remoteNaps = remote.napSessions ?? []
+        if !localNaps.isEmpty || !remoteNaps.isEmpty {
+            var napById: [String: NapSessionRecord] = Dictionary(uniqueKeysWithValues: localNaps.map { ($0.id, $0) })
+            for rn in remoteNaps {
+                if let ln = napById[rn.id] {
+                    // Explicit user decision (dismissed or confirmed) always takes precedence over pendingConfirmation
+                    if ln.status == .pendingConfirmation && rn.status != .pendingConfirmation {
+                        napById[rn.id] = rn
+                    }
+                } else {
+                    napById[rn.id] = rn
+                }
+            }
+            let mergedNaps = napById.values.sorted { $0.startEpochSec < $1.startEpochSec }
+            out.napSessions = mergedNaps
+            let confirmed = mergedNaps.filter { $0.status == .confirmed }
+            out.detectedNapMinutes = confirmed.isEmpty ? nil : confirmed.reduce(0) { $0 + $1.durationMinutes }
+            out.detectedNapSpans = confirmed.isEmpty ? nil : confirmed.map {
+                SleepStageBlock(id: "nap_\($0.id)", stage: .core, startEpochSec: $0.startEpochSec, endEpochSec: $0.endEpochSec)
+            }
+        }
         return out
     }
 }

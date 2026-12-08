@@ -1,0 +1,770 @@
+import Foundation
+import SwiftUI
+
+// MARK: - M1: Multi-Sensor Automatic Nap Detection Models
+
+enum NapDetectionSource: String, Codable, Equatable, Hashable, Sendable {
+    case healthKit      // Native Apple Watch / Apple Health sleepAnalysis secondary block
+    case whoopBLE       // WHOOP 4.0 / 5.0 multi-signal 5-min bins
+    case dualFusion     // Confirmed jointly by WHOOP BLE + Apple Watch stillness/steps
+    case watchInferred  // Apple Watch inferred from resting HR dip + 0 steps + basal kcal
+    case manual         // Manually logged or adjusted by the user
+
+    var displayBadge: String {
+        switch self {
+        case .healthKit: return "Apple Watch"
+        case .whoopBLE: return "WHOOP"
+        case .dualFusion: return "Fusión Dual"
+        case .watchInferred: return "Watch (inferida)"
+        case .manual: return "Manual"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .healthKit: return "applewatch"
+        case .whoopBLE: return "waveform.path.ecg"
+        case .dualFusion: return "arrow.triangle.merge"
+        case .watchInferred: return "applewatch.radiowaves.left.and.right"
+        case .manual: return "hand.tap.fill"
+        }
+    }
+}
+
+enum NapConfirmationStatus: String, Codable, Equatable, Hashable, Sendable {
+    case confirmed            // Active in sleep credit, sleep debt, planner & Body Battery
+    case pendingConfirmation  // Detected automatically — awaits 1-tap user confirmation
+    case dismissed            // Rejected by user — blocks re-detection of this interval
+}
+
+struct NapSessionRecord: Identifiable, Codable, Equatable, Hashable, Sendable {
+    let id: String
+    var startEpochSec: Int64
+    var endEpochSec: Int64
+    var durationMinutes: Int
+    var source: NapDetectionSource
+    var confidencePct: Int
+    var status: NapConfirmationStatus
+    var avgHrBpm: Double? = nil
+    var hrvMs: Double? = nil
+    var energyRechargePct: Int? = nil
+    var stages: [SleepStageBlock]? = nil
+    var didNotify: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case id, startEpochSec, endEpochSec, durationMinutes, source, confidencePct
+        case status, avgHrBpm, hrvMs, energyRechargePct, stages, didNotify
+    }
+
+    init(
+        id: String,
+        startEpochSec: Int64,
+        endEpochSec: Int64,
+        durationMinutes: Int,
+        source: NapDetectionSource,
+        confidencePct: Int,
+        status: NapConfirmationStatus,
+        avgHrBpm: Double? = nil,
+        hrvMs: Double? = nil,
+        energyRechargePct: Int? = nil,
+        stages: [SleepStageBlock]? = nil,
+        didNotify: Bool = false
+    ) {
+        self.id = id
+        self.startEpochSec = startEpochSec
+        self.endEpochSec = endEpochSec
+        self.durationMinutes = durationMinutes
+        self.source = source
+        self.confidencePct = confidencePct
+        self.status = status
+        self.avgHrBpm = avgHrBpm
+        self.hrvMs = hrvMs
+        self.energyRechargePct = energyRechargePct
+        self.stages = stages
+        self.didNotify = didNotify
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        startEpochSec = try c.decode(Int64.self, forKey: .startEpochSec)
+        endEpochSec = try c.decode(Int64.self, forKey: .endEpochSec)
+        durationMinutes = try c.decode(Int.self, forKey: .durationMinutes)
+        source = try c.decodeIfPresent(NapDetectionSource.self, forKey: .source) ?? .whoopBLE
+        confidencePct = try c.decodeIfPresent(Int.self, forKey: .confidencePct) ?? 85
+        status = try c.decodeIfPresent(NapConfirmationStatus.self, forKey: .status) ?? .pendingConfirmation
+        avgHrBpm = try c.decodeIfPresent(Double.self, forKey: .avgHrBpm)
+        hrvMs = try c.decodeIfPresent(Double.self, forKey: .hrvMs)
+        energyRechargePct = try c.decodeIfPresent(Int.self, forKey: .energyRechargePct)
+        stages = try c.decodeIfPresent([SleepStageBlock].self, forKey: .stages)
+        didNotify = try c.decodeIfPresent(Bool.self, forKey: .didNotify) ?? false
+    }
+
+    var sleepCreditMinutes: Int {
+        guard durationMinutes > 0 else { return 0 }
+        return min(Int((Double(durationMinutes) * 0.85).rounded()), 90)
+    }
+
+    func timeRangeLabel(calendar: Calendar = .current) -> String {
+        let s = Date(timeIntervalSince1970: TimeInterval(startEpochSec))
+        let e = Date(timeIntervalSince1970: TimeInterval(endEpochSec))
+        return "\(AppFormatters.hhmmString(from: s, calendar: calendar)) – \(AppFormatters.hhmmString(from: e, calendar: calendar))"
+    }
+
+    /// True if nap ended late (>= 17:30 local) or exceeded 75 min, which may soften nocturnal sleep pressure.
+    func isLateOrLongCircadianWarning(calendar: Calendar = .current) -> Bool {
+        if durationMinutes > 75 { return true }
+        let e = Date(timeIntervalSince1970: TimeInterval(endEpochSec))
+        let comps = calendar.dateComponents([.hour, .minute], from: e)
+        let mod = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
+        return mod >= 17 * 60 + 30
+    }
+
+    /// Approximate expected Body Battery recharge shown on nap cards before full timeline recomputation.
+    var estimatedEnergyRechargePct: Int {
+        if let exact = energyRechargePct, exact > 0 { return exact }
+        return min(max(Int((Double(durationMinutes) * 0.22).rounded()), 4), 16)
+    }
+}
+
+// MARK: - M2: Immutable Apple Watch / HealthKit Raw Layer & Dual-Sensor Provenance
+
+struct WatchRawNapSpan: Codable, Equatable, Hashable, Sendable {
+    var startEpochSec: Int64
+    var endEpochSec: Int64
+    var asleepMinutes: Int
+    var sourceName: String? = nil
+}
+
+/// Immutable per-day raw telemetry layer populated strictly by Apple Watch / HealthKit.
+/// Stored separately in SQLite `watch_raw_days` so HealthKit syncs NEVER overwrite WHOOP BLE metrics,
+/// and WHOOP BLE offloads / fusion mode switches NEVER destroy Apple Watch stages, GPS, steps, or vitals!
+struct WatchRawDaySnapshot: Codable, Equatable, Hashable, Sendable {
+    let dateIso: String
+    var capturedAtEpoch: Double
+    var asleepMinutes: Int? = nil
+    var inBedMinutes: Int? = nil
+    var deepMinutes: Int? = nil
+    var remMinutes: Int? = nil
+    var coreMinutes: Int? = nil
+    var awakeMinutes: Int? = nil
+    var sleepSession: SleepSessionDetail? = nil
+    var healthKitNaps: [WatchRawNapSpan] = []
+    var hrvMs: Double? = nil
+    var hrvMethodLabel: String? = nil
+    var hrvSampleCount: Int? = nil
+    var restingHrBpm: Double? = nil
+    var sleepingMeanHrBpm: Double? = nil
+    var liveHrBpm: Int? = nil
+    var respRateRpm: Double? = nil
+    var spo2Percent: Double? = nil
+    var wristTempAbsoluteC: Double? = nil
+    var wristTempDeltaC: Double? = nil
+    var sleepNoiseOver50Db: Bool? = nil
+    var stepsCount: Int? = nil
+    var activeKcal: Int? = nil
+    var basalKcal: Int? = nil
+    var daylightMinutes: Int? = nil
+    var vo2MaxMlKgMin: Double? = nil
+    var hrRecoveryBpm: Double? = nil
+    var bodyWeightKg: Double? = nil
+    var bodyFatPct: Double? = nil
+    var leanMassKg: Double? = nil
+    var systolicBp: Int? = nil
+    var diastolicBp: Int? = nil
+    var workouts: [EffortEventItem] = []
+    /// Compact 5-minute intraday HealthKit HR means (max 288 pts/day) for lossless offline Stress & Energy recomputation.
+    var intradayHr5m: [TimedBiometricPoint] = []
+    /// 5-minute step counts (`bin 0...287 -> steps`) used by both M1 (anti-false-positive naps) and M3 (NEAT drain & locomotion).
+    var stepBuckets5m: [Int: Int] = [:]
+    /// 5-minute active calories (`bin 0...287 -> kcal`) used by both M1 and M3.
+    var activeKcalBuckets5m: [Int: Double] = [:]
+    /// Intraday daytime HRV readings (`epochSec` + `value`) for Watch daytime autonomic coupling.
+    var daytimeHrvSamples: [TimedBiometricPoint] = []
+    /// Preserved Apple Watch native 5-zone active minutes (`[Z1..Z5]`) and Z0 minutes.
+    var hrZoneMinutes: [Int] = [0, 0, 0, 0, 0]
+    var hrZone0Minutes: Int? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case dateIso, capturedAtEpoch
+        case asleepMinutes, inBedMinutes, deepMinutes, remMinutes, coreMinutes, awakeMinutes
+        case sleepSession, healthKitNaps
+        case hrvMs, hrvMethodLabel, hrvSampleCount
+        case restingHrBpm, sleepingMeanHrBpm, liveHrBpm
+        case respRateRpm, spo2Percent, wristTempAbsoluteC, wristTempDeltaC, sleepNoiseOver50Db
+        case stepsCount, activeKcal, basalKcal, daylightMinutes
+        case vo2MaxMlKgMin, hrRecoveryBpm
+        case bodyWeightKg, bodyFatPct, leanMassKg, systolicBp, diastolicBp
+        case workouts, intradayHr5m, stepBuckets5m, activeKcalBuckets5m, daytimeHrvSamples
+        case hrZoneMinutes, hrZone0Minutes
+    }
+
+    init(
+        dateIso: String,
+        capturedAtEpoch: Double = Date().timeIntervalSince1970,
+        asleepMinutes: Int? = nil,
+        inBedMinutes: Int? = nil,
+        deepMinutes: Int? = nil,
+        remMinutes: Int? = nil,
+        coreMinutes: Int? = nil,
+        awakeMinutes: Int? = nil,
+        sleepSession: SleepSessionDetail? = nil,
+        healthKitNaps: [WatchRawNapSpan] = [],
+        hrvMs: Double? = nil,
+        hrvMethodLabel: String? = nil,
+        hrvSampleCount: Int? = nil,
+        restingHrBpm: Double? = nil,
+        sleepingMeanHrBpm: Double? = nil,
+        liveHrBpm: Int? = nil,
+        respRateRpm: Double? = nil,
+        spo2Percent: Double? = nil,
+        wristTempAbsoluteC: Double? = nil,
+        wristTempDeltaC: Double? = nil,
+        sleepNoiseOver50Db: Bool? = nil,
+        stepsCount: Int? = nil,
+        activeKcal: Int? = nil,
+        basalKcal: Int? = nil,
+        daylightMinutes: Int? = nil,
+        vo2MaxMlKgMin: Double? = nil,
+        hrRecoveryBpm: Double? = nil,
+        bodyWeightKg: Double? = nil,
+        bodyFatPct: Double? = nil,
+        leanMassKg: Double? = nil,
+        systolicBp: Int? = nil,
+        diastolicBp: Int? = nil,
+        workouts: [EffortEventItem] = [],
+        intradayHr5m: [TimedBiometricPoint] = [],
+        stepBuckets5m: [Int: Int] = [:],
+        activeKcalBuckets5m: [Int: Double] = [:],
+        daytimeHrvSamples: [TimedBiometricPoint] = [],
+        hrZoneMinutes: [Int] = [0, 0, 0, 0, 0],
+        hrZone0Minutes: Int? = nil
+    ) {
+        self.dateIso = dateIso
+        self.capturedAtEpoch = capturedAtEpoch
+        self.asleepMinutes = asleepMinutes
+        self.inBedMinutes = inBedMinutes
+        self.deepMinutes = deepMinutes
+        self.remMinutes = remMinutes
+        self.coreMinutes = coreMinutes
+        self.awakeMinutes = awakeMinutes
+        self.sleepSession = sleepSession
+        self.healthKitNaps = healthKitNaps
+        self.hrvMs = hrvMs
+        self.hrvMethodLabel = hrvMethodLabel
+        self.hrvSampleCount = hrvSampleCount
+        self.restingHrBpm = restingHrBpm
+        self.sleepingMeanHrBpm = sleepingMeanHrBpm
+        self.liveHrBpm = liveHrBpm
+        self.respRateRpm = respRateRpm
+        self.spo2Percent = spo2Percent
+        self.wristTempAbsoluteC = wristTempAbsoluteC
+        self.wristTempDeltaC = wristTempDeltaC
+        self.sleepNoiseOver50Db = sleepNoiseOver50Db
+        self.stepsCount = stepsCount
+        self.activeKcal = activeKcal
+        self.basalKcal = basalKcal
+        self.daylightMinutes = daylightMinutes
+        self.vo2MaxMlKgMin = vo2MaxMlKgMin
+        self.hrRecoveryBpm = hrRecoveryBpm
+        self.bodyWeightKg = bodyWeightKg
+        self.bodyFatPct = bodyFatPct
+        self.leanMassKg = leanMassKg
+        self.systolicBp = systolicBp
+        self.diastolicBp = diastolicBp
+        self.workouts = workouts
+        self.intradayHr5m = intradayHr5m
+        self.stepBuckets5m = stepBuckets5m
+        self.activeKcalBuckets5m = activeKcalBuckets5m
+        self.daytimeHrvSamples = daytimeHrvSamples
+        self.hrZoneMinutes = hrZoneMinutes
+        self.hrZone0Minutes = hrZone0Minutes
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        dateIso = try c.decode(String.self, forKey: .dateIso)
+        capturedAtEpoch = try c.decodeIfPresent(Double.self, forKey: .capturedAtEpoch) ?? 0
+        asleepMinutes = try c.decodeIfPresent(Int.self, forKey: .asleepMinutes)
+        inBedMinutes = try c.decodeIfPresent(Int.self, forKey: .inBedMinutes)
+        deepMinutes = try c.decodeIfPresent(Int.self, forKey: .deepMinutes)
+        remMinutes = try c.decodeIfPresent(Int.self, forKey: .remMinutes)
+        coreMinutes = try c.decodeIfPresent(Int.self, forKey: .coreMinutes)
+        awakeMinutes = try c.decodeIfPresent(Int.self, forKey: .awakeMinutes)
+        sleepSession = try c.decodeIfPresent(SleepSessionDetail.self, forKey: .sleepSession)
+        healthKitNaps = try c.decodeIfPresent([WatchRawNapSpan].self, forKey: .healthKitNaps) ?? []
+        hrvMs = try c.decodeIfPresent(Double.self, forKey: .hrvMs)
+        hrvMethodLabel = try c.decodeIfPresent(String.self, forKey: .hrvMethodLabel)
+        hrvSampleCount = try c.decodeIfPresent(Int.self, forKey: .hrvSampleCount)
+        restingHrBpm = try c.decodeIfPresent(Double.self, forKey: .restingHrBpm)
+        sleepingMeanHrBpm = try c.decodeIfPresent(Double.self, forKey: .sleepingMeanHrBpm)
+        liveHrBpm = try c.decodeIfPresent(Int.self, forKey: .liveHrBpm)
+        respRateRpm = try c.decodeIfPresent(Double.self, forKey: .respRateRpm)
+        spo2Percent = try c.decodeIfPresent(Double.self, forKey: .spo2Percent)
+        wristTempAbsoluteC = try c.decodeIfPresent(Double.self, forKey: .wristTempAbsoluteC)
+        wristTempDeltaC = try c.decodeIfPresent(Double.self, forKey: .wristTempDeltaC)
+        sleepNoiseOver50Db = try c.decodeIfPresent(Bool.self, forKey: .sleepNoiseOver50Db)
+        stepsCount = try c.decodeIfPresent(Int.self, forKey: .stepsCount)
+        activeKcal = try c.decodeIfPresent(Int.self, forKey: .activeKcal)
+        basalKcal = try c.decodeIfPresent(Int.self, forKey: .basalKcal)
+        daylightMinutes = try c.decodeIfPresent(Int.self, forKey: .daylightMinutes)
+        vo2MaxMlKgMin = try c.decodeIfPresent(Double.self, forKey: .vo2MaxMlKgMin)
+        hrRecoveryBpm = try c.decodeIfPresent(Double.self, forKey: .hrRecoveryBpm)
+        bodyWeightKg = try c.decodeIfPresent(Double.self, forKey: .bodyWeightKg)
+        bodyFatPct = try c.decodeIfPresent(Double.self, forKey: .bodyFatPct)
+        leanMassKg = try c.decodeIfPresent(Double.self, forKey: .leanMassKg)
+        systolicBp = try c.decodeIfPresent(Int.self, forKey: .systolicBp)
+        diastolicBp = try c.decodeIfPresent(Int.self, forKey: .diastolicBp)
+        workouts = try c.decodeIfPresent([EffortEventItem].self, forKey: .workouts) ?? []
+        intradayHr5m = try c.decodeIfPresent([TimedBiometricPoint].self, forKey: .intradayHr5m) ?? []
+        stepBuckets5m = try c.decodeIfPresent([Int: Int].self, forKey: .stepBuckets5m) ?? [:]
+        activeKcalBuckets5m = try c.decodeIfPresent([Int: Double].self, forKey: .activeKcalBuckets5m) ?? [:]
+        daytimeHrvSamples = try c.decodeIfPresent([TimedBiometricPoint].self, forKey: .daytimeHrvSamples) ?? []
+        hrZoneMinutes = try c.decodeIfPresent([Int].self, forKey: .hrZoneMinutes) ?? [0, 0, 0, 0, 0]
+        hrZone0Minutes = try c.decodeIfPresent(Int.self, forKey: .hrZone0Minutes)
+    }
+
+    var hasPrimaryWatchSleep: Bool {
+        guard let asleep = asleepMinutes, asleep >= RealBiometricDaySummary.minimumPrimarySleepMinutes else {
+            return false
+        }
+        if let src = sleepSession?.sourceName?.uppercased(), src.contains("WHOOP") {
+            return false
+        }
+        return sleepSession != nil
+    }
+
+    var hasAnyTelemetry: Bool {
+        hasPrimaryWatchSleep
+            || hrvMs != nil
+            || restingHrBpm != nil
+            || respRateRpm != nil
+            || spo2Percent != nil
+            || wristTempAbsoluteC != nil
+            || (stepsCount ?? 0) > 0
+            || (activeKcal ?? 0) > 0
+            || !workouts.isEmpty
+            || !intradayHr5m.isEmpty
+            || !healthKitNaps.isEmpty
+    }
+
+    /// Non-regressive HealthKit update: a partial observer firing (e.g. locked screen or incomplete watchOS flush)
+    /// NEVER erases previously captured valid sleep, HRV, RHR, vitals, or intraday buckets for the same day!
+    static func mergeNonRegressively(
+        existing: WatchRawDaySnapshot?,
+        incoming: WatchRawDaySnapshot,
+        allowExplicitClear: Bool = false
+    ) -> WatchRawDaySnapshot {
+        guard var out = existing else { return incoming }
+        out.capturedAtEpoch = max(out.capturedAtEpoch, incoming.capturedAtEpoch)
+
+        if incoming.hasPrimaryWatchSleep {
+            // Only replace existing Watch sleep if incoming is at least as complete (or within 15 min & newer)
+            let prevMin = out.asleepMinutes ?? 0
+            let nextMin = incoming.asleepMinutes ?? 0
+            let prevStages = out.sleepSession?.stages.count ?? 0
+            let nextStages = incoming.sleepSession?.stages.count ?? 0
+            let isImprovement = !out.hasPrimaryWatchSleep
+                || nextMin >= prevMin - 15
+                || nextStages > prevStages
+                || allowExplicitClear
+            if isImprovement {
+                out.asleepMinutes = incoming.asleepMinutes
+                out.inBedMinutes = incoming.inBedMinutes
+                out.deepMinutes = incoming.deepMinutes
+                out.remMinutes = incoming.remMinutes
+                out.coreMinutes = incoming.coreMinutes
+                out.awakeMinutes = incoming.awakeMinutes
+                out.sleepSession = incoming.sleepSession
+            }
+        } else if allowExplicitClear && incoming.capturedAtEpoch > out.capturedAtEpoch {
+            // Never wipe valid primary sleep on a partial observer burst unless explicit full clear
+        }
+
+        if !incoming.healthKitNaps.isEmpty {
+            out.healthKitNaps = incoming.healthKitNaps
+        }
+        if let h = incoming.hrvMs, h > 2.0 {
+            out.hrvMs = h
+            out.hrvMethodLabel = incoming.hrvMethodLabel
+            out.hrvSampleCount = incoming.hrvSampleCount
+        }
+        if let r = incoming.restingHrBpm, r > 25.0 { out.restingHrBpm = r }
+        if let sHr = incoming.sleepingMeanHrBpm, sHr > 25.0 { out.sleepingMeanHrBpm = sHr }
+        if let lHr = incoming.liveHrBpm, lHr > 28 { out.liveHrBpm = lHr }
+        if let rr = incoming.respRateRpm, rr > 5.0 { out.respRateRpm = rr }
+        if let sp = incoming.spo2Percent, sp >= 60.0 { out.spo2Percent = sp }
+        if let tAbs = incoming.wristTempAbsoluteC { out.wristTempAbsoluteC = tAbs }
+        if let tDelta = incoming.wristTempDeltaC { out.wristTempDeltaC = tDelta }
+        if let noise = incoming.sleepNoiseOver50Db { out.sleepNoiseOver50Db = noise }
+        if let st = incoming.stepsCount, st > 0 { out.stepsCount = max(out.stepsCount ?? 0, st) }
+        if let ak = incoming.activeKcal, ak > 0 { out.activeKcal = max(out.activeKcal ?? 0, ak) }
+        if let bk = incoming.basalKcal, bk > 0 { out.basalKcal = max(out.basalKcal ?? 0, bk) }
+        if let dl = incoming.daylightMinutes, dl > 0 { out.daylightMinutes = max(out.daylightMinutes ?? 0, dl) }
+        if let vo2 = incoming.vo2MaxMlKgMin { out.vo2MaxMlKgMin = vo2 }
+        if let hrr = incoming.hrRecoveryBpm { out.hrRecoveryBpm = hrr }
+        if let w = incoming.bodyWeightKg { out.bodyWeightKg = w }
+        if let bf = incoming.bodyFatPct { out.bodyFatPct = bf }
+        if let lm = incoming.leanMassKg { out.leanMassKg = lm }
+        if let sys = incoming.systolicBp { out.systolicBp = sys }
+        if let dia = incoming.diastolicBp { out.diastolicBp = dia }
+
+        // Merge workouts preserving hydrated GPS routes/HR samples from previous fetches
+        if !incoming.workouts.isEmpty {
+            let existingById = Dictionary(uniqueKeysWithValues: out.workouts.map { ($0.id, $0) })
+            var mergedWks: [EffortEventItem] = incoming.workouts.map { fresh in
+                if let prev = existingById[fresh.id] {
+                    return ImprovingStore.mergeWorkoutPreservingUserAnnotations(fresh: fresh, existing: prev)
+                }
+                return fresh
+            }
+            let incomingIds = Set(incoming.workouts.map(\.id))
+            for prev in out.workouts where !incomingIds.contains(prev.id) && !allowExplicitClear {
+                mergedWks.append(prev)
+            }
+            out.workouts = mergedWks
+        }
+
+        // Merge compact 5-min intraday HR, step, kcal & daytime HRV buckets additively
+        if !incoming.intradayHr5m.isEmpty {
+            var byMin = Dictionary(uniqueKeysWithValues: out.intradayHr5m.map { ($0.minuteOfDay, $0) })
+            for pt in incoming.intradayHr5m { byMin[pt.minuteOfDay] = pt }
+            out.intradayHr5m = byMin.keys.sorted().compactMap { byMin[$0] }
+        }
+        if !incoming.stepBuckets5m.isEmpty {
+            for (bin, steps) in incoming.stepBuckets5m {
+                out.stepBuckets5m[bin] = max(out.stepBuckets5m[bin] ?? 0, steps)
+            }
+        }
+        if !incoming.activeKcalBuckets5m.isEmpty {
+            for (bin, kc) in incoming.activeKcalBuckets5m {
+                out.activeKcalBuckets5m[bin] = max(out.activeKcalBuckets5m[bin] ?? 0.0, kc)
+            }
+        }
+        if !incoming.daytimeHrvSamples.isEmpty {
+            var byEp: [Int64: TimedBiometricPoint] = [:]
+            for p in out.daytimeHrvSamples {
+                if let ep = p.epochSec { byEp[ep] = p }
+            }
+            for p in incoming.daytimeHrvSamples {
+                if let ep = p.epochSec { byEp[ep] = p }
+            }
+            out.daytimeHrvSamples = byEp.values.sorted { ($0.epochSec ?? 0) < ($1.epochSec ?? 0) }
+        }
+        if incoming.hrZoneMinutes.reduce(0, +) > 0 {
+            out.hrZoneMinutes = incoming.hrZoneMinutes
+            out.hrZone0Minutes = incoming.hrZone0Minutes ?? out.hrZone0Minutes
+        }
+        return out
+    }
+
+    /// Seeds a backward-compatible `WatchRawDaySnapshot` from a pre-M2 `RealBiometricDaySummary`
+    /// so offline fusion mode changes and retroactive M3 recalculations work immediately on upgrade!
+    static func seedFromLegacyDay(_ day: RealBiometricDaySummary) -> WatchRawDaySnapshot? {
+        let sleepIsWatch = day.hasRecordedSleep && !(day.sleepSession?.sourceName?.uppercased().contains("WHOOP") ?? false)
+        let hrvIsWatch = day.watchBaselineHrvMs != nil
+            || (day.hrvMs != nil && !(day.hrvSourceDeviceLabel?.uppercased().contains("WHOOP") ?? false) && !(day.hrvMethodLabel?.uppercased().contains("WHOOP 4.0") ?? false) && !(day.hrvMethodLabel?.uppercased().contains("WHOOP 5.0") ?? false))
+        let watchWorkouts = day.workouts.filter { !($0.sourceName?.uppercased().contains("WHOOP") ?? false) && !$0.id.hasPrefix("whoop_ble_") }
+
+        let seeded = WatchRawDaySnapshot(
+            dateIso: day.dateIso,
+            capturedAtEpoch: 1,
+            asleepMinutes: sleepIsWatch ? day.asleepMinutes : nil,
+            inBedMinutes: sleepIsWatch ? day.inBedMinutes : nil,
+            deepMinutes: sleepIsWatch ? day.deepMinutes : nil,
+            remMinutes: sleepIsWatch ? day.remMinutes : nil,
+            coreMinutes: sleepIsWatch ? day.coreMinutes : nil,
+            awakeMinutes: sleepIsWatch ? day.awakeMinutes : nil,
+            sleepSession: sleepIsWatch ? day.sleepSession : nil,
+            healthKitNaps: (day.detectedNapSpans ?? []).compactMap { sp in
+                guard sp.id.hasPrefix("hk_nap_") else { return nil }
+                let mins = max(Int((sp.endEpochSec - sp.startEpochSec) / 60), 15)
+                return WatchRawNapSpan(startEpochSec: sp.startEpochSec, endEpochSec: sp.endEpochSec, asleepMinutes: mins, sourceName: "Apple Watch")
+            },
+            hrvMs: day.watchBaselineHrvMs ?? (hrvIsWatch ? day.hrvMs : nil),
+            hrvMethodLabel: day.watchBaselineHrvLabel ?? (hrvIsWatch ? day.hrvMethodLabel : nil),
+            hrvSampleCount: day.watchBaselineHrvSampleCount ?? (hrvIsWatch ? day.hrvSampleCount : nil),
+            restingHrBpm: day.watchBaselineRhrBpm ?? (hrvIsWatch ? day.restingHrBpm : nil),
+            sleepingMeanHrBpm: day.watchBaselineRhrBpm,
+            liveHrBpm: day.liveHrBpm,
+            respRateRpm: day.respRateRpm,
+            spo2Percent: day.spo2Percent,
+            wristTempAbsoluteC: day.wristTempAbsoluteC,
+            wristTempDeltaC: day.wristTempAbsoluteC != nil ? day.wristTempDeltaC : nil,
+            sleepNoiseOver50Db: day.sleepNoiseOver50Db,
+            stepsCount: day.stepsCount,
+            activeKcal: day.activeKcal,
+            basalKcal: day.basalKcal,
+            daylightMinutes: day.daylightMinutes,
+            vo2MaxMlKgMin: day.vo2MaxMlKgMin,
+            hrRecoveryBpm: day.hrRecoveryBpm,
+            bodyWeightKg: day.bodyWeightKg,
+            bodyFatPct: day.bodyFatPct,
+            leanMassKg: day.leanMassKg,
+            systolicBp: day.systolicBp,
+            diastolicBp: day.diastolicBp,
+            workouts: watchWorkouts,
+            hrZoneMinutes: day.hrZoneMinutes,
+            hrZone0Minutes: day.hrZone0Minutes
+        )
+        return seeded.hasAnyTelemetry ? seeded : nil
+    }
+}
+
+/// Transparent per-metric provenance report showing exactly which sensor fed Sleep, HRV, RHR, Recovery, Vitals, and Stress.
+struct DayFusionProvenance: Codable, Equatable, Hashable, Sendable {
+    var fusionModeRaw: String
+    var sleepSource: String
+    var hrvSource: String
+    var hrvCascadeLevel: Int? = nil // 1=Último SWS, 2=Todos SWS, 3=Asleep WHOOP, 4=Noche WHOOP, 5=Respaldo Watch
+    var rhrSource: String
+    var recoverySource: String
+    var vitalsSource: String
+    var stressSource: String
+    var whoopNightCoveragePct: Int? = nil
+    var whoopOvernightRrBins: Int = 0
+    var watchSleepMinutes: Int? = nil
+    var whoopSleepMinutes: Int? = nil
+    var watchHrvMs: Double? = nil
+    var whoopHrvMs: Double? = nil
+    var watchRhrBpm: Double? = nil
+    var whoopRhrBpm: Double? = nil
+    var hasDivergenceWarning: Bool = false
+    var divergenceSummary: String? = nil
+
+    var hrvCascadeDescription: String? {
+        switch hrvCascadeLevel {
+        case 1: return "Nivel 1 · Último SWS consolidado (≥3 ventanas R-R)"
+        case 2: return "Nivel 2 · Todos los bloques SWS (≥3 ventanas R-R)"
+        case 3: return "Nivel 3 · Sueño dormido completo WHOOP"
+        case 4: return "Nivel 4 · Ventana nocturna WHOOP"
+        case 5: return "Nivel 5 · Respaldo Apple Watch (sin WHOOP)"
+        default: return nil
+        }
+    }
+}
+
+// MARK: - M4: Coach AI Conscious Memory Models (Semantic + Temporal + Episodic)
+
+enum CoachMemoryCategory: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case healthInjury      // Lesiones, molestias, patologías, suplementos
+    case goals             // Objetivos deportivos, retos, composición corporal
+    case nutrition         // Alergias, intolerancias, gustos alimentarios
+    case training          // Equipo, deportes, rutinas, días de entreno
+    case lifestyle         // Trabajo, turnos, familia, rutina de sueño
+    case temporaryContext  // Contexto pasajero con caducidad automática
+    case coachPreferences  // Preferencias sobre el trato y estilo del Coach
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .healthInjury: return "Salud y Lesiones"
+        case .goals: return "Objetivos"
+        case .nutrition: return "Nutrición"
+        case .training: return "Entrenamiento"
+        case .lifestyle: return "Estilo de Vida"
+        case .temporaryContext: return "Temporal"
+        case .coachPreferences: return "Estilo Coach"
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .healthInjury: return "Salud"
+        case .goals: return "Objetivos"
+        case .nutrition: return "Nutrición"
+        case .training: return "Entreno"
+        case .lifestyle: return "Vida"
+        case .temporaryContext: return "Temporal"
+        case .coachPreferences: return "Coach"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .healthInjury: return "cross.case.fill"
+        case .goals: return "target"
+        case .nutrition: return "fork.knife"
+        case .training: return "dumbbell.fill"
+        case .lifestyle: return "calendar.badge.clock"
+        case .temporaryContext: return "hourglass"
+        case .coachPreferences: return "bubble.left.and.text.bubble.right.fill"
+        }
+    }
+
+    var accentHex: UInt64 {
+        switch self {
+        case .healthInjury: return 0xF87171
+        case .goals: return 0x34D399
+        case .nutrition: return 0xFBBF24
+        case .training: return 0x60A5FA
+        case .lifestyle: return 0xA78BFA
+        case .temporaryContext: return 0xFB923C
+        case .coachPreferences: return 0x38BDF8
+        }
+    }
+}
+
+enum CoachMemoryImportance: String, Codable, Equatable, Hashable, Sendable {
+    case critical
+    case high
+    case normal
+
+    var rankWeight: Double {
+        switch self {
+        case .critical: return 3.0
+        case .high: return 2.0
+        case .normal: return 1.0
+        }
+    }
+}
+
+enum CoachMemoryOrigin: String, Codable, Equatable, Hashable, Sendable {
+    case autoExtracted
+    case userManual
+    case coachTool
+
+    var badgeText: String {
+        switch self {
+        case .autoExtracted: return "Auto"
+        case .userManual: return "Manual"
+        case .coachTool: return "Coach"
+        }
+    }
+}
+
+enum CoachAutoMemoryMode: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case automatic        // Saves automatically in background + inline Undo pill
+    case askBeforeSaving  // Surfaces 1-tap Save / Ignore pill in chat
+    case off              // Manual only
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .automatic: return "Automática"
+        case .askBeforeSaving: return "Preguntar"
+        case .off: return "Desactivada"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .automatic:
+            return "Guarda automáticamente lo relevante en segundo plano y muestra una pill discreta con opción de Olvidar en 1 toque."
+        case .askBeforeSaving:
+            return "Detecta hechos importantes y te propone guardarlos en 1 toque antes de añadirlos a tu conciencia."
+        case .off:
+            return "Solo guarda lo que añadas manualmente o le pidas recordar de forma explícita."
+        }
+    }
+}
+
+struct CoachMemoryRecord: Identifiable, Codable, Equatable, Hashable, Sendable {
+    let id: String
+    var content: String
+    var category: CoachMemoryCategory
+    var importance: CoachMemoryImportance
+    var origin: CoachMemoryOrigin
+    var createdAtEpoch: Double
+    var updatedAtEpoch: Double
+    var lastReferencedEpoch: Double? = nil
+    var expiresAtEpoch: Double? = nil
+    var sourceThreadId: String? = nil
+    var isPinned: Bool = false
+    var isArchived: Bool = false
+    var archivedReason: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case id, content, category, importance, origin
+        case createdAtEpoch, updatedAtEpoch, lastReferencedEpoch, expiresAtEpoch
+        case sourceThreadId, isPinned, isArchived, archivedReason
+    }
+
+    init(
+        id: String = UUID().uuidString,
+        content: String,
+        category: CoachMemoryCategory = .lifestyle,
+        importance: CoachMemoryImportance = .normal,
+        origin: CoachMemoryOrigin = .autoExtracted,
+        createdAtEpoch: Double = Date().timeIntervalSince1970,
+        updatedAtEpoch: Double = Date().timeIntervalSince1970,
+        lastReferencedEpoch: Double? = nil,
+        expiresAtEpoch: Double? = nil,
+        sourceThreadId: String? = nil,
+        isPinned: Bool = false,
+        isArchived: Bool = false,
+        archivedReason: String? = nil
+    ) {
+        self.id = id
+        self.content = content
+        self.category = category
+        self.importance = importance
+        self.origin = origin
+        self.createdAtEpoch = createdAtEpoch
+        self.updatedAtEpoch = updatedAtEpoch
+        self.lastReferencedEpoch = lastReferencedEpoch
+        self.expiresAtEpoch = expiresAtEpoch
+        self.sourceThreadId = sourceThreadId
+        self.isPinned = isPinned
+        self.isArchived = isArchived
+        self.archivedReason = archivedReason
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        content = try c.decode(String.self, forKey: .content)
+        category = try c.decodeIfPresent(CoachMemoryCategory.self, forKey: .category) ?? .lifestyle
+        importance = try c.decodeIfPresent(CoachMemoryImportance.self, forKey: .importance) ?? .normal
+        origin = try c.decodeIfPresent(CoachMemoryOrigin.self, forKey: .origin) ?? .userManual
+        createdAtEpoch = try c.decodeIfPresent(Double.self, forKey: .createdAtEpoch) ?? Date().timeIntervalSince1970
+        updatedAtEpoch = try c.decodeIfPresent(Double.self, forKey: .updatedAtEpoch) ?? createdAtEpoch
+        lastReferencedEpoch = try c.decodeIfPresent(Double.self, forKey: .lastReferencedEpoch)
+        expiresAtEpoch = try c.decodeIfPresent(Double.self, forKey: .expiresAtEpoch)
+        sourceThreadId = try c.decodeIfPresent(String.self, forKey: .sourceThreadId)
+        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        isArchived = try c.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
+        archivedReason = try c.decodeIfPresent(String.self, forKey: .archivedReason)
+    }
+
+    func isExpired(at nowEpoch: Double = Date().timeIntervalSince1970) -> Bool {
+        guard !isPinned, let exp = expiresAtEpoch else { return false }
+        return exp <= nowEpoch
+    }
+
+    func daysRemaining(at nowEpoch: Double = Date().timeIntervalSince1970) -> Int? {
+        guard !isPinned, let exp = expiresAtEpoch else { return nil }
+        let diff = exp - nowEpoch
+        guard diff > 0 else { return 0 }
+        return max(Int(ceil(diff / 86_400.0)), 1)
+    }
+}
+
+struct CoachEpisodeSummary: Identifiable, Codable, Equatable, Hashable, Sendable {
+    let id: String // threadId
+    var dateIso: String
+    var summary: String
+    var topics: [CoachMemoryCategory]
+    var updatedAtEpoch: Double
+}
+
+/// Inline feedback badge displayed subtly beneath an AI message whenever Conscious Memory adds, updates, or resolves a memory.
+struct CoachMemoryChatEvent: Identifiable, Codable, Equatable, Hashable, Sendable {
+    enum Kind: String, Codable, Equatable, Hashable, Sendable {
+        case added
+        case updated
+        case resolved
+        case proposed
+    }
+
+    let id: String
+    var memoryId: String
+    var kind: Kind
+    var category: CoachMemoryCategory
+    var summaryText: String
+    var ttlDays: Int? = nil
+    var isUndone: Bool = false
+    var isAccepted: Bool = true
+}

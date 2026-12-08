@@ -118,6 +118,34 @@ extension ImprovingStore {
         }
 
         let habitCatalogForAi = allManualSpecs.map { "\($0.id): \($0.title)" }
+        let nowEpochForMem = Date().timeIntervalSince1970
+        let activeConsciousness: [[String: Any]] = redactPIIFromAI ? [] : activeCoachMemories.prefix(30).map { mem in
+            var entry: [String: Any] = [
+                "categoria": mem.category.displayName,
+                "importancia": mem.importance.rawValue,
+                "hecho": mem.content
+            ]
+            if let days = mem.daysRemaining(at: nowEpochForMem) {
+                entry["temporal_caduca_en_dias"] = days
+            }
+            return entry
+        }
+        let recentEpisodeRows: [[String: Any]] = redactPIIFromAI ? [] : CoachConsciousnessEngine.recentValidEpisodes(
+            coachEpisodes,
+            excludingThreadId: activeCoachThreadId,
+            maxCount: 5,
+            nowEpoch: nowEpochForMem
+        ).map { ep in
+            ["fecha": ep.dateIso, "resumen": ep.summary]
+        }
+        let confirmedNapsForAi: [[String: Any]] = confirmedNapSessions(for: selectedDateIso).map { n in
+            [
+                "horario": n.timeRangeLabel(),
+                "duracion_min": n.durationMinutes,
+                "origen": n.source.displayBadge,
+                "recarga_energia_pct": n.estimatedEnergyRechargePct
+            ]
+        }
         let diarioHoy: [String: Any] = [
             "marcados_si": yesHabits,
             "marcados_no": noHabits,
@@ -126,8 +154,11 @@ extension ImprovingStore {
             "estado_animo_1_a_5": journalMoodByDate[selectedDateIso].map { $0 as Any } ?? "NO_REGISTRADO",
             "nota_del_dia": redactPIIFromAI ? "OMITIDA_POR_PRIVACIDAD" : (noteToday.isEmpty ? "SIN_NOTA" : noteToday),
             "notas_recientes_7d": redactPIIFromAI ? [:] : recentNotes,
+            "siestas_confirmadas_hoy": confirmedNapsForAi,
             "habitos_disponibles": habitCatalogForAi,
-            "memoria_largo_plazo_usuario": redactPIIFromAI ? [] : coachMemoryNotes,
+            "memoria_largo_plazo_usuario": redactPIIFromAI ? [] : activeCoachMemories.map(\.content),
+            "conciencia_usuario": activeConsciousness,
+            "continuidad_hilos_recientes": recentEpisodeRows,
             "modo_objetivo_global": globalGoalMode.coachSystemDirective
         ]
 
@@ -617,7 +648,14 @@ extension ImprovingStore {
         let tone = coachPersonalityTone
         let detail = coachDetailLevel
         let gMode = globalGoalMode
-        let memories = redactPIIFromAI ? [] : coachMemoryNotes
+        pruneExpiredCoachMemoriesIfNeeded()
+        let memories = redactPIIFromAI ? [] : CoachConsciousnessEngine.formatCompactDigestForPrompt(
+            memories: coachMemories,
+            episodes: coachEpisodes,
+            query: prompt,
+            section: nil,
+            maxMemories: 8
+        )
         let dateIso = selectedDateIso
         let autoSpeak = voiceReadoutAutoEnabled
         let userName = redactPIIFromAI ? "Usuario" : userProfile.userName
@@ -821,6 +859,14 @@ extension ImprovingStore {
                     CoachVoiceSynthesizer.shared.speak(text: result.text, messageId: streamingMsgId)
                 }
                 self.syncCurrentChatIntoThreads(updatedAtLabel: replyTs)
+                // M4: Asynchronous zero-latency conscious memory distillation in background
+                self.distillCoachMemoryAfterTurn(
+                    userPrompt: prompt,
+                    assistantReply: result.text,
+                    assistantMessageId: streamingMsgId,
+                    threadId: self.activeCoachThreadId,
+                    replyTimestampLabel: replyTs
+                )
             }
         }
     }
@@ -1994,22 +2040,299 @@ extension ImprovingStore {
 
     // MARK: - Persistent Long-Term Coach Memory (Apartado 1.4)
 
-    func addCoachMemoryNote(_ note: String) {
-        let clean = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return }
-        if !coachMemoryNotes.contains(where: { $0.caseInsensitiveCompare(clean) == .orderedSame }) {
-            coachMemoryNotes.append(clean)
+    // MARK: - M4 Coach Consciousness Memory CRUD, Expiration & Background Distillation
+
+    static func inferCoachMemoryCategory(for text: String) -> CoachMemoryCategory {
+        CoachConsciousnessEngine.inferCategory(for: text)
+    }
+
+    var activeCoachMemories: [CoachMemoryRecord] {
+        let nowEp = Date().timeIntervalSince1970
+        return coachMemories
+            .filter { !$0.isArchived && !$0.isExpired(at: nowEp) }
+            .sorted { lhs, rhs in
+                if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
+                if lhs.importance.rankWeight != rhs.importance.rankWeight {
+                    return lhs.importance.rankWeight > rhs.importance.rankWeight
+                }
+                return lhs.updatedAtEpoch > rhs.updatedAtEpoch
+            }
+    }
+
+    var archivedCoachMemories: [CoachMemoryRecord] {
+        let nowEp = Date().timeIntervalSince1970
+        return coachMemories
+            .filter { $0.isArchived || $0.isExpired(at: nowEp) }
+            .sorted { $0.updatedAtEpoch > $1.updatedAtEpoch }
+    }
+
+    private func syncLegacyCoachMemoryNotes() {
+        coachMemoryNotes = activeCoachMemories.map(\.content)
+    }
+
+    func pruneExpiredCoachMemoriesIfNeeded() {
+        let res = CoachConsciousnessEngine.pruneAndExpire(memories: coachMemories)
+        if res.changed {
+            coachMemories = res.memories
+            syncLegacyCoachMemoryNotes()
             persistState()
         }
     }
 
+    func setCoachAutoMemoryMode(_ mode: CoachAutoMemoryMode) {
+        guard coachAutoMemoryMode != mode else { return }
+        coachAutoMemoryMode = mode
+        persistState()
+    }
+
+    @discardableResult
+    func addStructuredCoachMemory(
+        content: String,
+        category: CoachMemoryCategory? = nil,
+        importance: CoachMemoryImportance = .high,
+        origin: CoachMemoryOrigin = .userManual,
+        ttlDays: Int? = nil,
+        isPinned: Bool = false,
+        threadId: String? = nil
+    ) -> CoachMemoryRecord? {
+        let clean = String(content.trimmingCharacters(in: .whitespacesAndNewlines).prefix(140))
+        guard !clean.isEmpty else { return nil }
+        let nowEp = Date().timeIntervalSince1970
+        let resolvedCat = category ?? CoachConsciousnessEngine.inferCategory(for: clean)
+        if let dupIdx = coachMemories.firstIndex(where: { !$0.isArchived && CoachConsciousnessEngine.normalizeText($0.content) == CoachConsciousnessEngine.normalizeText(clean) }) {
+            coachMemories[dupIdx].updatedAtEpoch = nowEp
+            coachMemories[dupIdx].category = resolvedCat
+            if let ttl = ttlDays, ttl > 0 {
+                coachMemories[dupIdx].expiresAtEpoch = nowEp + Double(ttl) * 86_400.0
+            }
+            syncLegacyCoachMemoryNotes()
+            persistState()
+            return coachMemories[dupIdx]
+        }
+        let rec = CoachMemoryRecord(
+            content: clean,
+            category: resolvedCat,
+            importance: importance,
+            origin: origin,
+            createdAtEpoch: nowEp,
+            updatedAtEpoch: nowEp,
+            expiresAtEpoch: ttlDays.flatMap { $0 > 0 ? (nowEp + Double($0) * 86_400.0) : nil },
+            sourceThreadId: threadId,
+            isPinned: isPinned
+        )
+        coachMemories.insert(rec, at: 0)
+        syncLegacyCoachMemoryNotes()
+        persistState()
+        return rec
+    }
+
+    func updateCoachMemory(
+        id: String,
+        content: String,
+        category: CoachMemoryCategory,
+        importance: CoachMemoryImportance,
+        makePermanent: Bool = false
+    ) {
+        let clean = String(content.trimmingCharacters(in: .whitespacesAndNewlines).prefix(140))
+        guard !clean.isEmpty, let idx = coachMemories.firstIndex(where: { $0.id == id }) else { return }
+        coachMemories[idx].content = clean
+        coachMemories[idx].category = category
+        coachMemories[idx].importance = importance
+        coachMemories[idx].updatedAtEpoch = Date().timeIntervalSince1970
+        if makePermanent {
+            coachMemories[idx].expiresAtEpoch = nil
+            if coachMemories[idx].category == .temporaryContext {
+                coachMemories[idx].category = .lifestyle
+            }
+        }
+        syncLegacyCoachMemoryNotes()
+        persistState()
+    }
+
+    func togglePinCoachMemory(id: String) {
+        guard let idx = coachMemories.firstIndex(where: { $0.id == id }) else { return }
+        coachMemories[idx].isPinned.toggle()
+        if coachMemories[idx].isPinned {
+            coachMemories[idx].isArchived = false
+            coachMemories[idx].archivedReason = nil
+        }
+        coachMemories[idx].updatedAtEpoch = Date().timeIntervalSince1970
+        syncLegacyCoachMemoryNotes()
+        persistState()
+    }
+
+    func makeCoachMemoryPermanent(id: String) {
+        guard let idx = coachMemories.firstIndex(where: { $0.id == id }) else { return }
+        coachMemories[idx].expiresAtEpoch = nil
+        if coachMemories[idx].category == .temporaryContext {
+            coachMemories[idx].category = .lifestyle
+        }
+        coachMemories[idx].isArchived = false
+        coachMemories[idx].archivedReason = nil
+        coachMemories[idx].updatedAtEpoch = Date().timeIntervalSince1970
+        syncLegacyCoachMemoryNotes()
+        persistState()
+    }
+
+    func archiveCoachMemory(id: String, reason: String = "Archivado por el usuario") {
+        guard let idx = coachMemories.firstIndex(where: { $0.id == id }) else { return }
+        coachMemories[idx].isArchived = true
+        coachMemories[idx].isPinned = false
+        coachMemories[idx].archivedReason = reason
+        coachMemories[idx].updatedAtEpoch = Date().timeIntervalSince1970
+        syncLegacyCoachMemoryNotes()
+        persistState()
+    }
+
+    func restoreCoachMemory(id: String) {
+        guard let idx = coachMemories.firstIndex(where: { $0.id == id }) else { return }
+        let nowEp = Date().timeIntervalSince1970
+        coachMemories[idx].isArchived = false
+        coachMemories[idx].archivedReason = nil
+        if coachMemories[idx].isExpired(at: nowEp) {
+            coachMemories[idx].expiresAtEpoch = nowEp + 7.0 * 86_400.0
+        }
+        coachMemories[idx].updatedAtEpoch = nowEp
+        syncLegacyCoachMemoryNotes()
+        persistState()
+    }
+
+    func deleteCoachMemoryPermanently(id: String) {
+        coachMemories.removeAll { $0.id == id }
+        syncLegacyCoachMemoryNotes()
+        persistState()
+    }
+
+    func deleteCoachEpisode(id: String) {
+        coachEpisodes.removeAll { $0.id == id }
+        persistState()
+    }
+
+    func undoMemoryChatEvent(messageId: String, eventId: String) {
+        guard let mIdx = coachMessages.firstIndex(where: { $0.id == messageId }),
+              let eIdx = coachMessages[mIdx].memoryEvents.firstIndex(where: { $0.id == eventId }) else { return }
+        let ev = coachMessages[mIdx].memoryEvents[eIdx]
+        guard !ev.isUndone else { return }
+        coachMessages[mIdx].memoryEvents[eIdx].isUndone = true
+        switch ev.kind {
+        case .added, .updated:
+            coachMemories.removeAll { $0.id == ev.memoryId }
+        case .resolved:
+            restoreCoachMemory(id: ev.memoryId)
+        case .proposed:
+            break
+        }
+        syncLegacyCoachMemoryNotes()
+        syncCurrentChatIntoThreads(updatedAtLabel: coachMessages[mIdx].timestampLabel)
+        persistState()
+    }
+
+    func acceptProposedMemoryChatEvent(messageId: String, eventId: String) {
+        guard let mIdx = coachMessages.firstIndex(where: { $0.id == messageId }),
+              let eIdx = coachMessages[mIdx].memoryEvents.firstIndex(where: { $0.id == eventId }) else { return }
+        let ev = coachMessages[mIdx].memoryEvents[eIdx]
+        guard ev.kind == .proposed && !ev.isAccepted else { return }
+        coachMessages[mIdx].memoryEvents[eIdx].isAccepted = true
+        coachMessages[mIdx].memoryEvents[eIdx].kind = .added
+        if let created = addStructuredCoachMemory(
+            content: ev.summaryText,
+            category: ev.category,
+            importance: ev.category == .healthInjury || ev.category == .goals ? .high : .normal,
+            origin: .autoExtracted,
+            ttlDays: ev.ttlDays,
+            threadId: activeCoachThreadId
+        ) {
+            coachMessages[mIdx].memoryEvents[eIdx].memoryId = created.id
+        }
+        syncCurrentChatIntoThreads(updatedAtLabel: coachMessages[mIdx].timestampLabel)
+    }
+
+    func updateEpisodicContinuityForActiveThread() {
+        guard let activeId = activeCoachThreadId,
+              let thread = coachThreads.first(where: { $0.id == activeId }),
+              let ep = CoachConsciousnessEngine.buildLocalEpisodeSummary(for: thread) else { return }
+        if let idx = coachEpisodes.firstIndex(where: { $0.id == ep.id }) {
+            coachEpisodes[idx] = ep
+        } else {
+            coachEpisodes.insert(ep, at: 0)
+        }
+        coachEpisodes = Array(
+            CoachConsciousnessEngine.recentValidEpisodes(coachEpisodes, maxCount: CoachConsciousnessEngine.maxEpisodes)
+        )
+    }
+
+    /// Background zero-latency M4 consciousness distillation executed after every meaningful chat turn.
+    private func distillCoachMemoryAfterTurn(
+        userPrompt: String,
+        assistantReply: String,
+        assistantMessageId: String,
+        threadId: String?,
+        replyTimestampLabel: String
+    ) {
+        updateEpisodicContinuityForActiveThread()
+        guard coachAIEngine != .disabled, coachAutoMemoryMode != .off else { return }
+        guard CoachConsciousnessEngine.shouldDistill(userPrompt: userPrompt) else { return }
+
+        let existingSnap = coachMemories
+        let engineSnap = coachAIEngine
+        let keySnap = geminiApiKey
+        let modelSnap = selectedGeminiModel
+        let allowCloudSnap = effectiveCloudAIAllowed
+        let redactSnap = redactPIIFromAI
+        let autoSaveSnap = (coachAutoMemoryMode == .automatic)
+
+        Task.detached(priority: .utility) { [weak self] in
+            let ops = await CoachConsciousnessEngine.distillConversationTurn(
+                userPrompt: userPrompt,
+                assistantReply: assistantReply,
+                existingMemories: existingSnap,
+                engine: engineSnap,
+                apiKey: keySnap,
+                selectedModel: modelSnap,
+                allowCloudAI: allowCloudSnap,
+                redactPII: redactSnap
+            )
+            guard !ops.isEmpty else { return }
+            await MainActor.run {
+                guard let self, self.coachAutoMemoryMode != .off else { return }
+                let applied = CoachConsciousnessEngine.applyOperations(
+                    ops,
+                    to: self.coachMemories,
+                    threadId: threadId,
+                    autoSave: autoSaveSnap
+                )
+                guard !applied.events.isEmpty else { return }
+                if autoSaveSnap {
+                    self.coachMemories = applied.memories
+                    self.syncLegacyCoachMemoryNotes()
+                }
+                if let mIdx = self.coachMessages.firstIndex(where: { $0.id == assistantMessageId }) {
+                    self.coachMessages[mIdx].memoryEvents.append(contentsOf: applied.events)
+                    self.syncCurrentChatIntoThreads(updatedAtLabel: replyTimestampLabel)
+                }
+                self.persistState()
+            }
+        }
+    }
+
+    func addCoachMemoryNote(_ note: String) {
+        _ = addStructuredCoachMemory(content: note, origin: .userManual, threadId: activeCoachThreadId)
+    }
+
     func removeCoachMemoryNote(at index: Int) {
+        let active = activeCoachMemories
+        if active.indices.contains(index) {
+            deleteCoachMemoryPermanently(id: active[index].id)
+            return
+        }
         guard coachMemoryNotes.indices.contains(index) else { return }
-        coachMemoryNotes.remove(at: index)
+        let removed = coachMemoryNotes.remove(at: index)
+        coachMemories.removeAll { $0.content == removed }
         persistState()
     }
 
     func removeCoachMemoryNote(_ note: String) {
+        coachMemories.removeAll { $0.content == note }
         coachMemoryNotes.removeAll { $0 == note }
         persistState()
     }

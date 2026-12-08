@@ -132,6 +132,11 @@ final class ImprovingStore {
         var whoopFirmwareAlarmSyncEnabled: Bool?
         var whoopSensorCacheByDate: [String: WhoopBleDailySensorCache]?
         var coachAIEngine: CoachAIEngine?
+        var watchRawByDate: [String: WatchRawDaySnapshot]? = nil
+        var coachMemories: [CoachMemoryRecord]? = nil
+        var coachEpisodes: [CoachEpisodeSummary]? = nil
+        var coachAutoMemoryMode: CoachAutoMemoryMode? = nil
+        var physiologyCalibrationVersion: Int? = nil
     }
 
     /// Shared app-wide store instance booted synchronously from `ImprovingAppDelegate` for background BLE state restoration.
@@ -379,6 +384,11 @@ final class ImprovingStore {
         }
     }
     var coachMemoryNotes: [String] = []
+    var coachMemories: [CoachMemoryRecord] = []
+    var coachEpisodes: [CoachEpisodeSummary] = []
+    var coachAutoMemoryMode: CoachAutoMemoryMode = .automatic
+    var physiologyCalibrationVersion: Int = 0
+    nonisolated static let currentPhysiologyCalibrationVersion: Int = 3
     var globalGoalMode: GlobalGoalMode = .longevidad {
         didSet {
             _fitnessGen &+= 1
@@ -452,6 +462,15 @@ final class ImprovingStore {
             }
             if liveBleTelemetry.cachedDaysCount != whoopSensorCacheByDate.count {
                 liveBleTelemetry.cachedDaysCount = whoopSensorCacheByDate.count
+            }
+        }
+    }
+    /// Immutable Apple Watch / HealthKit per-day raw layer (`watch_raw_days` SQLite table).
+    /// HealthKit sync ONLY writes here so it can NEVER overwrite WHOOP BLE metrics or naps!
+    @ObservationIgnored var watchRawByDate: [String: WatchRawDaySnapshot] = [:] {
+        didSet {
+            if !isRestoringPersistedState {
+                watchRawRevision &+= 1
             }
         }
     }
@@ -612,12 +631,15 @@ final class ImprovingStore {
     @ObservationIgnored var persistedCoachRevision: UInt64 = 0
     @ObservationIgnored var whoopCacheRevision: UInt64 = 0
     @ObservationIgnored var persistedWhoopCacheRevision: UInt64 = 0
+    @ObservationIgnored var watchRawRevision: UInt64 = 0
+    @ObservationIgnored var persistedWatchRawRevision: UInt64 = 0
     @ObservationIgnored var mealsRevision: UInt64 = 0
     @ObservationIgnored var persistedMealsRevision: UInt64 = 0
     @ObservationIgnored var journalRevision: UInt64 = 0
     @ObservationIgnored var persistedJournalRevision: UInt64 = 0
     @ObservationIgnored var previousRealHistoryKeys: Set<String> = []
     @ObservationIgnored var previousWhoopCacheKeys: Set<String> = []
+    @ObservationIgnored var previousWatchRawKeys: Set<String> = []
     @ObservationIgnored var previousMealKeys: Set<String> = []
     @ObservationIgnored var previousJournalKeys: Set<String> = []
     @ObservationIgnored var lastCloudSyncUploadAt: TimeInterval = 0
@@ -697,6 +719,20 @@ final class ImprovingStore {
                 .receive(on: RunLoop.main)
                 .sink { [weak self] _ in
                     self?.handleCalendarDayRolloverIfNeeded()
+                }
+                .store(in: &cancellables)
+            NotificationCenter.default.publisher(for: .improvingNapActionRequested)
+                .receive(on: RunLoop.main)
+                .sink { [weak self] note in
+                    guard let self,
+                          let napId = note.userInfo?["napId"] as? String,
+                          let dateIso = note.userInfo?["dateIso"] as? String,
+                          let decision = note.userInfo?["decision"] as? String else { return }
+                    if decision == "confirm" {
+                        self.confirmNapSession(id: napId, for: dateIso)
+                    } else if decision == "dismiss" {
+                        self.dismissNapSession(id: napId, for: dateIso)
+                    }
                 }
                 .store(in: &cancellables)
         }
@@ -936,8 +972,9 @@ final class ImprovingStore {
     var stressStatusLabel: String {
         guard dataAvailability.hasStressData else { return "Sin datos" }
         let s = displayStressScore
-        if s < 30 { return "Bajo" }
-        if s < 60 { return "Moderado" }
+        if s <= 25 { return "Descanso" }
+        if s <= 50 { return "Bajo" }
+        if s <= 75 { return "Moderado" }
         return "Alto"
     }
 

@@ -501,11 +501,15 @@ extension WhoopPhysiologyEngine {
     }
 
     /// Computes Baevsky's Stress Index (`SI = AMo / (2 * Mo * MxDMn)`) over clean R-R intervals (ms)
-    /// using standard 50 ms histogram bins (`minBeats = 20`). Typical resting values: 40–150; high sympathetic load: > 250–600+.
+    /// using standard 50 ms histogram bins (`minBeats = 20`) and **robust winsorized `P95 - P05` spread**
+    /// (standard Kubios 5-min formulation so a single sigh or posture beat never collapses `SI`).
+    /// Typical resting values: 40–150; high sympathetic load: > 250–600+.
     static func computeBaevskyStressIndex(cleanRrMs: [Double]) -> Double? {
-        let rrSec = cleanRrMs.filter { (300.0...2000.0).contains($0) }.map { $0 / 1000.0 }
-        guard rrSec.count >= 20, let minV = rrSec.min(), let maxV = rrSec.max() else { return nil }
-        let mxdmn = maxV - minV
+        let rrSec = cleanRrMs.filter { (300.0...2000.0).contains($0) }.map { $0 / 1000.0 }.sorted()
+        guard rrSec.count >= 20 else { return nil }
+        let p05Idx = min(max(Int(floor(Double(rrSec.count - 1) * 0.05)), 0), rrSec.count - 1)
+        let p95Idx = min(max(Int(ceil(Double(rrSec.count - 1) * 0.95)), p05Idx), rrSec.count - 1)
+        let mxdmn = rrSec[p95Idx] - rrSec[p05Idx]
         guard mxdmn >= 0.015 else { return nil }
 
         let binWidth = 0.05
