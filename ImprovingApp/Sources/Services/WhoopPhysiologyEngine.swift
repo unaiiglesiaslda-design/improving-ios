@@ -3338,7 +3338,7 @@ enum WhoopPhysiologyEngine {
     ) -> CyclePhaseSnapshot? {
         guard settings.isEnabled,
               !settings.lastPeriodStartIso.isEmpty,
-              let startDt = AppFormatters.isoDay.date(from: settings.lastPeriodStartIso) else {
+              let startDt = AppFormatters.parseIsoDay(settings.lastPeriodStartIso) else {
             return nil
         }
         let cal = Calendar.current

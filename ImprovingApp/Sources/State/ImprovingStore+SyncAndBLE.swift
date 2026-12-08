@@ -1691,26 +1691,26 @@ extension ImprovingStore {
         let historySnap = realHistory
         let config = makeReconcileConfig()
 
-        Task.detached(priority: .utility) { [weak self] in
-            let reconciled = DualSensorFusionEngine.reconcileHistory(
-                watchRawByDate: watchRawSnap,
-                whoopCacheByDate: cacheSnap,
-                existingHistory: historySnap,
-                config: config
-            )
-            await MainActor.run {
-                guard let self else { return }
-                self.realHistory = reconciled
-                self.physiologyCalibrationVersion = Self.currentPhysiologyCalibrationVersion
-                self.dataRevision += 1
-                self.notifyPendingNapsIfNeeded()
-                self.persistState(immediate: false)
-                self.refreshSmartNotificationSchedules(promptPermission: false)
-                self.publishWidgetSnapshot(triggerReload: true, forceReload: false)
-                if announceCompletion {
-                    self.appendBleLog("✓ Descarga histórica WHOOP completada y reconciliada con Apple Watch")
-                    self.presentSyncBanner(.synced("WHOOP sincronizada"), autoDismissAfter: 2.0)
-                }
+        Task { @MainActor [weak self] in
+            let reconciled = await Task.detached(priority: .utility) {
+                DualSensorFusionEngine.reconcileHistory(
+                    watchRawByDate: watchRawSnap,
+                    whoopCacheByDate: cacheSnap,
+                    existingHistory: historySnap,
+                    config: config
+                )
+            }.value
+            guard let self else { return }
+            self.realHistory = reconciled
+            self.physiologyCalibrationVersion = Self.currentPhysiologyCalibrationVersion
+            self.dataRevision += 1
+            self.notifyPendingNapsIfNeeded()
+            self.persistState(immediate: false)
+            self.refreshSmartNotificationSchedules(promptPermission: false)
+            self.publishWidgetSnapshot(triggerReload: true, forceReload: false)
+            if announceCompletion {
+                self.appendBleLog("✓ Descarga histórica WHOOP completada y reconciliada con Apple Watch")
+                self.presentSyncBanner(.synced("WHOOP sincronizada"), autoDismissAfter: 2.0)
             }
         }
     }

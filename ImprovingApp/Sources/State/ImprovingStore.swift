@@ -66,7 +66,7 @@ final class LiveBleTelemetryState {
 @Observable
 final class ImprovingStore {
 
-    static let currentSchemaVersion = 4
+    nonisolated static let currentSchemaVersion = 4
     static let geminiKeychainAccount = "gemini_api_key_v1"
 
     struct PersistedSnapshot: Codable {

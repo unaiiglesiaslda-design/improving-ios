@@ -2281,37 +2281,36 @@ extension ImprovingStore {
         let redactSnap = redactPIIFromAI
         let autoSaveSnap = (coachAutoMemoryMode == .automatic)
 
-        Task.detached(priority: .utility) { [weak self] in
-            let ops = await CoachConsciousnessEngine.distillConversationTurn(
-                userPrompt: userPrompt,
-                assistantReply: assistantReply,
-                existingMemories: existingSnap,
-                engine: engineSnap,
-                apiKey: keySnap,
-                selectedModel: modelSnap,
-                allowCloudAI: allowCloudSnap,
-                redactPII: redactSnap
-            )
-            guard !ops.isEmpty else { return }
-            await MainActor.run {
-                guard let self, self.coachAutoMemoryMode != .off else { return }
-                let applied = CoachConsciousnessEngine.applyOperations(
-                    ops,
-                    to: self.coachMemories,
-                    threadId: threadId,
-                    autoSave: autoSaveSnap
+        Task { @MainActor [weak self] in
+            let ops = await Task.detached(priority: .utility) {
+                await CoachConsciousnessEngine.distillConversationTurn(
+                    userPrompt: userPrompt,
+                    assistantReply: assistantReply,
+                    existingMemories: existingSnap,
+                    engine: engineSnap,
+                    apiKey: keySnap,
+                    selectedModel: modelSnap,
+                    allowCloudAI: allowCloudSnap,
+                    redactPII: redactSnap
                 )
-                guard !applied.events.isEmpty else { return }
-                if autoSaveSnap {
-                    self.coachMemories = applied.memories
-                    self.syncLegacyCoachMemoryNotes()
-                }
-                if let mIdx = self.coachMessages.firstIndex(where: { $0.id == assistantMessageId }) {
-                    self.coachMessages[mIdx].memoryEvents.append(contentsOf: applied.events)
-                    self.syncCurrentChatIntoThreads(updatedAtLabel: replyTimestampLabel)
-                }
-                self.persistState()
+            }.value
+            guard !ops.isEmpty, let self, self.coachAutoMemoryMode != .off else { return }
+            let applied = CoachConsciousnessEngine.applyOperations(
+                ops,
+                to: self.coachMemories,
+                threadId: threadId,
+                autoSave: autoSaveSnap
+            )
+            guard !applied.events.isEmpty else { return }
+            if autoSaveSnap {
+                self.coachMemories = applied.memories
+                self.syncLegacyCoachMemoryNotes()
             }
+            if let mIdx = self.coachMessages.firstIndex(where: { $0.id == assistantMessageId }) {
+                self.coachMessages[mIdx].memoryEvents.append(contentsOf: applied.events)
+                self.syncCurrentChatIntoThreads(updatedAtLabel: replyTimestampLabel)
+            }
+            self.persistState()
         }
     }
 

@@ -139,7 +139,7 @@ struct WatchRawNapSpan: Codable, Equatable, Hashable, Sendable {
 /// Immutable per-day raw telemetry layer populated strictly by Apple Watch / HealthKit.
 /// Stored separately in SQLite `watch_raw_days` so HealthKit syncs NEVER overwrite WHOOP BLE metrics,
 /// and WHOOP BLE offloads / fusion mode switches NEVER destroy Apple Watch stages, GPS, steps, or vitals!
-struct WatchRawDaySnapshot: Codable, Equatable, Hashable, Sendable {
+struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
     let dateIso: String
     var capturedAtEpoch: Double
     var asleepMinutes: Int? = nil
