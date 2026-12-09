@@ -73,7 +73,23 @@ public enum DataRange {
     /// Returns nil for a too-short frame or implausible values — a capacity that is 0 or above a sane
     /// ceiling (a misaligned read hitting a timestamp / `0xFFFFFFFF`), a pointer at/beyond capacity, or a
     /// backlog past capacity — so a garbage frame can never log a nonsense number.
-    public static func pagesBehind(from frame: [UInt8], cmdOff: Int) -> Int? {
+    /// Hardware ring-buffer pointers decoded from a `GET_DATA_RANGE` `SUCCESS(1)` reply:
+    /// write page `W`, read/trim page `U`, ring capacity `T` (typically `131072`), and `pagesBehind`.
+    public struct RingPointers: Equatable, Sendable {
+        public let writePage: Int
+        public let readPage: Int
+        public let capacity: Int
+        public let pagesBehind: Int
+
+        public init(writePage: Int, readPage: Int, capacity: Int, pagesBehind: Int) {
+            self.writePage = writePage
+            self.readPage = readPage
+            self.capacity = capacity
+            self.pagesBehind = pagesBehind
+        }
+    }
+
+    public static func ringPointers(from frame: [UInt8], cmdOff: Int) -> RingPointers? {
         guard cmdOff >= 0 else { return nil }
         let payloadOffset = cmdOff + 1
         let wOff = payloadOffset + 11, uOff = payloadOffset + 15, tOff = payloadOffset + 23
@@ -85,7 +101,11 @@ public enum DataRange {
         guard t > 0, t <= 0x00FF_FFFF, w < t, u < t else { return nil }
         let behind = w < u ? w + (t - u) : w - u
         guard behind >= 0, behind <= t else { return nil }
-        return behind
+        return RingPointers(writePage: w, readPage: u, capacity: t, pagesBehind: behind)
+    }
+
+    public static func pagesBehind(from frame: [UInt8], cmdOff: Int) -> Int? {
+        ringPointers(from: frame, cmdOff: cmdOff)?.pagesBehind
     }
 
     /// The BLE seam's decision on a GET_DATA_RANGE COMMAND_RESPONSE: is this a reply to `opcode`, and

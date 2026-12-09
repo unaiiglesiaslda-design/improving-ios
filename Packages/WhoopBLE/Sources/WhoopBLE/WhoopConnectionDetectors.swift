@@ -138,6 +138,38 @@ public enum WhoopConnectionDiagnostics: Sendable {
 /// Pure helpers for WHOOP historical offload progress estimation, multi-batch continuation,
 /// and non-blocking stall recovery cadence.
 public enum WhoopOffloadProgressCalculator: Sendable {
+    /// Computes real-time remaining flash pages directly from a `HISTORY_END` chunk's `trimCursor`
+    /// along the hardware ring arc `[readPage -> writePage] mod capacity` reported by `GET_DATA_RANGE`.
+    /// Returns `nil` safely if the firmware's `trimCursor` is sentinel (`0xFFFFFFFF`) or out of range.
+    public static func estimateRemainingPagesFromTrim(
+        trimCursor: UInt32,
+        writePage: Int?,
+        readPage: Int?,
+        capacity: Int?,
+        startBacklogPages: Int?
+    ) -> Int? {
+        guard trimCursor != 0xFFFF_FFFF,
+              let u = readPage, let w = writePage, let t = capacity,
+              let startP = startBacklogPages,
+              t > 0, u >= 0, u < t, w >= 0, w < t, startP > 0 else {
+            return nil
+        }
+        let trimPage = Int(trimCursor)
+        guard trimPage >= 0, trimPage < t else { return nil }
+        // Distance already walked forward along the modular ring from initial readPage `u` to `trimPage`
+        let walked = trimPage >= u ? (trimPage - u) : (trimPage + (t - u))
+        // Guard against bogus/unrelated cursor spaces: walked must stay within [0, startP + 256]
+        guard walked >= 0, walked <= startP + 256 else { return nil }
+        return max(0, startP - walked)
+    }
+
+    /// Computes strictly truthful offload progress in `[0.0, 0.99]` (`1.0` is reached ONLY on `HISTORY_COMPLETE`).
+    ///
+    /// Rules:
+    /// 1. When hardware page backlog (`startBacklogPages` + `currentBacklogPages`) is known, progress is **strictly**
+    ///    `drainedPages / startBacklogPages` — NEVER overridden by chunk timestamps and NEVER inflated by fake per-chunk creep!
+    /// 2. Only when page counts are unavailable does it fall back to the real timestamp span (`[oldest/first -> newest]`).
+    /// 3. Only when neither pages nor timestamps exist does it use a conservative asymptotic curve (capped at 90%).
     public static func computeProgress(
         oldestUnix: Int?,
         firstChunkUnix: Int? = nil,
@@ -150,12 +182,16 @@ public enum WhoopOffloadProgressCalculator: Sendable {
         framesInSession: Int,
         previousProgress: Double?
     ) -> Double {
-        let floorPrev = max(0.02, min(0.99, previousProgress ?? 0.02))
-        var candidates: [Double] = [floorPrev]
-        var hasRealSpan = false
+        let floorPrev = max(0.0, min(0.99, previousProgress ?? 0.0))
 
-        // On real WHOOP 4.0 frames `DataRange.oldestUnix` is often nil, while the strap drains
-        // strictly oldest-first — so the very first HISTORY_END chunk's unix anchors the real span!
+        // 1. Authoritative hardware ring-page ratio (100% real, immune to timestamp jumps & zero fake creep!)
+        if let startP = startBacklogPages, startP > 0, let curP = currentBacklogPages, curP >= 0 {
+            let drained = max(0, startP - curP)
+            let pageRatio = min(0.99, max(0.0, Double(drained) / Double(startP)))
+            return max(floorPrev, pageRatio)
+        }
+
+        // 2. Timestamp span fallback ONLY when hardware page counts are absent
         let effectiveStart: Int? = {
             if let o = oldestUnix, let f = firstChunkUnix { return min(o, f) }
             return oldestUnix ?? firstChunkUnix
@@ -166,33 +202,20 @@ public enum WhoopOffloadProgressCalculator: Sendable {
         }()
 
         if let startU = effectiveStart, let endU = effectiveEnd, let cur = currentChunkUnix,
-           endU > startU + 120, cur >= startU - 3600, cur <= endU + 3600 {
-            hasRealSpan = true
-            let ratio = Double(cur - startU) / Double(endU - startU)
-            candidates.append(min(0.99, max(0.03, ratio)))
+           endU > startU + 300, cur >= startU, cur <= endU + 300 {
+            let ratio = min(0.99, max(0.0, Double(cur - startU) / Double(endU - startU)))
+            return max(floorPrev, ratio)
         }
 
-        if let startP = startBacklogPages, startP > 0, let curP = currentBacklogPages, curP >= 0 {
-            hasRealSpan = true
-            let drained = max(0, startP - curP)
-            let ratio = Double(drained) / Double(startP)
-            candidates.append(min(0.99, max(0.03, ratio)))
+        // 3. Conservative unknown-span fallback
+        if chunksAckedInSession > 0 {
+            let asymptotic = 0.02 + 0.85 * (1.0 - exp(-Double(chunksAckedInSession) / 60.0))
+            return max(floorPrev, min(0.90, asymptotic))
         }
-
-        if !hasRealSpan {
-            if chunksAckedInSession > 0 {
-                // Smooth fallback ONLY when neither time span nor page backlog is known yet
-                let asymptotic = 0.06 + 0.90 * (1.0 - exp(-Double(chunksAckedInSession) / 22.0))
-                candidates.append(min(0.96, asymptotic))
-            } else if framesInSession > 0 {
-                candidates.append(min(0.05, 0.02 + Double(framesInSession) * 0.001))
-            }
-        } else if chunksAckedInSession > 0 {
-            // Subtle intra-batch advance so the bar visibly moves between page-counter refreshes
-            candidates.append(min(0.99, floorPrev + 0.003))
+        if framesInSession > 0 {
+            return max(floorPrev, min(0.03, Double(framesInSession) * 0.0002))
         }
-
-        return min(0.99, max(0.02, candidates.max() ?? 0.02))
+        return floorPrev
     }
 
     /// Decide on `HISTORY_COMPLETE` whether it is worth querying a fresh `GET_DATA_RANGE`

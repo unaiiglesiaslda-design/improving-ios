@@ -527,6 +527,10 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private var sessionNewestUnix: Int?
     private var strapClockDriftSeconds: Int?
     private var lastKnownBacklogPages: Int? = nil
+    private var sessionRingWritePage: Int? = nil
+    private var sessionRingReadPage: Int? = nil
+    private var sessionRingCapacity: Int? = nil
+    private var offloadSessionStartReadPage: Int? = nil
     private var lastBackfillAt: TimeInterval?
     private var lastSyncedChunkUnixValue: Int?
     private var lastSyncedTrimCursorValue: UInt32?
@@ -946,7 +950,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         )
         var diff = BleStateDiff()
         diff.offloadChunksAcked = offloadChunksAckedCount
-        if lastReportedOffloadProgress.map({ nextProg - $0 >= 0.008 }) ?? true {
+        if lastReportedOffloadProgress.map({ nextProg - $0 >= 0.002 }) ?? true {
             lastReportedOffloadProgress = nextProg
             diff.updateOffloadProgress = true
             diff.offloadProgress = nextProg
@@ -1575,7 +1579,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             offloadFirstChunkUnix = nil
             offloadCurrentChunkUnix = nil
             offloadSessionStartBacklogPages = lastKnownBacklogPages
-            lastReportedOffloadProgress = 0.02
+            offloadSessionStartReadPage = sessionRingReadPage
+            lastReportedOffloadProgress = 0.0
             diff.offloadChunksAcked = 0
             diff.offloadFramesThisSession = 0
             diff.offloadBatchIndex = 1
@@ -1584,7 +1589,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             diff.updateOffloadSessionStartBacklogPages = true
             diff.offloadSessionStartBacklogPages = offloadSessionStartBacklogPages
             diff.updateOffloadProgress = true
-            diff.offloadProgress = 0.02
+            diff.offloadProgress = 0.0
             // Quiesce competing realtime streams BEFORE offload so 100% of BLE radio airtime goes to HISTORICAL_DATA
             // AND WHOOP 4.0 permanently stops writing R10/R11 raw bloat into flash!
             let quiesceNoResp = (commandCharacteristic?.properties.contains(.writeWithoutResponse) == true)
@@ -1644,6 +1649,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         lastReportedOffloadProgress = nil
         offloadFirstChunkUnix = nil
         offloadCurrentChunkUnix = nil
+        offloadSessionStartReadPage = nil
         diff.isOffloadingHistory = false
         diff.updateBacklogPagesBehind = true
         diff.backlogPagesBehind = 0
@@ -1764,6 +1770,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         offloadFramesCount = 0
         offloadBatchIndexValue = 1
         offloadSessionStartBacklogPages = nil
+        offloadSessionStartReadPage = nil
         offloadFirstChunkUnix = nil
         offloadCurrentChunkUnix = nil
         lastReportedOffloadProgress = nil
@@ -1789,6 +1796,9 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         sessionNewestUnix = nil
         strapClockDriftSeconds = nil
         lastKnownBacklogPages = nil
+        sessionRingWritePage = nil
+        sessionRingReadPage = nil
+        sessionRingCapacity = nil
         currentSessionLastTrim = nil
         lastSessionCompletedTrim = nil
         autoContinueCountThisLink = 0
@@ -1907,22 +1917,25 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                     armOffloadStallWatchdog()
                     var fDiff = BleStateDiff()
                     fDiff.offloadFramesThisSession = offloadFramesCount
-                    let nextProg = WhoopOffloadProgressCalculator.computeProgress(
-                        oldestUnix: sessionOldestUnix,
-                        firstChunkUnix: offloadFirstChunkUnix,
-                        newestUnix: sessionNewestUnix,
-                        wallNowUnix: nowUnix,
-                        currentChunkUnix: offloadCurrentChunkUnix,
-                        startBacklogPages: offloadSessionStartBacklogPages,
-                        currentBacklogPages: lastKnownBacklogPages,
-                        chunksAckedInSession: offloadChunksAckedCount,
-                        framesInSession: offloadFramesCount,
-                        previousProgress: lastReportedOffloadProgress
-                    )
-                    if lastReportedOffloadProgress.map({ nextProg - $0 >= 0.01 }) ?? true {
-                        lastReportedOffloadProgress = nextProg
-                        fDiff.updateOffloadProgress = true
-                        fDiff.offloadProgress = nextProg
+                    // Only compute frame-based fallback progress when hardware page counts are absent
+                    if offloadSessionStartBacklogPages == nil {
+                        let nextProg = WhoopOffloadProgressCalculator.computeProgress(
+                            oldestUnix: sessionOldestUnix,
+                            firstChunkUnix: offloadFirstChunkUnix,
+                            newestUnix: sessionNewestUnix,
+                            wallNowUnix: nowUnix,
+                            currentChunkUnix: offloadCurrentChunkUnix,
+                            startBacklogPages: offloadSessionStartBacklogPages,
+                            currentBacklogPages: lastKnownBacklogPages,
+                            chunksAckedInSession: offloadChunksAckedCount,
+                            framesInSession: offloadFramesCount,
+                            previousProgress: lastReportedOffloadProgress
+                        )
+                        if lastReportedOffloadProgress.map({ nextProg - $0 >= 0.01 }) ?? true {
+                            lastReportedOffloadProgress = nextProg
+                            fDiff.updateOffloadProgress = true
+                            fDiff.offloadProgress = nextProg
+                        }
                     }
                     pushDiff(fDiff)
                 }
@@ -1967,6 +1980,18 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 offloadCurrentChunkUnix = Int(unix)
                 let rawChunk = pendingRawHistoryFrames
                 pendingRawHistoryFrames.removeAll(keepingCapacity: true)
+                var endDiff = BleStateDiff()
+                if let liveRemPages = WhoopOffloadProgressCalculator.estimateRemainingPagesFromTrim(
+                    trimCursor: trim,
+                    writePage: sessionRingWritePage,
+                    readPage: offloadSessionStartReadPage ?? sessionRingReadPage,
+                    capacity: sessionRingCapacity,
+                    startBacklogPages: offloadSessionStartBacklogPages
+                ) {
+                    lastKnownBacklogPages = liveRemPages
+                    endDiff.updateBacklogPagesBehind = true
+                    endDiff.backlogPagesBehind = liveRemPages
+                }
                 let nextProg = WhoopOffloadProgressCalculator.computeProgress(
                     oldestUnix: sessionOldestUnix,
                     firstChunkUnix: offloadFirstChunkUnix,
@@ -1979,10 +2004,9 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                     framesInSession: offloadFramesCount,
                     previousProgress: lastReportedOffloadProgress
                 )
-                var endDiff = BleStateDiff()
                 endDiff.updateOffloadCurrentChunkUnix = true
                 endDiff.offloadCurrentChunkUnix = Int(unix)
-                if lastReportedOffloadProgress.map({ nextProg - $0 >= 0.008 }) ?? true {
+                if lastReportedOffloadProgress.map({ nextProg - $0 >= 0.002 }) ?? true {
                     lastReportedOffloadProgress = nextProg
                     endDiff.updateOffloadProgress = true
                     endDiff.offloadProgress = nextProg
@@ -2121,14 +2145,37 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                !DataRange.isPendingResponse(raw, cmdOff: cmdOff) {
                 sessionOldestUnix = DataRange.oldestUnix(from: raw)
                 sessionNewestUnix = DataRange.newestUnix(from: raw, wallNowUnix: nowUnix, futureSkewSeconds: 86_400)
-                if let behind = DataRange.pagesBehind(from: raw, cmdOff: cmdOff) {
-                    lastKnownBacklogPages = behind
+                if let rp = DataRange.ringPointers(from: raw, cmdOff: cmdOff) {
+                    sessionRingWritePage = rp.writePage
+                    sessionRingReadPage = rp.readPage
+                    sessionRingCapacity = rp.capacity
+                    lastKnownBacklogPages = rp.pagesBehind
                     diff.updateBacklogPagesBehind = true
-                    diff.backlogPagesBehind = behind
-                    if isOffloadingHistory && offloadSessionStartBacklogPages == nil && behind > 0 {
-                        offloadSessionStartBacklogPages = behind
+                    diff.backlogPagesBehind = rp.pagesBehind
+                    if isOffloadingHistory && offloadSessionStartBacklogPages == nil && rp.pagesBehind > 0 {
+                        offloadSessionStartBacklogPages = rp.pagesBehind
+                        offloadSessionStartReadPage = rp.readPage
                         diff.updateOffloadSessionStartBacklogPages = true
-                        diff.offloadSessionStartBacklogPages = behind
+                        diff.offloadSessionStartBacklogPages = rp.pagesBehind
+                    }
+                    if isOffloadingHistory {
+                        let nextProg = WhoopOffloadProgressCalculator.computeProgress(
+                            oldestUnix: sessionOldestUnix,
+                            firstChunkUnix: offloadFirstChunkUnix,
+                            newestUnix: sessionNewestUnix,
+                            wallNowUnix: nowUnix,
+                            currentChunkUnix: offloadCurrentChunkUnix,
+                            startBacklogPages: offloadSessionStartBacklogPages,
+                            currentBacklogPages: lastKnownBacklogPages,
+                            chunksAckedInSession: offloadChunksAckedCount,
+                            framesInSession: offloadFramesCount,
+                            previousProgress: lastReportedOffloadProgress
+                        )
+                        if lastReportedOffloadProgress.map({ nextProg - $0 >= 0.002 }) ?? true {
+                            lastReportedOffloadProgress = nextProg
+                            diff.updateOffloadProgress = true
+                            diff.offloadProgress = nextProg
+                        }
                     }
                     hasDiff = true
                 }

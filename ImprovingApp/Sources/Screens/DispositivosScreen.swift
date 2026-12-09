@@ -2866,13 +2866,26 @@ private struct WhoopBleStatusHeaderRow: View {
         if store.whoopOffloadingHistory {
             let chunks = telemetry.offloadChunksAcked
             let pctStr = telemetry.offloadProgress.map { "\(Int(($0 * 100).rounded()))%" }
-            if let pages = telemetry.backlogPagesBehind, pages > 0 {
+            if let startPages = telemetry.offloadSessionStartBacklogPages, startPages > 0,
+               let remRaw = telemetry.backlogPagesBehind {
+                let rem = min(startPages, max(0, remRaw))
+                let done = max(0, startPages - rem)
+                let doneStr = WhoopOffloadProgressCard.formatPagesCount(done)
+                let startStr = WhoopOffloadProgressCard.formatPagesCount(startPages)
+                let remStr = WhoopOffloadProgressCard.formatPagesCount(rem)
                 if let pct = pctStr {
-                    return "Descargando \(pct) · \(chunks) bloques (~\(pages) págs.)"
+                    return "Descargando \(pct) · \(doneStr)/\(startStr) págs. (quedan \(remStr))"
+                }
+                return "Descargando \(doneStr)/\(startStr) págs. (quedan \(remStr))"
+            }
+            if let pages = telemetry.backlogPagesBehind, pages > 0 {
+                let pStr = WhoopOffloadProgressCard.formatPagesCount(pages)
+                if let pct = pctStr {
+                    return "Descargando \(pct) · \(chunks) bloques (quedan \(pStr) págs.)"
                 }
                 return chunks > 0
-                    ? "Descargando historial… (\(pages) págs. · \(chunks) bloques)"
-                    : "Descargando historial… (\(pages) págs. pendientes)"
+                    ? "Descargando historial… (\(pStr) págs. · \(chunks) bloques)"
+                    : "Descargando historial… (\(pStr) págs. pendientes)"
             }
             if let pct = pctStr {
                 return "Descargando \(pct) · \(chunks) bloques guardados"
@@ -2997,6 +3010,18 @@ struct WhoopOffloadProgressCard: View {
         return f
     }()
 
+    private static let pagesFormatter: NumberFormatter = {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.locale = Locale(identifier: "es_ES")
+        return f
+    }()
+
+    static func formatPagesCount(_ count: Int) -> String {
+        let clamped = max(0, count)
+        return pagesFormatter.string(from: NSNumber(value: clamped)) ?? "\(clamped)"
+    }
+
     private var formattedCursorLabel: String? {
         guard let unix = telemetry.offloadCurrentChunkUnix else { return nil }
         let dt = Date(timeIntervalSince1970: TimeInterval(unix))
@@ -3008,7 +3033,7 @@ struct WhoopOffloadProgressCard: View {
 
     var body: some View {
         if telemetry.isOffloadingHistory {
-            let pct = max(0.02, min(1.0, telemetry.offloadProgress ?? 0.02))
+            let pct = max(0.0, min(1.0, telemetry.offloadProgress ?? 0.0))
             let pctInt = Int((pct * 100.0).rounded())
 
             let content = VStack(alignment: .leading, spacing: compact ? 6 : 8) {
@@ -3049,19 +3074,31 @@ struct WhoopOffloadProgressCard: View {
                                     endPoint: .trailing
                                 )
                             )
-                            .frame(width: max(8, geo.size.width * pct))
+                            .frame(width: pct > 0 ? max(8, geo.size.width * pct) : 6)
                             .animation(.easeOut(duration: 0.25), value: pct)
                     }
                 }
                 .frame(height: compact ? 6 : 8)
 
                 HStack(spacing: 6) {
-                    let pagesSuffix = telemetry.backlogPagesBehind.flatMap { $0 > 0 ? " · ~\($0) págs." : nil } ?? ""
-                    Text("\(telemetry.offloadChunksAcked) bloques · \(telemetry.offloadFramesThisSession) paq.\(pagesSuffix)")
+                    let progressDetailText: String = {
+                        if let startPages = telemetry.offloadSessionStartBacklogPages, startPages > 0,
+                           let remRaw = telemetry.backlogPagesBehind {
+                            let rem = min(startPages, max(0, remRaw))
+                            let done = max(0, startPages - rem)
+                            return "\(Self.formatPagesCount(done)) / \(Self.formatPagesCount(startPages)) págs. · quedan \(Self.formatPagesCount(rem))"
+                        }
+                        if let remRaw = telemetry.backlogPagesBehind, remRaw > 0 {
+                            return "\(telemetry.offloadChunksAcked) bloques · quedan \(Self.formatPagesCount(remRaw)) págs."
+                        }
+                        return "\(telemetry.offloadChunksAcked) bloques · \(telemetry.offloadFramesThisSession) paq."
+                    }()
+                    Text(progressDetailText)
                         .font(ImprovingFont.caption(10.5))
                         .monospacedDigit()
                         .foregroundColor(BevelColors.textSecondary)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.82)
                     Spacer(minLength: 4)
                     if let cursor = formattedCursorLabel {
                         Text(cursor)

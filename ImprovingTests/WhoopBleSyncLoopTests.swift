@@ -69,52 +69,100 @@ final class WhoopBleSyncLoopTests: XCTestCase {
         XCTAssertTrue(WhoopConnectionDiagnostics.describeError(timeoutErr).contains("connectionTimeout"))
     }
 
-    func testOffloadProgressMonotonicReaches98PctWithoutOldestUnixAndStallBackoff() {
-        // Real WHOOP 4.0 frames often have oldestUnix == nil; firstChunkUnix anchors the real span
-        let p1 = WhoopOffloadProgressCalculator.computeProgress(
+    func testOffloadProgressStrictlyTracksRealPagesWithoutFalse98PctJump() {
+        // Real 46,000-page WHOOP 4.0 backlog: even if a chunk timestamp jumps close to newestUnix,
+        // hardware page progress MUST stay strictly truthful (~1.1%, NEVER jumping to 98%!)
+        let pEarly = WhoopOffloadProgressCalculator.computeProgress(
             oldestUnix: nil,
             firstChunkUnix: 1_760_000_000,
             newestUnix: 1_760_010_000,
             wallNowUnix: 1_760_010_000,
-            currentChunkUnix: 1_760_002_500,
-            startBacklogPages: 200,
-            currentBacklogPages: 160,
-            chunksAckedInSession: 4,
-            framesInSession: 40,
-            previousProgress: 0.02
+            currentChunkUnix: 1_760_009_900, // near-now timestamp that used to fake 98%!
+            startBacklogPages: 46_000,
+            currentBacklogPages: 45_500,     // only 500 of 46,000 pages drained
+            chunksAckedInSession: 15,
+            framesInSession: 300,
+            previousProgress: 0.0
         )
-        XCTAssertGreaterThanOrEqual(p1, 0.24)
-        XCTAssertLessThanOrEqual(p1, 0.99)
+        XCTAssertEqual(pEarly, 500.0 / 46_000.0, accuracy: 0.001, "Page ratio must NOT be hijacked by chunk unix!")
 
-        // Near end of real span reaches >= 98% (never stuck at 93% asymptotic ceiling!)
+        // Calling computeProgress 400 times with unchanged remaining pages MUST produce ZERO fake creep!
+        var prev = pEarly
+        for i in 1...400 {
+            prev = WhoopOffloadProgressCalculator.computeProgress(
+                oldestUnix: nil,
+                firstChunkUnix: 1_760_000_000,
+                newestUnix: 1_760_010_000,
+                wallNowUnix: 1_760_010_000,
+                currentChunkUnix: 1_760_009_900,
+                startBacklogPages: 46_000,
+                currentBacklogPages: 45_500,
+                chunksAckedInSession: 15 + i,
+                framesInSession: 300 + i * 16,
+                previousProgress: prev
+            )
+        }
+        XCTAssertEqual(prev, pEarly, accuracy: 0.0001, "Repeated updates without page drainage must NEVER creep to 98%!")
+
+        // Halfway through 46k pages (23,000 left) → exact 50%
+        let pHalf = WhoopOffloadProgressCalculator.computeProgress(
+            oldestUnix: nil,
+            firstChunkUnix: 1_760_000_000,
+            newestUnix: 1_760_010_000,
+            wallNowUnix: 1_760_010_000,
+            currentChunkUnix: 1_760_005_000,
+            startBacklogPages: 46_000,
+            currentBacklogPages: 23_000,
+            chunksAckedInSession: 600,
+            framesInSession: 12_000,
+            previousProgress: prev
+        )
+        XCTAssertEqual(pHalf, 0.50, accuracy: 0.001)
+
+        // Near end (460 left out of 46,000) → 99%
         let pNearEnd = WhoopOffloadProgressCalculator.computeProgress(
             oldestUnix: nil,
             firstChunkUnix: 1_760_000_000,
             newestUnix: 1_760_010_000,
             wallNowUnix: 1_760_010_000,
             currentChunkUnix: 1_760_009_850,
-            startBacklogPages: 200,
-            currentBacklogPages: 10,
-            chunksAckedInSession: 95,
-            framesInSession: 950,
-            previousProgress: p1
+            startBacklogPages: 46_000,
+            currentBacklogPages: 460,
+            chunksAckedInSession: 1200,
+            framesInSession: 24_000,
+            previousProgress: pHalf
         )
-        XCTAssertGreaterThanOrEqual(pNearEnd, 0.98)
+        XCTAssertEqual(pNearEnd, 0.99, accuracy: 0.001)
 
-        // Never regresses even if currentChunkUnix lags behind prior progress
-        let p2 = WhoopOffloadProgressCalculator.computeProgress(
-            oldestUnix: nil,
-            firstChunkUnix: 1_760_000_000,
-            newestUnix: 1_760_010_000,
-            wallNowUnix: 1_760_010_000,
-            currentChunkUnix: 1_760_001_000,
-            startBacklogPages: 200,
-            currentBacklogPages: 170,
-            chunksAckedInSession: 96,
-            framesInSession: 960,
-            previousProgress: pNearEnd
+        // Live trim_cursor page tracking (both non-wrapped and ring-wrapped around T=131072)
+        XCTAssertEqual(
+            WhoopOffloadProgressCalculator.estimateRemainingPagesFromTrim(
+                trimCursor: 45_000,
+                writePage: 90_000,
+                readPage: 44_000,
+                capacity: 131_072,
+                startBacklogPages: 46_000
+            ),
+            45_000
         )
-        XCTAssertGreaterThanOrEqual(p2, pNearEnd)
+        XCTAssertEqual(
+            WhoopOffloadProgressCalculator.estimateRemainingPagesFromTrim(
+                trimCursor: 1_000, // wrapped past 131,072 from readPage=110,000 (walked = 22,072)
+                writePage: 24_928,
+                readPage: 110_000,
+                capacity: 131_072,
+                startBacklogPages: 46_000
+            ),
+            46_000 - 22_072
+        )
+        // Sentinel or out-of-range trim_cursor safely returns nil
+        XCTAssertNil(WhoopOffloadProgressCalculator.estimateRemainingPagesFromTrim(
+            trimCursor: 0xFFFF_FFFF,
+            writePage: 90_000,
+            readPage: 44_000,
+            capacity: 131_072,
+            startBacklogPages: 46_000
+        ))
 
         XCTAssertEqual(WhoopOffloadProgressCalculator.stallRetryBackoffSeconds(attempt: 0), 6.0)
         XCTAssertEqual(WhoopOffloadProgressCalculator.stallRetryBackoffSeconds(attempt: 1), 12.0)
