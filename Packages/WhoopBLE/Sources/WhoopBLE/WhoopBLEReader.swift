@@ -63,15 +63,15 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         case disconnected
     }
 
-    // Standard SIG UUIDs
-    public static let heartRateServiceUUID      = CBUUID(string: "180D")
-    public static let heartRateMeasurementUUID  = CBUUID(string: "2A37")
-    public static let batteryServiceUUID        = CBUUID(string: "180F")
-    public static let batteryLevelUUID          = CBUUID(string: "2A19")
-    public static let deviceInfoServiceUUID     = CBUUID(string: "180A")
-    public static let disModelNumberUUID        = CBUUID(string: "2A24")
-    public static let disSerialNumberUUID       = CBUUID(string: "2A25")
-    public static let disHardwareRevisionUUID   = CBUUID(string: "2A27")
+    // Standard SIG UUIDs (nonisolated constants so BleCore background queue accesses them with zero Swift 6 warnings)
+    public nonisolated static let heartRateServiceUUID      = CBUUID(string: "180D")
+    public nonisolated static let heartRateMeasurementUUID  = CBUUID(string: "2A37")
+    public nonisolated static let batteryServiceUUID        = CBUUID(string: "180F")
+    public nonisolated static let batteryLevelUUID          = CBUUID(string: "2A19")
+    public nonisolated static let deviceInfoServiceUUID     = CBUUID(string: "180A")
+    public nonisolated static let disModelNumberUUID        = CBUUID(string: "2A24")
+    public nonisolated static let disSerialNumberUUID       = CBUUID(string: "2A25")
+    public nonisolated static let disHardwareRevisionUUID   = CBUUID(string: "2A27")
 
     // Published live state (mutations deduplicated before hopping to @MainActor)
     @Published public private(set) var connectionState: ConnectionState = .idle
@@ -110,6 +110,25 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
             return false
         }
         return batteryCharging
+    }
+
+    /// Pure per-characteristic frame reassembly helper (used by unit tests to verify interleaved
+    /// CMD/EVENT/DATA BLE notifications never corrupt multi-fragment WHOOP historical frames).
+    public nonisolated static func reassemblePerCharacteristic(
+        _ packets: [(characteristicId: String, bytes: [UInt8])],
+        family: DeviceFamily
+    ) -> [[UInt8]] {
+        var buffers: [String: Reassembler] = [:]
+        var out: [[UInt8]] = []
+        for pkt in packets {
+            let r = buffers[pkt.characteristicId] ?? {
+                let fresh = Reassembler(family: family)
+                buffers[pkt.characteristicId] = fresh
+                return fresh
+            }()
+            out.append(contentsOf: r.feed(pkt.bytes))
+        }
+        return out
     }
 
     /// Number of serialized BLE writes currently queued behind the in-flight command.
@@ -394,9 +413,11 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     // Background state restoration slots (populated synchronously inside willRestoreState, executed once .poweredOn!)
     private var pendingRestoredConnectedPeripheral: CBPeripheral?
     private var pendingRestoredConnectPeripheral: CBPeripheral?
+    private var pendingRestoredForceResubscribe: Bool = false
 
-    // Per-link protocol state
-    private var reassembler: Reassembler
+    // Per-link protocol state (one Reassembler per notify characteristic UUID so interleaved CMD/EVENT/DATA
+    // notifications NEVER corrupt fragmented multi-packet HISTORICAL_DATA or HISTORY_END frames!)
+    private var reassemblers: [CBUUID: Reassembler] = [:]
     private var commandSeq: UInt8 = 1
     private var bondProbeSent: Bool = false
     private var bondRetryCount: Int = 0
@@ -404,6 +425,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private var gotClockReplyThisLink: Bool = false
     private var gotDataRangeReplyThisLink: Bool = false
     private var autoOffloadDispatchedThisLink: Bool = false
+    private var clockCorrectionAttemptedThisLink: Bool = false
     private var isOffloadingHistory: Bool = false
     private var liveImuStreamingEnabled: Bool = false
     private var pendingHistoryFrames: [ParsedFrame] = []
@@ -417,6 +439,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private var offloadStallWatchdogWorkItem: DispatchWorkItem?
     private var handshakeRetryWorkItem: DispatchWorkItem?
     private var failReconnectWorkItem: DispatchWorkItem?
+    private var autoContinueWorkItem: DispatchWorkItem?
     private var periodicBackfillTimer: DispatchSourceTimer?
 
     // Strap metadata & backfill pacing
@@ -428,9 +451,13 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private var sessionOldestUnix: Int?
     private var sessionNewestUnix: Int?
     private var strapClockDriftSeconds: Int?
+    private var lastKnownBacklogPages: Int? = nil
     private var lastBackfillAt: TimeInterval?
     private var emptySyncStreak: Int = 0
     private var currentOffloadReceivedRecords: Bool = false
+    private var currentSessionLastTrim: UInt32? = nil
+    private var lastSessionCompletedTrim: UInt32? = nil
+    private var autoContinueCountThisLink: Int = 0
     private var lastPublishedHrBpm: Int?
     private var lastPublishedHrAt: TimeInterval = 0
 
@@ -457,7 +484,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         self.lastKnownStrapUUID = initialUUID
         self.strapName = initialStrapName
         self.autoReconnectEnabled = initialAutoReconnect
-        self.reassembler = Reassembler(family: initialModel.deviceFamily)
+        self.reassemblers = [:]
         super.init()
     }
 
@@ -691,11 +718,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     func requestHistoricalData(manual: Bool) {
         bleQueue.async { [weak self] in
             guard let self else { return }
-            if manual {
-                self.startHistoricalOffloadNow()
-            } else {
-                self.triggerBackfillOnQueue(trigger: .periodic)
-            }
+            self.triggerBackfillOnQueue(trigger: manual ? .manual : .periodic)
         }
     }
 
@@ -703,6 +726,9 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         bleQueue.async { [weak self] in
             guard let self, endData.count >= 8 else { return }
             let payload: [UInt8] = [0x01] + Array(endData.prefix(8))
+            if self.isOffloadingHistory {
+                self.armOffloadStallWatchdog()
+            }
             self.sendCommandOnQueue(.historicalDataResult, payload: payload, withResponse: true)
         }
     }
@@ -921,7 +947,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         }
         connectedModel = model
         activeFamily = model.deviceFamily
-        reassembler = Reassembler(family: activeFamily)
+        reassemblers.removeAll()
         if let name = p.name, !name.isEmpty {
             strapName = name
         }
@@ -942,7 +968,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         emit(.log("\(reason): \(strapName ?? model.displayName)"))
     }
 
-    private func attachAlreadyConnectedPeripheral(_ p: CBPeripheral) {
+    private func attachAlreadyConnectedPeripheral(_ p: CBPeripheral, forceResubscribe: Bool = false) {
         peripheral = p
         peripheral?.delegate = self
         if let name = p.name, !name.isEmpty {
@@ -967,8 +993,15 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 for c in chars {
                     if c.uuid == cmdUUID {
                         foundCmd = c
-                    } else if (c.properties.contains(.notify) || c.properties.contains(.indicate)) && !c.isNotifying {
-                        p.setNotifyValue(true, for: c)
+                    } else if c.properties.contains(.notify) || c.properties.contains(.indicate) {
+                        if forceResubscribe && c.isNotifying {
+                            // iOS #613: restored peripherals often report isNotifying == true while dropping packets;
+                            // force off -> on so bluetoothd genuinely re-establishes notification delivery!
+                            p.setNotifyValue(false, for: c)
+                        }
+                        if forceResubscribe || !c.isNotifying {
+                            p.setNotifyValue(true, for: c)
+                        }
                     }
                 }
             }
@@ -1001,7 +1034,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             targetModel = detected
             activeFamily = detected.deviceFamily
             if changed {
-                reassembler = Reassembler(family: activeFamily)
+                reassemblers.removeAll()
             }
             UserDefaults.standard.set(detected.rawValue, forKey: Self.selectedModelKey)
             var diff = BleStateDiff()
@@ -1049,33 +1082,77 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             sendCommandOnQueue(.getDataRange, payload: [0x00], withResponse: true)
         }
 
-        // Fallback safety timer: if firmware skips GET_CLOCK or GET_DATA_RANGE, still trigger offload after 2.4s!
+        // Fallback safety timer (4.0s): allows all 7 sequential withResponse handshake commands + GET_DATA_RANGE
+        // PENDING/SUCCESS double-reply to settle before starting offload, while still recovering if firmware omits a reply!
         pendingAutoOffloadWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            guard self.connectHandshakeDone, !self.autoOffloadDispatchedThisLink, !self.isOffloadingHistory else { return }
+            guard self.connectHandshakeDone, !self.autoOffloadDispatchedThisLink, !self.isOffloadingHistory, !self.liveImuStreamingEnabled else { return }
             if let drift = self.strapClockDriftSeconds, abs(drift) > 86_400 {
-                self.emit(.log("⚠ Reloj WHOOP desincronizado (\(drift)s): descarga inicial pospuesta"))
+                if !self.clockCorrectionAttemptedThisLink {
+                    self.sendSetClockNow(reasonDrift: drift)
+                }
+                self.emit(.log("⚠ Reloj WHOOP desincronizado (\(drift)s): corrección enviada, descarga pospuesta"))
                 return
             }
             self.autoOffloadDispatchedThisLink = true
             self.startHistoricalOffloadNow()
         }
         pendingAutoOffloadWorkItem = item
-        bleQueue.asyncAfter(deadline: .now() + 2.4, execute: item)
+        bleQueue.asyncAfter(deadline: .now() + 4.0, execute: item)
+    }
+
+    private func sendSetClockNow(reasonDrift: Int) {
+        guard peripheral != nil, commandCharacteristic != nil else { return }
+        clockCorrectionAttemptedThisLink = true
+        let nowU32 = UInt32(clamping: Int64(Date().timeIntervalSince1970.rounded()))
+        sendCommandOnQueue(.setClock, payload: WhoopCommand.setClockPayload(epochSec: nowU32), withResponse: true)
+        if activeFamily == .whoop4 {
+            // WHOOP 4.0 fw 41.17.x latches only the legacy 9-byte SET_CLOCK form; newer firmware latches 8-byte.
+            sendCommandOnQueue(.setClock, payload: WhoopCommand.setClockPayloadLegacy(epochSec: nowU32), withResponse: true)
+        }
+        emit(.log("↻ Corrigiendo reloj interno WHOOP (desfase \(reasonDrift)s)"))
+        // Re-read GET_CLOCK right after SET_CLOCK so the session clock ref updates cleanly!
+        sendCommandOnQueue(.getClock, payload: [0x00], withResponse: true)
     }
 
     private func triggerGatedHistoricalOffloadIfReady() {
-        guard connectHandshakeDone, !autoOffloadDispatchedThisLink, !isOffloadingHistory else { return }
+        guard connectHandshakeDone, !autoOffloadDispatchedThisLink, !isOffloadingHistory, !liveImuStreamingEnabled else { return }
         guard gotClockReplyThisLink && gotDataRangeReplyThisLink else { return }
         autoOffloadDispatchedThisLink = true
         pendingAutoOffloadWorkItem?.cancel()
         pendingAutoOffloadWorkItem = nil
+        // If an auto-continue pass's fresh GET_DATA_RANGE confirms 0 pages left, finish immediately without a redundant empty offload!
+        if autoContinueCountThisLink > 0, lastKnownBacklogPages == 0 {
+            autoContinueCountThisLink = 0
+            emit(.historicalComplete)
+            return
+        }
         startHistoricalOffloadNow()
     }
 
     private func triggerBackfillOnQueue(trigger: BackfillTrigger) {
-        guard connectionState == .ready, connectHandshakeDone, commandCharacteristic != nil, !isOffloadingHistory, !liveImuStreamingEnabled else { return }
+        if isOffloadingHistory {
+            if trigger == .manual {
+                emit(.log("Descarga histórica WHOOP ya en curso"))
+            }
+            return
+        }
+        if liveImuStreamingEnabled {
+            if trigger == .manual {
+                emit(.log("Sincronización pausada durante sesión VBT 100 Hz"))
+            }
+            return
+        }
+        guard connectionState == .ready, connectHandshakeDone, commandCharacteristic != nil else {
+            if trigger == .manual {
+                emit(.log("WHOOP no lista para sincronizar (esperando enlace)"))
+            }
+            return
+        }
+        if trigger != .autoContinue {
+            autoContinueCountThisLink = 0
+        }
         let now = Date().timeIntervalSince1970
         let clockUntrusted = (strapClockDriftSeconds.map { abs($0) > 86_400 } ?? false)
         guard BackfillPolicy.shouldRun(
@@ -1087,31 +1164,42 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         ) else {
             return
         }
+        autoContinueWorkItem?.cancel()
+        autoContinueWorkItem = nil
         gotClockReplyThisLink = false
         gotDataRangeReplyThisLink = false
         autoOffloadDispatchedThisLink = false
+        if trigger == .manual {
+            // Allow manual sync to re-attempt SET_CLOCK if the strap clock drifted again
+            clockCorrectionAttemptedThisLink = false
+            emit(.log("Solicitando historial almacenado en WHOOP…"))
+        }
         sendCommandOnQueue(.getClock, payload: [0x00], withResponse: true)
         sendCommandOnQueue(.getDataRange, payload: [0x00], withResponse: true)
-        // Gate offload behind fresh GET_CLOCK + GET_DATA_RANGE replies (2.4s safety fallback if firmware omits one)
+        // Gate offload behind fresh GET_CLOCK + GET_DATA_RANGE replies (4.0s safety fallback if firmware omits one)
         pendingAutoOffloadWorkItem?.cancel()
         let fallbackItem = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            guard self.connectHandshakeDone, !self.autoOffloadDispatchedThisLink, !self.isOffloadingHistory else { return }
+            guard self.connectHandshakeDone, !self.autoOffloadDispatchedThisLink, !self.isOffloadingHistory, !self.liveImuStreamingEnabled else { return }
             if let drift = self.strapClockDriftSeconds, abs(drift) > 86_400 {
-                self.emit(.log("⚠ Reloj WHOOP desincronizado (\(drift)s): descarga pospuesta hasta corregir reloj"))
+                if !self.clockCorrectionAttemptedThisLink {
+                    self.sendSetClockNow(reasonDrift: drift)
+                }
+                self.emit(.log("⚠ Reloj WHOOP desincronizado (\(drift)s): corrección enviada, descarga pospuesta"))
                 return
             }
             self.autoOffloadDispatchedThisLink = true
             self.startHistoricalOffloadNow()
         }
         pendingAutoOffloadWorkItem = fallbackItem
-        bleQueue.asyncAfter(deadline: .now() + 2.4, execute: fallbackItem)
+        bleQueue.asyncAfter(deadline: .now() + 4.0, execute: fallbackItem)
     }
 
     private func startHistoricalOffloadNow() {
-        guard peripheral != nil, commandCharacteristic != nil else { return }
+        guard peripheral != nil, commandCharacteristic != nil, !isOffloadingHistory, !liveImuStreamingEnabled else { return }
         pendingHistoryFrames.removeAll(keepingCapacity: true)
         currentOffloadReceivedRecords = false
+        currentSessionLastTrim = nil
         lastBackfillAt = Date().timeIntervalSince1970
         setOffloadingHistory(true)
         armOffloadStallWatchdog()
@@ -1132,11 +1220,15 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             guard let self, self.isOffloadingHistory else { return }
             self.pendingHistoryFrames.removeAll(keepingCapacity: true)
             self.setOffloadingHistory(false)
-            self.emit(.log("Descarga histórica en pausa (sin respuesta de la pulsera tras 18s)"))
+            // Ask the strap to exit any stuck historical TX cleanly (non-destructive, unacked chunks stay safe in flash)
+            if self.peripheral != nil, self.commandCharacteristic != nil {
+                self.sendCommandOnQueue(.abortHistoricalTransmits, payload: [0x00], withResponse: true)
+            }
+            self.emit(.log("Descarga histórica en pausa (sin respuesta de la pulsera tras 45s)"))
             self.emit(.historicalStalled)
         }
         offloadStallWatchdogWorkItem = item
-        bleQueue.asyncAfter(deadline: .now() + 18.0, execute: item)
+        bleQueue.asyncAfter(deadline: .now() + 45.0, execute: item)
     }
 
     private func startPeriodicBackfillTimer() {
@@ -1161,6 +1253,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         handshakeRetryWorkItem = nil
         failReconnectWorkItem?.cancel()
         failReconnectWorkItem = nil
+        autoContinueWorkItem?.cancel()
+        autoContinueWorkItem = nil
         periodicBackfillTimer?.cancel()
         periodicBackfillTimer = nil
     }
@@ -1170,6 +1264,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         commandQueue.removeAll()
         updateQueuedCountSnapshot()
         isWriteInFlight = false
+        reassemblers.removeAll()
         if clearPeripheral {
             peripheral?.delegate = nil
             peripheral = nil
@@ -1181,6 +1276,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         gotClockReplyThisLink = false
         gotDataRangeReplyThisLink = false
         autoOffloadDispatchedThisLink = false
+        clockCorrectionAttemptedThisLink = false
         liveImuStreamingEnabled = false
         var imuDiff = BleStateDiff()
         imuDiff.isLiveImuStreaming = false
@@ -1194,6 +1290,10 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         sessionOldestUnix = nil
         sessionNewestUnix = nil
         strapClockDriftSeconds = nil
+        lastKnownBacklogPages = nil
+        currentSessionLastTrim = nil
+        lastSessionCompletedTrim = nil
+        autoContinueCountThisLink = 0
 
         var diff = BleStateDiff()
         if isOffloadingHistory {
@@ -1231,6 +1331,105 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
 
         let nowUnix = Int(Date().timeIntervalSince1970)
 
+        // Historical metadata state machine FIRST (HISTORY_START / HISTORY_END / HISTORY_COMPLETE)
+        if parsed.typeName == "METADATA" {
+            switch classifyHistoricalMeta(parsed) {
+            case .start:
+                setOffloadingHistory(true)
+                armOffloadStallWatchdog()
+                pendingHistoryFrames.removeAll(keepingCapacity: true)
+                return
+            case .end(let unix, let trim):
+                armOffloadStallWatchdog()
+                currentSessionLastTrim = trim
+                let chunk = pendingHistoryFrames
+                pendingHistoryFrames.removeAll(keepingCapacity: true)
+                let streams = extractHistoricalStreams(
+                    chunk,
+                    deviceClockRef: sessionDeviceClockRef ?? nowUnix,
+                    wallClockRef: sessionWallClockRef ?? nowUnix,
+                    family: activeFamily,
+                    sessionOldestUnix: sessionOldestUnix,
+                    sessionNewestUnix: sessionNewestUnix
+                )
+                if !streams.hr.isEmpty || !streams.rr.isEmpty || !streams.skinTemp.isEmpty
+                    || !streams.gravity.isEmpty || !streams.steps.isEmpty || !streams.ppgHr.isEmpty {
+                    currentOffloadReceivedRecords = true
+                }
+                let ackStart = (activeFamily == .whoop5) ? 21 : 17
+                let endData = raw.count >= ackStart + 8 ? Array(raw[ackStart..<(ackStart + 8)]) : []
+                emit(.historicalChunk(unix: unix, trimCursor: trim, endData: endData, streams: streams))
+                return
+            case .complete:
+                offloadStallWatchdogWorkItem?.cancel()
+                offloadStallWatchdogWorkItem = nil
+                pendingHistoryFrames.removeAll()
+                if currentOffloadReceivedRecords {
+                    emptySyncStreak = 0
+                } else if autoContinueCountThisLink == 0 {
+                    emptySyncStreak += 1
+                }
+                let trimAdvanced: Bool = {
+                    guard let cur = currentSessionLastTrim, cur != 0xFFFF_FFFF else { return false }
+                    return cur != lastSessionCompletedTrim
+                }()
+                if let cur = currentSessionLastTrim, cur != 0xFFFF_FFFF {
+                    lastSessionCompletedTrim = cur
+                }
+                let shouldContinue = currentOffloadReceivedRecords
+                    && trimAdvanced
+                    && (lastKnownBacklogPages ?? 0) > 15
+                    && autoContinueCountThisLink < 8
+                    && !liveImuStreamingEnabled
+                    && connectionState == .ready
+
+                var diff = BleStateDiff()
+                isOffloadingHistory = false
+                diff.isOffloadingHistory = false
+                if !shouldContinue {
+                    lastKnownBacklogPages = 0
+                    diff.updateBacklogPagesBehind = true
+                    diff.backlogPagesBehind = 0
+                }
+                pushDiff(diff)
+
+                if shouldContinue {
+                    autoContinueCountThisLink += 1
+                    emit(.log("Continuando descarga WHOOP (tanda \(autoContinueCountThisLink + 1), ~\(lastKnownBacklogPages ?? 0) págs. restantes)…"))
+                    autoContinueWorkItem?.cancel()
+                    let cont = DispatchWorkItem { [weak self] in
+                        self?.triggerBackfillOnQueue(trigger: .autoContinue)
+                    }
+                    autoContinueWorkItem = cont
+                    bleQueue.asyncAfter(deadline: .now() + 0.6, execute: cont)
+                } else {
+                    emit(.historicalComplete)
+                }
+                return
+            case .other:
+                break
+            }
+        }
+
+        // Route bulk offload frames (HISTORICAL_DATA, historical EVENT replays, CONSOLE_LOGS) cleanly into the offload
+        // buffer BEFORE live EVENT/charging handlers so replayed past events NEVER spoof live charging state or trigger backfill!
+        if isOffloadingHistory {
+            if parsed.typeName == "HISTORICAL_DATA" {
+                pendingHistoryFrames.append(parsed)
+                if pendingHistoryFrames.count == 1 || (pendingHistoryFrames.count & 15) == 0 {
+                    armOffloadStallWatchdog()
+                }
+                return
+            }
+            if parsed.typeName == "EVENT" || parsed.typeName == "CONSOLE_LOGS" {
+                if parsed.typeName == "EVENT" {
+                    pendingHistoryFrames.append(parsed)
+                }
+                armOffloadStallWatchdog()
+                return
+            }
+        }
+
         // Capture strap RTC clock, firmware version, and GET_DATA_RANGE window before historical offload begins
         if parsed.typeName == "COMMAND_RESPONSE" {
             var diff = BleStateDiff()
@@ -1243,6 +1442,14 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 diff.updateStrapClockDriftSeconds = true
                 diff.strapClockDriftSeconds = drift
                 hasDiff = true
+                if abs(drift) > 120 && !clockCorrectionAttemptedThisLink {
+                    sendSetClockNow(reasonDrift: drift)
+                    if abs(drift) > 86_400 {
+                        // Wait for post-SET_CLOCK GET_CLOCK readback before unlocking historical offload
+                        pushDiff(diff)
+                        return
+                    }
+                }
                 gotClockReplyThisLink = true
                 triggerGatedHistoricalOffloadIfReady()
             }
@@ -1257,6 +1464,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 sessionOldestUnix = DataRange.oldestUnix(from: raw)
                 sessionNewestUnix = DataRange.newestUnix(from: raw, wallNowUnix: nowUnix, futureSkewSeconds: 86_400)
                 if let behind = DataRange.pagesBehind(from: raw, cmdOff: cmdOff) {
+                    lastKnownBacklogPages = behind
                     diff.updateBacklogPagesBehind = true
                     diff.backlogPagesBehind = behind
                     hasDiff = true
@@ -1267,7 +1475,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             if hasDiff { pushDiff(diff) }
         }
 
-        // Strap-originated EVENT packet (e.g., HighFreqSyncPrompt, CHARGING_ON/OFF, BATTERY_PACK_CONNECTED/REMOVED, 5/MG packInfo 109)
+        // Live strap-originated EVENT packet (only outside active historical offload!)
         if parsed.typeName == "EVENT" {
             let evKind = parsed.parsed["event"]?.stringValue ?? ""
             if let transition = WhoopBLEReader.interpretChargingTransition(eventKind: evKind) {
@@ -1292,64 +1500,6 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 emit(.chargingState(isCharging: pack.present, packPercent: pack.present ? packPct : nil, timestamp: Date()))
             }
             triggerBackfillOnQueue(trigger: .strap)
-        }
-
-        // Historical metadata state machine (HISTORY_START / HISTORY_END / HISTORY_COMPLETE)
-        if parsed.typeName == "METADATA" {
-            switch classifyHistoricalMeta(parsed) {
-            case .start:
-                setOffloadingHistory(true)
-                armOffloadStallWatchdog()
-                pendingHistoryFrames.removeAll(keepingCapacity: true)
-                return
-            case .end(let unix, let trim):
-                armOffloadStallWatchdog()
-                let chunk = pendingHistoryFrames
-                pendingHistoryFrames.removeAll(keepingCapacity: true)
-                let streams = extractHistoricalStreams(
-                    chunk,
-                    deviceClockRef: sessionDeviceClockRef ?? nowUnix,
-                    wallClockRef: sessionWallClockRef ?? nowUnix,
-                    family: activeFamily,
-                    sessionOldestUnix: sessionOldestUnix,
-                    sessionNewestUnix: sessionNewestUnix
-                )
-                if !streams.hr.isEmpty || !streams.rr.isEmpty || !streams.skinTemp.isEmpty {
-                    currentOffloadReceivedRecords = true
-                }
-                let ackStart = (activeFamily == .whoop5) ? 21 : 17
-                let endData = raw.count >= ackStart + 8 ? Array(raw[ackStart..<(ackStart + 8)]) : []
-                emit(.historicalChunk(unix: unix, trimCursor: trim, endData: endData, streams: streams))
-                return
-            case .complete:
-                offloadStallWatchdogWorkItem?.cancel()
-                offloadStallWatchdogWorkItem = nil
-                pendingHistoryFrames.removeAll()
-                if currentOffloadReceivedRecords {
-                    emptySyncStreak = 0
-                } else {
-                    emptySyncStreak += 1
-                }
-                var diff = BleStateDiff()
-                isOffloadingHistory = false
-                diff.isOffloadingHistory = false
-                diff.updateBacklogPagesBehind = true
-                diff.backlogPagesBehind = 0
-                pushDiff(diff)
-                emit(.historicalComplete)
-                return
-            case .other:
-                break
-            }
-        }
-
-        if isOffloadingHistory && parsed.typeName == "HISTORICAL_DATA" {
-            pendingHistoryFrames.append(parsed)
-            // Refresh stall watchdog cleanly without churning every single frame (every 32 frames)
-            if (pendingHistoryFrames.count & 31) == 0 {
-                armOffloadStallWatchdog()
-            }
-            return
         }
 
         let streams = extractStreams(
@@ -1403,8 +1553,10 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         switch state {
         case .poweredOn:
             if let restoredConnected = pendingRestoredConnectedPeripheral {
+                let resub = pendingRestoredForceResubscribe
                 pendingRestoredConnectedPeripheral = nil
-                attachAlreadyConnectedPeripheral(restoredConnected)
+                pendingRestoredForceResubscribe = false
+                attachAlreadyConnectedPeripheral(restoredConnected, forceResubscribe: resub)
                 return
             }
             if let restoredPending = pendingRestoredConnectPeripheral {
@@ -1449,7 +1601,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         self.targetModel = restoredModel
         self.connectedModel = restoredModel
         self.activeFamily = restoredModel.deviceFamily
-        self.reassembler = Reassembler(family: self.activeFamily)
+        self.reassemblers.removeAll()
         self.autoReconnectEnabled = true
         self.userRequestedDisconnect = false
 
@@ -1467,9 +1619,10 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
 
         if p.state == .connected {
             if central.state == .poweredOn {
-                attachAlreadyConnectedPeripheral(p)
+                attachAlreadyConnectedPeripheral(p, forceResubscribe: true)
             } else {
                 pendingRestoredConnectedPeripheral = p
+                pendingRestoredForceResubscribe = true
                 setConnectionState(.discovering)
             }
         } else {
@@ -1716,8 +1869,14 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             return
         }
 
-        // Custom WHOOP service fragmented notification -> Reassembler -> parseFrame (100% off main thread!)
-        let completeFrames = reassembler.feed(bytes)
+        // Custom WHOOP service fragmented notification -> per-characteristic Reassembler -> parseFrame (100% off main thread!)
+        // Isolating buffers by characteristic UUID prevents CMD/EVENT packets from interleaving into multi-fragment DATA frames!
+        let charReassembler = reassemblers[uuid] ?? {
+            let r = Reassembler(family: activeFamily)
+            reassemblers[uuid] = r
+            return r
+        }()
+        let completeFrames = charReassembler.feed(bytes)
         for frame in completeFrames {
             handleCompleteFrame(frame)
         }

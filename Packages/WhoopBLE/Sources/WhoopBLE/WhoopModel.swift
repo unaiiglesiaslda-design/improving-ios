@@ -5,7 +5,7 @@ import WhoopProtocol
 /// exactly one device family instead of guessing — a WHOOP 4.0 scan finds a WHOOP 4 fast — but a scan
 /// that finds nothing rotates to the other family (`fallbackScanModel`) in case the persisted
 /// preference went stale after an update or restore.
-public enum WhoopModel: String, CaseIterable, Identifiable, Hashable {
+public enum WhoopModel: String, CaseIterable, Identifiable, Hashable, Sendable {
     case whoop4   = "WHOOP 4.0"
     case whoop5mg = "WHOOP 5.0 / MG"
 

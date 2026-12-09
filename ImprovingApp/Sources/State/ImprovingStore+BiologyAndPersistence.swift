@@ -1743,7 +1743,7 @@ extension ImprovingStore {
     /// and NEVER re-encoding `realHistory`, `coachThreads`, or untouched WHOOP days!
     func persistWhoopCachePartitionAsync(
         touchedDates: Set<String>? = nil,
-        completion: @escaping @Sendable () -> Void
+        completion: @escaping @Sendable (Bool) -> Void
     ) {
         let sqlite = sqliteStore
         let subset: [String: WhoopBleDailySensorCache]
@@ -1764,7 +1764,7 @@ extension ImprovingStore {
         let targetRev = whoopCacheRevision
         persistenceQueue.async { [weak self] in
             let committed = sqlite.upsertWhoopDaysOnly(subset, deleteDates: deletedDates)
-            completion()
+            completion(committed)
             let freshStats = sqlite.stats()
             guard let weakTarget = self else { return }
             Task { @MainActor [weak weakTarget] in

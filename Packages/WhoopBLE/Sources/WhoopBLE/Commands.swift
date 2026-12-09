@@ -264,6 +264,24 @@ public enum WhoopCommand: UInt8, CaseIterable {
 
     // MARK: Payload builders
 
+    /// SET_CLOCK (10) payload — 8-byte form `[seconds u32 LE][0, 0, 0, 0]` (WHOOP 4.0 modern & WHOOP 5.0/MG).
+    public static func setClockPayload(epochSec: UInt32) -> [UInt8] {
+        [UInt8(epochSec & 0xFF),
+         UInt8((epochSec >> 8) & 0xFF),
+         UInt8((epochSec >> 16) & 0xFF),
+         UInt8((epochSec >> 24) & 0xFF),
+         0x00, 0x00, 0x00, 0x00]
+    }
+
+    /// SET_CLOCK (10) payload — legacy 9-byte form `[seconds u32 LE][5 zeros]` required by WHOOP 4.0 fw 41.17.x.
+    public static func setClockPayloadLegacy(epochSec: UInt32) -> [UInt8] {
+        [UInt8(epochSec & 0xFF),
+         UInt8((epochSec >> 8) & 0xFF),
+         UInt8((epochSec >> 16) & 0xFF),
+         UInt8((epochSec >> 24) & 0xFF),
+         0x00, 0x00, 0x00, 0x00, 0x00]
+    }
+
     /// SET_ALARM_TIME (66) payload: Rev1 form.
     /// Layout: `[0x01] + <epoch u32 LE> + [0x00, 0x00] + [0x00, 0x00]` = 9 bytes total.
     /// The leading 0x01 is the sub-command / form byte; bytes 5-6 are subseconds (always 0 — this is a

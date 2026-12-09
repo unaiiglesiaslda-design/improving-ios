@@ -1511,4 +1511,45 @@ final class MasterplanM1ToM4Tests: XCTestCase {
         store.deleteCoachMessage(id: "u1")
         XCTAssertEqual(store.coachThreads.first?.title, "Segundo mensaje importante", "Deleting the first user message must refresh the archived thread title")
     }
+
+    func testWhoopPerCharacteristicReassemblyAndSetClockPayloads() throws {
+        // Build two valid WHOOP 4.0 frames: a multi-fragment DATA frame (40 bytes payload) and an EVENT frame
+        let dataPayload = [UInt8](repeating: 0x2A, count: 40)
+        let dataFrame = frameFromPayload(dataPayload, type: 47, seq: 24, cmd: 0) // HISTORICAL_DATA
+        let eventPayload: [UInt8] = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]
+        let eventFrame = frameFromPayload(eventPayload, type: 48, seq: 1, cmd: 3) // EVENT
+
+        XCTAssertTrue(verifyFrame(dataFrame, family: .whoop4).ok)
+        XCTAssertTrue(verifyFrame(eventFrame, family: .whoop4).ok)
+
+        // Split DATA across two 20-byte BLE notifications and interleave EVENT from another characteristic mid-frame!
+        let frag1 = Array(dataFrame.prefix(20))
+        let frag2 = Array(dataFrame.dropFirst(20))
+        let interleaved: [(characteristicId: String, bytes: [UInt8])] = [
+            ("61080005", frag1),
+            ("61080004", eventFrame),
+            ("61080005", frag2)
+        ]
+
+        let recovered = WhoopBLEReader.reassemblePerCharacteristic(interleaved, family: .whoop4)
+        XCTAssertEqual(recovered.count, 2, "Per-characteristic reassembly must preserve both interleaved DATA and EVENT frames")
+        XCTAssertEqual(recovered[0], eventFrame)
+        XCTAssertEqual(recovered[1], dataFrame)
+        XCTAssertTrue(verifyFrame(recovered[0], family: .whoop4).ok)
+        XCTAssertTrue(verifyFrame(recovered[1], family: .whoop4).ok)
+
+        // Verify SET_CLOCK 8-byte (modern 4.0 & 5.0/MG) and 9-byte legacy (4.0 fw 41.17.x) payloads & framing
+        let epoch: UInt32 = 1_765_290_000
+        let modern = WhoopCommand.setClockPayload(epochSec: epoch)
+        let legacy = WhoopCommand.setClockPayloadLegacy(epochSec: epoch)
+        XCTAssertEqual(modern.count, 8)
+        XCTAssertEqual(legacy.count, 9)
+        XCTAssertEqual(Array(modern.prefix(4)), Array(legacy.prefix(4)))
+        XCTAssertTrue(verifyFrame(WhoopCommand.setClock.frame(seq: 1, payload: modern), family: .whoop4).ok)
+        XCTAssertTrue(verifyFrame(WhoopCommand.setClock.frame(seq: 2, payload: legacy), family: .whoop4).ok)
+
+        // Compile-time Sendable check for WhoopModel (clears Swift 6 warning in WhoopBLE)
+        let sendableCheck: @Sendable () -> WhoopModel = { .whoop4 }
+        XCTAssertEqual(sendableCheck(), .whoop4)
+    }
 }

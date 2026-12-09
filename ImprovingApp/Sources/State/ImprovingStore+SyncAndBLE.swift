@@ -122,6 +122,11 @@ extension ImprovingStore {
         }
         presentSyncBanner(.syncing("Sincronizando…"))
         scanAutoSyncInboxIfNeeded(force: true, showBanner: true)
+        if whoopConnected && !whoopOffloadingHistory && !liveStrengthSession.isSessionActive {
+            whoopBleReader.triggerBackfillIfAllowed(manual: true)
+        } else if whoopHasSavedStrap && !whoopConnected && !whoopScanning {
+            _ = whoopBleReader.reconnectLastStrapIfKnown(model: preferredWhoopModel)
+        }
         #if os(iOS)
         if healthKitAuthorized && !healthKitSyncing {
             await syncRecentAppleHealth(days: 3, showBanner: true)
@@ -1484,7 +1489,8 @@ extension ImprovingStore {
     func abortWhoopSync() {
         whoopBleReader.abortHistoricalData()
         whoopOffloadingHistory = false
-        bleLogs = (["Descarga histórica WHOOP detenida (los datos sin confirmar siguen a salvo en la pulsera)"] + bleLogs).prefix(20).map { $0 }
+        appendBleLog("Descarga histórica WHOOP detenida (los datos sin confirmar siguen a salvo en la pulsera)")
+        presentSyncBanner(.notice("Descarga WHOOP detenida"), autoDismissAfter: 2.0)
     }
 
     func syncWhoopFirmwareAlarmIfConnected() {
@@ -1505,7 +1511,8 @@ extension ImprovingStore {
             whoopBleReader.stopScanning()
             whoopScanning = false
         } else {
-            whoopScanning = true
+            // Let WhoopBLEReader.$connectionState drive `whoopScanning` so reconnecting directly to a
+            // saved peripheral (.connecting) never leaves the button stuck in "Detener"!
             whoopBleReader.startScanning(for: preferredWhoopModel)
         }
     }
@@ -1527,9 +1534,22 @@ extension ImprovingStore {
     }
 
     func forceWhoopSync() {
-        whoopBleReader.setRealtimeHR(enabled: true)
-        whoopBleReader.requestDataRange()
-        whoopBleReader.requestHistoricalData()
+        guard whoopConnected else {
+            _ = whoopBleReader.reconnectLastStrapIfKnown(model: preferredWhoopModel)
+            return
+        }
+        guard !whoopOffloadingHistory else {
+            appendBleLog("Descarga histórica WHOOP ya en curso")
+            return
+        }
+        guard !liveStrengthSession.isSessionActive else {
+            appendBleLog("Sincronización pausada durante sesión de fuerza VBT 100 Hz")
+            return
+        }
+        // Route cleanly through gated Backfill (refreshes GET_CLOCK + GET_DATA_RANGE before SEND_HISTORICAL_DATA)
+        // instead of blasting unguarded commands that could collide or inject 1 Hz HR noise mid-offload!
+        presentSyncBanner(.syncing("Sincronizando WHOOP…"))
+        whoopBleReader.triggerBackfillIfAllowed(manual: true)
     }
 
     func bindWhoopBle() {
@@ -1552,6 +1572,10 @@ extension ImprovingStore {
                     self.whoopLiveHrBpm = nil
                     self.whoopIsCharging = false
                     self.whoopBatteryPackPct = nil
+                    if self.whoopOffloadingHistory {
+                        self.whoopOffloadingHistory = false
+                        self.presentSyncBanner(.notice("WHOOP desconectada · datos a salvo en la pulsera"), autoDismissAfter: 2.5)
+                    }
                 }
                 if self.whoopScanning != nowScanning {
                     self.whoopScanning = nowScanning
@@ -1792,6 +1816,7 @@ extension ImprovingStore {
                         self.runOffMainWhoopFusionAndPersist(forDates: datesToFuse, announceCompletion: true)
                     } else {
                         self.appendBleLog("✓ Historial WHOOP al día")
+                        self.presentSyncBanner(.synced("WHOOP al día"), autoDismissAfter: 2.0)
                     }
                 case .historicalStalled:
                     self.whoopOffloadingHistory = false
@@ -1802,6 +1827,7 @@ extension ImprovingStore {
                     if !partialDates.isEmpty || !self.whoopSensorCacheByDate.isEmpty {
                         self.runOffMainWhoopFusionAndPersist(forDates: partialDates.isEmpty ? nil : partialDates, announceCompletion: false)
                     }
+                    self.presentSyncBanner(.notice("Sincronización WHOOP en pausa · reintentando pronto"), autoDismissAfter: 3.0)
                     self.scheduleBleStallSoftRetry()
                 case .battery(let pct, _, let charging, _):
                     if self.whoopBatteryPct != pct {
@@ -1846,7 +1872,7 @@ extension ImprovingStore {
     /// sends `ackHistoricalChunk(endData:)` STRICTLY AFTER the atomic disk write completes (100% safe-trim!),
     /// and coalesces heavy physiological fusion off the main thread so the UI stays 120 FPS smooth during offload!
     func ingestWhoopHistoricalChunk(streams: Streams, endData: [UInt8]) {
-        guard !streams.hr.isEmpty || !streams.rr.isEmpty || !streams.skinTemp.isEmpty || !streams.gravity.isEmpty || !streams.steps.isEmpty else {
+        guard !streams.hr.isEmpty || !streams.rr.isEmpty || !streams.skinTemp.isEmpty || !streams.gravity.isEmpty || !streams.steps.isEmpty || !streams.ppgHr.isEmpty else {
             whoopBleReader.ackHistoricalChunk(endData: endData)
             return
         }
@@ -1874,9 +1900,13 @@ extension ImprovingStore {
             appendBleLog("✓ Bloque \(label) guardado (\(touchedDates.count)d · \(streams.hr.count) FC · \(streams.rr.count) R-R)")
             let reader = whoopBleReader
             let ackBytes = endData
-            persistWhoopCachePartitionAsync(touchedDates: touchedDates) {
-                Task { @MainActor in
-                    reader.ackHistoricalChunk(endData: ackBytes)
+            persistWhoopCachePartitionAsync(touchedDates: touchedDates) { [weak self] committed in
+                Task { @MainActor [weak self] in
+                    if committed {
+                        reader.ackHistoricalChunk(endData: ackBytes)
+                    } else {
+                        self?.appendBleLog("⚠ Error al persistir bloque WHOOP en SQLite (trim retenido para no perder datos)")
+                    }
                 }
             }
             scheduleCoalescedWhoopFusion()
@@ -1970,7 +2000,12 @@ extension ImprovingStore {
             }.value
             guard !Task.isCancelled, let self else { return }
             guard self.reconcileGeneration == myGen else {
-                // Newer synchronous or off-main reconcile landed while this detached task was computing -> drop stale result!
+                // Newer synchronous or off-main reconcile already incorporated the updated WHOOP cache ->
+                // drop stale payload, but still complete the user-facing sync banner if requested!
+                if announceCompletion {
+                    self.appendBleLog("✓ Descarga histórica WHOOP completada")
+                    self.presentSyncBanner(.synced("WHOOP sincronizada"), autoDismissAfter: 2.0)
+                }
                 return
             }
             self.activeOffMainFusionTask = nil
