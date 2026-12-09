@@ -95,6 +95,11 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
     private let core: BleCore
 
     @Published public private(set) var offloadChunksAckedThisSession: Int = 0
+    @Published public private(set) var offloadProgress: Double? = nil
+    @Published public private(set) var offloadCurrentChunkUnix: Int? = nil
+    @Published public private(set) var offloadBatchIndex: Int = 1
+    @Published public private(set) var offloadSessionStartBacklogPages: Int? = nil
+    @Published public private(set) var offloadFramesThisSession: Int = 0
     @Published public private(set) var lastDisconnectReasonText: String? = nil
     @Published public private(set) var pairingGuideHint: String? = nil
     @Published public private(set) var rapidReconnectPaused: Bool = false
@@ -336,6 +341,11 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         if let v = diff.autoReconnectEnabled, v != autoReconnectEnabled { autoReconnectEnabled = v }
         if diff.updateLastKnownStrapUUID, diff.lastKnownStrapUUID != lastKnownStrapUUID { lastKnownStrapUUID = diff.lastKnownStrapUUID }
         if let v = diff.offloadChunksAcked, v != offloadChunksAckedThisSession { offloadChunksAckedThisSession = v }
+        if diff.updateOffloadProgress, diff.offloadProgress != offloadProgress { offloadProgress = diff.offloadProgress }
+        if diff.updateOffloadCurrentChunkUnix, diff.offloadCurrentChunkUnix != offloadCurrentChunkUnix { offloadCurrentChunkUnix = diff.offloadCurrentChunkUnix }
+        if let v = diff.offloadBatchIndex, v != offloadBatchIndex { offloadBatchIndex = v }
+        if diff.updateOffloadSessionStartBacklogPages, diff.offloadSessionStartBacklogPages != offloadSessionStartBacklogPages { offloadSessionStartBacklogPages = diff.offloadSessionStartBacklogPages }
+        if let v = diff.offloadFramesThisSession, v != offloadFramesThisSession { offloadFramesThisSession = v }
         if diff.updateLastDisconnectReason, diff.lastDisconnectReasonText != lastDisconnectReasonText { lastDisconnectReasonText = diff.lastDisconnectReasonText }
         if diff.updatePairingGuideHint, diff.pairingGuideHint != pairingGuideHint { pairingGuideHint = diff.pairingGuideHint }
         if let v = diff.rapidReconnectPaused, v != rapidReconnectPaused { rapidReconnectPaused = v }
@@ -370,6 +380,14 @@ private struct BleStateDiff: Sendable {
     var updateLastKnownStrapUUID: Bool = false
     var lastKnownStrapUUID: String? = nil
     var offloadChunksAcked: Int? = nil
+    var updateOffloadProgress: Bool = false
+    var offloadProgress: Double? = nil
+    var updateOffloadCurrentChunkUnix: Bool = false
+    var offloadCurrentChunkUnix: Int? = nil
+    var offloadBatchIndex: Int? = nil
+    var updateOffloadSessionStartBacklogPages: Bool = false
+    var offloadSessionStartBacklogPages: Int? = nil
+    var offloadFramesThisSession: Int? = nil
     var updateLastDisconnectReason: Bool = false
     var lastDisconnectReasonText: String? = nil
     var updatePairingGuideHint: Bool = false
@@ -496,6 +514,13 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private var bondedAt: TimeInterval? = nil
     private var realtimeArmedAt: TimeInterval? = nil
     private var offloadChunksAckedCount: Int = 0
+    private var offloadChunksInBatchCount: Int = 0
+    private var offloadFramesCount: Int = 0
+    private var offloadBatchIndexValue: Int = 1
+    private var offloadSessionStartBacklogPages: Int? = nil
+    private var offloadCurrentChunkUnix: Int? = nil
+    private var lastReportedOffloadProgress: Double? = nil
+    private var autoContinuePending: Bool = false
     private var lastOffloadInterruptedByDisconnect: Bool = false
     private var rapidDropStreak: Int = 0
     private var standardHRFallback: Bool = false
@@ -845,8 +870,23 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             }
             let payload: [UInt8] = [0x01] + Array(endData.prefix(8))
             self.offloadChunksAckedCount += 1
+            let nextProg = WhoopOffloadProgressCalculator.computeProgress(
+                oldestUnix: self.sessionOldestUnix,
+                newestUnix: self.sessionNewestUnix,
+                currentChunkUnix: self.offloadCurrentChunkUnix,
+                startBacklogPages: self.offloadSessionStartBacklogPages,
+                currentBacklogPages: self.lastKnownBacklogPages,
+                chunksAckedInSession: self.offloadChunksAckedCount,
+                framesInSession: self.offloadFramesCount,
+                previousProgress: self.lastReportedOffloadProgress
+            )
             var diff = BleStateDiff()
             diff.offloadChunksAcked = self.offloadChunksAckedCount
+            if self.lastReportedOffloadProgress.map({ nextProg - $0 >= 0.008 }) ?? true {
+                self.lastReportedOffloadProgress = nextProg
+                diff.updateOffloadProgress = true
+                diff.offloadProgress = nextProg
+            }
             self.pushDiff(diff)
             if self.isOffloadingHistory {
                 self.armOffloadStallWatchdog()
@@ -1008,8 +1048,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 self.drainCommandQueue()
             }
             writeWatchdogWorkItem = item
-            // Allow 10.0s for confirmed ATT writes under heavy flash offload so we NEVER collide with an in-flight Write Request!
-            bleQueue.asyncAfter(deadline: .now() + 10.0, execute: item)
+            let watchdogSec: TimeInterval = (next.label == WhoopCommand.historicalDataResult.label) ? 4.0 : 10.0
+            bleQueue.asyncAfter(deadline: .now() + watchdogSec, execute: item)
         }
         peripheral.writeValue(Data(next.bytes), for: cmdChar, type: writeType)
         if !next.withResponse {
@@ -1379,21 +1419,59 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     }
 
     private func startHistoricalOffloadNow() {
-        guard peripheral != nil, commandCharacteristic != nil, !isOffloadingHistory, !liveImuStreamingEnabled else { return }
+        guard peripheral != nil, commandCharacteristic != nil, !liveImuStreamingEnabled else { return }
+        if isOffloadingHistory && !autoContinuePending { return }
         pendingHistoryFrames.removeAll(keepingCapacity: true)
         currentOffloadReceivedRecords = false
         currentSessionLastTrim = nil
-        offloadChunksAckedCount = 0
+        offloadChunksInBatchCount = 0
+        autoContinuePending = false
         lastOffloadInterruptedByDisconnect = false
         let nowTs = Date().timeIntervalSince1970
         lastBackfillAt = nowTs
         UserDefaults.standard.set(nowTs, forKey: Self.lastBackfillAtKey)
-        var ackDiff = BleStateDiff()
-        ackDiff.offloadChunksAcked = 0
-        pushDiff(ackDiff)
-        setOffloadingHistory(true)
+
+        var diff = BleStateDiff()
+        if autoContinueCountThisLink == 0 {
+            offloadChunksAckedCount = 0
+            offloadFramesCount = 0
+            offloadBatchIndexValue = 1
+            offloadCurrentChunkUnix = nil
+            offloadSessionStartBacklogPages = lastKnownBacklogPages
+            lastReportedOffloadProgress = 0.02
+            diff.offloadChunksAcked = 0
+            diff.offloadFramesThisSession = 0
+            diff.offloadBatchIndex = 1
+            diff.updateOffloadCurrentChunkUnix = true
+            diff.offloadCurrentChunkUnix = nil
+            diff.updateOffloadSessionStartBacklogPages = true
+            diff.offloadSessionStartBacklogPages = offloadSessionStartBacklogPages
+            diff.updateOffloadProgress = true
+            diff.offloadProgress = 0.02
+        } else {
+            offloadBatchIndexValue = autoContinueCountThisLink + 1
+            diff.offloadBatchIndex = offloadBatchIndexValue
+        }
+        isOffloadingHistory = true
+        diff.isOffloadingHistory = true
+        pushDiff(diff)
         armOffloadStallWatchdog()
         sendCommandOnQueue(.sendHistoricalData, payload: [0x00], withResponse: true)
+    }
+
+    private func triggerAutoContinueBatchOnQueue() {
+        guard connectionState == .ready, connectHandshakeDone, commandCharacteristic != nil, !liveImuStreamingEnabled else { return }
+        autoContinuePending = true
+        autoOffloadDispatchedThisLink = true
+        // Refresh GET_DATA_RANGE cleanly (without redundant GET_CLOCK waits) so remaining pages stay accurate
+        sendCommandOnQueue(.getDataRange, payload: [0x00], withResponse: false)
+        autoContinueWorkItem?.cancel()
+        let fallback = DispatchWorkItem { [weak self] in
+            guard let self, self.autoContinuePending else { return }
+            self.startHistoricalOffloadNow()
+        }
+        autoContinueWorkItem = fallback
+        bleQueue.asyncAfter(deadline: .now() + 0.65, execute: fallback)
     }
 
     private func setOffloadingHistory(_ active: Bool) {
@@ -1401,6 +1479,10 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         isOffloadingHistory = active
         var diff = BleStateDiff()
         diff.isOffloadingHistory = active
+        if !active {
+            diff.updateOffloadProgress = true
+            diff.offloadProgress = nil
+        }
         pushDiff(diff)
     }
 
@@ -1409,16 +1491,19 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         let item = DispatchWorkItem { [weak self] in
             guard let self, self.isOffloadingHistory else { return }
             self.pendingHistoryFrames.removeAll(keepingCapacity: true)
+            self.autoContinuePending = false
+            self.autoContinueWorkItem?.cancel()
+            self.autoContinueWorkItem = nil
             self.setOffloadingHistory(false)
-            // Ask the strap to exit any stuck historical TX cleanly (non-destructive, unacked chunks stay safe in flash)
+            // Ask the strap to exit any stuck historical TX non-destructively (unacked chunks stay safe in flash)
             if self.peripheral != nil, self.commandCharacteristic != nil {
-                self.sendCommandOnQueue(.abortHistoricalTransmits, payload: [0x00], withResponse: true)
+                self.sendCommandOnQueue(.abortHistoricalTransmits, payload: [0x00], withResponse: false)
             }
-            self.emit(.log("Descarga histórica en pausa (sin respuesta de la pulsera tras 45s)"))
+            self.emit(.log("Descarga histórica en pausa (sin respuesta de la pulsera tras 22s)"))
             self.emit(.historicalStalled)
         }
         offloadStallWatchdogWorkItem = item
-        bleQueue.asyncAfter(deadline: .now() + 45.0, execute: item)
+        bleQueue.asyncAfter(deadline: .now() + 22.0, execute: item)
     }
 
     private func startPeriodicBackfillTimer() {
@@ -1476,6 +1561,13 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         bondedAt = nil
         realtimeArmedAt = nil
         offloadChunksAckedCount = 0
+        offloadChunksInBatchCount = 0
+        offloadFramesCount = 0
+        offloadBatchIndexValue = 1
+        offloadSessionStartBacklogPages = nil
+        offloadCurrentChunkUnix = nil
+        lastReportedOffloadProgress = nil
+        autoContinuePending = false
         liveImuStreamingEnabled = false
         var imuDiff = BleStateDiff()
         imuDiff.isLiveImuStreaming = false
@@ -1504,6 +1596,14 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         diff.updateStrapClockDriftSeconds = true
         diff.strapClockDriftSeconds = nil
         diff.offloadChunksAcked = 0
+        diff.offloadFramesThisSession = 0
+        diff.offloadBatchIndex = 1
+        diff.updateOffloadProgress = true
+        diff.offloadProgress = nil
+        diff.updateOffloadCurrentChunkUnix = true
+        diff.offloadCurrentChunkUnix = nil
+        diff.updateOffloadSessionStartBacklogPages = true
+        diff.offloadSessionStartBacklogPages = nil
         diff.isCharging = false
         diff.updateBatteryPackPercent = true
         diff.batteryPackPercent = nil
@@ -1542,6 +1642,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             case .end(let unix, let trim):
                 armOffloadStallWatchdog()
                 currentSessionLastTrim = trim
+                offloadChunksInBatchCount += 1
+                offloadCurrentChunkUnix = Int(unix)
                 let chunk = pendingHistoryFrames
                 pendingHistoryFrames.removeAll(keepingCapacity: true)
                 let streams = extractHistoricalStreams(
@@ -1556,6 +1658,25 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                     || !streams.gravity.isEmpty || !streams.steps.isEmpty || !streams.ppgHr.isEmpty {
                     currentOffloadReceivedRecords = true
                 }
+                let nextProg = WhoopOffloadProgressCalculator.computeProgress(
+                    oldestUnix: sessionOldestUnix,
+                    newestUnix: sessionNewestUnix,
+                    currentChunkUnix: offloadCurrentChunkUnix,
+                    startBacklogPages: offloadSessionStartBacklogPages,
+                    currentBacklogPages: lastKnownBacklogPages,
+                    chunksAckedInSession: offloadChunksAckedCount,
+                    framesInSession: offloadFramesCount,
+                    previousProgress: lastReportedOffloadProgress
+                )
+                var endDiff = BleStateDiff()
+                endDiff.updateOffloadCurrentChunkUnix = true
+                endDiff.offloadCurrentChunkUnix = Int(unix)
+                if lastReportedOffloadProgress.map({ nextProg - $0 >= 0.008 }) ?? true {
+                    lastReportedOffloadProgress = nextProg
+                    endDiff.updateOffloadProgress = true
+                    endDiff.offloadProgress = nextProg
+                }
+                pushDiff(endDiff)
                 let ackStart = (activeFamily == .whoop5) ? 21 : 17
                 let endData = raw.count >= ackStart + 8 ? Array(raw[ackStart..<(ackStart + 8)]) : []
                 emit(.historicalChunk(unix: unix, trimCursor: trim, endData: endData, streams: streams))
@@ -1576,36 +1697,51 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 if let cur = currentSessionLastTrim, cur != 0xFFFF_FFFF {
                     lastSessionCompletedTrim = cur
                 }
-                let shouldContinue = currentOffloadReceivedRecords
-                    && trimAdvanced
-                    && (lastKnownBacklogPages ?? 0) > 15
-                    && autoContinueCountThisLink < 8
-                    && !liveImuStreamingEnabled
-                    && connectionState == .ready
-
-                var diff = BleStateDiff()
-                isOffloadingHistory = false
-                diff.isOffloadingHistory = false
-                if !shouldContinue {
-                    lastKnownBacklogPages = 0
-                    diff.updateBacklogPagesBehind = true
-                    diff.backlogPagesBehind = 0
-                    diff.updatePairingGuideHint = true
-                    diff.pairingGuideHint = nil
-                    diff.rapidReconnectPaused = false
-                }
-                pushDiff(diff)
+                let shouldContinue = WhoopOffloadProgressCalculator.shouldContinueBatch(
+                    receivedRecords: currentOffloadReceivedRecords,
+                    trimAdvanced: trimAdvanced,
+                    backlogPagesBehind: lastKnownBacklogPages,
+                    currentChunkUnix: offloadCurrentChunkUnix,
+                    newestUnix: sessionNewestUnix,
+                    chunksInBatch: offloadChunksInBatchCount,
+                    batchIndex: autoContinueCountThisLink,
+                    maxBatchesPerSession: 40,
+                    liveImuStreaming: liveImuStreamingEnabled,
+                    isReady: connectionState == .ready
+                )
 
                 if shouldContinue {
                     autoContinueCountThisLink += 1
-                    emit(.log("Continuando descarga WHOOP (tanda \(autoContinueCountThisLink + 1), ~\(lastKnownBacklogPages ?? 0) págs. restantes)…"))
+                    offloadBatchIndexValue = autoContinueCountThisLink + 1
+                    var contDiff = BleStateDiff()
+                    contDiff.offloadBatchIndex = offloadBatchIndexValue
+                    contDiff.isOffloadingHistory = true
+                    pushDiff(contDiff)
+                    emit(.log("Continuando descarga WHOOP (tanda \(offloadBatchIndexValue), \(offloadChunksAckedCount) bloques guardados)…"))
                     autoContinueWorkItem?.cancel()
                     let cont = DispatchWorkItem { [weak self] in
-                        self?.triggerBackfillOnQueue(trigger: .autoContinue)
+                        self?.triggerAutoContinueBatchOnQueue()
                     }
                     autoContinueWorkItem = cont
-                    bleQueue.asyncAfter(deadline: .now() + 0.6, execute: cont)
+                    bleQueue.asyncAfter(deadline: .now() + 0.15, execute: cont)
                 } else {
+                    var diff = BleStateDiff()
+                    isOffloadingHistory = false
+                    autoContinuePending = false
+                    lastKnownBacklogPages = 0
+                    lastReportedOffloadProgress = nil
+                    diff.isOffloadingHistory = false
+                    diff.updateBacklogPagesBehind = true
+                    diff.backlogPagesBehind = 0
+                    diff.updateOffloadProgress = true
+                    diff.offloadProgress = nil
+                    diff.updateOffloadCurrentChunkUnix = true
+                    diff.offloadCurrentChunkUnix = nil
+                    diff.updatePairingGuideHint = true
+                    diff.pairingGuideHint = nil
+                    diff.rapidReconnectPaused = false
+                    pushDiff(diff)
+
                     lastOffloadInterruptedByDisconnect = false
                     rapidDropStreak = 0
                     postBondLoop.reset()
@@ -1627,8 +1763,27 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         if isOffloadingHistory {
             if parsed.typeName == "HISTORICAL_DATA" {
                 pendingHistoryFrames.append(parsed)
-                if pendingHistoryFrames.count == 1 || (pendingHistoryFrames.count & 15) == 0 {
+                offloadFramesCount += 1
+                if pendingHistoryFrames.count == 1 || (pendingHistoryFrames.count & 7) == 0 {
                     armOffloadStallWatchdog()
+                    var fDiff = BleStateDiff()
+                    fDiff.offloadFramesThisSession = offloadFramesCount
+                    let nextProg = WhoopOffloadProgressCalculator.computeProgress(
+                        oldestUnix: sessionOldestUnix,
+                        newestUnix: sessionNewestUnix,
+                        currentChunkUnix: offloadCurrentChunkUnix,
+                        startBacklogPages: offloadSessionStartBacklogPages,
+                        currentBacklogPages: lastKnownBacklogPages,
+                        chunksAckedInSession: offloadChunksAckedCount,
+                        framesInSession: offloadFramesCount,
+                        previousProgress: lastReportedOffloadProgress
+                    )
+                    if lastReportedOffloadProgress.map({ nextProg - $0 >= 0.01 }) ?? true {
+                        lastReportedOffloadProgress = nextProg
+                        fDiff.updateOffloadProgress = true
+                        fDiff.offloadProgress = nextProg
+                    }
+                    pushDiff(fDiff)
                 }
                 return
             }
@@ -1678,9 +1833,38 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                     lastKnownBacklogPages = behind
                     diff.updateBacklogPagesBehind = true
                     diff.backlogPagesBehind = behind
+                    if isOffloadingHistory && offloadSessionStartBacklogPages == nil && behind > 0 {
+                        offloadSessionStartBacklogPages = behind
+                        diff.updateOffloadSessionStartBacklogPages = true
+                        diff.offloadSessionStartBacklogPages = behind
+                    }
                     hasDiff = true
                 }
                 gotDataRangeReplyThisLink = true
+                if autoContinuePending {
+                    autoContinueWorkItem?.cancel()
+                    autoContinueWorkItem = nil
+                    if let behind = lastKnownBacklogPages, behind <= 2 {
+                        autoContinuePending = false
+                        isOffloadingHistory = false
+                        lastReportedOffloadProgress = nil
+                        diff.isOffloadingHistory = false
+                        diff.updateOffloadProgress = true
+                        diff.offloadProgress = nil
+                        diff.updateOffloadCurrentChunkUnix = true
+                        diff.offloadCurrentChunkUnix = nil
+                        diff.updateBacklogPagesBehind = true
+                        diff.backlogPagesBehind = 0
+                        hasDiff = true
+                        if hasDiff { pushDiff(diff) }
+                        armRealtimeHrIfIdle()
+                        emit(.historicalComplete)
+                        return
+                    }
+                    if hasDiff { pushDiff(diff) }
+                    startHistoricalOffloadNow()
+                    return
+                }
                 triggerGatedHistoricalOffloadIfReady()
             }
             if hasDiff { pushDiff(diff) }

@@ -335,8 +335,14 @@ struct HoyScreen: View {
                     }
                 }
 
-                // Discreet provisional Morning Lock / WHOOP overnight sync pill (auto-hides once morning HRV is final!)
-                if store.dayOffset == 0, let lockStatus = store.morningLockDisplayStatus, lockStatus.isProvisional {
+                // Live WHOOP download progress bar right on Hoy while actively draining flash history
+                if store.dayOffset == 0 && store.whoopOffloadingHistory {
+                    WhoopOffloadProgressCard(telemetry: store.liveBleTelemetry, compact: true) {
+                        AppHaptics.selection()
+                        onNavigate(.dispositivos)
+                    }
+                } else if store.dayOffset == 0, let lockStatus = store.morningLockDisplayStatus, lockStatus.isProvisional {
+                    // Discreet provisional Morning Lock / WHOOP overnight sync pill (auto-hides once morning HRV is final!)
                     Button {
                         AppHaptics.selection()
                         onNavigate(.dispositivos)

@@ -2325,6 +2325,10 @@ private struct WhoopDualSensorHubCard: View {
                     store: store,
                     telemetry: store.liveBleTelemetry
                 )
+                WhoopOffloadProgressCard(
+                    telemetry: store.liveBleTelemetry,
+                    compact: false
+                )
                 modelPickerRow
 
                 if store.whoopConnected {
@@ -2861,10 +2865,17 @@ private struct WhoopBleStatusHeaderRow: View {
     private var statusSubtitle: String {
         if store.whoopOffloadingHistory {
             let chunks = telemetry.offloadChunksAcked
+            let pctStr = telemetry.offloadProgress.map { "\(Int(($0 * 100).rounded()))%" }
             if let pages = telemetry.backlogPagesBehind, pages > 0 {
+                if let pct = pctStr {
+                    return "Descargando \(pct) · \(chunks) bloques (~\(pages) págs.)"
+                }
                 return chunks > 0
                     ? "Descargando historial… (\(pages) págs. · \(chunks) bloques)"
                     : "Descargando historial… (\(pages) págs. pendientes)"
+            }
+            if let pct = pctStr {
+                return "Descargando \(pct) · \(chunks) bloques guardados"
             }
             return chunks > 0
                 ? "Descargando historial… · \(chunks) bloques"
@@ -2947,6 +2958,123 @@ private struct WhoopBleStatusHeaderRow: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
                 .background(Capsule().fill(store.whoopConnected ? BevelColors.emeraldEnd : BevelColors.indigoEnd))
+            }
+        }
+    }
+}
+
+/// Real-time determinate download progress card for WHOOP historical flash offload.
+/// Observes `LiveBleTelemetryState` in isolation so 5–10 Hz chunk/packet updates never redraw parent screens.
+struct WhoopOffloadProgressCard: View {
+    var telemetry: LiveBleTelemetryState
+    var compact: Bool = false
+    var onTap: (() -> Void)? = nil
+
+    private static let timeFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "es_ES")
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    private static let dayTimeFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "es_ES")
+        f.dateFormat = "d MMM HH:mm"
+        return f
+    }()
+
+    private var formattedCursorLabel: String? {
+        guard let unix = telemetry.offloadCurrentChunkUnix else { return nil }
+        let dt = Date(timeIntervalSince1970: TimeInterval(unix))
+        if Calendar.current.isDateInToday(dt) {
+            return "Por: hoy \(Self.timeFmt.string(from: dt))"
+        }
+        return "Por: \(Self.dayTimeFmt.string(from: dt))"
+    }
+
+    var body: some View {
+        if telemetry.isOffloadingHistory {
+            let pct = max(0.02, min(1.0, telemetry.offloadProgress ?? 0.02))
+            let pctInt = Int((pct * 100.0).rounded())
+
+            let content = VStack(alignment: .leading, spacing: compact ? 6 : 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: compact ? 12 : 14, weight: .bold))
+                        .foregroundColor(BevelColors.emeraldEnd)
+                    Text(compact ? "Sincronizando WHOOP" : "Descargando historial WHOOP")
+                        .font(ImprovingFont.caption(compact ? 11.5 : 12.5))
+                        .fontWeight(.semibold)
+                        .foregroundColor(BevelColors.textPrimary)
+                        .lineLimit(1)
+                    if telemetry.offloadBatchIndex > 1 {
+                        Text("Tanda \(telemetry.offloadBatchIndex)")
+                            .font(ImprovingFont.microLabel(9.5))
+                            .foregroundColor(BevelColors.skyBlue)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(BevelColors.skySoftBg))
+                    }
+                    Spacer(minLength: 4)
+                    Text("\(pctInt)%")
+                        .font(ImprovingFont.caption(compact ? 12 : 13))
+                        .fontWeight(.bold)
+                        .monospacedDigit()
+                        .foregroundColor(BevelColors.emeraldEnd)
+                }
+
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(BevelColors.trackGroove)
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [BevelColors.emeraldEnd, BevelColors.skyBlue],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: max(8, geo.size.width * pct))
+                            .animation(.easeOut(duration: 0.25), value: pct)
+                    }
+                }
+                .frame(height: compact ? 6 : 8)
+
+                HStack(spacing: 6) {
+                    let pagesSuffix = telemetry.backlogPagesBehind.flatMap { $0 > 0 ? " · ~\($0) págs." : nil } ?? ""
+                    Text("\(telemetry.offloadChunksAcked) bloques · \(telemetry.offloadFramesThisSession) paq.\(pagesSuffix)")
+                        .font(ImprovingFont.caption(10.5))
+                        .monospacedDigit()
+                        .foregroundColor(BevelColors.textSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if let cursor = formattedCursorLabel {
+                        Text(cursor)
+                            .font(ImprovingFont.caption(10.5))
+                            .monospacedDigit()
+                            .foregroundColor(BevelColors.skyBlue)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .padding(.horizontal, compact ? 12 : 11)
+            .padding(.vertical, compact ? 9 : 10)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(compact ? BevelColors.greenSoftBg : BevelColors.cardSubtle)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(BevelColors.emeraldEnd.opacity(compact ? 0.30 : 0.22), lineWidth: 0.8)
+            )
+
+            if let onTap {
+                Button(action: onTap) { content }
+                    .buttonStyle(.plain)
+            } else {
+                content
             }
         }
     }

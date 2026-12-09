@@ -1,7 +1,9 @@
 import XCTest
 import Foundation
 import CoreBluetooth
+import WhoopProtocol
 import WhoopBLE
+@testable import Improving
 
 final class WhoopBleSyncLoopTests: XCTestCase {
 
@@ -65,5 +67,104 @@ final class WhoopBleSyncLoopTests: XCTestCase {
         XCTAssertTrue(WhoopConnectionDiagnostics.isTimeoutOrPairingError(peerRemoved))
         XCTAssertTrue(WhoopConnectionDiagnostics.isPeerRemovedPairingError(peerRemoved))
         XCTAssertTrue(WhoopConnectionDiagnostics.describeError(timeoutErr).contains("connectionTimeout"))
+    }
+
+    func testOffloadProgressMonotonicAndStallBackoff() {
+        let p1 = WhoopOffloadProgressCalculator.computeProgress(
+            oldestUnix: 1_760_000_000,
+            newestUnix: 1_760_010_000,
+            currentChunkUnix: 1_760_002_500,
+            startBacklogPages: 200,
+            currentBacklogPages: 160,
+            chunksAckedInSession: 4,
+            framesInSession: 40,
+            previousProgress: 0.02
+        )
+        XCTAssertGreaterThanOrEqual(p1, 0.24)
+        XCTAssertLessThanOrEqual(p1, 0.99)
+
+        // Never regresses even if currentChunkUnix lags behind prior progress
+        let p2 = WhoopOffloadProgressCalculator.computeProgress(
+            oldestUnix: 1_760_000_000,
+            newestUnix: 1_760_010_000,
+            currentChunkUnix: 1_760_001_000,
+            startBacklogPages: 200,
+            currentBacklogPages: 170,
+            chunksAckedInSession: 5,
+            framesInSession: 50,
+            previousProgress: p1
+        )
+        XCTAssertGreaterThanOrEqual(p2, p1)
+
+        XCTAssertEqual(WhoopOffloadProgressCalculator.stallRetryBackoffSeconds(attempt: 0), 8.0)
+        XCTAssertEqual(WhoopOffloadProgressCalculator.stallRetryBackoffSeconds(attempt: 1), 16.0)
+        XCTAssertEqual(WhoopOffloadProgressCalculator.stallRetryBackoffSeconds(attempt: 2), 30.0)
+    }
+
+    func testShouldContinueBatchSupportsDeepBacklogBeyond8BatchesAndNilPagesFallback() {
+        XCTAssertTrue(WhoopOffloadProgressCalculator.shouldContinueBatch(
+            receivedRecords: true,
+            trimAdvanced: true,
+            backlogPagesBehind: 120,
+            currentChunkUnix: 1_760_005_000,
+            newestUnix: 1_760_010_000,
+            chunksInBatch: 12,
+            batchIndex: 15,
+            liveImuStreaming: false,
+            isReady: true
+        ))
+        // Fallback when firmware omits W/U/T counters (`backlogPagesBehind == nil`)
+        XCTAssertTrue(WhoopOffloadProgressCalculator.shouldContinueBatch(
+            receivedRecords: true,
+            trimAdvanced: true,
+            backlogPagesBehind: nil,
+            currentChunkUnix: 1_760_005_000,
+            newestUnix: 1_760_010_000,
+            chunksInBatch: 8,
+            batchIndex: 3,
+            liveImuStreaming: false,
+            isReady: true
+        ))
+        // Stops cleanly once backlog <= 4 pages
+        XCTAssertFalse(WhoopOffloadProgressCalculator.shouldContinueBatch(
+            receivedRecords: true,
+            trimAdvanced: true,
+            backlogPagesBehind: 2,
+            currentChunkUnix: 1_760_009_900,
+            newestUnix: 1_760_010_000,
+            chunksInBatch: 4,
+            batchIndex: 3,
+            liveImuStreaming: false,
+            isReady: true
+        ))
+    }
+
+    @MainActor
+    func testSQLitePendingWhoopChunkJournalSurvivesInterruptedOffload() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("whoop_wal_test_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let snapUrl = tmpDir.appendingPathComponent("improving.json")
+
+        let store = ImprovingStore(persistenceURL: snapUrl)
+        store.flushPersistenceNow()
+
+        let sqlite = ImprovingSQLiteStore(dbURL: ImprovingSQLiteStore.sqliteURL(for: snapUrl))
+        let nowEp = Int(Date().timeIntervalSince1970) - 3600
+        let sampleStreams = Streams(
+            hr: [HRSample(ts: nowEp, bpm: 62)],
+            rr: [RRInterval(ts: nowEp, rrMs: 920, srcChannel: .whoop4Historical)]
+        )
+        let rowId = sqlite.appendWhoopPendingChunk(streams: sampleStreams, familyRaw: "whoop4")
+        XCTAssertNotNil(rowId)
+
+        let recovered = sqlite.loadFullSnapshot()
+        let recoveredDays = recovered?.whoopSensorCacheByDate ?? [:]
+        XCTAssertFalse(recoveredDays.isEmpty)
+        XCTAssertEqual(recoveredDays.values.first?.totalHrSamples, 1)
+        XCTAssertEqual(recoveredDays.values.first?.totalRrBeats, 1)
+
+        // Compaction purges journal cleanly once folded into whoop_sensor_days
+        XCTAssertTrue(sqlite.commitBatchedWhoopDays(recoveredDays, purgeChunksUpToId: rowId))
     }
 }

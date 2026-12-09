@@ -151,6 +151,7 @@ extension ImprovingStore {
             fuseWhoopCacheIntoHistory(forDates: datesToFuse)
         }
         if flushDisk {
+            flushPendingWhoopCompactionAsync(skipStats: true)
             flushPersistenceNow()
             scheduleAutoCloudBackupIfNeeded(force: true)
         }
@@ -1565,6 +1566,9 @@ extension ImprovingStore {
     }
 
     func forceWhoopSync() {
+        bleStallRetryCount = 0
+        bleStallRetryTask?.cancel()
+        bleStallRetryTask = nil
         guard whoopConnected else {
             // Manual tap: the reader queues a .manual sync for when the link becomes ready.
             whoopBleReader.triggerBackfillIfAllowed(manual: true)
@@ -1606,6 +1610,9 @@ extension ImprovingStore {
                     self.whoopBatteryPackPct = nil
                     if self.whoopOffloadingHistory {
                         self.whoopOffloadingHistory = false
+                        self.liveBleTelemetry.isOffloadingHistory = false
+                        self.liveBleTelemetry.offloadProgress = nil
+                        self.flushPendingWhoopCompactionAsync(skipStats: true)
                         self.presentSyncBanner(.notice("WHOOP desconectada · datos a salvo en la pulsera"), autoDismissAfter: 2.5)
                     }
                 }
@@ -1671,6 +1678,9 @@ extension ImprovingStore {
                 if self.whoopOffloadingHistory != active {
                     self.whoopOffloadingHistory = active
                 }
+                if self.liveBleTelemetry.isOffloadingHistory != active {
+                    self.liveBleTelemetry.isOffloadingHistory = active
+                }
                 if !active { self.applyDeferredWhoopSetupIfIdle() }
             }
             .store(in: &cancellables)
@@ -1679,6 +1689,36 @@ extension ImprovingStore {
             .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] n in self?.liveBleTelemetry.offloadChunksAcked = n }
+            .store(in: &cancellables)
+
+        whoopBleReader.$offloadProgress
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] p in self?.liveBleTelemetry.offloadProgress = p }
+            .store(in: &cancellables)
+
+        whoopBleReader.$offloadCurrentChunkUnix
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] u in self?.liveBleTelemetry.offloadCurrentChunkUnix = u }
+            .store(in: &cancellables)
+
+        whoopBleReader.$offloadBatchIndex
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] b in self?.liveBleTelemetry.offloadBatchIndex = b }
+            .store(in: &cancellables)
+
+        whoopBleReader.$offloadSessionStartBacklogPages
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] sp in self?.liveBleTelemetry.offloadSessionStartBacklogPages = sp }
+            .store(in: &cancellables)
+
+        whoopBleReader.$offloadFramesThisSession
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] f in self?.liveBleTelemetry.offloadFramesThisSession = f }
             .store(in: &cancellables)
 
         whoopBleReader.$lastDisconnectReasonText
@@ -1861,10 +1901,14 @@ extension ImprovingStore {
                 case .historicalComplete:
                     self.bleStallRetryTask?.cancel()
                     self.bleStallRetryTask = nil
+                    self.bleStallRetryCount = 0
                     self.whoopPacketsReceived = self.rawBlePacketCount
                     self.whoopOffloadingHistory = false
+                    self.liveBleTelemetry.isOffloadingHistory = false
+                    self.liveBleTelemetry.offloadProgress = nil
                     self.pendingWhoopFusionTask?.cancel()
                     self.pendingWhoopFusionTask = nil
+                    self.flushPendingWhoopCompactionAsync(skipStats: false)
                     let pending = self.pendingWhoopFusionDates
                     self.pendingWhoopFusionDates.removeAll()
                     if !self.whoopSensorCacheByDate.isEmpty {
@@ -1878,14 +1922,17 @@ extension ImprovingStore {
                     self.refreshStorageAndCloudStatus()
                 case .historicalStalled:
                     self.whoopOffloadingHistory = false
+                    self.liveBleTelemetry.isOffloadingHistory = false
+                    self.liveBleTelemetry.offloadProgress = nil
                     self.pendingWhoopFusionTask?.cancel()
                     self.pendingWhoopFusionTask = nil
+                    self.flushPendingWhoopCompactionAsync(skipStats: true)
                     let partialDates = self.pendingWhoopFusionDates
                     self.pendingWhoopFusionDates.removeAll()
                     if !partialDates.isEmpty || !self.whoopSensorCacheByDate.isEmpty {
                         self.runOffMainWhoopFusionAndPersist(forDates: partialDates.isEmpty ? nil : partialDates, announceCompletion: false)
                     }
-                    self.presentSyncBanner(.notice("Sincronización WHOOP en pausa · reintentando pronto"), autoDismissAfter: 3.0)
+                    self.presentSyncBanner(.notice("Sincronización WHOOP en pausa · reintentando pronto"), autoDismissAfter: 2.5)
                     self.scheduleBleStallSoftRetry()
                 case .battery(let pct, _, let charging, _):
                     if self.whoopBatteryPct != pct {
@@ -1931,10 +1978,11 @@ extension ImprovingStore {
     /// and coalesces heavy physiological fusion off the main thread so the UI stays 120 FPS smooth during offload!
     func ingestWhoopHistoricalChunk(streams: Streams, endData: [UInt8]) {
         guard !streams.hr.isEmpty || !streams.rr.isEmpty || !streams.skinTemp.isEmpty || !streams.gravity.isEmpty || !streams.steps.isEmpty || !streams.ppgHr.isEmpty else {
-            whoopBleReader.ackHistoricalChunk(endData: endData)
+            whoopBleReader.ackHistoricalChunkFromAnyThread(endData: endData)
             return
         }
         let family = (whoopBleReader.connectedModel ?? preferredWhoopModel).deviceFamily
+        let familyRaw = (family == .whoop5) ? "whoop5" : "whoop4"
         let nowEp = Int64(Date().timeIntervalSince1970)
         let badClockHrCount = streams.hr.filter { $0.ts < DualSensorFusionEngine.minPlausibleEpochSec || $0.ts > Int(nowEp) + 86_400 }.count
         let touchedDates = DualSensorFusionEngine.ingestStreamsIntoCache(
@@ -1954,14 +2002,61 @@ extension ImprovingStore {
                 clearPreviewSeededArtifactsOnRealData()
             }
             pendingWhoopFusionDates.formUnion(touchedDates)
-            let label = (family == .whoop5) ? "WHOOP 5.0" : "WHOOP 4.0"
-            appendBleLog("✓ Bloque \(label) guardado (\(touchedDates.count)d · \(streams.hr.count) FC · \(streams.rr.count) R-R)")
+            pendingWhoopCompactionDates.formUnion(touchedDates)
+            pendingWhoopChunksSinceCompaction += 1
+
+            if pendingWhoopChunksSinceCompaction == 1 || pendingWhoopChunksSinceCompaction % 10 == 0 {
+                let label = (family == .whoop5) ? "WHOOP 5.0" : "WHOOP 4.0"
+                let pctText = liveBleTelemetry.offloadProgress.map { " · \(Int(($0 * 100).rounded()))%" } ?? ""
+                appendBleLog("✓ \(label): \(liveBleTelemetry.offloadChunksAcked + 1) bloques guardados (\(touchedDates.count)d\(pctText))")
+            }
+
+            let shouldCompactNow = (pendingWhoopChunksSinceCompaction >= 16)
+            var compactionSubset: [String: WhoopBleDailySensorCache]? = nil
+            var compactionDeleted: Set<String> = []
+            var compactionCurKeys: Set<String> = []
+            var compactionTargetRev: Int = whoopCacheRevision
+            if shouldCompactNow {
+                var map: [String: WhoopBleDailySensorCache] = [:]
+                map.reserveCapacity(pendingWhoopCompactionDates.count)
+                for iso in pendingWhoopCompactionDates {
+                    if let cached = whoopSensorCacheByDate[iso] { map[iso] = cached }
+                }
+                compactionSubset = map
+                compactionCurKeys = Set(whoopSensorCacheByDate.keys)
+                compactionDeleted = previousWhoopCacheKeys.subtracting(compactionCurKeys)
+                pendingWhoopCompactionDates.removeAll()
+                pendingWhoopChunksSinceCompaction = 0
+                compactionTargetRev = whoopCacheRevision
+            }
+
+            let sqlite = sqliteStore
             let reader = whoopBleReader
             let ackBytes = endData
-            persistWhoopCachePartitionAsync(touchedDates: touchedDates) { [weak self] committed in
-                if committed {
-                    // ACK straight from the persistence queue (no MainActor hop) so the strap never hits its phase timeout.
+            persistenceQueue.async { [weak self] in
+                if let rowId = sqlite.appendWhoopPendingChunk(streams: streams, familyRaw: familyRaw) {
+                    // Send CMD 23 ACK in < 1 ms after WAL delta INSERT — zero waiting on full-day JSON re-encoding!
                     reader.ackHistoricalChunkFromAnyThread(endData: ackBytes)
+                    if let subset = compactionSubset {
+                        let compacted = sqlite.commitBatchedWhoopDays(subset, deleteDates: compactionDeleted, purgeChunksUpToId: rowId)
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            if self.pendingWhoopCompactionMaxChunkId < rowId {
+                                self.pendingWhoopCompactionMaxChunkId = rowId
+                            }
+                            if compacted && self.persistedWhoopCacheRevision < compactionTargetRev {
+                                self.persistedWhoopCacheRevision = compactionTargetRev
+                                self.previousWhoopCacheKeys = compactionCurKeys
+                            }
+                        }
+                    } else {
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            if self.pendingWhoopCompactionMaxChunkId < rowId {
+                                self.pendingWhoopCompactionMaxChunkId = rowId
+                            }
+                        }
+                    }
                 } else {
                     Task { @MainActor [weak self] in
                         self?.appendBleLog("⚠ Error al persistir bloque WHOOP en SQLite (trim retenido para no perder datos)")
@@ -1970,7 +2065,7 @@ extension ImprovingStore {
             }
             scheduleCoalescedWhoopFusion()
         } else {
-            whoopBleReader.ackHistoricalChunk(endData: endData)
+            whoopBleReader.ackHistoricalChunkFromAnyThread(endData: endData)
         }
     }
 
@@ -2025,15 +2120,19 @@ extension ImprovingStore {
         }
     }
 
-    /// Schedules one gentle retry 60s after a stalled historical offload (e.g. walked briefly out of BLE range).
+    /// Schedules progressive quick retry (8s -> 16s -> 30s) after a stalled historical offload so
+    /// backlog never piles up behind 60-second sleeps.
     private func scheduleBleStallSoftRetry() {
         bleStallRetryTask?.cancel()
+        guard bleStallRetryCount < 4 else { return }
+        let waitSec = WhoopOffloadProgressCalculator.stallRetryBackoffSeconds(attempt: bleStallRetryCount)
+        bleStallRetryCount += 1
         bleStallRetryTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(waitSec * 1_000_000_000))
             guard !Task.isCancelled, let self else { return }
             self.bleStallRetryTask = nil
             guard self.whoopConnected, !self.whoopOffloadingHistory, !self.liveStrengthSession.isSessionActive else { return }
-            self.appendBleLog("↻ Reintento automático tras pausa de descarga WHOOP")
+            self.appendBleLog("↻ Reintento rápido (\(Int(waitSec))s) tras pausa de descarga WHOOP")
             self.whoopBleReader.triggerBackfillIfAllowed(manual: true)
         }
     }

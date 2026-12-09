@@ -1787,6 +1787,47 @@ extension ImprovingStore {
         }
     }
 
+    /// Compacts dirty `whoop_sensor_days` rows and purges already-folded rows in `whoop_pending_chunks`
+    /// completely off `@MainActor`. Called in batches during offload and once at finish/pause.
+    func flushPendingWhoopCompactionAsync(skipStats: Bool = false) {
+        let dates = pendingWhoopCompactionDates
+        let maxChunkId = pendingWhoopCompactionMaxChunkId
+        guard !dates.isEmpty || maxChunkId > 0 else { return }
+        pendingWhoopCompactionDates.removeAll()
+        pendingWhoopChunksSinceCompaction = 0
+
+        let sqlite = sqliteStore
+        var subset: [String: WhoopBleDailySensorCache] = [:]
+        subset.reserveCapacity(dates.count)
+        for iso in dates {
+            if let cached = whoopSensorCacheByDate[iso] {
+                subset[iso] = cached
+            }
+        }
+        let curKeys = Set(whoopSensorCacheByDate.keys)
+        let deletedDates = previousWhoopCacheKeys.subtracting(curKeys)
+        let targetRev = whoopCacheRevision
+        persistenceQueue.async { [weak self] in
+            let committed = sqlite.commitBatchedWhoopDays(
+                subset,
+                deleteDates: deletedDates,
+                purgeChunksUpToId: maxChunkId > 0 ? maxChunkId : nil
+            )
+            let freshStats: SQLiteDatabaseStats? = skipStats ? nil : sqlite.stats()
+            guard let weakTarget = self else { return }
+            Task { @MainActor [weak weakTarget] in
+                guard let self = weakTarget else { return }
+                if committed && self.persistedWhoopCacheRevision < targetRev {
+                    self.persistedWhoopCacheRevision = targetRev
+                    self.previousWhoopCacheKeys = curKeys
+                }
+                if let freshStats, self.sqliteStats != freshStats {
+                    self.sqliteStats = freshStats
+                }
+            }
+        }
+    }
+
     func flushPersistenceNow() {
         persistState(immediate: true)
     }

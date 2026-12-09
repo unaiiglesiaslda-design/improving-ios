@@ -58,6 +58,12 @@ final class LiveBleTelemetryState {
     var backlogPagesBehind: Int? = nil
     var clockDriftSeconds: Int? = nil
     var offloadChunksAcked: Int = 0
+    var isOffloadingHistory: Bool = false
+    var offloadProgress: Double? = nil
+    var offloadCurrentChunkUnix: Int? = nil
+    var offloadBatchIndex: Int = 1
+    var offloadSessionStartBacklogPages: Int? = nil
+    var offloadFramesThisSession: Int = 0
     var lastDisconnectReason: String? = nil
     var pairingGuideHint: String? = nil
     var rapidReconnectPaused: Bool = false
@@ -554,8 +560,12 @@ final class ImprovingStore {
     @ObservationIgnored var whoopLiveRrLastFlushCount: Int = 0
     @ObservationIgnored var pendingWhoopFusionDates: Set<String> = []
     @ObservationIgnored var pendingWhoopFusionTask: Task<Void, Never>? = nil
+    @ObservationIgnored var pendingWhoopCompactionDates: Set<String> = []
+    @ObservationIgnored var pendingWhoopCompactionMaxChunkId: Int64 = 0
+    @ObservationIgnored var pendingWhoopChunksSinceCompaction: Int = 0
     @ObservationIgnored var activeOffMainFusionTask: Task<Void, Never>? = nil
     @ObservationIgnored var bleStallRetryTask: Task<Void, Never>? = nil
+    @ObservationIgnored var bleStallRetryCount: Int = 0
     @ObservationIgnored var reconcileGeneration: UInt64 = 0
     @ObservationIgnored var rawBlePacketCount: Int = 0
     @ObservationIgnored var lastBlePacketUiSyncAt: TimeInterval = 0
