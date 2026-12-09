@@ -1654,6 +1654,7 @@ extension ImprovingStore {
     }
 
     func setSmartAlarmEnabled(_ enabled: Bool, promptPermission: Bool = true) {
+        if !enabled && smartAlarmEnabled && whoopFirmwareAlarmSyncEnabled { whoopAlarmDisarmPending = true }
         smartAlarmEnabled = enabled
         if !enabled {
             notificationSettings.smartAlarmWatchArmedTargetEpoch = nil
@@ -1792,6 +1793,7 @@ extension ImprovingStore {
         let alarmOn = smartAlarmEnabled
         let uName = userProfile.displayFirstName
         let liveHk = healthKitAuthorized || healthKitPreviouslyAuthorized
+        let calNote = upcomingEarlyWakeWarning()?.label
 
         Task { @MainActor [weak self] in
             let status = await LocalNotificationManager.shared.syncAllSchedules(
@@ -1804,7 +1806,8 @@ extension ImprovingStore {
                 hasStrainData: hasSt,
                 userName: uName,
                 promptPermissionIfNeeded: promptPermission,
-                usesLiveHealthKit: liveHk
+                usesLiveHealthKit: liveHk,
+                earlyTomorrowCalendarNote: calNote
             )
             self?.notificationStatusText = status
         }

@@ -132,6 +132,9 @@ extension ImprovingStore {
             await syncRecentAppleHealth(days: 3, showBanner: true)
         }
         #endif
+        if calendarSyncEnabled {
+            await refreshCalendarContext(force: true)
+        }
         try? await Task.sleep(nanoseconds: 450_000_000)
     }
 
@@ -185,6 +188,9 @@ extension ImprovingStore {
         }
         if !launchedHealthKitRefresh {
             evaluateAutoSensorFusionModeIfNeeded(force: true)
+        }
+        if calendarSyncEnabled {
+            Task { await self.refreshCalendarContext(force: false) }
         }
         #else
         evaluateAutoSensorFusionModeIfNeeded(force: true)
@@ -1477,6 +1483,7 @@ extension ImprovingStore {
     }
 
     func setWhoopFirmwareAlarmSync(_ enabled: Bool) {
+        if !enabled && whoopFirmwareAlarmSyncEnabled { whoopAlarmDisarmPending = true }
         whoopFirmwareAlarmSyncEnabled = enabled
         syncWhoopFirmwareAlarmIfConnected()
         persistState()
@@ -1495,8 +1502,17 @@ extension ImprovingStore {
 
     func syncWhoopFirmwareAlarmIfConnected() {
         guard whoopConnected else { return }
+        // Never inject alarm commands mid-offload (they compete with HISTORICAL_DATA_RESULT ACKs on WHOOP 4.0).
+        guard !whoopOffloadingHistory else {
+            whoopPostOffloadSetupPending = true
+            return
+        }
         guard whoopFirmwareAlarmSyncEnabled && smartAlarmEnabled else {
-            whoopBleReader.disableStrapAlarm()
+            // Only disarm when the user actually turned an armed alarm off (#730) — never on every connect.
+            if whoopAlarmDisarmPending {
+                whoopBleReader.disableStrapAlarm()
+                whoopAlarmDisarmPending = false
+            }
             return
         }
         let needMin = tonightSleepNeedBreakdown.totalMin
@@ -1533,9 +1549,25 @@ extension ImprovingStore {
         bleLogs = (["Pulsera WHOOP olvidada · Pulsa Escanear para emparejar de nuevo"] + bleLogs).prefix(20).map { $0 }
     }
 
+    /// Applies deferred optional WHOOP setup (broadcast HR / firmware alarm) once the link is idle.
+    func applyDeferredWhoopSetupIfIdle() {
+        guard whoopPostOffloadSetupPending, whoopConnected, !whoopOffloadingHistory else { return }
+        whoopPostOffloadSetupPending = false
+        if whoopBroadcastHrEnabled {
+            whoopBleReader.setBroadcastHR(enabled: true)
+        }
+        syncWhoopFirmwareAlarmIfConnected()
+    }
+
+    func retryWhoopConnectionAfterPairingIssue() {
+        whoopBleReader.retryConnectionClearingPause(model: preferredWhoopModel)
+        presentSyncBanner(.syncing("Reconectando WHOOP…"))
+    }
+
     func forceWhoopSync() {
         guard whoopConnected else {
-            _ = whoopBleReader.reconnectLastStrapIfKnown(model: preferredWhoopModel)
+            // Manual tap: the reader queues a .manual sync for when the link becomes ready.
+            whoopBleReader.triggerBackfillIfAllowed(manual: true)
             return
         }
         guard !whoopOffloadingHistory else {
@@ -1589,10 +1621,9 @@ extension ImprovingStore {
                     if self.whoopDeviceName != resolvedName {
                         self.whoopDeviceName = resolvedName
                     }
-                    if self.whoopBroadcastHrEnabled {
-                        self.whoopBleReader.setBroadcastHR(enabled: true)
-                    }
-                    self.syncWhoopFirmwareAlarmIfConnected()
+                    // Defer optional setup commands until the post-bond offload finishes (keeps the ATT queue free).
+                    self.whoopPostOffloadSetupPending = true
+                    self.applyDeferredWhoopSetupIfIdle()
                     if self.liveStrengthSession.isSessionActive {
                         self.liveStrengthSession.ensureWhoopImuStreamingIfConnected(store: self)
                     }
@@ -1636,10 +1667,36 @@ extension ImprovingStore {
             .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] active in
-                if self?.whoopOffloadingHistory != active {
-                    self?.whoopOffloadingHistory = active
+                guard let self else { return }
+                if self.whoopOffloadingHistory != active {
+                    self.whoopOffloadingHistory = active
                 }
+                if !active { self.applyDeferredWhoopSetupIfIdle() }
             }
+            .store(in: &cancellables)
+
+        whoopBleReader.$offloadChunksAckedThisSession
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] n in self?.liveBleTelemetry.offloadChunksAcked = n }
+            .store(in: &cancellables)
+
+        whoopBleReader.$lastDisconnectReasonText
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] r in self?.liveBleTelemetry.lastDisconnectReason = r }
+            .store(in: &cancellables)
+
+        whoopBleReader.$pairingGuideHint
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] h in self?.liveBleTelemetry.pairingGuideHint = h }
+            .store(in: &cancellables)
+
+        whoopBleReader.$rapidReconnectPaused
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] p in self?.liveBleTelemetry.rapidReconnectPaused = p }
             .store(in: &cancellables)
 
         whoopBleReader.$firmwareVersion
@@ -1818,6 +1875,7 @@ extension ImprovingStore {
                         self.appendBleLog("✓ Historial WHOOP al día")
                         self.presentSyncBanner(.synced("WHOOP al día"), autoDismissAfter: 2.0)
                     }
+                    self.refreshStorageAndCloudStatus()
                 case .historicalStalled:
                     self.whoopOffloadingHistory = false
                     self.pendingWhoopFusionTask?.cancel()
@@ -1901,10 +1959,11 @@ extension ImprovingStore {
             let reader = whoopBleReader
             let ackBytes = endData
             persistWhoopCachePartitionAsync(touchedDates: touchedDates) { [weak self] committed in
-                Task { @MainActor [weak self] in
-                    if committed {
-                        reader.ackHistoricalChunk(endData: ackBytes)
-                    } else {
+                if committed {
+                    // ACK straight from the persistence queue (no MainActor hop) so the strap never hits its phase timeout.
+                    reader.ackHistoricalChunkFromAnyThread(endData: ackBytes)
+                } else {
+                    Task { @MainActor [weak self] in
                         self?.appendBleLog("⚠ Error al persistir bloque WHOOP en SQLite (trim retenido para no perder datos)")
                     }
                 }
@@ -1918,6 +1977,8 @@ extension ImprovingStore {
     private func scheduleCoalescedWhoopFusion() {
         // Coalesce multi-chunk bursts: run off-main fusion once every 2.5s while offload streams, never per-chunk!
         guard pendingWhoopFusionTask == nil else { return }
+        // During an active offload keep the persistence queue free for chunk commits; fusion runs on HISTORY_COMPLETE.
+        guard !whoopOffloadingHistory else { return }
         pendingWhoopFusionTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 2_500_000_000)
             guard !Task.isCancelled, let self else { return }

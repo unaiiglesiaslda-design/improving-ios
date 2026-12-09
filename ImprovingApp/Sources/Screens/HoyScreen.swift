@@ -15,6 +15,7 @@ struct HoyScreen: View {
     @State private var deepPullOffset: CGFloat = 0
     @State private var deepPullTriggered: Bool = false
     @State private var lastDeepPullAt: Date = .distantPast
+    @State private var showAgendaSummaryExpanded: Bool = false
     private let deepPullThreshold: CGFloat = 135.0
 
     var body: some View {
@@ -366,6 +367,85 @@ struct HoyScreen: View {
                         )
                     }
                     .buttonStyle(.plain)
+                }
+
+                // Discreet today's agenda & free workout window pill (only when Calendar sync enabled & populated)
+                if store.dayOffset == 0,
+                   store.calendarSyncEnabled,
+                   store.effectiveCalendarPrivacyMode != .disabled,
+                   let calSnap = store.calendarContextSnapshot,
+                   (calSnap.todayBrief.eventCount > 0 || calSnap.todayBrief.bestWorkoutWindow != nil) {
+                    let effPrivacy = store.effectiveCalendarPrivacyMode
+                    VStack(alignment: .leading, spacing: 8) {
+                        Button {
+                            AppHaptics.selection()
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                showAgendaSummaryExpanded.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "calendar.badge.clock")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                    .foregroundColor(BevelColors.skyBlue)
+                                Text(agendaPillSummaryText(brief: calSnap.todayBrief))
+                                    .font(ImprovingFont.caption(11.5))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(BevelColors.textPrimary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Image(systemName: showAgendaSummaryExpanded ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundColor(BevelColors.skyBlue)
+                            }
+                        }
+                        .buttonStyle(.plain)
+
+                        if showAgendaSummaryExpanded {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text("Carga cognitiva: \(calSnap.todayBrief.cognitiveLoadIndex)/100")
+                                        .font(ImprovingFont.caption(11))
+                                        .foregroundColor(BevelColors.textSecondary)
+                                    Spacer()
+                                    if let early = store.upcomingEarlyWakeWarning() {
+                                        Text("Mañana: \(early.label)")
+                                            .font(ImprovingFont.caption(10.5))
+                                            .foregroundColor(BevelColors.amberStart)
+                                    }
+                                }
+                                ForEach(calSnap.todayBrief.events.prefix(3)) { ev in
+                                    let st = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: ev.startEpoch))
+                                    Text("• \(ev.isAllDay ? "Todo el día" : st) — \(ev.promptTitle(privacyMode: effPrivacy))")
+                                        .font(ImprovingFont.caption(11))
+                                        .foregroundColor(BevelColors.textSecondary)
+                                        .lineLimit(1)
+                                }
+                                if store.isAIEnabled {
+                                    Button {
+                                        AppHaptics.lightImpact()
+                                        onNavigate(.askBevel)
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "sparkles")
+                                            Text("Preguntar al Coach cómo encajar mi día")
+                                        }
+                                        .font(ImprovingFont.caption(11))
+                                        .fontWeight(.semibold)
+                                        .foregroundColor(BevelColors.skyBlue)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .padding(.top, 2)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.skySoftBg))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(BevelColors.skyBlue.opacity(0.28), lineWidth: 0.8)
+                    )
                 }
 
                 // Customizable Ordered Home Sections (N2!)
@@ -980,6 +1060,19 @@ struct HoyScreen: View {
                 .font(ImprovingFont.caption(11.5))
                 .foregroundColor(BevelColors.textSecondary)
         }
+    }
+
+    private func agendaPillSummaryText(brief: CalendarDayBrief) -> String {
+        var parts: [String] = []
+        if brief.eventCount > 0 {
+            parts.append("Agenda: \(brief.eventCount) evento(s)")
+        }
+        if let win = brief.bestWorkoutWindow {
+            let ws = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: win.startEpoch))
+            let we = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: win.endEpoch))
+            parts.append("hueco \(ws)–\(we)")
+        }
+        return parts.isEmpty ? "Agenda sincronizada" : parts.joined(separator: " · ")
     }
 }
 

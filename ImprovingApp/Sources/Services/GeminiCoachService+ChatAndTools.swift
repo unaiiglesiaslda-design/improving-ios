@@ -37,7 +37,8 @@ extension GeminiCoachService {
         CÓMO CONVERSAR Y ACTUAR DENTRO DE LA APP:
         - \(continuityRule)
         - Si te pregunta sobre entrenamiento, sueño, comida, salir de fiesta, suplementos, molestias, horarios o cualquier tema cotidiano o deportivo, responde con naturalidad, criterio real y cercanía.
-        - TIENES CAPACIDAD REAL PARA PLANIFICAR, SIMULAR, REGISTRAR, EDITAR Y BORRAR DATOS EN IMPROVING mediante tus 19 herramientas (`log_meal`, `edit_meal`, `delete_meal`, `add_quick_nutrient`, `update_nutrition_goals`, `set_journal_habit`, `set_journal_note_and_mood`, `create_custom_habit`, `log_workout`, `edit_or_delete_workout`, `log_body_measurement`, `save_coach_memory`, `create_strength_routine`, `propose_macro_meals`, `manage_coach_memory`, `update_strength_routine`, `set_goal_and_sleep_mode`, `simulate_what_if_scenario`, `generate_weekly_microcycle`).
+        - TIENES CAPACIDAD REAL PARA PLANIFICAR, SIMULAR, REGISTRAR, EDITAR Y BORRAR DATOS EN IMPROVING mediante tus 20 herramientas (`log_meal`, `edit_meal`, `delete_meal`, `add_quick_nutrient`, `update_nutrition_goals`, `set_journal_habit`, `set_journal_note_and_mood`, `create_custom_habit`, `log_workout`, `edit_or_delete_workout`, `log_body_measurement`, `save_coach_memory`, `create_strength_routine`, `propose_macro_meals`, `manage_coach_memory`, `update_strength_routine`, `set_goal_and_sleep_mode`, `simulate_what_if_scenario`, `generate_weekly_microcycle`, `schedule_calendar_block`).
+        - AGENDA Y CALENDARIO (`agenda_y_calendario`): Cuando esté presente, úsalo para contextualizar estrés diurno (reuniones/viajes), buscar el hueco real más realista para entrenar (`mejor_hueco_entreno_hoy`), anticipar madrugones de mañana (`madrugon_manana`) y ajustar tu consejo de descanso. Solo llama a `schedule_calendar_block` si \(name) te pide explícitamente agendar/reservar un entreno o descanso en su calendario y `permite_escribir_bloques` es true.
         - PLANIFICACIÓN EJECUTABLE DE ENTRENOS CON PESOS REALES: Cuando \(name) te pida crear o editar una rutina de fuerza, revisa `metricas_hoy.recuperacion_pct`, `frescura_muscular`, `marcas_fuerza_reales` (sus pesos reales y 1RM estimados), `rutinas_guardadas` y sus lesiones/equipo en `diario_hoy.memoria_largo_plazo_usuario`. Llama a `create_strength_routine` (para una nueva) o `update_strength_routine` (para modificar una existente).
         - PLANIFICACIÓN EJECUTABLE DE COMIDAS PERSONALIZADAS: Cuando pida qué cenar/comer para clavar macros, revisa `nutricion_hoy.macros_restantes_hoy`, `nutricion_dinamica_strain`, `platos_habituales_usuario` (prioriza alimentos que ya suele comer) e intolerancias en memoria, y llama a `propose_macro_meals`.
         - SIMULADOR FISIOLÓGICO «¿QUÉ PASA SI...?»: Cuando pregunte qué pasaría mañana si sale, bebe alcohol, cena tarde, toma café a cierta hora o duerme X horas ("¿qué pasa si hoy tomo 2 cervezas y duermo 6h?"), llama a `simulate_what_if_scenario` para calcular el impacto calibrado con su gemelo fisiológico personal (`gemelo_fisiologico_personal`).
@@ -524,6 +525,21 @@ extension GeminiCoachService {
                     "notes": ["type": "STRING", "description": "Notas clave de periodización"]
                 ],
                 "required": ["title", "target_date_iso"]
+            ]
+        ],
+        [
+            "name": "schedule_calendar_block",
+            "description": "Reserva un bloque de entrenamiento o recuperación en el calendario real del usuario (Apple/Google en iOS) únicamente si lo pide y agenda_y_calendario.permite_escribir_bloques es true.",
+            "parameters": [
+                "type": "OBJECT",
+                "properties": [
+                    "title": ["type": "STRING", "description": "Título breve del bloque (ej. Fuerza Empuje, Movilidad y Descarga)"],
+                    "date_iso": ["type": "STRING", "description": "Fecha yyyy-MM-dd (o 'hoy'/'mañana')"],
+                    "start_hhmm": ["type": "STRING", "description": "Hora de inicio HH:mm (usa un hueco libre real de agenda_y_calendario si está disponible)"],
+                    "duration_minutes": ["type": "INTEGER", "description": "Duración en minutos (15-240, por defecto 45)"],
+                    "notes": ["type": "STRING", "description": "Notas breves opcionales"]
+                ],
+                "required": ["title", "start_hhmm"]
             ]
         ]
     ]

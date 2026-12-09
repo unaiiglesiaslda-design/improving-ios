@@ -484,6 +484,59 @@ extension ImprovingStore {
         if !redactPIIFromAI && !latestLabsSummary.isEmpty {
             payload["analiticas_recientes"] = latestLabsSummary
         }
+        let calPrivacy = effectiveCalendarPrivacyMode
+        if calPrivacy != .disabled, let calSnap = calendarContextSnapshot {
+            let todayEvList: [[String: Any]] = calSnap.todayBrief.events.prefix(12).map { ev in
+                let st = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: ev.startEpoch))
+                let en = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: ev.endEpoch))
+                return [
+                    "inicio": st,
+                    "fin": en,
+                    "todo_el_dia": ev.isAllDay,
+                    "categoria": ev.category.displayLabel,
+                    "titulo": ev.promptTitle(privacyMode: calPrivacy),
+                    "fuente": ev.sourceTag
+                ]
+            }
+            let tomorrowEvList: [[String: Any]] = calSnap.tomorrowBrief.events.prefix(8).map { ev in
+                let st = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: ev.startEpoch))
+                let en = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: ev.endEpoch))
+                return [
+                    "inicio": st,
+                    "fin": en,
+                    "todo_el_dia": ev.isAllDay,
+                    "categoria": ev.category.displayLabel,
+                    "titulo": ev.promptTitle(privacyMode: calPrivacy)
+                ]
+            }
+            var calDict: [String: Any] = [
+                "fuente": calSnap.sourceLabel,
+                "nivel_privacidad": calPrivacy.label,
+                "permite_escribir_bloques": calendarAllowCoachWrites,
+                "carga_cognitiva_hoy_0_100": calSnap.todayBrief.cognitiveLoadIndex,
+                "minutos_ocupados_hoy": calSnap.todayBrief.busyMinutes,
+                "eventos_hoy": todayEvList,
+                "carga_cognitiva_manana_0_100": calSnap.tomorrowBrief.cognitiveLoadIndex,
+                "eventos_manana": tomorrowEvList
+            ]
+            if let win = calSnap.todayBrief.bestWorkoutWindow {
+                let ws = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: win.startEpoch))
+                let we = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: win.endEpoch))
+                calDict["mejor_hueco_entreno_hoy"] = "\(ws)-\(we) (\(win.durationMinutes) min, \(win.periodLabel))"
+            }
+            if let tomorrowWin = calSnap.tomorrowBrief.bestWorkoutWindow {
+                let ws = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: tomorrowWin.startEpoch))
+                let we = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: tomorrowWin.endEpoch))
+                calDict["mejor_hueco_entreno_manana"] = "\(ws)-\(we) (\(tomorrowWin.durationMinutes) min)"
+            }
+            if let early = upcomingEarlyWakeWarning() {
+                calDict["madrugon_manana"] = early.label
+            }
+            if !calSnap.upcomingMilestones.isEmpty && calPrivacy == .fullTitles {
+                calDict["hitos_7d"] = calSnap.upcomingMilestones
+            }
+            payload["agenda_y_calendario"] = calDict
+        }
 
         // Compact JSON (no .prettyPrinted) cuts Gemini input tokens by ~25-35%!
         if let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
@@ -586,6 +639,28 @@ extension ImprovingStore {
             subtitle: "Faltan \(remKcal) kcal · \(remProt) g P",
             prompt: "Dime 2 opciones exactas de comida para clavar los macros que me faltan hoy (\(remKcal) kcal y \(remProt) g de proteína) listas para guardar en 1 toque."
         ))
+
+        if effectiveCalendarPrivacyMode != .disabled, let calSnap = calendarContextSnapshot {
+            if let win = calSnap.todayBrief.bestWorkoutWindow {
+                let ws = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: win.startEpoch))
+                let we = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: win.endEpoch))
+                list.append(CoachDynamicSuggestion(
+                    id: "calendar_workout_window",
+                    icon: "calendar.badge.clock",
+                    title: "Hueco óptimo \(ws)–\(we)",
+                    subtitle: "\(win.durationMinutes) min libres según tu agenda",
+                    prompt: "Viendo mi agenda real de hoy (carga cognitiva \(calSnap.todayBrief.cognitiveLoadIndex)/100 y hueco \(ws)–\(we)), ¿qué entrenamiento me recomiendas encajar hoy y a qué intensidad?"
+                ))
+            } else if calSnap.todayBrief.eventCount > 0 {
+                list.append(CoachDynamicSuggestion(
+                    id: "calendar_agenda_plan",
+                    icon: "calendar",
+                    title: "Agenda hoy (\(calSnap.todayBrief.eventCount) eventos)",
+                    subtitle: "Carga mental \(calSnap.todayBrief.cognitiveLoadIndex)/100",
+                    prompt: "Analiza cómo impacta mi agenda de hoy y de mañana en mi estrés, mi hora de dormir recomendada y cuándo me conviene entrenar."
+                ))
+            }
+        }
 
         return list
     }
@@ -1800,6 +1875,59 @@ extension ImprovingStore {
             )
             return (encodeToolResponse(["ok": true, "date_iso": iso, "summary": bits.joined(separator: ", ")]), action)
 
+        case "schedule_calendar_block":
+            guard calendarSyncEnabled && calendarAllowCoachWrites else {
+                return (encodeToolResponse([
+                    "ok": false,
+                    "error": "La escritura en el calendario por el Coach está desactivada. Actívala en Ajustes → Alertas, Sueño y Clima."
+                ]), nil)
+            }
+            guard let title = str("title"), !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return (encodeToolResponse(["ok": false, "error": "Indica un título para el bloque en el calendario."]), nil)
+            }
+            let iso = resolveCoachDateIso(str("date_iso"))
+            guard let hhmm = normalizeCoachHHmm(str("start_hhmm")) else {
+                return (encodeToolResponse(["ok": false, "error": "Indica una hora de inicio válida (HH:mm)."]), nil)
+            }
+            let parts = hhmm.split(separator: ":")
+            guard parts.count == 2, let hour = Int(parts[0]), let minute = Int(parts[1]),
+                  let dayDate = isoFormatter.date(from: iso),
+                  let startDate = Calendar.current.date(bySettingHour: hour, minute: minute, second: 0, of: dayDate) else {
+                return (encodeToolResponse(["ok": false, "error": "No pude construir la fecha y hora del evento."]), nil)
+            }
+            let dur = min(240, max(15, intVal("duration_minutes") ?? 45))
+            let notes = str("notes")
+            let prefCal = selectedCalendarIds.count == 1 ? selectedCalendarIds.first : nil
+            switch CalendarContextService.shared.createWorkoutOrRecoveryBlock(
+                title: title,
+                startDate: startDate,
+                durationMinutes: dur,
+                notes: notes,
+                preferredCalendarId: prefCal
+            ) {
+            case .success(let eventId):
+                Task { @MainActor in
+                    await self.refreshCalendarContext(force: true)
+                }
+                let action = CoachAppliedAction(
+                    id: UUID().uuidString,
+                    icon: "calendar.badge.plus",
+                    badgeColorHex: 0x4F8EF7,
+                    title: "Bloque agendado: \(title)",
+                    detail: "\(iso) · \(hhmm) · \(dur) min",
+                    undoPayload: eventId.isEmpty ? nil : .deleteCalendarEvent(eventId: eventId, title: title)
+                )
+                return (encodeToolResponse([
+                    "ok": true,
+                    "event_id": eventId,
+                    "date_iso": iso,
+                    "start_hhmm": hhmm,
+                    "duration_minutes": dur
+                ]), action)
+            case .failure(let err):
+                return (encodeToolResponse(["ok": false, "error": err.localizedDescription]), nil)
+            }
+
         default:
             return (encodeToolResponse(["ok": false, "error": "Herramienta no reconocida: \(name)"]), nil)
         }
@@ -1896,6 +2024,12 @@ extension ImprovingStore {
                 }
                 dataRevision += 1
                 persistState()
+            }
+
+        case .deleteCalendarEvent(let eventId, _):
+            _ = CalendarContextService.shared.deleteEvent(identifier: eventId)
+            Task { @MainActor in
+                await self.refreshCalendarContext(force: true)
             }
         }
 

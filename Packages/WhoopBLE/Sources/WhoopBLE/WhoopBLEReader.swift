@@ -90,10 +90,14 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
     @Published public private(set) var autoReconnectEnabled: Bool = true
     @Published public private(set) var lastKnownStrapUUID: String?
 
-    /// Stream of all decoded readings from the strap.
     public let readings: AsyncStream<WhoopReading>
     private let continuation: AsyncStream<WhoopReading>.Continuation
     private let core: BleCore
+
+    @Published public private(set) var offloadChunksAckedThisSession: Int = 0
+    @Published public private(set) var lastDisconnectReasonText: String? = nil
+    @Published public private(set) var pairingGuideHint: String? = nil
+    @Published public private(set) var rapidReconnectPaused: Bool = false
 
     private static let lastStrapUUIDKey  = "improving_last_whoop_peripheral_uuid_v1"
     private static let lastStrapNameKey  = "improving_last_whoop_peripheral_name_v1"
@@ -140,7 +144,8 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
 
     public init(startCentralManager: Bool) {
         var cont: AsyncStream<WhoopReading>.Continuation!
-        self.readings = AsyncStream<WhoopReading>(bufferingPolicy: .bufferingNewest(256)) { cont = $0 }
+        // Use .unbounded so bursts of live telemetry or historical frames NEVER drop a .historicalChunk ACK!
+        self.readings = AsyncStream<WhoopReading>(bufferingPolicy: .unbounded) { cont = $0 }
         self.continuation = cont
 
         let savedUUID = UserDefaults.standard.string(forKey: Self.lastStrapUUIDKey)
@@ -208,6 +213,14 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         core.triggerBackfill(manual: manual)
     }
 
+    /// Manually re-arms auto-reconnect and clears any rapid bond-loop pause or stale pairing hint.
+    public func retryConnectionClearingPause(model: WhoopModel? = nil) {
+        autoReconnectEnabled = true
+        rapidReconnectPaused = false
+        pairingGuideHint = nil
+        core.retryConnectionClearingPause(for: model)
+    }
+
     public func stopScanning() {
         core.stopScanning()
     }
@@ -264,6 +277,12 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         core.ackHistoricalChunk(endData: endData)
     }
 
+    /// Thread-safe ACK entry (dispatches onto the dedicated BLE queue) callable right after a durable
+    /// background commit, so `HISTORICAL_DATA_RESULT` never waits behind the main actor.
+    public nonisolated func ackHistoricalChunkFromAnyThread(endData: [UInt8]) {
+        core.ackHistoricalChunk(endData: endData)
+    }
+
     /// Ask the strap to abort an in-progress historical offload without trimming unacked chunks.
     public func abortHistoricalData() {
         core.abortHistoricalData()
@@ -316,6 +335,10 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         if diff.updateBacklogPagesBehind, diff.backlogPagesBehind != backlogPagesBehind { backlogPagesBehind = diff.backlogPagesBehind }
         if let v = diff.autoReconnectEnabled, v != autoReconnectEnabled { autoReconnectEnabled = v }
         if diff.updateLastKnownStrapUUID, diff.lastKnownStrapUUID != lastKnownStrapUUID { lastKnownStrapUUID = diff.lastKnownStrapUUID }
+        if let v = diff.offloadChunksAcked, v != offloadChunksAckedThisSession { offloadChunksAckedThisSession = v }
+        if diff.updateLastDisconnectReason, diff.lastDisconnectReasonText != lastDisconnectReasonText { lastDisconnectReasonText = diff.lastDisconnectReasonText }
+        if diff.updatePairingGuideHint, diff.pairingGuideHint != pairingGuideHint { pairingGuideHint = diff.pairingGuideHint }
+        if let v = diff.rapidReconnectPaused, v != rapidReconnectPaused { rapidReconnectPaused = v }
     }
 }
 
@@ -346,6 +369,12 @@ private struct BleStateDiff: Sendable {
     var autoReconnectEnabled: Bool? = nil
     var updateLastKnownStrapUUID: Bool = false
     var lastKnownStrapUUID: String? = nil
+    var offloadChunksAcked: Int? = nil
+    var updateLastDisconnectReason: Bool = false
+    var lastDisconnectReasonText: String? = nil
+    var updatePairingGuideHint: Bool = false
+    var pairingGuideHint: String? = nil
+    var rapidReconnectPaused: Bool? = nil
 }
 
 // MARK: - Dedicated Background-Queue CoreBluetooth Engine (100% Off-Main-Thread!)
@@ -365,6 +394,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private static let lastStrapUUIDKey  = "improving_last_whoop_peripheral_uuid_v1"
     private static let lastStrapNameKey  = "improving_last_whoop_peripheral_name_v1"
     private static let autoReconnectKey  = "improving_whoop_auto_reconnect_v1"
+    private static let lastBackfillAtKey = "improving_whoop_last_backfill_epoch_v1"
     private static let selectedModelKey  = "selectedWhoopModel"
     private static let restoreIdentifier = "com.improving.whoop.ble.central.v1"
 
@@ -439,10 +469,12 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private var offloadStallWatchdogWorkItem: DispatchWorkItem?
     private var handshakeRetryWorkItem: DispatchWorkItem?
     private var failReconnectWorkItem: DispatchWorkItem?
+    private var rapidReconnectWorkItem: DispatchWorkItem?
+    private var stableLinkWorkItem: DispatchWorkItem?
     private var autoContinueWorkItem: DispatchWorkItem?
     private var periodicBackfillTimer: DispatchSourceTimer?
 
-    // Strap metadata & backfill pacing
+    // Strap metadata, disconnect-loop detectors & backfill pacing
     private var disModel: String?
     private var disSerial: String?
     private var disHardwareRev: String?
@@ -460,6 +492,18 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private var autoContinueCountThisLink: Int = 0
     private var lastPublishedHrBpm: Int?
     private var lastPublishedHrAt: TimeInterval = 0
+    private var linkUpSince: TimeInterval? = nil
+    private var bondedAt: TimeInterval? = nil
+    private var realtimeArmedAt: TimeInterval? = nil
+    private var offloadChunksAckedCount: Int = 0
+    private var lastOffloadInterruptedByDisconnect: Bool = false
+    private var rapidDropStreak: Int = 0
+    private var standardHRFallback: Bool = false
+    private var pendingManualSyncRequested: Bool = false
+    private var rapidReconnectPaused: Bool = false
+    private var postBondLoop = WhoopPostBondLoopDetector()
+    private var marginalRadio = WhoopMarginalRadioDetector()
+    private var deferredPostBondReadCharacteristics: [CBCharacteristic] = []
 
     private let countLock = NSLock()
     private var _queuedCommandCount: Int = 0
@@ -485,6 +529,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         self.strapName = initialStrapName
         self.autoReconnectEnabled = initialAutoReconnect
         self.reassemblers = [:]
+        self.lastBackfillAt = UserDefaults.standard.object(forKey: Self.lastBackfillAtKey) as? TimeInterval
         super.init()
     }
 
@@ -528,8 +573,21 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             self.autoReconnectEnabled = true
             self.isManualFreshScan = true
             self.failToConnectAttempts = 0
+            self.rapidDropStreak = 0
+            self.rapidReconnectPaused = false
+            self.standardHRFallback = false
+            self.lastOffloadInterruptedByDisconnect = false
+            self.postBondLoop.reset()
+            self.marginalRadio.reset()
             UserDefaults.standard.set(true, forKey: Self.autoReconnectKey)
             self.failReconnectWorkItem?.cancel()
+            self.rapidReconnectWorkItem?.cancel()
+            var clearDiff = BleStateDiff()
+            clearDiff.autoReconnectEnabled = true
+            clearDiff.rapidReconnectPaused = false
+            clearDiff.updatePairingGuideHint = true
+            clearDiff.pairingGuideHint = nil
+            self.pushDiff(clearDiff)
 
             guard let central = self.central, central.state == .poweredOn else {
                 self.pendingManualScan = true
@@ -550,11 +608,46 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         bleQueue.async { [weak self] in
             guard let self else { return }
             if let model { self.targetModel = model }
-            guard self.autoReconnectEnabled, !self.userRequestedDisconnect else { return }
+            guard self.autoReconnectEnabled, !self.userRequestedDisconnect, !self.rapidReconnectPaused else { return }
             guard let central = self.central, central.state == .poweredOn else { return }
             guard self.connectionState == .idle || self.connectionState == .disconnected else { return }
             self.isManualFreshScan = false
             _ = self.attemptPersistentReconnect(for: model ?? self.targetModel, allowFallbackScan: allowFallbackScan)
+        }
+    }
+
+    func retryConnectionClearingPause(for model: WhoopModel?) {
+        bleQueue.async { [weak self] in
+            guard let self else { return }
+            if let model { self.targetModel = model }
+            self.userRequestedDisconnect = false
+            self.autoReconnectEnabled = true
+            self.rapidReconnectPaused = false
+            self.rapidDropStreak = 0
+            self.failToConnectAttempts = 0
+            self.standardHRFallback = false
+            self.lastOffloadInterruptedByDisconnect = false
+            self.postBondLoop.reset()
+            self.marginalRadio.reset()
+            self.failReconnectWorkItem?.cancel()
+            self.rapidReconnectWorkItem?.cancel()
+            UserDefaults.standard.set(true, forKey: Self.autoReconnectKey)
+
+            var diff = BleStateDiff()
+            diff.autoReconnectEnabled = true
+            diff.rapidReconnectPaused = false
+            diff.updatePairingGuideHint = true
+            diff.pairingGuideHint = nil
+            self.pushDiff(diff)
+
+            guard let central = self.central, central.state == .poweredOn else {
+                self.pendingManualScan = true
+                self.setConnectionState(.connecting)
+                return
+            }
+            if !self.attemptPersistentReconnect(for: model ?? self.targetModel, allowFallbackScan: true) {
+                self.beginServiceFilteredScan(services: Self.allWhoopScanServices)
+            }
         }
     }
 
@@ -573,11 +666,15 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                     self.sendCommandOnQueue(.toggleRealtimeHR, payload: [0x00], withResponse: false)
                 }
             } else {
-                // Returning to foreground: re-enable live HR immediately and catch up any background minutes!
+                // Returning to foreground: catch up any background minutes first; only arm proprietary realtime HR
+                // outside offload on healthy radios (0x2A37 standard HR stays active meanwhile without saturating BLE!).
                 if self.connectionState == .ready, self.commandCharacteristic != nil {
-                    self.sendCommandOnQueue(.toggleRealtimeHR, payload: [0x01], withResponse: true)
                     self.triggerBackfillOnQueue(trigger: .foreground)
-                } else if self.autoReconnectEnabled, !self.userRequestedDisconnect, self.lastKnownStrapUUID != nil {
+                    if !self.isOffloadingHistory && self.autoOffloadDispatchedThisLink && !self.standardHRFallback {
+                        self.realtimeArmedAt = Date().timeIntervalSince1970
+                        self.sendCommandOnQueue(.toggleRealtimeHR, payload: [0x01], withResponse: false)
+                    }
+                } else if self.autoReconnectEnabled, !self.userRequestedDisconnect, !self.rapidReconnectPaused, self.lastKnownStrapUUID != nil {
                     if let central = self.central, central.state == .poweredOn,
                        self.connectionState == .idle || self.connectionState == .disconnected {
                         _ = self.attemptPersistentReconnect(for: self.targetModel, allowFallbackScan: true)
@@ -590,6 +687,17 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     func triggerBackfill(manual: Bool) {
         bleQueue.async { [weak self] in
             guard let self else { return }
+            if manual {
+                if self.connectionState != .ready {
+                    self.pendingManualSyncRequested = true
+                    if self.rapidReconnectPaused {
+                        self.retryConnectionClearingPause(for: self.targetModel)
+                    } else if self.connectionState == .idle || self.connectionState == .disconnected {
+                        _ = self.attemptPersistentReconnect(for: self.targetModel, allowFallbackScan: true)
+                    }
+                    return
+                }
+            }
             self.triggerBackfillOnQueue(trigger: manual ? .manual : .foreground)
         }
     }
@@ -611,6 +719,10 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             self.userRequestedDisconnect = true
             self.autoReconnectEnabled = false
             self.pendingManualScan = false
+            self.pendingManualSyncRequested = false
+            self.rapidReconnectPaused = false
+            self.rapidDropStreak = 0
+            self.lastOffloadInterruptedByDisconnect = false
             self.pendingRestoredConnectedPeripheral = nil
             self.pendingRestoredConnectPeripheral = nil
             UserDefaults.standard.set(false, forKey: Self.autoReconnectKey)
@@ -724,8 +836,18 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
 
     func ackHistoricalChunk(endData: [UInt8]) {
         bleQueue.async { [weak self] in
-            guard let self, endData.count >= 8 else { return }
+            guard let self else { return }
+            guard endData.count >= 8 else {
+                if self.isOffloadingHistory {
+                    self.emit(.log("⚠ HISTORY_END sin bloque endData válido (\(endData.count) B)"))
+                }
+                return
+            }
             let payload: [UInt8] = [0x01] + Array(endData.prefix(8))
+            self.offloadChunksAckedCount += 1
+            var diff = BleStateDiff()
+            diff.offloadChunksAcked = self.offloadChunksAckedCount
+            self.pushDiff(diff)
             if self.isOffloadingHistory {
                 self.armOffloadStallWatchdog()
             }
@@ -886,7 +1008,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 self.drainCommandQueue()
             }
             writeWatchdogWorkItem = item
-            bleQueue.asyncAfter(deadline: .now() + 3.0, execute: item)
+            // Allow 10.0s for confirmed ATT writes under heavy flash offload so we NEVER collide with an in-flight Write Request!
+            bleQueue.asyncAfter(deadline: .now() + 10.0, execute: item)
         }
         peripheral.writeValue(Data(next.bytes), for: cmdChar, type: writeType)
         if !next.withResponse {
@@ -994,6 +1117,10 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                     if c.uuid == cmdUUID {
                         foundCmd = c
                     } else if c.properties.contains(.notify) || c.properties.contains(.indicate) {
+                        if activeFamily == .whoop4 && c.uuid == WhoopBLEReader.batteryLevelUUID {
+                            // WHOOP 4.0 0x2A19 Battery Service is a 100% stub; real tenths-% comes from CMD 26 & EVENT 3.
+                            continue
+                        }
                         if forceResubscribe && c.isNotifying {
                             // iOS #613: restored peripherals often report isNotifying == true while dropping packets;
                             // force off -> on so bluetoothd genuinely re-establishes notification delivery!
@@ -1061,74 +1188,136 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         connectHandshakeDone = true
         failToConnectAttempts = 0
         bondRetryCount = 0
+        bondedAt = Date().timeIntervalSince1970
         setConnectionState(.ready)
         startPeriodicBackfillTimer()
 
-        let wantRealtime = !isAppInBackground
-        switch activeFamily {
-        case .whoop4:
-            sendCommandOnQueue(.exitHighFreqSync, payload: [0x00], withResponse: true)
-            sendCommandOnQueue(.getHelloHarvard, payload: [0x00], withResponse: true)
-            sendCommandOnQueue(.reportVersionInfo, payload: [0x00], withResponse: true)
-            sendCommandOnQueue(.getClock, payload: [0x00], withResponse: true)
-            sendCommandOnQueue(.sendR10R11Realtime, payload: [0x00], withResponse: true)
-            sendCommandOnQueue(.toggleRealtimeHR, payload: [wantRealtime ? 0x01 : 0x00], withResponse: true)
-            sendCommandOnQueue(.getDataRange, payload: [0x00], withResponse: true)
-        case .whoop5:
-            sendCommandOnQueue(.getHello, payload: [0x01], withResponse: true)
-            sendCommandOnQueue(.getBatteryLevel, payload: [0x00], withResponse: true)
-            sendCommandOnQueue(.getClock, payload: [0x00], withResponse: true)
-            sendCommandOnQueue(.toggleRealtimeHR, payload: [wantRealtime ? 0x01 : 0x00], withResponse: true)
-            sendCommandOnQueue(.getDataRange, payload: [0x00], withResponse: true)
+        // Only reset rapid-drop / bond-loop / marginal-radio streaks after the link stays up >= 20s cleanly!
+        stableLinkWorkItem?.cancel()
+        let stableItem = DispatchWorkItem { [weak self] in
+            guard let self, self.connectionState == .ready else { return }
+            self.rapidDropStreak = 0
+            self.postBondLoop.reset()
+            self.marginalRadio.reset()
+            var diff = BleStateDiff()
+            diff.updatePairingGuideHint = true
+            diff.pairingGuideHint = nil
+            diff.rapidReconnectPaused = false
+            self.pushDiff(diff)
+        }
+        stableLinkWorkItem = stableItem
+        bleQueue.asyncAfter(deadline: .now() + 20.0, execute: stableItem)
+
+        // Read deferred DIS / 5.0-only 0x2A19 characteristics safely AFTER bond succeeds.
+        if let p = peripheral, !deferredPostBondReadCharacteristics.isEmpty {
+            let charsToRead = deferredPostBondReadCharacteristics
+            deferredPostBondReadCharacteristics.removeAll()
+            for c in charsToRead where activeFamily == .whoop5 || c.uuid != WhoopBLEReader.batteryLevelUUID {
+                p.readValue(for: c)
+            }
         }
 
-        // Fallback safety timer (4.0s): allows all 7 sequential withResponse handshake commands + GET_DATA_RANGE
-        // PENDING/SUCCESS double-reply to settle before starting offload, while still recovering if firmware omits a reply!
+        // Send read/setup commands with .withoutResponse (matching NOOP hardware-proven contract)
+        // so we NEVER choke WHOOP 4.0 ATT queue or collide with SEND_HISTORICAL_DATA / ACK writes!
+        // Also omit exitHighFreqSync(97) and defer TOGGLE_REALTIME_HR until AFTER offload finishes.
+        switch activeFamily {
+        case .whoop4:
+            sendCommandOnQueue(.getHelloHarvard, payload: [0x00], withResponse: false)
+            sendCommandOnQueue(.reportVersionInfo, payload: [0x00], withResponse: false)
+            sendCommandOnQueue(.getClock, payload: [], withResponse: false)
+            sendCommandOnQueue(.getClock, payload: [0x00], withResponse: false)
+            sendCommandOnQueue(.sendR10R11Realtime, payload: [0x00], withResponse: false)
+            sendCommandOnQueue(.getDataRange, payload: [0x00], withResponse: false)
+        case .whoop5:
+            sendCommandOnQueue(.getHello, payload: [0x01], withResponse: false)
+            sendCommandOnQueue(.getBatteryLevel, payload: [0x00], withResponse: false)
+            sendCommandOnQueue(.getClock, payload: [], withResponse: false)
+            sendCommandOnQueue(.getDataRange, payload: [0x00], withResponse: false)
+        }
+
+        // Settled-link gate (~2.2s post-bond): gives notify channels + GET_CLOCK + GET_DATA_RANGE time to settle
+        // BEFORE requesting SEND_HISTORICAL_DATA, AND consults BackfillPolicy to prevent tight reconnect loops!
         pendingAutoOffloadWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            guard self.connectHandshakeDone, !self.autoOffloadDispatchedThisLink, !self.isOffloadingHistory, !self.liveImuStreamingEnabled else { return }
-            if let drift = self.strapClockDriftSeconds, abs(drift) > 86_400 {
-                if !self.clockCorrectionAttemptedThisLink {
-                    self.sendSetClockNow(reasonDrift: drift)
-                }
-                self.emit(.log("⚠ Reloj WHOOP desincronizado (\(drift)s): corrección enviada, descarga pospuesta"))
-                return
-            }
-            self.autoOffloadDispatchedThisLink = true
-            self.startHistoricalOffloadNow()
+            self?.dispatchPostBondOffloadIfAllowed()
         }
         pendingAutoOffloadWorkItem = item
-        bleQueue.asyncAfter(deadline: .now() + 4.0, execute: item)
+        bleQueue.asyncAfter(deadline: .now() + 2.2, execute: item)
     }
 
     private func sendSetClockNow(reasonDrift: Int) {
         guard peripheral != nil, commandCharacteristic != nil else { return }
         clockCorrectionAttemptedThisLink = true
         let nowU32 = UInt32(clamping: Int64(Date().timeIntervalSince1970.rounded()))
-        sendCommandOnQueue(.setClock, payload: WhoopCommand.setClockPayload(epochSec: nowU32), withResponse: true)
+        sendCommandOnQueue(.setClock, payload: WhoopCommand.setClockPayload(epochSec: nowU32), withResponse: false)
         if activeFamily == .whoop4 {
             // WHOOP 4.0 fw 41.17.x latches only the legacy 9-byte SET_CLOCK form; newer firmware latches 8-byte.
-            sendCommandOnQueue(.setClock, payload: WhoopCommand.setClockPayloadLegacy(epochSec: nowU32), withResponse: true)
+            sendCommandOnQueue(.setClock, payload: WhoopCommand.setClockPayloadLegacy(epochSec: nowU32), withResponse: false)
         }
         emit(.log("↻ Corrigiendo reloj interno WHOOP (desfase \(reasonDrift)s)"))
-        // Re-read GET_CLOCK right after SET_CLOCK so the session clock ref updates cleanly!
-        sendCommandOnQueue(.getClock, payload: [0x00], withResponse: true)
+        sendCommandOnQueue(.getClock, payload: [], withResponse: false)
+        sendCommandOnQueue(.getClock, payload: [0x00], withResponse: false)
     }
 
     private func triggerGatedHistoricalOffloadIfReady() {
         guard connectHandshakeDone, !autoOffloadDispatchedThisLink, !isOffloadingHistory, !liveImuStreamingEnabled else { return }
         guard gotClockReplyThisLink && gotDataRangeReplyThisLink else { return }
-        autoOffloadDispatchedThisLink = true
-        pendingAutoOffloadWorkItem?.cancel()
-        pendingAutoOffloadWorkItem = nil
-        // If an auto-continue pass's fresh GET_DATA_RANGE confirms 0 pages left, finish immediately without a redundant empty offload!
+        // Keep at least 1.6s post-bond settle window before dispatching SEND_HISTORICAL_DATA.
+        let sinceBond = bondedAt.map { Date().timeIntervalSince1970 - $0 } ?? 0
+        guard sinceBond >= 1.6 else { return }
+        dispatchPostBondOffloadIfAllowed()
+    }
+
+    private func dispatchPostBondOffloadIfAllowed() {
+        guard connectHandshakeDone, !autoOffloadDispatchedThisLink, !isOffloadingHistory, !liveImuStreamingEnabled else { return }
+        if let drift = strapClockDriftSeconds, abs(drift) > 86_400 {
+            if !clockCorrectionAttemptedThisLink {
+                sendSetClockNow(reasonDrift: drift)
+            }
+            emit(.log("⚠ Reloj WHOOP desincronizado (\(drift)s): corrección enviada, descarga pospuesta"))
+            return
+        }
+
+        let now = Date().timeIntervalSince1970
+        let clockUntrusted = (strapClockDriftSeconds.map { abs($0) > 86_400 } ?? false)
+        let manualRequested = pendingManualSyncRequested
+        pendingManualSyncRequested = false
+        let allowSingleDropResume = lastOffloadInterruptedByDisconnect && rapidDropStreak <= 1
+
         if autoContinueCountThisLink > 0, lastKnownBacklogPages == 0 {
+            autoOffloadDispatchedThisLink = true
+            pendingAutoOffloadWorkItem?.cancel()
+            pendingAutoOffloadWorkItem = nil
             autoContinueCountThisLink = 0
             emit(.historicalComplete)
             return
         }
+
+        let trigger: BackfillTrigger = manualRequested ? .manual : .connect
+        let policyAllows = allowSingleDropResume || BackfillPolicy.shouldRun(
+            trigger: trigger,
+            now: now,
+            lastBackfillAt: lastBackfillAt,
+            emptyStreak: emptySyncStreak,
+            clockUntrusted: clockUntrusted
+        )
+        autoOffloadDispatchedThisLink = true
+        pendingAutoOffloadWorkItem?.cancel()
+        pendingAutoOffloadWorkItem = nil
+
+        guard policyAllows else {
+            emit(.log("Sync WHOOP en enfriamiento tras reconexión (enlace estable; siguiente auto en breve)"))
+            armRealtimeHrIfIdle()
+            return
+        }
         startHistoricalOffloadNow()
+    }
+
+    private func armRealtimeHrIfIdle() {
+        guard connectionState == .ready, connectHandshakeDone, !isOffloadingHistory,
+              !isAppInBackground, !liveImuStreamingEnabled, !standardHRFallback else { return }
+        realtimeArmedAt = Date().timeIntervalSince1970
+        sendCommandOnQueue(.toggleRealtimeHR, payload: [0x01], withResponse: false)
     }
 
     private func triggerBackfillOnQueue(trigger: BackfillTrigger) {
@@ -1169,30 +1358,24 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         gotClockReplyThisLink = false
         gotDataRangeReplyThisLink = false
         autoOffloadDispatchedThisLink = false
+        if trigger == .manual || trigger == .autoContinue {
+            pendingManualSyncRequested = true
+        }
         if trigger == .manual {
             // Allow manual sync to re-attempt SET_CLOCK if the strap clock drifted again
             clockCorrectionAttemptedThisLink = false
             emit(.log("Solicitando historial almacenado en WHOOP…"))
         }
-        sendCommandOnQueue(.getClock, payload: [0x00], withResponse: true)
-        sendCommandOnQueue(.getDataRange, payload: [0x00], withResponse: true)
-        // Gate offload behind fresh GET_CLOCK + GET_DATA_RANGE replies (4.0s safety fallback if firmware omits one)
+        sendCommandOnQueue(.getClock, payload: [], withResponse: false)
+        sendCommandOnQueue(.getClock, payload: [0x00], withResponse: false)
+        sendCommandOnQueue(.getDataRange, payload: [0x00], withResponse: false)
+        // Gate offload behind fresh GET_CLOCK + GET_DATA_RANGE replies (2.0s safety fallback if firmware omits one)
         pendingAutoOffloadWorkItem?.cancel()
         let fallbackItem = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            guard self.connectHandshakeDone, !self.autoOffloadDispatchedThisLink, !self.isOffloadingHistory, !self.liveImuStreamingEnabled else { return }
-            if let drift = self.strapClockDriftSeconds, abs(drift) > 86_400 {
-                if !self.clockCorrectionAttemptedThisLink {
-                    self.sendSetClockNow(reasonDrift: drift)
-                }
-                self.emit(.log("⚠ Reloj WHOOP desincronizado (\(drift)s): corrección enviada, descarga pospuesta"))
-                return
-            }
-            self.autoOffloadDispatchedThisLink = true
-            self.startHistoricalOffloadNow()
+            self?.dispatchPostBondOffloadIfAllowed()
         }
         pendingAutoOffloadWorkItem = fallbackItem
-        bleQueue.asyncAfter(deadline: .now() + 4.0, execute: fallbackItem)
+        bleQueue.asyncAfter(deadline: .now() + 2.0, execute: fallbackItem)
     }
 
     private func startHistoricalOffloadNow() {
@@ -1200,7 +1383,14 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         pendingHistoryFrames.removeAll(keepingCapacity: true)
         currentOffloadReceivedRecords = false
         currentSessionLastTrim = nil
-        lastBackfillAt = Date().timeIntervalSince1970
+        offloadChunksAckedCount = 0
+        lastOffloadInterruptedByDisconnect = false
+        let nowTs = Date().timeIntervalSince1970
+        lastBackfillAt = nowTs
+        UserDefaults.standard.set(nowTs, forKey: Self.lastBackfillAtKey)
+        var ackDiff = BleStateDiff()
+        ackDiff.offloadChunksAcked = 0
+        pushDiff(ackDiff)
         setOffloadingHistory(true)
         armOffloadStallWatchdog()
         sendCommandOnQueue(.sendHistoricalData, payload: [0x00], withResponse: true)
@@ -1253,6 +1443,10 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         handshakeRetryWorkItem = nil
         failReconnectWorkItem?.cancel()
         failReconnectWorkItem = nil
+        rapidReconnectWorkItem?.cancel()
+        rapidReconnectWorkItem = nil
+        stableLinkWorkItem?.cancel()
+        stableLinkWorkItem = nil
         autoContinueWorkItem?.cancel()
         autoContinueWorkItem = nil
         periodicBackfillTimer?.cancel()
@@ -1265,6 +1459,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         updateQueuedCountSnapshot()
         isWriteInFlight = false
         reassemblers.removeAll()
+        deferredPostBondReadCharacteristics.removeAll()
         if clearPeripheral {
             peripheral?.delegate = nil
             peripheral = nil
@@ -1277,6 +1472,10 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         gotDataRangeReplyThisLink = false
         autoOffloadDispatchedThisLink = false
         clockCorrectionAttemptedThisLink = false
+        linkUpSince = nil
+        bondedAt = nil
+        realtimeArmedAt = nil
+        offloadChunksAckedCount = 0
         liveImuStreamingEnabled = false
         var imuDiff = BleStateDiff()
         imuDiff.isLiveImuStreaming = false
@@ -1304,6 +1503,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         diff.backlogPagesBehind = nil
         diff.updateStrapClockDriftSeconds = true
         diff.strapClockDriftSeconds = nil
+        diff.offloadChunksAcked = 0
         diff.isCharging = false
         diff.updateBatteryPackPercent = true
         diff.batteryPackPercent = nil
@@ -1390,6 +1590,9 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                     lastKnownBacklogPages = 0
                     diff.updateBacklogPagesBehind = true
                     diff.backlogPagesBehind = 0
+                    diff.updatePairingGuideHint = true
+                    diff.pairingGuideHint = nil
+                    diff.rapidReconnectPaused = false
                 }
                 pushDiff(diff)
 
@@ -1403,6 +1606,14 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                     autoContinueWorkItem = cont
                     bleQueue.asyncAfter(deadline: .now() + 0.6, execute: cont)
                 } else {
+                    lastOffloadInterruptedByDisconnect = false
+                    rapidDropStreak = 0
+                    postBondLoop.reset()
+                    marginalRadio.reset()
+                    let nowTs = Date().timeIntervalSince1970
+                    lastBackfillAt = nowTs
+                    UserDefaults.standard.set(nowTs, forKey: Self.lastBackfillAtKey)
+                    armRealtimeHrIfIdle()
                     emit(.historicalComplete)
                 }
                 return
@@ -1571,7 +1782,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 }
                 return
             }
-            if autoReconnectEnabled && !userRequestedDisconnect && lastKnownStrapUUID != nil {
+            if autoReconnectEnabled && !userRequestedDisconnect && !rapidReconnectPaused && lastKnownStrapUUID != nil {
                 _ = attemptPersistentReconnect(for: targetModel, allowFallbackScan: true)
             }
         case .poweredOff, .resetting:
@@ -1674,6 +1885,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         bondProbeSent = false
         bondRetryCount = 0
         connectHandshakeDone = false
+        linkUpSince = Date().timeIntervalSince1970
         setConnectionState(.discovering)
 
         var diff = BleStateDiff()
@@ -1682,28 +1894,47 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         diff.updateStrapName = true
         diff.strapName = strapName
         diff.autoReconnectEnabled = true
+        diff.rapidReconnectPaused = false
         pushDiff(diff)
 
         peripheral.discoverServices(Self.allDiscoverServices)
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
-        let msg = error?.localizedDescription ?? "error desconocido"
+        let errDesc = WhoopConnectionDiagnostics.describeError(error)
+        let wasPeerRemoved = WhoopConnectionDiagnostics.isPeerRemovedPairingError(error)
         resetTransientLinkState(clearPeripheral: false)
-        emit(.log("Reintentando conexión WHOOP (\(msg))"))
+        emit(.log("Fallo al conectar WHOOP (\(errDesc))"))
 
-        guard autoReconnectEnabled, !userRequestedDisconnect, central.state == .poweredOn else {
+        var errDiff = BleStateDiff()
+        errDiff.updateLastDisconnectReason = true
+        errDiff.lastDisconnectReasonText = errDesc
+        if wasPeerRemoved {
+            rapidReconnectPaused = true
+            errDiff.rapidReconnectPaused = true
+            errDiff.updatePairingGuideHint = true
+            errDiff.pairingGuideHint = WhoopPostBondLoopDetector.recoveryGuideText()
+        }
+        pushDiff(errDiff)
+
+        if wasPeerRemoved {
+            setConnectionState(.disconnected)
+            emit(.log("⚠ Emparejamiento rechazado por la WHOOP: sigue la guía para olvidar y re-emparejar"))
+            return
+        }
+
+        guard autoReconnectEnabled, !userRequestedDisconnect, !rapidReconnectPaused, central.state == .poweredOn else {
             setConnectionState(.disconnected)
             return
         }
 
         failToConnectAttempts += 1
-        let delaySec: Double = min(Double(failToConnectAttempts) * 3.0, 12.0)
+        let delaySec: Double = min(Double(failToConnectAttempts) * 4.0, 24.0)
         setConnectionState(.connecting)
         let target = peripheral
         failReconnectWorkItem?.cancel()
         let retry = DispatchWorkItem { [weak self] in
-            guard let self, self.autoReconnectEnabled, !self.userRequestedDisconnect else { return }
+            guard let self, self.autoReconnectEnabled, !self.userRequestedDisconnect, !self.rapidReconnectPaused else { return }
             guard let central = self.central, central.state == .poweredOn else { return }
             self.peripheral = target
             target.delegate = self
@@ -1739,24 +1970,95 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         systemIsReconnecting: Bool,
         error: Error?
     ) {
-        let msg = error?.localizedDescription
-        let shouldPersistReconnect = autoReconnectEnabled && !userRequestedDisconnect && central.state == .poweredOn
+        let now = Date().timeIntervalSince1970
+        let errDesc = WhoopConnectionDiagnostics.describeError(error)
+        let upSeconds = linkUpSince.map { max(0.0, now - $0) }
+        let sinceBond = bondedAt.map { max(0.0, now - $0) }
+        let sinceArm = realtimeArmedAt.map { max(0.0, now - $0) }
+        let ackedChunks = offloadChunksAckedCount
+        let wasOffloading = isOffloadingHistory
+        let involuntaryDrop = !userRequestedDisconnect
+
+        // Evaluate detectors BEFORE resetTransientLinkState clears per-link timestamps!
+        let timedOut = involuntaryDrop && error != nil
+        if marginalRadio.connectionEnded(wasArmed: realtimeArmedAt != nil, secondsSinceArm: sinceArm, timedOut: timedOut) {
+            standardHRFallback = true
+            emit(.log("Radio BLE ajustada (#80): pasando a FC estándar 0x2A37 para proteger descarga"))
+        }
+
+        let isTimeoutOrReset = WhoopConnectionDiagnostics.isTimeoutOrPairingError(error)
+        let isPeerReset = WhoopConnectionDiagnostics.isPeerRemovedPairingError(error)
+        let trippedBondLoop = isPeerReset || postBondLoop.connectionEnded(
+            wasBonded: bondedAt != nil,
+            secondsSinceBond: sinceBond,
+            isTimeoutOrPairingReset: involuntaryDrop && isTimeoutOrReset
+        )
+
+        if involuntaryDrop && !systemIsReconnecting {
+            if let up = upSeconds, up < 18.0 {
+                rapidDropStreak += 1
+            } else {
+                rapidDropStreak = 0
+            }
+        }
+        if wasOffloading {
+            lastOffloadInterruptedByDisconnect = true
+        }
+
+        let shouldPersistReconnect = autoReconnectEnabled && !userRequestedDisconnect && central.state == .poweredOn && !trippedBondLoop
         resetTransientLinkState(clearPeripheral: !shouldPersistReconnect)
 
+        let upStr = upSeconds.map { String(format: "%.1fs", $0) } ?? "0s"
+        let chunkSuffix = wasOffloading ? " · \(ackedChunks) bloques guardados" : ""
+        let reasonSummary = "\(errDesc) (enlace \(upStr)\(chunkSuffix))"
+
+        var statusDiff = BleStateDiff()
+        statusDiff.updateLastDisconnectReason = true
+        statusDiff.lastDisconnectReasonText = reasonSummary
+        if trippedBondLoop {
+            rapidReconnectPaused = true
+            statusDiff.rapidReconnectPaused = true
+            statusDiff.updatePairingGuideHint = true
+            statusDiff.pairingGuideHint = WhoopPostBondLoopDetector.recoveryGuideText()
+        }
+        pushDiff(statusDiff)
+
+        if trippedBondLoop {
+            setConnectionState(.disconnected)
+            emit(.log("⚠ Bucle de desconexión rápida detectado (\(reasonSummary)): reconexión pausada; sigue la guía de re-emparejamiento"))
+            return
+        }
+
         if shouldPersistReconnect {
-            // Keep strong reference + re-arm pending connect SYNCHRONOUSLY before iOS suspends the process!
+            // Keep strong reference synchronously; if rapid drops occurred (< 18s), pace reconnect with backoff (5s/15s/30s)!
             self.peripheral = peripheral
             peripheral.delegate = self
             setConnectionState(.connecting)
             if systemIsReconnecting {
-                emit(.log("Enlace WHOOP pausado · iOS reconectando automáticamente en segundo plano"))
+                emit(.log("Enlace WHOOP pausado (\(reasonSummary)) · iOS reconectando en segundo plano"))
             } else {
-                central.connect(peripheral, options: Self.persistentConnectOptions())
-                emit(.log("WHOOP desconectada\(msg.map { " (\($0))" } ?? "") · Reconexión automática armada"))
+                let backoffSec = WhoopConnectionDiagnostics.reconnectBackoffSeconds(rapidDropStreak: rapidDropStreak)
+                if backoffSec > 0.1 {
+                    let target = peripheral
+                    rapidReconnectWorkItem?.cancel()
+                    let work = DispatchWorkItem { [weak self] in
+                        guard let self, self.autoReconnectEnabled, !self.userRequestedDisconnect, !self.rapidReconnectPaused else { return }
+                        guard let c = self.central, c.state == .poweredOn else { return }
+                        self.peripheral = target
+                        target.delegate = self
+                        c.connect(target, options: Self.persistentConnectOptions())
+                    }
+                    rapidReconnectWorkItem = work
+                    bleQueue.asyncAfter(deadline: .now() + backoffSec, execute: work)
+                    emit(.log("WHOOP desconectada (\(reasonSummary)) · Reintentando en \(Int(backoffSec))s"))
+                } else {
+                    central.connect(peripheral, options: Self.persistentConnectOptions())
+                    emit(.log("WHOOP desconectada (\(reasonSummary)) · Reconexión armada"))
+                }
             }
         } else {
             setConnectionState(.disconnected)
-            emit(.log("WHOOP desconectada\(msg.map { ": \($0)" } ?? "")"))
+            emit(.log("WHOOP desconectada (\(reasonSummary))"))
         }
     }
 
@@ -1781,14 +2083,20 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             if c.uuid == cmdUUID {
                 commandCharacteristic = c
             } else if c.properties.contains(.notify) || c.properties.contains(.indicate) {
+                if activeFamily == .whoop4 && c.uuid == WhoopBLEReader.batteryLevelUUID {
+                    // WHOOP 4.0 0x2A19 is a constant 100% stub; ignore it to avoid battery flicker and pre-bond GATT chatter.
+                    continue
+                }
                 peripheral.setNotifyValue(true, for: c)
             }
 
-            if c.uuid == WhoopBLEReader.batteryLevelUUID
+            if (activeFamily == .whoop5 && c.uuid == WhoopBLEReader.batteryLevelUUID)
                 || c.uuid == WhoopBLEReader.disModelNumberUUID
                 || c.uuid == WhoopBLEReader.disSerialNumberUUID
                 || c.uuid == WhoopBLEReader.disHardwareRevisionUUID {
-                peripheral.readValue(for: c)
+                if !deferredPostBondReadCharacteristics.contains(where: { $0.uuid == c.uuid }) {
+                    deferredPostBondReadCharacteristics.append(c)
+                }
             }
         }
 
@@ -1849,6 +2157,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         }
 
         if uuid == WhoopBLEReader.batteryLevelUUID, let pct = bytes.first {
+            guard activeFamily != .whoop4 else { return }
             let pctInt = Int(pct)
             var diff = BleStateDiff()
             diff.updateLatestBatteryPercent = true

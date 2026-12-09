@@ -57,6 +57,10 @@ final class LiveBleTelemetryState {
     var connectionState: WhoopBLEReader.ConnectionState = .idle
     var backlogPagesBehind: Int? = nil
     var clockDriftSeconds: Int? = nil
+    var offloadChunksAcked: Int = 0
+    var lastDisconnectReason: String? = nil
+    var pairingGuideHint: String? = nil
+    var rapidReconnectPaused: Bool = false
     var bleLogs: [String] = [
         "Conecta tu WHOOP por Bluetooth para fusionarla automáticamente con Apple Watch (sin suscripción)."
     ]
@@ -139,6 +143,12 @@ final class ImprovingStore {
         var physiologyCalibrationVersion: Int? = nil
         var autoSensorModeSwitchingEnabled: Bool? = nil
         var dismissedCoachingSlotKeys: [String]? = nil
+        var calendarSyncEnabled: Bool? = nil
+        var calendarPrivacyMode: CalendarPrivacyMode? = nil
+        var selectedCalendarIds: [String]? = nil
+        var googleCalendarIcsUrl: String? = nil
+        var calendarAllowCoachWrites: Bool? = nil
+        var calendarContextSnapshot: CalendarContextSnapshot? = nil
     }
 
     /// Shared app-wide store instance booted synchronously from `ImprovingAppDelegate` for background BLE state restoration.
@@ -489,6 +499,14 @@ final class ImprovingStore {
     @ObservationIgnored var lastWearEvaluationAtEpoch: Double = 0
     var whoopBroadcastHrEnabled: Bool = false
     var whoopFirmwareAlarmSyncEnabled: Bool = true
+    @ObservationIgnored var whoopPostOffloadSetupPending: Bool = false
+    @ObservationIgnored var whoopAlarmDisarmPending: Bool = UserDefaults.standard.bool(forKey: "improving_whoop_alarm_disarm_pending_v1") {
+        didSet {
+            if customPersistenceURL == nil {
+                UserDefaults.standard.set(whoopAlarmDisarmPending, forKey: "improving_whoop_alarm_disarm_pending_v1")
+            }
+        }
+    }
     // @ObservationIgnored: mutating WHOOP sensor buckets on 1 Hz live packets or historical bursts NEVER triggers SwiftUI redraws!
     @ObservationIgnored var whoopSensorCacheByDate: [String: WhoopBleDailySensorCache] = [:] {
         didSet {
@@ -634,6 +652,16 @@ final class ImprovingStore {
     var geminiApiKey: String = ""
     var selectedGeminiModel: String = "auto"
     var coachAIEngine: CoachAIEngine = .gemini
+    var calendarSyncEnabled: Bool = false
+    var calendarPrivacyMode: CalendarPrivacyMode = .categoriesOnly
+    var selectedCalendarIds: Set<String> = []
+    var googleCalendarIcsUrl: String = ""
+    var calendarAllowCoachWrites: Bool = false
+    var calendarContextSnapshot: CalendarContextSnapshot? = nil
+    var availableDeviceCalendars: [CalendarSourceInfo] = []
+    var calendarStatusMessage: String = ""
+    @ObservationIgnored var calendarLastRefreshEpoch: TimeInterval = 0
+    @ObservationIgnored var calendarRefreshing: Bool = false
     var cloudAIEnabled: Bool = true
     var allowKeylessAIFallback: Bool = false
     var redactPIIFromAI: Bool = false

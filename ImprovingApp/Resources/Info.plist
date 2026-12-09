@@ -100,5 +100,9 @@
 	<string>Improving utiliza el reconocimiento de voz de iOS para transcribir tus mensajes al Coach IA y registrar comidas dictadas.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Improving usa tu ubicación aproximada solo cuando activas el clima local para calcular el estrés térmico, el índice UV y tu ajuste de hidratación y esfuerzo.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Improving lee tu agenda (Apple Calendar y cuentas conectadas como Google Calendar) para contextualizar tu estrés, buscar huecos reales para entrenar y personalizar tu hora de dormir. También puede guardar un bloque de entrenamiento o recuperación solo cuando tú se lo pidas.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Improving lee tu agenda de calendario para contextualizar tu estrés, buscar ventanas reales de entrenamiento y ajustar recomendaciones con el Coach IA.</string>
 </dict>
 </plist>

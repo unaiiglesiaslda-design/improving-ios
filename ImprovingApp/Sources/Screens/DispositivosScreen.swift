@@ -59,6 +59,8 @@ struct DispositivosScreen: View {
     @State private var exportedBackupURL: URL? = nil
     @State private var backupStatusToast: (ok: Bool, text: String)? = nil
     @State private var showCoachMemorySheet: Bool = false
+    @State private var googleIcsDraft: String = ""
+    @State private var showGoogleIcsInput: Bool = false
 
     private var minBirthDate: Date {
         Calendar.current.date(byAdding: .year, value: -95, to: Date()) ?? Date()
@@ -94,6 +96,7 @@ struct DispositivosScreen: View {
                         aiEngineAndPrivacyCard()
                     case .alertasClima:
                         notificationsAndAlarmCard()
+                        calendarSyncCard()
                         WeatherPhysiologyCard(store: store, compactForRecovery: false)
                             .padding(.horizontal, 16)
                     case .aparienciaWidgets:
@@ -128,6 +131,10 @@ struct DispositivosScreen: View {
             profileSavedBanner = false
             widgetDiag = WidgetSnapshotStore.diagnosticStatus()
             store.refreshStorageAndCloudStatus()
+            googleIcsDraft = store.googleCalendarIcsUrl
+            if store.calendarSyncEnabled {
+                Task { await store.refreshCalendarContext(force: false) }
+            }
         }
         .onChange(of: birthDateDraft) { _, newDate in
             profileDraft.setBirthDate(newDate)
@@ -363,7 +370,7 @@ struct DispositivosScreen: View {
                 icon: "bell.badge.fill",
                 iconColor: BevelColors.amberStart,
                 title: "Alertas, Sueño y Clima",
-                subtitle: "Notificaciones, alarma inteligente (\(store.computedSleepPlan.bedtimeLabel)) y clima local",
+                subtitle: "Alarma (\(store.computedSleepPlan.bedtimeLabel)), calendario (\(store.calendarSyncEnabled ? "activo" : "opcional")) y clima",
                 badge: store.smartAlarmEnabled ? "Activa" : nil,
                 badgeColor: BevelColors.amberStart
             ) { openSection(.alertasClima) }
@@ -1845,6 +1852,297 @@ struct DispositivosScreen: View {
         }
         .frame(maxWidth: .infinity)
     }
+
+    @ViewBuilder
+    private func calendarSyncCard() -> some View {
+        let calSnap = store.calendarContextSnapshot
+        let effPrivacy = store.effectiveCalendarPrivacyMode
+
+        BevelCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "calendar.badge.clock")
+                        .font(.system(size: 16))
+                        .foregroundColor(BevelColors.skyBlue)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("SINCRONIZACIÓN DE CALENDARIO")
+                            .font(ImprovingFont.microLabel(11))
+                            .foregroundColor(BevelColors.skyBlue)
+                        Text("Contexto real de Apple Calendar y Google Calendar para tu Coach IA y hora de dormir.")
+                            .font(ImprovingFont.caption(11.5))
+                            .foregroundColor(BevelColors.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    if store.calendarSyncEnabled {
+                        Text("Activo")
+                            .font(ImprovingFont.caption(10.5))
+                            .fontWeight(.bold)
+                            .foregroundColor(BevelColors.emeraldEnd)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(BevelColors.greenSoftBg))
+                    }
+                }
+
+                if !store.calendarEventKitAuthorized {
+                    Button {
+                        AppHaptics.lightImpact()
+                        Task { await store.connectAppleAndGoogleCalendar() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "calendar.badge.plus")
+                            Text("Conectar Apple y Google Calendar")
+                        }
+                        .font(ImprovingFont.caption(12.5))
+                        .fontWeight(.bold)
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.skyBlue))
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    HStack(spacing: 8) {
+                        Button {
+                            AppHaptics.lightImpact()
+                            Task { await store.refreshCalendarContext(force: true) }
+                        } label: {
+                            Label("Actualizar agenda", systemImage: "arrow.clockwise")
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.semibold)
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.skyBlue))
+                        }
+                        .buttonStyle(.plain)
+
+                        if store.calendarSyncEnabled {
+                            Button {
+                                AppHaptics.selection()
+                                store.disconnectCalendarSync()
+                            } label: {
+                                Text("Pausar")
+                                    .font(ImprovingFont.caption(12))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(BevelColors.textSecondary)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 9)
+                                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.cardSubtle))
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Button {
+                                AppHaptics.lightImpact()
+                                Task { await store.connectAppleAndGoogleCalendar() }
+                            } label: {
+                                Text("Activar")
+                                    .font(ImprovingFont.caption(12))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 9)
+                                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.emeraldEnd))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                Text("Google Calendar funciona al instante si añades tu cuenta Google en Ajustes de iOS → Calendario → Cuentas, o pegando tu enlace secreto .ics abajo.")
+                    .font(ImprovingFont.caption(10.5))
+                    .foregroundColor(BevelColors.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if !store.calendarStatusMessage.isEmpty {
+                    Text(store.calendarStatusMessage)
+                        .font(ImprovingFont.caption(11))
+                        .foregroundColor(store.calendarEventKitDenied ? BevelColors.coral : BevelColors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                // Device calendars selector
+                if !store.availableDeviceCalendars.isEmpty && store.calendarSyncEnabled {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("CALENDARIOS INCLUIDOS")
+                            .font(ImprovingFont.microLabel(10))
+                            .foregroundColor(BevelColors.textMuted)
+                        ForEach(store.availableDeviceCalendars.prefix(8)) { cal in
+                            let selected = store.selectedCalendarIds.isEmpty || store.selectedCalendarIds.contains(cal.id)
+                            Button {
+                                AppHaptics.selection()
+                                store.toggleCalendarSelection(cal.id)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 14))
+                                        .foregroundColor(selected ? BevelColors.skyBlue : BevelColors.textMuted)
+                                    Text(cal.title)
+                                        .font(ImprovingFont.caption(12))
+                                        .foregroundColor(BevelColors.textPrimary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text(cal.isGoogleLike ? "Google" : (cal.accountName.isEmpty ? "Apple" : cal.accountName))
+                                        .font(ImprovingFont.caption(10))
+                                        .foregroundColor(cal.isGoogleLike ? BevelColors.emeraldEnd : BevelColors.textMuted)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(BevelColors.cardSubtle))
+                                }
+                                .padding(.vertical, 4)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                // Optional Google .ics feed
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showGoogleIcsInput.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "link")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(BevelColors.skyBlue)
+                            Text(store.googleCalendarIcsUrl.isEmpty ? "Añadir feed Google Calendar (.ics opcional)" : "Feed Google .ics configurado")
+                                .font(ImprovingFont.caption(11.5))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.skyBlue)
+                            Spacer()
+                            Image(systemName: showGoogleIcsInput ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(BevelColors.textMuted)
+                        }
+                    }
+                    .buttonStyle(.plain)
+
+                    if showGoogleIcsInput {
+                        HStack(spacing: 8) {
+                            TextField("https://calendar.google.com/calendar/ical/.../basic.ics", text: $googleIcsDraft)
+                                .font(ImprovingFont.caption(11.5))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .keyboardType(.URL)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .background(RoundedRectangle(cornerRadius: 9).fill(BevelColors.cardSubtle))
+
+                            Button {
+                                AppHaptics.lightImpact()
+                                Task { await store.setGoogleCalendarIcsUrl(googleIcsDraft) }
+                            } label: {
+                                Text("Usar")
+                                    .font(ImprovingFont.caption(11.5))
+                                    .fontWeight(.bold)
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(RoundedRectangle(cornerRadius: 9).fill(BevelColors.skyBlue))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                // Privacy & AI permissions
+                if store.calendarSyncEnabled {
+                    Divider().background(BevelColors.divider)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("PRIVACIDAD HACIA EL COACH IA")
+                            .font(ImprovingFont.microLabel(10))
+                            .foregroundColor(BevelColors.textMuted)
+
+                        HStack(spacing: 6) {
+                            ForEach(CalendarPrivacyMode.allCases) { mode in
+                                let active = store.calendarPrivacyMode == mode
+                                Button {
+                                    AppHaptics.selection()
+                                    store.setCalendarPrivacyMode(mode)
+                                } label: {
+                                    Text(mode == .fullTitles ? "Títulos" : (mode == .categoriesOnly ? "Categorías" : "Off"))
+                                        .font(ImprovingFont.caption(11.5))
+                                        .fontWeight(.semibold)
+                                        .foregroundColor(active ? .white : BevelColors.textSecondary)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 7)
+                                        .background(RoundedRectangle(cornerRadius: 8).fill(active ? BevelColors.skyBlue : BevelColors.cardSubtle))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        Text(effPrivacy.description)
+                            .font(ImprovingFont.caption(10.5))
+                            .foregroundColor(BevelColors.textMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        if store.redactPIIFromAI && store.calendarPrivacyMode == .fullTitles {
+                            Text("La redacción de privacidad global está activa: la IA recibe solo categorías y horarios.")
+                                .font(ImprovingFont.caption(10.5))
+                                .foregroundColor(BevelColors.amberStart)
+                        }
+                    }
+
+                    Toggle(isOn: Binding(
+                        get: { store.calendarAllowCoachWrites },
+                        set: { store.setCalendarAllowCoachWrites($0) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Permitir que el Coach agende bloques")
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.textPrimary)
+                            Text("Solo guarda entrenos o descansos cuando se lo pides (siempre con Deshacer).")
+                                .font(ImprovingFont.caption(10.5))
+                                .foregroundColor(BevelColors.textMuted)
+                        }
+                    }
+                    .tint(BevelColors.skyBlue)
+
+                    // Transparent preview of what the AI sees today
+                    if effPrivacy != .disabled, let snap = calSnap {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("VISTA PREVIA PARA LA IA HOY")
+                                .font(ImprovingFont.microLabel(10))
+                                .foregroundColor(BevelColors.textMuted)
+                            HStack(spacing: 8) {
+                                Text("\(snap.todayBrief.eventCount) eventos · Carga \(snap.todayBrief.cognitiveLoadIndex)/100")
+                                    .font(ImprovingFont.caption(11))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(BevelColors.textPrimary)
+                                Spacer()
+                                if let win = snap.todayBrief.bestWorkoutWindow {
+                                    let ws = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: win.startEpoch))
+                                    let we = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: win.endEpoch))
+                                    Text("Hueco \(ws)–\(we)")
+                                        .font(ImprovingFont.caption(10.5))
+                                        .fontWeight(.semibold)
+                                        .foregroundColor(BevelColors.emeraldEnd)
+                                }
+                            }
+                            ForEach(snap.todayBrief.events.prefix(3)) { ev in
+                                let st = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: ev.startEpoch))
+                                Text("• \(ev.isAllDay ? "Todo el día" : st) — \(ev.promptTitle(privacyMode: effPrivacy))")
+                                    .font(ImprovingFont.caption(10.5))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(9)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                    }
+                }
+            }
+            .padding(16)
+        }
+        .padding(.horizontal, 16)
+    }
 }
 
 // MARK: - Step-by-Step Apple Shortcuts Setup Guide Sheet
@@ -2043,6 +2341,58 @@ private struct WhoopDualSensorHubCard: View {
                 Divider().background(BevelColors.divider)
                 fusionModeSection
                 hardwareTogglesSection
+
+                if let pairingHint = store.liveBleTelemetry.pairingGuideHint, !store.whoopConnected {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 13))
+                                .foregroundColor(BevelColors.coral)
+                                .padding(.top, 1)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Enlace BLE interrumpido")
+                                    .font(ImprovingFont.caption(12))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(BevelColors.textPrimary)
+                                Text(pairingHint)
+                                    .font(ImprovingFont.caption(11))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if let reason = store.liveBleTelemetry.lastDisconnectReason, !reason.isEmpty {
+                                    Text("Última desconexión: \(reason)")
+                                        .font(ImprovingFont.caption(10))
+                                        .foregroundColor(BevelColors.textMuted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                        Button {
+                            AppHaptics.lightImpact()
+                            store.retryWhoopConnectionAfterPairingIssue()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.clockwise.circle.fill")
+                                Text("Reintentar conexión")
+                            }
+                            .font(ImprovingFont.caption(11.5))
+                            .fontWeight(.semibold)
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.coral))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(BevelColors.coral.opacity(0.08))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(BevelColors.coral.opacity(0.28), lineWidth: 1)
+                            )
+                    )
+                }
 
                 if !store.whoopConnected && !store.whoopHasSavedStrap {
                     pairingTipBox
@@ -2510,10 +2860,15 @@ private struct WhoopBleStatusHeaderRow: View {
 
     private var statusSubtitle: String {
         if store.whoopOffloadingHistory {
+            let chunks = telemetry.offloadChunksAcked
             if let pages = telemetry.backlogPagesBehind, pages > 0 {
-                return "Descargando historial… (\(pages) págs. pendientes)"
+                return chunks > 0
+                    ? "Descargando historial… (\(pages) págs. · \(chunks) bloques)"
+                    : "Descargando historial… (\(pages) págs. pendientes)"
             }
-            return "Descargando historial de la pulsera…"
+            return chunks > 0
+                ? "Descargando historial… · \(chunks) bloques"
+                : "Descargando historial de la pulsera…"
         }
         if store.whoopConnected {
             var parts: [String] = [telemetry.isCharging ? "⚡ Cargando" : "Conectado · 2º plano activo"]
@@ -2521,6 +2876,9 @@ private struct WhoopBleStatusHeaderRow: View {
             if let pack = telemetry.batteryPackPercent, telemetry.isCharging { parts.append("Pack \(pack)%") }
             if let fw = store.whoopFirmwareVersion, !fw.isEmpty { parts.append("FW \(fw)") }
             return parts.joined(separator: " · ")
+        }
+        if telemetry.rapidReconnectPaused {
+            return "Enlace BLE en pausa · Toca Reintentar conexión"
         }
         if isReconnecting {
             return "Reconectando automáticamente con tu WHOOP…"

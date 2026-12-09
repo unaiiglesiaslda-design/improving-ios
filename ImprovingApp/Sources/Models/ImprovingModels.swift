@@ -1956,6 +1956,7 @@ enum CoachUndoPayload: Codable, Equatable, Hashable {
     case restoreCoachMemories(notes: [String])
     case restoreGoalAndSleepMode(goalMode: GlobalGoalMode, sleepGoalPct: Int)
     case restoreGoalEventPlan(previous: GoalEventPlan?)
+    case deleteCalendarEvent(eventId: String, title: String)
 }
 
 struct CoachSuggestedMealOption: Identifiable, Codable, Equatable, Hashable {

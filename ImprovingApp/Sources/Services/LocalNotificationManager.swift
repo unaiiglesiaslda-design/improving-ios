@@ -438,7 +438,8 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         strainPercent: Int,
         hasStrainData: Bool,
         userName: String,
-        daysAhead: Int = 7
+        daysAhead: Int = 7,
+        earlyTomorrowCalendarNote: String? = nil
     ) -> [ScheduledBedtimeEntry] {
         let cleanName = userName.trimmingCharacters(in: .whitespacesAndNewlines)
         let leadName = cleanName.isEmpty ? "" : "\(cleanName), "
@@ -451,6 +452,10 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
             detailPieces.append("esfuerzo \(strainPercent)%")
         }
         let detailClause = detailPieces.isEmpty ? "" : " (\(detailPieces.joined(separator: ", ")))"
+        let calendarSuffix = earlyTomorrowCalendarNote.flatMap {
+            let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : " Mañana tienes \(trimmed) en tu calendario."
+        } ?? ""
 
         let todayStart = calendar.startOfDay(for: now)
         let horizon = max(daysAhead, 1)
@@ -472,7 +477,7 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
                     fireDate: fireDate,
                     isPersonalizedTonight: true,
                     title: title,
-                    body: "\(leadName)tu cuerpo necesita \(plan.sleepNeedLabel) esta noche\(detailClause) para despertar recuperado a las \(plan.wakeLabel)."
+                    body: "\(leadName)tu cuerpo necesita \(plan.sleepNeedLabel) esta noche\(detailClause) para despertar recuperado a las \(plan.wakeLabel).\(calendarSuffix)"
                 ))
             } else {
                 entries.append(ScheduledBedtimeEntry(
@@ -526,7 +531,8 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         hasStrainData: Bool,
         userName: String,
         promptPermissionIfNeeded: Bool,
-        usesLiveHealthKit: Bool = false
+        usesLiveHealthKit: Bool = false,
+        earlyTomorrowCalendarNote: String? = nil
     ) async -> String {
         // Serialize overlapping schedule updates so rapid Diario habit taps never cancel each other!
         if isSyncingSchedules {
@@ -542,7 +548,8 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
                     hasStrainData: hasStrainData,
                     userName: userName,
                     promptPermissionIfNeeded: false,
-                    usesLiveHealthKit: usesLiveHealthKit
+                    usesLiveHealthKit: usesLiveHealthKit,
+                    earlyTomorrowCalendarNote: earlyTomorrowCalendarNote
                 )
             }
             return "Actualizando avisos…"
@@ -638,7 +645,8 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
                 strainPercent: strainPercent,
                 hasStrainData: hasStrainData,
                 userName: userName,
-                daysAhead: 7
+                daysAhead: 7,
+                earlyTomorrowCalendarNote: earlyTomorrowCalendarNote
             )
             for entry in entries {
                 let content = UNMutableNotificationContent()

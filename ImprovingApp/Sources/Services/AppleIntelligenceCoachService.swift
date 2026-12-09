@@ -144,6 +144,30 @@ actor AppleIntelligenceCoachService {
             lines.append("Conciencia del usuario: " + memoryNotes.prefix(8).joined(separator: " | "))
         }
 
+        if let agenda = root["agenda_y_calendario"] as? [String: Any] {
+            var aParts: [String] = []
+            if let load = (agenda["carga_cognitiva_hoy_0_100"] as? NSNumber)?.intValue {
+                aParts.append("carga hoy \(load)/100")
+            }
+            if let slot = agenda["mejor_hueco_entreno_hoy"] as? String, !slot.isEmpty {
+                aParts.append("hueco \(slot)")
+            }
+            if let early = agenda["madrugon_manana"] as? String, !early.isEmpty {
+                aParts.append("mañana madrugón \(early)")
+            }
+            if let evs = agenda["eventos_hoy"] as? [[String: Any]], !evs.isEmpty {
+                let firstTitles = evs.prefix(3).compactMap { ev -> String? in
+                    let st = ev["inicio"] as? String ?? ""
+                    let t = (ev["titulo"] as? String)?.isEmpty == false ? (ev["titulo"] as? String ?? "") : (ev["categoria"] as? String ?? "")
+                    return t.isEmpty ? nil : "\(st) \(t)"
+                }
+                if !firstTitles.isEmpty { aParts.append(firstTitles.joined(separator: ", ")) }
+            }
+            if !aParts.isEmpty {
+                lines.append("Agenda: " + aParts.joined(separator: " · "))
+            }
+        }
+
         let built = lines.joined(separator: "\n")
         if built.count < 45 {
             // Fallback compact slice if JSON structure differed

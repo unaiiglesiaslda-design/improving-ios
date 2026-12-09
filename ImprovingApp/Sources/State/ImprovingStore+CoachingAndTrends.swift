@@ -25,7 +25,10 @@ extension ImprovingStore {
     func sectionDataSignature(for section: CoachingSection) -> String {
         let d = currentDaySummary
         let wSig = (dayOffset == 0) ? "\(weatherSnapshot?.heatStressLevel ?? -1)" : "h"
-        let styleSig = "\(coachAIEngine.rawValue)_\(coachPersonalityTone.rawValue)_\(coachDetailLevel.rawValue)_\(globalGoalMode.rawValue)"
+        let calSig = (dayOffset == 0 && effectiveCalendarPrivacyMode != .disabled)
+            ? "\(calendarContextSnapshot?.todayBrief.eventCount ?? 0)_\(calendarContextSnapshot?.todayBrief.cognitiveLoadIndex ?? 0)_\(calendarContextSnapshot?.tomorrowBrief.eventCount ?? 0)"
+            : "nc"
+        let styleSig = "\(coachAIEngine.rawValue)_\(coachPersonalityTone.rawValue)_\(coachDetailLevel.rawValue)_\(globalGoalMode.rawValue)_\(calSig)"
         switch section {
         case .sueno:
             return "\(styleSig)_slp_\(d?.hasRecordedSleep == true ? (d?.asleepMinutes ?? -1) : -1)_\(validSleepPct(for: d) ?? -1)_\(d?.deepMinutes ?? -1)_\(d?.remMinutes ?? -1)"
@@ -83,6 +86,21 @@ extension ImprovingStore {
                 }
             }
             if let steps = stepsCount { facts.append("\(steps) pasos acumulados") }
+            if dayOffset == 0, effectiveCalendarPrivacyMode != .disabled, let calSnap = calendarContextSnapshot {
+                var calParts: [String] = []
+                if calSnap.todayBrief.eventCount > 0 {
+                    calParts.append("\(calSnap.todayBrief.eventCount) eventos hoy (carga cognitiva \(calSnap.todayBrief.cognitiveLoadIndex)/100)")
+                }
+                if let win = calSnap.todayBrief.bestWorkoutWindow {
+                    let ws = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: win.startEpoch))
+                    let we = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: win.endEpoch))
+                    calParts.append("mejor hueco libre \(ws)–\(we)")
+                }
+                if let early = upcomingEarlyWakeWarning() {
+                    calParts.append("mañana compromiso temprano (\(early.label))")
+                }
+                if !calParts.isEmpty { facts.append("Agenda real: " + calParts.joined(separator: ", ")) }
+            }
             return (facts, av.hasAnyRecordedData)
 
         case .esfuerzo:
@@ -107,6 +125,11 @@ extension ImprovingStore {
             }
             if dayOffset == 0, let w = weatherSnapshot {
                 facts.append("Clima local (\(w.cityName)): \(w.effortImpactSummary)")
+            }
+            if dayOffset == 0, effectiveCalendarPrivacyMode != .disabled, let win = calendarContextSnapshot?.todayBrief.bestWorkoutWindow {
+                let ws = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: win.startEpoch))
+                let we = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: win.endEpoch))
+                facts.append("Ventana libre real en tu calendario para entrenar hoy: \(ws)–\(we) (\(win.durationMinutes) min)")
             }
             return (facts, av.hasStrainData || av.hasWorkoutData)
 
@@ -152,6 +175,9 @@ extension ImprovingStore {
             if let lat = sess?.latencyMinutes { facts.append("Latencia para dormirse \(lat) min") }
             if let dip = sess?.hrDipPct { facts.append(String(format: "Disminución nocturna de FC %.1f%%", locale: Locale(identifier: "es_ES"), dip)) }
             if let debt = d?.sleepDebtMinutes, debt > 0 { facts.append("Deuda de sueño acumulada \(debt) min") }
+            if dayOffset == 0, let early = upcomingEarlyWakeWarning() {
+                facts.append("Mañana tienes compromiso temprano en agenda: \(early.label)")
+            }
             return (facts, av.hasSleepData)
 
         case .estres:
@@ -169,6 +195,11 @@ extension ImprovingStore {
             let lowMin = samples.filter { $0.value < 35 }.count * stepMin
             if !samples.isEmpty {
                 facts.append("Tiempo en estrés alto: \(highMin) min; en estrés bajo: \(lowMin / 60) h \(lowMin % 60) min")
+            }
+            if dayOffset == 0, let corr = calendarStressPeakCorrelationToday(day: d) {
+                let hhmm = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: corr.peakEpoch))
+                let label = corr.event.promptTitle(privacyMode: effectiveCalendarPrivacyMode)
+                facts.append("Tu pico máximo (\(corr.peakStress)/100 a las \(hhmm)) coincidió con «\(label)» en tu calendario")
             }
             return (facts, av.hasStressData)
 
@@ -253,6 +284,9 @@ extension ImprovingStore {
             }
             if dayOffset == 0, let w = weatherSnapshot {
                 facts.append("Clima hoy (\(w.cityName)): \(w.effortImpactSummary)")
+            }
+            if dayOffset == 0, effectiveCalendarPrivacyMode != .disabled, let calSnap = calendarContextSnapshot, calSnap.todayBrief.eventCount > 0 {
+                facts.append("Carga de agenda hoy: \(calSnap.todayBrief.eventCount) eventos (\(calSnap.todayBrief.cognitiveLoadIndex)/100)")
             }
             return (facts, !facts.isEmpty)
         }

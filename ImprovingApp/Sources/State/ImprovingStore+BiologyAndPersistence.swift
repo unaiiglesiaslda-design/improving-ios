@@ -1458,7 +1458,13 @@ extension ImprovingStore {
             coachAutoMemoryMode: coachAutoMemoryMode,
             physiologyCalibrationVersion: physiologyCalibrationVersion,
             autoSensorModeSwitchingEnabled: autoSensorModeSwitchingEnabled,
-            dismissedCoachingSlotKeys: Array(dismissedCoachingSlotKeys).sorted()
+            dismissedCoachingSlotKeys: Array(dismissedCoachingSlotKeys).sorted(),
+            calendarSyncEnabled: calendarSyncEnabled,
+            calendarPrivacyMode: calendarPrivacyMode,
+            selectedCalendarIds: Array(selectedCalendarIds).sorted(),
+            googleCalendarIcsUrl: googleCalendarIcsUrl.isEmpty ? nil : googleCalendarIcsUrl,
+            calendarAllowCoachWrites: calendarAllowCoachWrites,
+            calendarContextSnapshot: calendarContextSnapshot
         )
     }
 
@@ -1762,10 +1768,11 @@ extension ImprovingStore {
         let curKeys = Set(whoopSensorCacheByDate.keys)
         let deletedDates = previousWhoopCacheKeys.subtracting(curKeys)
         let targetRev = whoopCacheRevision
+        let skipStats = whoopOffloadingHistory
         persistenceQueue.async { [weak self] in
             let committed = sqlite.upsertWhoopDaysOnly(subset, deleteDates: deletedDates)
             completion(committed)
-            let freshStats = sqlite.stats()
+            let freshStats: SQLiteDatabaseStats? = skipStats ? nil : sqlite.stats()
             guard let weakTarget = self else { return }
             Task { @MainActor [weak weakTarget] in
                 guard let self = weakTarget else { return }
@@ -1773,7 +1780,7 @@ extension ImprovingStore {
                     self.persistedWhoopCacheRevision = targetRev
                     self.previousWhoopCacheKeys = curKeys
                 }
-                if self.sqliteStats != freshStats {
+                if let freshStats, self.sqliteStats != freshStats {
                     self.sqliteStats = freshStats
                 }
             }
@@ -2139,6 +2146,18 @@ extension ImprovingStore {
         if let dismissed = snap.dismissedCoachingSlotKeys {
             let cutoffIso = isoFormatter.string(from: Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date())
             dismissedCoachingSlotKeys = Self.pruneDismissedCoachingSlotKeys(Set(dismissed), cutoffIso: cutoffIso)
+        }
+        if let calEnabled = snap.calendarSyncEnabled { calendarSyncEnabled = calEnabled }
+        if let calPrivacy = snap.calendarPrivacyMode { calendarPrivacyMode = calPrivacy }
+        if let calIds = snap.selectedCalendarIds { selectedCalendarIds = Set(calIds) }
+        if let calIcs = snap.googleCalendarIcsUrl { googleCalendarIcsUrl = calIcs }
+        if let calWrites = snap.calendarAllowCoachWrites { calendarAllowCoachWrites = calWrites }
+        if let calSnap = snap.calendarContextSnapshot { calendarContextSnapshot = calSnap }
+        if calendarSyncEnabled {
+            CalendarContextService.shared.startObservingChanges { [weak self] in
+                guard let self else { return }
+                Task { await self.refreshCalendarContext(force: true) }
+            }
         }
         if let wModelRaw = snap.preferredWhoopModelRaw, let wModel = WhoopModel(rawValue: wModelRaw) {
             preferredWhoopModel = wModel

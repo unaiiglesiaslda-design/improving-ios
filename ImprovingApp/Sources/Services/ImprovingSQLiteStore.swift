@@ -118,6 +118,12 @@ struct SQLiteCoreStatePayload: Codable {
     var physiologyCalibrationVersion: Int? = nil
     var autoSensorModeSwitchingEnabled: Bool? = nil
     var dismissedCoachingSlotKeys: [String]? = nil
+    var calendarSyncEnabled: Bool? = nil
+    var calendarPrivacyMode: CalendarPrivacyMode? = nil
+    var selectedCalendarIds: [String]? = nil
+    var googleCalendarIcsUrl: String? = nil
+    var calendarAllowCoachWrites: Bool? = nil
+    var calendarContextSnapshot: CalendarContextSnapshot? = nil
 }
 
 /// Incremental write delta dispatched to `ImprovingSQLiteStore` on a serial background queue.
@@ -642,7 +648,13 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             coachAutoMemoryMode: core.coachAutoMemoryMode,
             physiologyCalibrationVersion: core.physiologyCalibrationVersion,
             autoSensorModeSwitchingEnabled: core.autoSensorModeSwitchingEnabled,
-            dismissedCoachingSlotKeys: core.dismissedCoachingSlotKeys
+            dismissedCoachingSlotKeys: core.dismissedCoachingSlotKeys,
+            calendarSyncEnabled: core.calendarSyncEnabled,
+            calendarPrivacyMode: core.calendarPrivacyMode,
+            selectedCalendarIds: core.selectedCalendarIds,
+            googleCalendarIcsUrl: core.googleCalendarIcsUrl,
+            calendarAllowCoachWrites: core.calendarAllowCoachWrites,
+            calendarContextSnapshot: core.calendarContextSnapshot
         )
     }
 
@@ -815,7 +827,13 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             coachAutoMemoryMode: snap.coachAutoMemoryMode,
             physiologyCalibrationVersion: snap.physiologyCalibrationVersion,
             autoSensorModeSwitchingEnabled: snap.autoSensorModeSwitchingEnabled,
-            dismissedCoachingSlotKeys: snap.dismissedCoachingSlotKeys
+            dismissedCoachingSlotKeys: snap.dismissedCoachingSlotKeys,
+            calendarSyncEnabled: snap.calendarSyncEnabled,
+            calendarPrivacyMode: snap.calendarPrivacyMode,
+            selectedCalendarIds: snap.selectedCalendarIds,
+            googleCalendarIcsUrl: snap.googleCalendarIcsUrl,
+            calendarAllowCoachWrites: snap.calendarAllowCoachWrites,
+            calendarContextSnapshot: snap.calendarContextSnapshot
         )
     }
 
