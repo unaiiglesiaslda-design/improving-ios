@@ -991,7 +991,7 @@ enum SleepCoachMode: Int, CaseIterable, Identifiable {
     }
 }
 
-struct TimedBiometricPoint: Codable, Equatable, Hashable {
+struct TimedBiometricPoint: Codable, Equatable, Hashable, Sendable {
     let minuteOfDay: Int // 0...1439
     let value: Double
     var epochSec: Int64? = nil
@@ -1053,6 +1053,11 @@ struct SleepSessionDetail: Codable, Equatable {
     var recoverySlopeBpmPerHour: Double? = nil
     var nadirMinuteOfDay: Int? = nil
     var isWhoopEstimatedStaging: Bool? = nil
+    /// Explicit per-vital sensor provenance shown in `SleepSessionDetailScreen` (optional, backward-compatible).
+    var sleepHrSourceLabel: String? = nil
+    var sleepHrvSourceLabel: String? = nil
+    var sleepRespSourceLabel: String? = nil
+    var sleepSpo2SourceLabel: String? = nil
 }
 
 enum JournalCheckState: String, Codable {
@@ -2397,6 +2402,10 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
     var napSessions: [NapSessionRecord]? = nil
     var fusionProvenance: DayFusionProvenance? = nil
     var physiologyCalibrationVersion: Int? = nil
+    /// Deterministic morning lock sealing overnight HRV/RHR/Sleep once settled so daytime syncs produce 0.0 ms drift.
+    var morningLock: MorningBiometricLock? = nil
+    /// Compact per-day audit log of legitimate morning HRV lock transitions (max 6 entries).
+    var hrvAuditEvents: [HrvAuditEvent]? = nil
 
     /// Minimum real asleep duration (2 hours) required for a session to qualify as a genuine primary sleep
     /// rather than a short couch doze, sensor glitch, or partial early-night fragment at ~01:00 AM.
@@ -2433,6 +2442,7 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         case dualSensorConcordanceLabel, whoopNightCoveragePct
         case confidenceTierRaw, baevskySiMean, overnightLfHfRatio, parasympatheticSaturationFlag, daytimeHrP10Bpm
         case napSessions, fusionProvenance, physiologyCalibrationVersion
+        case morningLock, hrvAuditEvents
     }
 
     init(
@@ -2505,7 +2515,9 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         daytimeHrP10Bpm: Double? = nil,
         napSessions: [NapSessionRecord]? = nil,
         fusionProvenance: DayFusionProvenance? = nil,
-        physiologyCalibrationVersion: Int? = nil
+        physiologyCalibrationVersion: Int? = nil,
+        morningLock: MorningBiometricLock? = nil,
+        hrvAuditEvents: [HrvAuditEvent]? = nil
     ) {
         self.dateIso = dateIso
         self.liveHrBpm = liveHrBpm
@@ -2577,6 +2589,8 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         self.napSessions = napSessions
         self.fusionProvenance = fusionProvenance
         self.physiologyCalibrationVersion = physiologyCalibrationVersion
+        self.morningLock = morningLock
+        self.hrvAuditEvents = hrvAuditEvents
     }
 
     init(from decoder: Decoder) throws {
@@ -2652,6 +2666,8 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         napSessions = try c.decodeIfPresent([NapSessionRecord].self, forKey: .napSessions)
         fusionProvenance = try c.decodeIfPresent(DayFusionProvenance.self, forKey: .fusionProvenance)
         physiologyCalibrationVersion = try c.decodeIfPresent(Int.self, forKey: .physiologyCalibrationVersion)
+        morningLock = try c.decodeIfPresent(MorningBiometricLock.self, forKey: .morningLock)
+        hrvAuditEvents = try c.decodeIfPresent([HrvAuditEvent].self, forKey: .hrvAuditEvents)
     }
 }
 
@@ -2723,12 +2739,16 @@ struct WhoopBleFiveMinBin: Codable, Equatable, Hashable {
     var baevskySi: Double? = nil
     var dynAccelG: Double? = nil
     var rrOverCountRejected: Bool? = nil
+    /// Exact Unix second span covered by `rmssdMs`/`rrBeatCount` inside this 5-min bin for idempotent chunk merging.
+    var rrSpanStartSec: Int? = nil
+    var rrSpanEndSec: Int? = nil
 
     enum CodingKeys: String, CodingKey {
         case minuteOfDay, epochSec, avgHrBpm, minHrBpm, maxHrBpm, hrSampleCount
         case rmssdMs, rrBeatCount, rsaRespRpm, motionDeltaG, stepDelta, skinTempRawMedian
         case hrSumBpm, isHistoricalAuthoritative, hrBpm5HistogramSec, minuteHrValues
         case hfPowerMs2, lfHfRatio, baevskySi, dynAccelG, rrOverCountRejected
+        case rrSpanStartSec, rrSpanEndSec
     }
 
     init(
@@ -2752,7 +2772,9 @@ struct WhoopBleFiveMinBin: Codable, Equatable, Hashable {
         lfHfRatio: Double? = nil,
         baevskySi: Double? = nil,
         dynAccelG: Double? = nil,
-        rrOverCountRejected: Bool? = nil
+        rrOverCountRejected: Bool? = nil,
+        rrSpanStartSec: Int? = nil,
+        rrSpanEndSec: Int? = nil
     ) {
         self.minuteOfDay = minuteOfDay
         self.epochSec = epochSec
@@ -2775,6 +2797,8 @@ struct WhoopBleFiveMinBin: Codable, Equatable, Hashable {
         self.baevskySi = baevskySi
         self.dynAccelG = dynAccelG
         self.rrOverCountRejected = rrOverCountRejected
+        self.rrSpanStartSec = rrSpanStartSec
+        self.rrSpanEndSec = rrSpanEndSec
     }
 
     init(from decoder: Decoder) throws {
@@ -2800,6 +2824,8 @@ struct WhoopBleFiveMinBin: Codable, Equatable, Hashable {
         baevskySi = try c.decodeIfPresent(Double.self, forKey: .baevskySi)
         dynAccelG = try c.decodeIfPresent(Double.self, forKey: .dynAccelG)
         rrOverCountRejected = try c.decodeIfPresent(Bool.self, forKey: .rrOverCountRejected)
+        rrSpanStartSec = try c.decodeIfPresent(Int.self, forKey: .rrSpanStartSec)
+        rrSpanEndSec = try c.decodeIfPresent(Int.self, forKey: .rrSpanEndSec)
     }
 }
 

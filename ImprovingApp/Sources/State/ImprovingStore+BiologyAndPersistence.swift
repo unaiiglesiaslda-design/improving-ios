@@ -2249,10 +2249,10 @@ extension ImprovingStore {
             }
             return false
         }
-        // M3 One-Time Retroactive Calibration Migration (recomputes saved days with calibrated Stress v3 & Body Battery v3!)
+        // M3/M4 One-Time Retroactive Calibration Migration (recomputes saved days with calibrated Stress/Energy, WHOOP Sleep FC/VFC curves & Morning Lock!)
         if physiologyCalibrationVersion < Self.currentPhysiologyCalibrationVersion && !realHistory.isEmpty {
             if !watchRawByDate.isEmpty || !whoopSensorCacheByDate.isEmpty {
-                reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: true)
+                reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: true, bypassMorningLock: true)
             } else {
                 recomputeMetricsForCurrentProfile()
                 physiologyCalibrationVersion = Self.currentPhysiologyCalibrationVersion

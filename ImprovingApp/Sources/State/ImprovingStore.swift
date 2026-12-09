@@ -413,7 +413,7 @@ final class ImprovingStore {
     var coachAutoMemoryMode: CoachAutoMemoryMode = .automatic
     var dismissedCoachingSlotKeys: Set<String> = []
     var physiologyCalibrationVersion: Int = 0
-    nonisolated static let currentPhysiologyCalibrationVersion: Int = 3
+    nonisolated static let currentPhysiologyCalibrationVersion: Int = 4
     var globalGoalMode: GlobalGoalMode = .longevidad {
         didSet {
             _fitnessGen &+= 1
@@ -2460,6 +2460,23 @@ final class ImprovingStore {
             if let wr = d?.watchBaselineRhrBpm { row["fcr_watch_ppm"] = wr }
             if let h = d?.hrvMs { row["vfc_final_ms"] = h }
             if let wh = d?.watchBaselineHrvMs { row["vfc_watch_ms"] = wh }
+            if let lock = d?.morningLock {
+                row["morning_lock_definitivo"] = lock.isFinal
+                row["morning_lock_bins_rr"] = lock.whoopOvernightRrBins
+                row["morning_lock_modo"] = lock.fusionModeAtLock
+            }
+            if let events = d?.hrvAuditEvents, !events.isEmpty {
+                row["vfc_auditoria_eventos"] = events.map { ev -> [String: Any] in
+                    var m: [String: Any] = [
+                        "hora": AppFormatters.hhmmString(from: Date(timeIntervalSince1970: ev.timestampEpoch)),
+                        "vfc_nueva_ms": ev.newHrvMs,
+                        "origen": ev.sourceLabel,
+                        "motivo": ev.reason
+                    ]
+                    if let prev = ev.previousHrvMs { m["vfc_anterior_ms"] = prev }
+                    return m
+                }
+            }
             if let lfhf = d?.overnightLfHfRatio { row["lf_hf_nocturno"] = lfhf }
             if let si = d?.baevskySiMean { row["baevsky_si_diurno"] = si }
             if let p10 = d?.daytimeHrP10Bpm { row["fc_diurna_p10_ppm"] = p10 }

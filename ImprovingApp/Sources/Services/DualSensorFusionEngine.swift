@@ -258,6 +258,8 @@ enum DualSensorFusionEngine {
                 let computedRmssd: Double? = isOverCountRejected
                     ? nil
                     : (rrAudit?.rmssdMs ?? (chosenRR.count >= 15 ? WhoopPhysiologyEngine.computeRmssdFromRRSegments([chosenRR]) : nil))
+                let incomingRrSpanStart: Int? = computedRmssd != nil ? chosenRRSamples.first?.ts : nil
+                let incomingRrSpanEnd: Int? = computedRmssd != nil ? chosenRRSamples.last?.ts : nil
                 let computedRsa: Double? = (!isOverCountRejected && chosenRR.count >= 120)
                     ? estimateRsaRespiratoryRateRpm(rrMs: chosenRR)
                     : nil
@@ -333,7 +335,9 @@ enum DualSensorFusionEngine {
                             lfHfRatio: computedFreq?.lfHfRatio ?? existing.lfHfRatio,
                             baevskySi: computedBaevskySi ?? existing.baevskySi,
                             dynAccelG: computedDynAccelG ?? existing.dynAccelG,
-                            rrOverCountRejected: isOverCountRejected ? true : existing.rrOverCountRejected
+                            rrOverCountRejected: isOverCountRejected ? true : existing.rrOverCountRejected,
+                            rrSpanStartSec: incomingRrSpanStart ?? existing.rrSpanStartSec,
+                            rrSpanEndSec: incomingRrSpanEnd ?? existing.rrSpanEndSec
                         )
                     } else {
                         // Same-authority merge (e.g. chunk-boundary split across two historical chunks OR two live packets!)
@@ -380,18 +384,34 @@ enum DualSensorFusionEngine {
                             existing.maxHrBpm = AppleHealthExportImporter.round1(hrRR)
                         }
 
-                        // Exact beat-count-weighted RMS combine for chunk-split RR intervals!
+                        // Idempotent span-aware RMS combine for chunk-split RR intervals (never double-counts overlapping re-offloads!)
                         if let rmssd = computedRmssd {
+                            let spansDisjoint: Bool = {
+                                guard let oldS = existing.rrSpanStartSec, let oldE = existing.rrSpanEndSec,
+                                      let newS = incomingRrSpanStart, let newE = incomingRrSpanEnd else {
+                                    // Legacy bin without span bounds: only combine complementary short halves
+                                    return existing.rrBeatCount > 0 && (existing.rrBeatCount + chosenRR.count) <= 360
+                                }
+                                return newS > oldE || newE < oldS
+                            }()
                             if let oldRmssd = existing.rmssdMs, existing.rrBeatCount > 0,
+                               spansDisjoint,
                                existing.rrBeatCount + chosenRR.count <= 480 {
                                 let w1 = Double(existing.rrBeatCount)
                                 let w2 = Double(chosenRR.count)
                                 let combinedRms = sqrt((w1 * oldRmssd * oldRmssd + w2 * rmssd * rmssd) / (w1 + w2))
                                 existing.rmssdMs = AppleHealthExportImporter.round1(combinedRms)
                                 existing.rrBeatCount += chosenRR.count
-                            } else if chosenRR.count >= existing.rrBeatCount {
+                                if let newS = incomingRrSpanStart, let newE = incomingRrSpanEnd {
+                                    existing.rrSpanStartSec = existing.rrSpanStartSec.map { min($0, newS) } ?? newS
+                                    existing.rrSpanEndSec = existing.rrSpanEndSec.map { max($0, newE) } ?? newE
+                                }
+                            } else if chosenRR.count > existing.rrBeatCount || existing.rmssdMs == nil {
+                                // Overlapping re-offload: only replace when strictly denser clean beats arrive (100% idempotent on equal replays!)
                                 existing.rmssdMs = AppleHealthExportImporter.round1(rmssd)
                                 existing.rrBeatCount = chosenRR.count
+                                existing.rrSpanStartSec = incomingRrSpanStart ?? existing.rrSpanStartSec
+                                existing.rrSpanEndSec = incomingRrSpanEnd ?? existing.rrSpanEndSec
                             }
                         }
 
@@ -455,7 +475,9 @@ enum DualSensorFusionEngine {
                         lfHfRatio: computedFreq?.lfHfRatio,
                         baevskySi: computedBaevskySi,
                         dynAccelG: computedDynAccelG,
-                        rrOverCountRejected: isOverCountRejected ? true : nil
+                        rrOverCountRejected: isOverCountRejected ? true : nil,
+                        rrSpanStartSec: incomingRrSpanStart,
+                        rrSpanEndSec: incomingRrSpanEnd
                     )
                 }
 
@@ -659,7 +681,11 @@ enum DualSensorFusionEngine {
             .filter { $0.avgHrBpm >= 28.0 && $0.avgHrBpm <= 160.0 }
         guard nightBins.count >= 24 else { return nil }
 
-        let sortedHrs = nightBins.map(\.avgHrBpm).sorted()
+        // Anchor nocturnal HR floor (`q25Hr`) strictly on the nocturnal core (22:00–07:30) so daytime awake bins
+        // arriving between 08:00 and 13:00 NEVER drift `sleepHrThreshold`, sleep end time, or Viterbi stages!
+        let coreNightBins = nightBins.filter { $0.minuteOfDay >= 22 * 60 || $0.minuteOfDay <= 7 * 60 + 30 }
+        let thresholdPool = coreNightBins.count >= 18 ? coreNightBins : nightBins
+        let sortedHrs = thresholdPool.map(\.avgHrBpm).sorted()
         let q25Hr = sortedHrs[max(sortedHrs.count / 4, 0)]
         let hrFloor = min(max(restingHrHint, 38.0), 85.0)
         let sleepHrThreshold = min(max(hrFloor * 1.16, q25Hr + 7.5), hrFloor + 16.0)
@@ -673,17 +699,29 @@ enum DualSensorFusionEngine {
             return true
         }
 
+        func isClearMorningAwake(_ bin: WhoopBleFiveMinBin) -> Bool {
+            if bin.avgHrBpm > sleepHrThreshold + 7.5 { return true }
+            if hasMotionSignal, let m = bin.motionDeltaG, m > 0.035 { return true }
+            return false
+        }
+
         var runs: [(startIdx: Int, endIdx: Int, asleepCount: Int)] = []
         var curStart: Int? = nil
         var curLastAsleep: Int = 0
         var curAsleepCount: Int = 0
+        var consecutiveMorningAwakeBins = 0
 
         for i in 0..<nightBins.count {
-            if isAsleepCandidate(nightBins[i]) {
+            let b = nightBins[i]
+            let isMorningHours = (b.minuteOfDay >= 6 * 60 && b.minuteOfDay <= 13 * 60)
+            if isAsleepCandidate(b) {
+                consecutiveMorningAwakeBins = 0
                 if curStart != nil {
-                    let gapSec = nightBins[i].epochSec - nightBins[curLastAsleep].epochSec
-                    // Bridge mid-night awakenings up to 55 minutes without fragmenting the main sleep night
-                    if gapSec <= 55 * 60 {
+                    let gapSec = b.epochSec - nightBins[curLastAsleep].epochSec
+                    // Tighter wake-gap bridge (20 min vs 55 min) after 06:00 once primary sleep (>= 120 min) is established
+                    // so calm morning desk-sitting never stitches onto the ended overnight sleep!
+                    let maxBridgeSec: Int64 = (isMorningHours && curAsleepCount >= 24) ? 20 * 60 : 55 * 60
+                    if gapSec <= maxBridgeSec {
                         curLastAsleep = i
                         curAsleepCount += 1
                     } else {
@@ -696,6 +734,19 @@ enum DualSensorFusionEngine {
                     curStart = i
                     curLastAsleep = i
                     curAsleepCount = 1
+                }
+            } else if curStart != nil && curAsleepCount >= 24 && isMorningHours {
+                if isClearMorningAwake(b) {
+                    consecutiveMorningAwakeBins += 1
+                    // >= 30 consecutive minutes of unmistakable post-06:00 wakefulness terminates the overnight scan cleanly
+                    if consecutiveMorningAwakeBins >= 6 {
+                        runs.append((curStart!, curLastAsleep, curAsleepCount))
+                        curStart = nil
+                        curAsleepCount = 0
+                        break
+                    }
+                } else {
+                    consecutiveMorningAwakeBins = 0
                 }
             }
         }
@@ -1377,8 +1428,15 @@ enum DualSensorFusionEngine {
         autoNapDetectionEnabled: Bool = true,
         requireNapConfirmation: Bool = false,
         daytimeLnHrvSigma: Double = 0.28,
-        clockDriftSeconds: Int = 0
+        clockDriftSeconds: Int = 0,
+        nocturnalFusionMode: DualSensorFusionMode? = nil,
+        existingMorningLock: MorningBiometricLock? = nil,
+        existingAuditEvents: [HrvAuditEvent]? = nil,
+        isWhoopOffloadInFlight: Bool = false,
+        bypassMorningLock: Bool = false,
+        nowEpoch: Double = Date().timeIntervalSince1970
     ) -> RealBiometricDaySummary {
+        let activeNightMode = nocturnalFusionMode ?? fusionMode
         let iso = inputDay.dateIso
         let todayCache = cache[iso]
         let nightBins = overnightBins(forWakeDateIso: iso, cache: cache, calendar: calendar)
@@ -1454,7 +1512,7 @@ enum DualSensorFusionEngine {
             guard let ws = detectedWhoopSleep, ws.asleepMinutes >= RealBiometricDaySummary.minimumPrimarySleepMinutes else {
                 return false
             }
-            switch fusionMode {
+            switch activeNightMode {
             case .whoopPrimary:
                 return !hasWatchSleep || whoopStandaloneCoveragePct >= 60
             case .autoBestOfBoth:
@@ -1504,6 +1562,8 @@ enum DualSensorFusionEngine {
             d.coreMinutes = whoopSleep.coreMinutes ?? whoopSleep.asleepMinutes
             d.awakeMinutes = whoopSleep.awakeMinutes
             d.sleepSourceLabel = hasWatchSleep ? "\(deviceLabel) BLE" : "\(deviceLabel) (sin reloj)"
+            let rescuedWatchResp = watchRaw?.sleepSession?.sleepRespSamples ?? []
+            let rescuedWatchSpo2 = watchRaw?.sleepSession?.sleepSpo2Samples ?? []
             d.sleepSession = SleepSessionDetail(
                 startEpochSec: whoopSleep.startEpochSec,
                 endEpochSec: whoopSleep.endEpochSec,
@@ -1526,26 +1586,33 @@ enum DualSensorFusionEngine {
                 stages: whoopSleep.stages,
                 sleepHrSamples: whoopSleep.sleepHrSamples,
                 sleepHrvSamples: whoopSleep.sleepHrvSamples,
-                sleepRespSamples: [],
-                sleepSpo2Samples: [],
+                sleepRespSamples: rescuedWatchResp,
+                sleepSpo2Samples: rescuedWatchSpo2,
                 recoverySlopeBpmPerHour: whoopSleep.recoverySlopeBpmPerHour,
                 nadirMinuteOfDay: whoopSleep.nadirMinuteOfDay,
-                isWhoopEstimatedStaging: (whoopSleep.deepMinutes != nil || whoopSleep.remMinutes != nil) ? true : nil
+                isWhoopEstimatedStaging: (whoopSleep.deepMinutes != nil || whoopSleep.remMinutes != nil) ? true : nil,
+                sleepHrSourceLabel: !whoopSleep.sleepHrSamples.isEmpty ? "\(deviceLabel) BLE" : nil,
+                sleepHrvSourceLabel: !whoopSleep.sleepHrvSamples.isEmpty ? "\(deviceLabel) BLE" : nil,
+                sleepRespSourceLabel: !rescuedWatchResp.isEmpty ? "Apple Watch" : nil,
+                sleepSpo2SourceLabel: !rescuedWatchSpo2.isEmpty ? "Apple Watch" : nil
             )
             usedWhoopData = true
         }
 
-        // ── B. OVERNIGHT HRV (5-LEVEL ANTI-FALLBACK CASCADE) & DECOUPLED RHR (M2)
+        // ── B. OVERNIGHT HRV (ANTI-FALLBACK CASCADE), DECOUPLED RHR, SLEEP VITALS & MORNING LOCK (M2)
         let sleepStartEp = d.sleepSession?.startEpochSec
         let sleepEndEp = d.sleepSession?.endEpochSec
         var whoopMeasuredOvernightRhr: Double? = nil
         var whoopMeasuredOvernightHrv: Double? = nil
         var whoopOvernightRrBinsCount = 0
         var hrvCascadeLevel: Int? = nil
+        var resolvedMorningLock: MorningBiometricLock? = nil
+        var auditTrail: [HrvAuditEvent] = existingAuditEvents ?? []
 
         if d.hasRecordedSleep, let sEp = sleepStartEp, let eEp = sleepEndEp, eEp > sEp {
-            let driftTol: Int64 = min(max(Int64(abs(clockDriftSeconds)), 0), 600) + 300 // ±5 min boundary tolerance + clock drift
-            let inSleepWindowBins = nightBins.filter { $0.epochSec >= (sEp - driftTol) && $0.epochSec <= (eEp + driftTol) }
+            // Fixed deterministic ±3 min boundary tolerance (eliminates BLE connect/disconnect clockDriftSeconds jitter!)
+            let boundaryTolSec: Int64 = 180
+            let inSleepWindowBins = nightBins.filter { $0.epochSec >= (sEp - boundaryTolSec) && $0.epochSec <= (eEp + boundaryTolSec) }
             let expectedBins = max(Int(((eEp - sEp) / 300)), 1)
             let covPct = min(100, Int((Double(inSleepWindowBins.count) / Double(expectedBins) * 100.0).rounded()))
             if !inSleepWindowBins.isEmpty {
@@ -1568,11 +1635,11 @@ enum DualSensorFusionEngine {
                 bins.compactMap(\.rmssdMs).filter { (5.0...250.0).contains($0) }
             }
 
-            // 5-Level Anti-Fallback WHOOP RMSSD Cascade:
+            // 5-Level Anti-Fallback WHOOP RMSSD Cascade (strictly scoped inside [sleepStart, sleepEnd] — ZERO daytime leakage!):
             // L1: Last consolidated SWS block (>= 3 clean RR bins, or >= 2 if no SWS block reached 3)
             // L2: All SWS blocks combined (>= 2 clean RR bins)
             // L3: All WHOOP asleep bins (`asleepBins`, >= 3 clean RR bins)
-            // L4: Full WHOOP nocturnal window (`inSleepWindowBins` / `nightBins`, >= 2 clean RR bins)
+            // L4: Full WHOOP sleep window (`inSleepWindowBins`, >= 2 clean RR bins — NEVER unfiltered awake `nightBins`!)
             // L5: Apple Watch fallback ONLY if WHOOP wasn't worn (< 2 clean nocturnal RR bins)
             var chosenHrvVals: [Double] = []
             var usedLastSwsBlock = false
@@ -1622,22 +1689,19 @@ enum DualSensorFusionEngine {
                     hrvCascadeLevel = 3
                 }
             }
-            // Level 4: Full nocturnal WHOOP window (`inSleepWindowBins` -> fallback `nightBins`)
+            // Level 4: Full nocturnal sleep window (`inSleepWindowBins` strictly — NEVER awake daytime bins!)
             if chosenHrvVals.isEmpty {
                 let winVals = validRmssd(inSleepWindowBins)
                 if winVals.count >= 2 {
                     chosenHrvVals = winVals
                     hrvCascadeLevel = 4
-                } else {
-                    let allNightVals = validRmssd(nightBins)
-                    if allNightVals.count >= 2 {
-                        chosenHrvVals = allNightVals
-                        hrvCascadeLevel = 4
-                    }
                 }
             }
 
             whoopOvernightRrBinsCount = validRmssd(inSleepWindowBins).count
+            let authoritativeRrBinsCount = inSleepWindowBins.filter { ($0.isHistoricalAuthoritative == true) && ($0.rmssdMs != nil) }.count
+            let hasAuthWhoopOvernight = authoritativeRrBinsCount >= max(min(whoopOvernightRrBinsCount / 2, 12), 2)
+                || (!inSleepWindowBins.isEmpty && inSleepWindowBins.allSatisfy { $0.isHistoricalAuthoritative != false } && whoopOvernightRrBinsCount >= 12)
             if chosenHrvVals.count >= 2, let medHrv = WhoopPhysiologyEngine.robustMedian(chosenHrvVals) {
                 whoopMeasuredOvernightHrv = AppleHealthExportImporter.round1(medHrv)
             }
@@ -1669,7 +1733,7 @@ enum DualSensorFusionEngine {
             }
 
             let preferWhoopOvernight: Bool = {
-                switch fusionMode {
+                switch activeNightMode {
                 case .autoBestOfBoth, .whoopPrimary:
                     return true
                 case .appleWatchPrimary:
@@ -1701,13 +1765,13 @@ enum DualSensorFusionEngine {
                 d.hrvSourceDeviceLabel = "Apple Watch"
             }
 
-            let preferWhoopRhr = (fusionMode != .appleWatchPrimary) || (d.watchBaselineRhrBpm == nil)
+            let preferWhoopRhr = (activeNightMode != .appleWatchPrimary) || (d.watchBaselineRhrBpm == nil)
             if preferWhoopRhr, let fusedRhr = whoopMeasuredOvernightRhr {
                 // Apply learned Watch-minus-WHOOP anatomical bias strictly on Watch-off nights when in Watch-primary mode
-                let biasAdj = (fusionMode == .appleWatchPrimary && !chosenWatchSleep && d.watchBaselineRhrBpm == nil) ? whoopRhrBiasOffsetBpm : 0.0
+                let biasAdj = (activeNightMode == .appleWatchPrimary && !chosenWatchSleep && d.watchBaselineRhrBpm == nil) ? whoopRhrBiasOffsetBpm : 0.0
                 d.restingHrBpm = AppleHealthExportImporter.round1(min(max(fusedRhr + biasAdj, 28.0), 120.0))
                 usedWhoopData = true
-            } else if fusionMode == .appleWatchPrimary, let wRhr = d.watchBaselineRhrBpm {
+            } else if activeNightMode == .appleWatchPrimary, let wRhr = d.watchBaselineRhrBpm {
                 d.restingHrBpm = wRhr
             }
 
@@ -1717,8 +1781,10 @@ enum DualSensorFusionEngine {
                 d.overnightLfHfRatio = ((medLfHf * 100.0).rounded() / 100.0)
             }
 
-            // Upgrade overnight sleep HR/HRV charts with WHOOP's dense 5-min curve when denser than Watch!
-            if var sess = d.sleepSession, !inSleepWindowBins.isEmpty {
+            // Sleep Screen Per-Vital Source Assignment (Bloque 5):
+            // - FC & VFC overnight curves come from WHOOP whenever WHOOP owns overnight HRV/RHR (never losing to Watch just because Watch has >96 raw points!).
+            // - Stages, duration, Respiratory Rate (FR) & Blood Oxygen (SpO2) stay 100% Apple Watch (WHOOP RSA fallback only when Watch lacks FR).
+            if var sess = d.sleepSession {
                 let whoopHrvPts = inSleepWindowBins.compactMap { b -> TimedBiometricPoint? in
                     guard let rm = b.rmssdMs else { return nil }
                     return TimedBiometricPoint(minuteOfDay: b.minuteOfDay, value: AppleHealthExportImporter.round1(rm), epochSec: b.epochSec)
@@ -1726,25 +1792,246 @@ enum DualSensorFusionEngine {
                 let whoopHrPts = inSleepWindowBins.filter { $0.avgHrBpm >= 28.0 }.map {
                     TimedBiometricPoint(minuteOfDay: $0.minuteOfDay, value: AppleHealthExportImporter.round1($0.avgHrBpm), epochSec: $0.epochSec)
                 }
-                if whoopHrvPts.count > sess.sleepHrvSamples.count {
+
+                if whoopHrvPts.count >= 2 && (preferWhoopOvernight || sess.sleepHrvSamples.isEmpty) {
                     sess.sleepHrvSamples = whoopHrvPts
+                    sess.sleepHrvSourceLabel = "\(deviceLabel) BLE"
                     usedWhoopData = true
+                } else if !sess.sleepHrvSamples.isEmpty {
+                    sess.sleepHrvSourceLabel = "Apple Watch"
                 }
-                if whoopHrPts.count > sess.sleepHrSamples.count {
+
+                if whoopHrPts.count >= 4 && (preferWhoopRhr || sess.sleepHrSamples.isEmpty) {
                     sess.sleepHrSamples = whoopHrPts
+                    sess.sleepHrSourceLabel = "\(deviceLabel) BLE"
                     usedWhoopData = true
+                    // Keep HR Dip % and nocturnal recovery slope aligned with WHOOP's HR curve
+                    if let refDay = daytimeHrRef, refDay > 35.0 {
+                        let meanSleepHr = whoopHrPts.map(\.value).reduce(0.0, +) / Double(whoopHrPts.count)
+                        if meanSleepHr > 25.0 {
+                            sess.hrDipPct = AppleHealthExportImporter.round1(max(-10.0, min(40.0, (refDay - meanSleepHr) / refDay * 100.0)))
+                        }
+                    }
+                    if let slopeRes = WhoopPhysiologyEngine.computeNocturnalRecoverySlope(
+                        hrSamples: whoopHrPts,
+                        sleepStartEpoch: sEp,
+                        sleepEndEpoch: eEp,
+                        calendar: calendar
+                    ) {
+                        sess.recoverySlopeBpmPerHour = slopeRes.slopeBpmPerHour
+                        sess.nadirMinuteOfDay = slopeRes.nadirMinuteOfDay
+                    }
+                } else if !sess.sleepHrSamples.isEmpty {
+                    sess.sleepHrSourceLabel = "Apple Watch"
+                    if sess.recoverySlopeBpmPerHour == nil,
+                       let slopeRes = WhoopPhysiologyEngine.computeNocturnalRecoverySlope(
+                        hrSamples: sess.sleepHrSamples,
+                        sleepStartEpoch: sEp,
+                        sleepEndEpoch: eEp,
+                        calendar: calendar
+                       ) {
+                        sess.recoverySlopeBpmPerHour = slopeRes.slopeBpmPerHour
+                        sess.nadirMinuteOfDay = slopeRes.nadirMinuteOfDay
+                    }
                 }
-                if sess.recoverySlopeBpmPerHour == nil,
-                   let slopeRes = WhoopPhysiologyEngine.computeNocturnalRecoverySlope(
-                    hrSamples: sess.sleepHrSamples,
+
+                // Preserve Apple Watch FR & SpO2 overnight curves unconditionally (even when WHOOP owns sleep)
+                if sess.sleepRespSamples.isEmpty, let watchResp = watchRaw?.sleepSession?.sleepRespSamples, !watchResp.isEmpty {
+                    sess.sleepRespSamples = watchResp
+                }
+                if !sess.sleepRespSamples.isEmpty {
+                    sess.sleepRespSourceLabel = "Apple Watch"
+                } else {
+                    let whoopRsaPts = inSleepWindowBins.compactMap { b -> TimedBiometricPoint? in
+                        guard let rsa = b.rsaRespRpm, (8.5...24.5).contains(rsa) else { return nil }
+                        return TimedBiometricPoint(minuteOfDay: b.minuteOfDay, value: AppleHealthExportImporter.round1(rsa), epochSec: b.epochSec)
+                    }
+                    if whoopRsaPts.count >= 3 {
+                        sess.sleepRespSamples = whoopRsaPts
+                        sess.sleepRespSourceLabel = "\(deviceLabel) RSA"
+                    }
+                }
+
+                if sess.sleepSpo2Samples.isEmpty, let watchSpo2 = watchRaw?.sleepSession?.sleepSpo2Samples, !watchSpo2.isEmpty {
+                    sess.sleepSpo2Samples = watchSpo2
+                }
+                if !sess.sleepSpo2Samples.isEmpty {
+                    sess.sleepSpo2SourceLabel = "Apple Watch"
+                }
+
+                d.sleepSession = sess
+            }
+
+            // ── B2. DETERMINISTIC MORNING BIOMETRIC LOCK (0.0 ms DAYTIME DRIFT GUARANTEE)
+            func appendAudit(prev: Double?, next: Double, source: String, reason: String) {
+                let entry = HrvAuditEvent(
+                    id: "\(iso)_\(Int(nowEpoch))_\(auditTrail.count)",
+                    timestampEpoch: nowEpoch,
+                    previousHrvMs: prev,
+                    newHrvMs: next,
+                    sourceLabel: source,
+                    reason: reason
+                )
+                if let last = auditTrail.last,
+                   abs(last.newHrvMs - next) < 0.05 && last.reason == reason {
+                    return
+                }
+                auditTrail.append(entry)
+                if auditTrail.count > 6 {
+                    auditTrail = Array(auditTrail.suffix(6))
+                }
+            }
+
+            func makeCandidateLock(isFinal: Bool) -> MorningBiometricLock? {
+                guard let hVal = d.hrvMs, hVal > 2.0 else { return nil }
+                let rhrSrcStr = (preferWhoopRhr && whoopMeasuredOvernightRhr != nil)
+                    ? "\(deviceLabel) BLE"
+                    : (d.watchBaselineRhrBpm != nil ? "Apple Watch" : nil)
+                return MorningBiometricLock(
+                    hrvMs: hVal,
+                    hrvMethodLabel: d.hrvMethodLabel,
+                    hrvSampleCount: d.hrvSampleCount,
+                    hrvSourceDeviceLabel: d.hrvSourceDeviceLabel,
+                    hrvCascadeLevel: hrvCascadeLevel,
+                    rhrBpm: d.restingHrBpm,
+                    rhrSourceLabel: rhrSrcStr,
                     sleepStartEpoch: sEp,
                     sleepEndEpoch: eEp,
-                    calendar: calendar
-                   ) {
-                    sess.recoverySlopeBpmPerHour = slopeRes.slopeBpmPerHour
-                    sess.nadirMinuteOfDay = slopeRes.nadirMinuteOfDay
+                    sleepSourceLabel: d.sleepSourceLabel,
+                    whoopNightCoveragePct: d.whoopNightCoveragePct,
+                    whoopOvernightRrBins: whoopOvernightRrBinsCount,
+                    hasAuthoritativeWhoopHistory: hasAuthWhoopOvernight,
+                    hasPrimaryWatchSleep: chosenWatchSleep,
+                    isFinal: isFinal,
+                    lockedAtEpoch: nowEpoch,
+                    fusionModeAtLock: activeNightMode.rawValue,
+                    hrvMethodAtLock: hrvMethod.rawValue,
+                    lockedSleepHrSamples: d.sleepSession?.sleepHrSamples,
+                    lockedSleepHrvSamples: d.sleepSession?.sleepHrvSamples,
+                    lockedSleepHrSourceLabel: d.sleepSession?.sleepHrSourceLabel,
+                    lockedSleepHrvSourceLabel: d.sleepSession?.sleepHrvSourceLabel
+                )
+            }
+
+            func restoreFromLock(_ lock: MorningBiometricLock) {
+                d.hrvMs = lock.hrvMs
+                d.hrvMethodLabel = lock.hrvMethodLabel
+                d.hrvSampleCount = lock.hrvSampleCount
+                d.hrvSourceDeviceLabel = lock.hrvSourceDeviceLabel
+                hrvCascadeLevel = lock.hrvCascadeLevel
+                if let lockedRhr = lock.rhrBpm {
+                    d.restingHrBpm = lockedRhr
                 }
-                d.sleepSession = sess
+                if let cov = lock.whoopNightCoveragePct {
+                    d.whoopNightCoveragePct = cov
+                }
+                whoopOvernightRrBinsCount = max(whoopOvernightRrBinsCount, lock.whoopOvernightRrBins)
+                if lock.hrvSourceDeviceLabel?.uppercased().contains("WHOOP") == true {
+                    usedWhoopData = true
+                }
+                if var sess = d.sleepSession {
+                    if let lHr = lock.lockedSleepHrSamples, !lHr.isEmpty {
+                        sess.sleepHrSamples = lHr
+                        sess.sleepHrSourceLabel = lock.lockedSleepHrSourceLabel ?? sess.sleepHrSourceLabel
+                    }
+                    if let lHrv = lock.lockedSleepHrvSamples, !lHrv.isEmpty {
+                        sess.sleepHrvSamples = lHrv
+                        sess.sleepHrvSourceLabel = lock.lockedSleepHrvSourceLabel ?? sess.sleepHrvSourceLabel
+                    }
+                    d.sleepSession = sess
+                }
+                resolvedMorningLock = lock
+            }
+
+            let wakeSettled = nowEpoch >= Double(eEp) + 15.0 * 60.0
+            let watchOffSettled = nowEpoch >= Double(eEp) + 120.0 * 60.0
+            let whoopNightComplete = hasAuthWhoopOvernight && covPct >= 75 && whoopOvernightRrBinsCount >= 24 && !isWhoopOffloadInFlight
+            let candidateCanFinalize: Bool = {
+                guard d.hrvMs != nil else { return false }
+                if preferWhoopOvernight {
+                    if activeNightMode == .whoopPrimary {
+                        return whoopNightComplete && wakeSettled
+                    }
+                    // `.autoBestOfBoth`: finalize once Watch sleep + complete WHOOP overnight are both present,
+                    // OR after 2h post-wake on a genuine Watch-off night with complete WHOOP overnight.
+                    if chosenWatchSleep {
+                        return whoopNightComplete && wakeSettled
+                    }
+                    return whoopNightComplete && watchOffSettled
+                } else {
+                    return chosenWatchSleep && wakeSettled
+                }
+            }()
+
+            let lockCompatible = !bypassMorningLock
+                && existingMorningLock != nil
+                && existingMorningLock!.hrvMethodAtLock == hrvMethod.rawValue
+                && existingMorningLock!.fusionModeAtLock == activeNightMode.rawValue
+
+            if lockCompatible, var prevLock = existingMorningLock {
+                // Only genuine first-time sensor arrivals can upgrade an existing lock (preserves WHOOP<->Watch commutativity!).
+                let upgradeWhoopFirstArrival = (prevLock.hrvCascadeLevel == 5 || prevLock.whoopOvernightRrBins == 0)
+                    && preferWhoopOvernight
+                    && whoopMeasuredOvernightHrv != nil
+                    && whoopOvernightRrBinsCount >= 2
+                let upgradeWatchSleepFirstArrival = !prevLock.hasPrimaryWatchSleep
+                    && chosenWatchSleep
+                    && activeNightMode == .autoBestOfBoth
+
+                if prevLock.isFinal {
+                    if upgradeWhoopFirstArrival || upgradeWatchSleepFirstArrival {
+                        let reason = upgradeWhoopFirstArrival
+                            ? "Llegaron datos R-R nocturnos \(deviceLabel)"
+                            : "Llegó sueño completo de Apple Watch"
+                        if let nextHrv = d.hrvMs, abs(nextHrv - prevLock.hrvMs) >= 0.05 {
+                            appendAudit(prev: prevLock.hrvMs, next: nextHrv, source: d.hrvSourceDeviceLabel ?? deviceLabel, reason: reason)
+                        }
+                        resolvedMorningLock = makeCandidateLock(isFinal: candidateCanFinalize) ?? prevLock
+                    } else {
+                        // FINAL LOCK: 100% immutable against all daytime syncs, HealthKit pings, BLE drops & naps!
+                        restoreFromLock(prevLock)
+                    }
+                } else {
+                    // PROVISIONAL LOCK: hold steady while WHOOP offload is still streaming; otherwise allow ONLY strict quality upgrades!
+                    let upgradeWhoopOffload = !isWhoopOffloadInFlight && (
+                        whoopOvernightRrBinsCount >= max(prevLock.whoopOvernightRrBins + 6, 12)
+                        || (covPct >= (prevLock.whoopNightCoveragePct ?? 0) + 15 && whoopOvernightRrBinsCount > prevLock.whoopOvernightRrBins)
+                        || (!prevLock.hasAuthoritativeWhoopHistory && hasAuthWhoopOvernight && whoopOvernightRrBinsCount >= 12)
+                    )
+                    if !isWhoopOffloadInFlight && (upgradeWhoopFirstArrival || upgradeWatchSleepFirstArrival || upgradeWhoopOffload) {
+                        let reason: String = {
+                            if upgradeWatchSleepFirstArrival { return "Llegó sueño completo de Apple Watch" }
+                            if upgradeWhoopFirstArrival { return "Llegaron datos R-R nocturnos \(deviceLabel)" }
+                            return "Descarga nocturna \(deviceLabel) completada (\(covPct)%)"
+                        }()
+                        if let nextHrv = d.hrvMs, abs(nextHrv - prevLock.hrvMs) >= 0.05 {
+                            appendAudit(prev: prevLock.hrvMs, next: nextHrv, source: d.hrvSourceDeviceLabel ?? deviceLabel, reason: reason)
+                        }
+                        resolvedMorningLock = makeCandidateLock(isFinal: candidateCanFinalize) ?? prevLock
+                    } else {
+                        // No strict upgrade -> preserve provisional value verbatim (0.0 ms drift) & promote to Final once settled!
+                        if candidateCanFinalize && !prevLock.isFinal {
+                            prevLock.isFinal = true
+                            prevLock.lockedAtEpoch = nowEpoch
+                        }
+                        restoreFromLock(prevLock)
+                    }
+                }
+            } else if let freshLock = makeCandidateLock(isFinal: candidateCanFinalize) {
+                resolvedMorningLock = freshLock
+                let initialReason = freshLock.isFinal
+                    ? "Lectura matinal definitiva (\(covPct)% noche)"
+                    : "Lectura provisional (\(covPct)% noche)"
+                if let prevH = existingMorningLock?.hrvMs, abs(prevH - freshLock.hrvMs) >= 0.05 {
+                    appendAudit(prev: prevH, next: freshLock.hrvMs, source: freshLock.hrvSourceDeviceLabel ?? deviceLabel, reason: "Recálculo por cambio de configuración")
+                } else if auditTrail.isEmpty {
+                    appendAudit(prev: nil, next: freshLock.hrvMs, source: freshLock.hrvSourceDeviceLabel ?? deviceLabel, reason: initialReason)
+                }
+            }
+
+            d.morningLock = resolvedMorningLock
+            if !auditTrail.isEmpty {
+                d.hrvAuditEvents = auditTrail
             }
 
             // ── C. OVERNIGHT VITALS FALLBACK (RSA Respiratory Rate & Per-Device / Watch-Calibrated Skin Temp Delta)
@@ -2115,9 +2402,10 @@ enum DualSensorFusionEngine {
             divergenceParts.append("FCR Δ\(diffStr) ppm (Watch vs \(deviceLabel))")
         }
         let hrvSrc = d.hrvSourceDeviceLabel ?? (whoopMeasuredOvernightHrv != nil ? "\(deviceLabel) BLE" : "Apple Watch")
-        let rhrSrc = (whoopMeasuredOvernightRhr != nil && (fusionMode != .appleWatchPrimary || d.watchBaselineRhrBpm == nil))
-            ? "\(deviceLabel) BLE"
-            : (d.watchBaselineRhrBpm != nil ? "Apple Watch" : "Sin datos")
+        let rhrSrc = resolvedMorningLock?.rhrSourceLabel
+            ?? ((whoopMeasuredOvernightRhr != nil && (activeNightMode != .appleWatchPrimary || d.watchBaselineRhrBpm == nil))
+                ? "\(deviceLabel) BLE"
+                : (d.watchBaselineRhrBpm != nil ? "Apple Watch" : "Sin datos"))
         let sleepSrc = d.sleepSourceLabel ?? (d.hasRecordedSleep ? "Apple Watch" : "Sin sueño")
         let vitalsSrc: String = {
             if d.spo2Percent != nil || d.wristTempAbsoluteC != nil {
@@ -2125,8 +2413,16 @@ enum DualSensorFusionEngine {
             }
             return usedWhoopData ? "\(deviceLabel) BLE" : "Sin vitales"
         }()
+        let lockSummaryStr: String? = resolvedMorningLock.map { lock in
+            let timeStr = AppFormatters.hhmmString(from: Date(timeIntervalSince1970: lock.lockedAtEpoch), calendar: calendar)
+            if lock.isFinal {
+                let covPart = lock.whoopNightCoveragePct.map { " · \($0)% noche" } ?? ""
+                return "Sellada \(timeStr) · Definitiva\(covPart)"
+            }
+            return "Provisional \(timeStr) · Esperando cierre nocturno"
+        }
         d.fusionProvenance = DayFusionProvenance(
-            fusionModeRaw: fusionMode.rawValue,
+            fusionModeRaw: activeNightMode.rawValue,
             sleepSource: sleepSrc,
             hrvSource: hrvSrc,
             hrvCascadeLevel: hrvCascadeLevel,
@@ -2143,7 +2439,10 @@ enum DualSensorFusionEngine {
             watchRhrBpm: d.watchBaselineRhrBpm,
             whoopRhrBpm: whoopMeasuredOvernightRhr.map { AppleHealthExportImporter.round1($0) },
             hasDivergenceWarning: !divergenceParts.isEmpty,
-            divergenceSummary: divergenceParts.isEmpty ? nil : divergenceParts.joined(separator: " · ")
+            divergenceSummary: divergenceParts.isEmpty ? nil : divergenceParts.joined(separator: " · "),
+            morningLockFinal: resolvedMorningLock?.isFinal,
+            morningLockedAtEpoch: resolvedMorningLock?.lockedAtEpoch,
+            morningLockSummary: lockSummaryStr
         )
         d.physiologyCalibrationVersion = ImprovingStore.currentPhysiologyCalibrationVersion
 

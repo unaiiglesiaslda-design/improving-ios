@@ -913,13 +913,45 @@ struct SleepSessionDetailScreen: View {
         let spo2Samples = sess?.sleepSpo2Samples ?? []
         let hasAnyOvernightVital = !hrSamples.isEmpty || !hrvSamples.isEmpty || !respSamples.isEmpty || !spo2Samples.isEmpty
 
+        let hrSourceRaw = sess?.sleepHrSourceLabel
+            ?? ((d?.fusionProvenance?.rhrSource.uppercased().contains("WHOOP") == true) ? "WHOOP 4.0 BLE" : "Apple Watch")
+        let hrvSourceRaw = sess?.sleepHrvSourceLabel
+            ?? ((d?.hrvSourceDeviceLabel?.uppercased().contains("WHOOP") == true) ? (d?.hrvSourceDeviceLabel ?? "WHOOP 4.0 BLE") : "Apple Watch")
+        let respSourceRaw = sess?.sleepRespSourceLabel ?? "Apple Watch"
+        let spo2SourceRaw = sess?.sleepSpo2SourceLabel ?? "Apple Watch"
+        let cleanSourceName: (String) -> String = { raw in
+            raw.replacingOccurrences(of: " BLE", with: "")
+        }
+
         let activeSamples: [TimedBiometricPoint] = switch selectedVital {
         case .fc: hrSamples
         case .vfc: hrvSamples
         case .fr: respSamples
         case .spo2: spo2Samples
         }
-        let activeAvg: Double? = activeSamples.isEmpty ? nil : (activeSamples.map(\.value).reduce(0, +) / Double(activeSamples.count))
+        let activeSourceLabel: String = switch selectedVital {
+        case .fc: cleanSourceName(hrSourceRaw)
+        case .vfc: cleanSourceName(hrvSourceRaw)
+        case .fr: cleanSourceName(respSourceRaw)
+        case .spo2: cleanSourceName(spo2SourceRaw)
+        }
+        let activeSourceIsWhoop = activeSourceLabel.uppercased().contains("WHOOP")
+        let activeCurveAvg: Double? = activeSamples.isEmpty ? nil : (activeSamples.map(\.value).reduce(0, +) / Double(activeSamples.count))
+        let activePrimaryValue: Double? = switch selectedVital {
+        case .fc: (activeSourceIsWhoop ? d?.restingHrBpm : nil) ?? activeCurveAvg ?? d?.restingHrBpm
+        case .vfc: (activeSourceIsWhoop ? d?.hrvMs : nil) ?? activeCurveAvg ?? d?.hrvMs
+        case .fr: activeCurveAvg ?? d?.respRateRpm
+        case .spo2: activeCurveAvg ?? d?.spo2Percent
+        }
+        let activeSecondaryDetail: String? = {
+            guard let avg = activeCurveAvg, let primary = activePrimaryValue, abs(avg - primary) >= 0.4 else { return nil }
+            let fmt = String(format: "%.1f", locale: Locale(identifier: "es_ES"), avg)
+            switch selectedVital {
+            case .fc: return "Media durmiendo: \(fmt) ppm"
+            case .vfc: return "Media curva: \(fmt) ms"
+            case .fr, .spo2: return nil
+            }
+        }()
 
         let bgNavy = BevelColors.isDarkMode ? Color(hex: 0x101426) : BevelColors.canvas
         let cardNavy = BevelColors.isDarkMode ? Color(hex: 0x1D233D) : BevelColors.card
@@ -1066,18 +1098,28 @@ struct SleepSessionDetailScreen: View {
                         .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Color.white.opacity(0.08), lineWidth: 0.8))
                     }
 
-                    // 3. Registrado con [Real Device] (ONLY if sourceName exists!)
+                    // 3. Registrado con [Real Device / Dual Sensor Breakdown] (ONLY if sourceName exists!)
                     if let source = sess?.sourceName, !source.isEmpty {
+                        let sleepIsWatch = !source.uppercased().contains("WHOOP")
+                        let whoopCardioActive = hrSourceRaw.uppercased().contains("WHOOP") || hrvSourceRaw.uppercased().contains("WHOOP")
+                        let whoopTag = cleanSourceName(hrvSourceRaw.uppercased().contains("WHOOP") ? hrvSourceRaw : hrSourceRaw)
+                        let deviceBannerText = (sleepIsWatch && whoopCardioActive)
+                            ? "Fases y vitales: Apple Watch · FC y VFC: \(whoopTag)"
+                            : "Registrado con \(source)"
+                        let deviceBannerIcon = (sleepIsWatch && whoopCardioActive) ? "arrow.triangle.merge" : "applewatch"
                         HStack(spacing: 8) {
                             Spacer()
-                            Image(systemName: "applewatch")
-                                .font(.system(size: 14))
+                            Image(systemName: deviceBannerIcon)
+                                .font(.system(size: 13.5))
+                                .foregroundColor(whoopCardioActive ? BevelColors.emeraldEnd : BevelColors.textSecondary)
+                            Text(deviceBannerText)
+                                .font(ImprovingFont.body(13))
                                 .foregroundColor(BevelColors.textSecondary)
-                            Text("Registrado con \(source)")
-                                .font(ImprovingFont.body(13.5))
-                                .foregroundColor(BevelColors.textSecondary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.center)
                             Spacer()
                         }
+                        .padding(.horizontal, 12)
                         .padding(.vertical, 12)
                         .background(RoundedRectangle(cornerRadius: 16).fill(cardNavy.opacity(0.75)))
                     }
@@ -1295,10 +1337,10 @@ struct SleepSessionDetailScreen: View {
                             case .spo2: "SpO₂ durmiendo"
                             }
                             let subLabelStr: String = switch selectedVital {
-                            case .fc: "PROMEDIO DE FC"
-                            case .vfc: "PROMEDIO DE VFC"
-                            case .fr: "PROMEDIO DE FR"
-                            case .spo2: "PROMEDIO DE SPO₂"
+                            case .fc: activeSourceIsWhoop ? "FCR NOCTURNA · \(activeSourceLabel.uppercased())" : "PROMEDIO DE FC · \(activeSourceLabel.uppercased())"
+                            case .vfc: activeSourceIsWhoop ? "VFC NOCTURNA · \(activeSourceLabel.uppercased())" : "PROMEDIO DE VFC · \(activeSourceLabel.uppercased())"
+                            case .fr: "PROMEDIO DE FR · \(activeSourceLabel.uppercased())"
+                            case .spo2: "PROMEDIO DE SPO₂ · \(activeSourceLabel.uppercased())"
                             }
                             let unitStr: String = switch selectedVital {
                             case .fc: "ppm"
@@ -1307,19 +1349,45 @@ struct SleepSessionDetailScreen: View {
                             case .spo2: "%"
                             }
 
-                            Text(titleStr)
-                                .font(ImprovingFont.sectionTitle(17.5))
-                                .foregroundColor(.white)
+                            HStack(alignment: .center, spacing: 8) {
+                                Text(titleStr)
+                                    .font(ImprovingFont.sectionTitle(17.5))
+                                    .foregroundColor(.white)
+                                Spacer()
+                                HStack(spacing: 4) {
+                                    Image(systemName: activeSourceIsWhoop ? "waveform.path.ecg" : "applewatch")
+                                        .font(.system(size: 10, weight: .bold))
+                                    Text(activeSourceLabel)
+                                        .font(ImprovingFont.microLabel(10))
+                                }
+                                .foregroundColor(activeSourceIsWhoop ? BevelColors.emeraldEnd : Color(hex: 0x9BB5FF))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule().fill(
+                                        activeSourceIsWhoop
+                                            ? BevelColors.emeraldEnd.opacity(0.16)
+                                            : Color(hex: 0x7A9BF8).opacity(0.16)
+                                    )
+                                )
+                            }
 
-                            VStack(alignment: .leading, spacing: 2) {
+                            VStack(alignment: .leading, spacing: 3) {
                                 HStack(alignment: .firstTextBaseline, spacing: 5) {
-                                    Text(activeAvg.map { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) } ?? "--")
+                                    Text(activePrimaryValue.map { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) } ?? "--")
                                         .font(ImprovingFont.displayLarge(31))
                                         .monospacedDigit()
-                                        .foregroundColor(activeAvg != nil ? .white : BevelColors.textMuted)
-                                    if activeAvg != nil {
+                                        .foregroundColor(activePrimaryValue != nil ? .white : BevelColors.textMuted)
+                                    if activePrimaryValue != nil {
                                         Text(unitStr)
                                             .font(ImprovingFont.sectionTitle(18))
+                                            .foregroundColor(BevelColors.textSecondary)
+                                    }
+                                    if let secDetail = activeSecondaryDetail {
+                                        Spacer()
+                                        Text(secDetail)
+                                            .font(ImprovingFont.caption(11.5))
+                                            .monospacedDigit()
                                             .foregroundColor(BevelColors.textSecondary)
                                     }
                                 }

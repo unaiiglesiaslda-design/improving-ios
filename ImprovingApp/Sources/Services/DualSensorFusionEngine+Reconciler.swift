@@ -19,6 +19,11 @@ extension DualSensorFusionEngine {
         let todayHeatStressLevel: Int
         let clockDriftSeconds: Int
         let calendar: Calendar
+        let autoSensorModeSwitchingEnabled: Bool
+        let isManualFusionModeOverride: Bool
+        let isWhoopOffloadInFlight: Bool
+        let bypassMorningLock: Bool
+        let nowEpoch: Double
 
         init(
             profile: UserPhysiologyProfile,
@@ -32,7 +37,12 @@ extension DualSensorFusionEngine {
             requireNapConfirmation: Bool = true,
             todayHeatStressLevel: Int = 0,
             clockDriftSeconds: Int = 0,
-            calendar: Calendar = .current
+            calendar: Calendar = .current,
+            autoSensorModeSwitchingEnabled: Bool = false,
+            isManualFusionModeOverride: Bool = true,
+            isWhoopOffloadInFlight: Bool = false,
+            bypassMorningLock: Bool = false,
+            nowEpoch: Double = Date().timeIntervalSince1970
         ) {
             self.profile = profile
             self.fusionMode = fusionMode
@@ -46,6 +56,11 @@ extension DualSensorFusionEngine {
             self.todayHeatStressLevel = todayHeatStressLevel
             self.clockDriftSeconds = clockDriftSeconds
             self.calendar = calendar
+            self.autoSensorModeSwitchingEnabled = autoSensorModeSwitchingEnabled
+            self.isManualFusionModeOverride = isManualFusionModeOverride
+            self.isWhoopOffloadInFlight = isWhoopOffloadInFlight
+            self.bypassMorningLock = bypassMorningLock
+            self.nowEpoch = nowEpoch
         }
     }
 
@@ -303,9 +318,17 @@ extension DualSensorFusionEngine {
             let stepBuckets = watchRaw?.stepBuckets5m ?? [:]
             let kcalBuckets = watchRaw?.activeKcalBuckets5m ?? [:]
 
+            // Decouple daytime wear-detection mode switches from overnight Sleep/HRV/RHR:
+            // When auto-switching is active (and the user hasn't forced a manual override), each night resolves
+            // via `.autoBestOfBoth` (Watch sleep + WHOOP R-R whenever both exist, clean fallback if either was off)
+            // while `config.fusionMode` governs daytime live tracking & stress!
+            let effectiveNocturnalMode: DualSensorFusionMode = (config.autoSensorModeSwitchingEnabled && !config.isManualFusionModeOverride)
+                ? .autoBestOfBoth
+                : config.fusionMode
+
             // Compute causal pre-fusion baselines for Stress/Fusion input
             let whoopDayBins = whoopCacheByDate[iso]?.sortedBins ?? []
-            let preRhrPool = (hasWhoopTodayOrOvernight && config.fusionMode != .appleWatchPrimary && !priorRhrWhoopBle.isEmpty)
+            let preRhrPool = (hasWhoopTodayOrOvernight && effectiveNocturnalMode != .appleWatchPrimary && !priorRhrWhoopBle.isEmpty)
                 ? priorRhrWhoopBle
                 : (!priorRhrWatch.isEmpty ? priorRhrWatch : priorRhrWhoopBle)
             let preRhrBase = WhoopPhysiologyEngine.computeRollingBaseline(
@@ -317,7 +340,7 @@ extension DualSensorFusionEngine {
                 useEwmaDecay: activeMethod.usesEwmaBaselineDecay,
                 ewmaHalfLifeDays: activeMethod.ewmaHalfLifeDays
             )
-            let preHrvPool = (hasWhoopTodayOrOvernight && config.fusionMode != .appleWatchPrimary && !priorLnHrvWhoopBle.isEmpty)
+            let preHrvPool = (hasWhoopTodayOrOvernight && effectiveNocturnalMode != .appleWatchPrimary && !priorLnHrvWhoopBle.isEmpty)
                 ? priorLnHrvWhoopBle
                 : (!priorLnHrvBevel.isEmpty ? priorLnHrvBevel : priorLnHrvWhoopWatch)
             let preLnHrvBase = WhoopPhysiologyEngine.computeRollingBaseline(
@@ -370,10 +393,85 @@ extension DualSensorFusionEngine {
                     autoNapDetectionEnabled: config.autoNapDetectionEnabled,
                     requireNapConfirmation: config.requireNapConfirmation,
                     daytimeLnHrvSigma: dayHrvBase.sigma,
-                    clockDriftSeconds: config.clockDriftSeconds
+                    clockDriftSeconds: config.clockDriftSeconds,
+                    nocturnalFusionMode: effectiveNocturnalMode,
+                    existingMorningLock: existing?.morningLock,
+                    existingAuditEvents: existing?.hrvAuditEvents,
+                    isWhoopOffloadInFlight: config.isWhoopOffloadInFlight,
+                    bypassMorningLock: config.bypassMorningLock,
+                    nowEpoch: config.nowEpoch
                 )
             } else {
-                // Watch-only day: run M1 NapDetectionEngine (Tier 1 + Tier 3) & M3 Stress v3
+                // Watch-only day: annotate Apple Watch per-vital labels, honor Morning Lock (still upgradable if WHOOP arrives later!),
+                // and run M1 NapDetectionEngine (Tier 1 + Tier 3) & M3 Stress v3.
+                if var sess = d.sleepSession {
+                    if !sess.sleepHrSamples.isEmpty { sess.sleepHrSourceLabel = "Apple Watch" }
+                    if !sess.sleepHrvSamples.isEmpty { sess.sleepHrvSourceLabel = "Apple Watch" }
+                    if !sess.sleepRespSamples.isEmpty { sess.sleepRespSourceLabel = "Apple Watch" }
+                    if !sess.sleepSpo2Samples.isEmpty { sess.sleepSpo2SourceLabel = "Apple Watch" }
+                    d.sleepSession = sess
+                }
+                var watchAuditTrail = existing?.hrvAuditEvents ?? []
+                var watchLock: MorningBiometricLock? = nil
+                if d.hasRecordedSleep, let eEp = d.sleepSession?.endEpochSec, let hVal = d.hrvMs, hVal > 2.0 {
+                    let wakeSettled = config.nowEpoch >= Double(eEp) + 15.0 * 60.0
+                    let lockMatches = !config.bypassMorningLock
+                        && existing?.morningLock?.hrvMethodAtLock == activeMethod.rawValue
+                        && existing?.morningLock?.fusionModeAtLock == effectiveNocturnalMode.rawValue
+                        && existing?.morningLock?.hrvCascadeLevel == 5
+                    if lockMatches, var prevLock = existing?.morningLock {
+                        d.hrvMs = prevLock.hrvMs
+                        d.hrvMethodLabel = prevLock.hrvMethodLabel ?? d.hrvMethodLabel
+                        d.hrvSampleCount = prevLock.hrvSampleCount ?? d.hrvSampleCount
+                        if let lr = prevLock.rhrBpm { d.restingHrBpm = lr }
+                        if wakeSettled && !prevLock.isFinal {
+                            prevLock.isFinal = true
+                            prevLock.lockedAtEpoch = config.nowEpoch
+                        }
+                        watchLock = prevLock
+                    } else {
+                        watchLock = MorningBiometricLock(
+                            hrvMs: hVal,
+                            hrvMethodLabel: d.hrvMethodLabel,
+                            hrvSampleCount: d.hrvSampleCount,
+                            hrvSourceDeviceLabel: "Apple Watch",
+                            hrvCascadeLevel: 5,
+                            rhrBpm: d.restingHrBpm,
+                            rhrSourceLabel: d.restingHrBpm != nil ? "Apple Watch" : nil,
+                            sleepStartEpoch: d.sleepSession?.startEpochSec,
+                            sleepEndEpoch: eEp,
+                            sleepSourceLabel: d.sleepSourceLabel ?? "Apple Watch",
+                            whoopNightCoveragePct: nil,
+                            whoopOvernightRrBins: 0,
+                            hasAuthoritativeWhoopHistory: false,
+                            hasPrimaryWatchSleep: true,
+                            isFinal: wakeSettled,
+                            lockedAtEpoch: config.nowEpoch,
+                            fusionModeAtLock: effectiveNocturnalMode.rawValue,
+                            hrvMethodAtLock: activeMethod.rawValue,
+                            lockedSleepHrSamples: d.sleepSession?.sleepHrSamples,
+                            lockedSleepHrvSamples: d.sleepSession?.sleepHrvSamples,
+                            lockedSleepHrSourceLabel: d.sleepSession?.sleepHrSourceLabel,
+                            lockedSleepHrvSourceLabel: d.sleepSession?.sleepHrvSourceLabel
+                        )
+                        if watchAuditTrail.isEmpty {
+                            watchAuditTrail.append(HrvAuditEvent(
+                                id: "\(iso)_\(Int(config.nowEpoch))_0",
+                                timestampEpoch: config.nowEpoch,
+                                previousHrvMs: nil,
+                                newHrvMs: hVal,
+                                sourceLabel: "Apple Watch",
+                                reason: wakeSettled ? "Lectura matinal Apple Watch (definitiva)" : "Lectura provisional Apple Watch"
+                            ))
+                        }
+                    }
+                    d.morningLock = watchLock
+                    if !watchAuditTrail.isEmpty { d.hrvAuditEvents = watchAuditTrail }
+                }
+                let watchLockSummary: String? = watchLock.map { lock in
+                    let timeStr = AppFormatters.hhmmString(from: Date(timeIntervalSince1970: lock.lockedAtEpoch), calendar: cal)
+                    return lock.isFinal ? "Sellada \(timeStr) · Definitiva (Watch)" : "Provisional \(timeStr) · Apple Watch"
+                }
                 let rhrRef = d.restingHrBpm ?? preRhrBase.mean
                 let reconciledNaps = NapDetectionEngine.detectAndReconcileNaps(
                     dateIso: iso,
@@ -436,7 +534,7 @@ extension DualSensorFusionEngine {
                     }
                 }
                 d.fusionProvenance = DayFusionProvenance(
-                    fusionModeRaw: config.fusionMode.rawValue,
+                    fusionModeRaw: effectiveNocturnalMode.rawValue,
                     sleepSource: d.hasRecordedSleep ? "Apple Watch" : "Sin sueño",
                     hrvSource: d.hrvMs != nil ? "Apple Watch" : "Sin datos",
                     hrvCascadeLevel: d.hrvMs != nil ? 5 : nil,
@@ -453,7 +551,10 @@ extension DualSensorFusionEngine {
                     watchRhrBpm: d.restingHrBpm,
                     whoopRhrBpm: nil,
                     hasDivergenceWarning: false,
-                    divergenceSummary: nil
+                    divergenceSummary: nil,
+                    morningLockFinal: watchLock?.isFinal,
+                    morningLockedAtEpoch: watchLock?.lockedAtEpoch,
+                    morningLockSummary: watchLockSummary
                 )
                 d.physiologyCalibrationVersion = ImprovingStore.currentPhysiologyCalibrationVersion
             }

@@ -2227,10 +2227,63 @@ private struct WhoopDualSensorHubCard: View {
                                 .font(ImprovingFont.caption(10))
                                 .foregroundColor(BevelColors.emeraldEnd)
                         }
+                        if let lockSummary = prov.morningLockSummary {
+                            let isFinal = prov.morningLockFinal == true
+                            HStack(spacing: 6) {
+                                Image(systemName: isFinal ? "lock.fill" : "clock.arrow.circlepath")
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundColor(isFinal ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                                Text(lockSummary)
+                                    .font(ImprovingFont.caption(10.5))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(isFinal ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(isFinal ? BevelColors.greenSoftBg : BevelColors.amberSoftBg))
+                        }
                         fusionAuditRow("FC reposo", source: prov.rhrSource, detail: fusionRhrDetail(prov))
                         fusionAuditRow("Recuperación", source: prov.recoverySource, detail: prov.whoopNightCoveragePct.map { "Cobertura WHOOP \($0)% (\(prov.whoopOvernightRrBins) bin R-R)" })
                         fusionAuditRow("Constantes", source: prov.vitalsSource, detail: nil)
                         fusionAuditRow("Estrés 24/7", source: prov.stressSource, detail: nil)
+
+                        if let auditEvents = store.currentDaySummary?.hrvAuditEvents, !auditEvents.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("TRAZABILIDAD VFC DE HOY")
+                                    .font(ImprovingFont.microLabel(9))
+                                    .foregroundColor(BevelColors.textMuted)
+                                ForEach(auditEvents) { ev in
+                                    let hhmm = AppFormatters.hhmmString(from: Date(timeIntervalSince1970: ev.timestampEpoch))
+                                    let nextStr = String(format: "%.1f", locale: Locale(identifier: "es_ES"), ev.newHrvMs)
+                                    let valStr: String = {
+                                        if let prev = ev.previousHrvMs {
+                                            let prevStr = String(format: "%.1f", locale: Locale(identifier: "es_ES"), prev)
+                                            return "\(prevStr) → \(nextStr) ms"
+                                        }
+                                        return "\(nextStr) ms"
+                                    }()
+                                    HStack(alignment: .top, spacing: 6) {
+                                        Text(hhmm)
+                                            .font(ImprovingFont.microLabel(9.5))
+                                            .monospacedDigit()
+                                            .foregroundColor(BevelColors.textMuted)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text("\(valStr) · \(ev.sourceLabel)")
+                                                .font(ImprovingFont.caption(10.5))
+                                                .fontWeight(.semibold)
+                                                .foregroundColor(BevelColors.textPrimary)
+                                            Text(ev.reason)
+                                                .font(ImprovingFont.caption(9.5))
+                                                .foregroundColor(BevelColors.textSecondary)
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(BevelColors.card.opacity(0.6)))
+                        }
 
                         if prov.hasDivergenceWarning, let div = prov.divergenceSummary {
                             HStack(alignment: .top, spacing: 6) {
@@ -2248,7 +2301,7 @@ private struct WhoopDualSensorHubCard: View {
 
                         Button {
                             AppHaptics.selection()
-                            store.reconcileAllHistoryFromRawLayers()
+                            store.reconcileAllHistoryFromRawLayers(bypassMorningLock: true)
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: "arrow.triangle.2.circlepath")

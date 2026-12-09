@@ -1075,9 +1075,21 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         ) else {
             return
         }
+        gotClockReplyThisLink = false
+        gotDataRangeReplyThisLink = false
+        autoOffloadDispatchedThisLink = false
         sendCommandOnQueue(.getClock, payload: [0x00], withResponse: true)
         sendCommandOnQueue(.getDataRange, payload: [0x00], withResponse: true)
-        startHistoricalOffloadNow()
+        // Gate offload behind fresh GET_CLOCK + GET_DATA_RANGE replies (2.4s safety fallback if firmware omits one)
+        pendingAutoOffloadWorkItem?.cancel()
+        let fallbackItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            guard self.connectHandshakeDone, !self.autoOffloadDispatchedThisLink, !self.isOffloadingHistory else { return }
+            self.autoOffloadDispatchedThisLink = true
+            self.startHistoricalOffloadNow()
+        }
+        pendingAutoOffloadWorkItem = fallbackItem
+        bleQueue.asyncAfter(deadline: .now() + 2.4, execute: fallbackItem)
     }
 
     private func startHistoricalOffloadNow() {
@@ -1323,7 +1335,12 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             return
         }
 
-        let streams = extractStreams([parsed], deviceClockRef: nowUnix, wallClockRef: nowUnix, family: activeFamily)
+        let streams = extractStreams(
+            [parsed],
+            deviceClockRef: sessionDeviceClockRef ?? nowUnix,
+            wallClockRef: sessionWallClockRef ?? nowUnix,
+            family: activeFamily
+        )
         if let lastHR = streams.hr.last {
             publishThrottledHr(lastHR.bpm)
         }

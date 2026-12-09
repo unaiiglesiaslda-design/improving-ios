@@ -165,17 +165,24 @@ extension ImprovingStore {
         }
 
         #if os(iOS)
+        var launchedHealthKitRefresh = false
         if healthKitAuthorized && !healthKitSyncing {
             let now = Date()
             if dayChanged || now.timeIntervalSince(lastForegroundHealthKitSyncAt) >= 15 * 60 {
                 lastForegroundHealthKitSyncAt = now
+                launchedHealthKitRefresh = true
                 Task {
                     await self.syncRecentAppleHealth(days: dayChanged ? 4 : 2, showBanner: false)
+                    self.evaluateAutoSensorFusionModeIfNeeded(force: true)
                 }
             }
         }
-        #endif
+        if !launchedHealthKitRefresh {
+            evaluateAutoSensorFusionModeIfNeeded(force: true)
+        }
+        #else
         evaluateAutoSensorFusionModeIfNeeded(force: true)
+        #endif
     }
 
     /// Detects midnight calendar day changes both on foreground resume and via `significantTimeChangeNotification`
@@ -865,8 +872,12 @@ extension ImprovingStore {
     }
 
     /// Builds a unified `DualSensorFusionEngine.ReconcileConfig` capturing current store physiology settings.
-    func makeReconcileConfig(calendar: Calendar = .current) -> DualSensorFusionEngine.ReconcileConfig {
-        DualSensorFusionEngine.ReconcileConfig(
+    func makeReconcileConfig(
+        calendar: Calendar = .current,
+        bypassMorningLock: Bool = false
+    ) -> DualSensorFusionEngine.ReconcileConfig {
+        let isManualOverride = !autoSensorModeSwitchingEnabled || manualFusionOverrideCombinationKey != nil
+        return DualSensorFusionEngine.ReconcileConfig(
             profile: userProfile,
             fusionMode: dualSensorFusionMode,
             hrvMethod: hrvCalculationMethod,
@@ -878,18 +889,26 @@ extension ImprovingStore {
             requireNapConfirmation: notificationSettings.requireNapConfirmation,
             todayHeatStressLevel: weatherSnapshot?.heatStressLevel ?? 0,
             clockDriftSeconds: whoopClockDriftSeconds ?? 0,
-            calendar: calendar
+            calendar: calendar,
+            autoSensorModeSwitchingEnabled: autoSensorModeSwitchingEnabled,
+            isManualFusionModeOverride: isManualOverride,
+            isWhoopOffloadInFlight: whoopOffloadingHistory,
+            bypassMorningLock: bypassMorningLock
         )
     }
 
     /// **Single Authoritative Commutative Reconciler** (M1 + M2 + M3):
     /// Rebuilds `realHistory` deterministically from immutable `watchRawByDate` + `whoopSensorCacheByDate`,
     /// guaranteeing `WHOOP -> Apple Health == Apple Health -> WHOOP` and zero overwrites on opening Apple Health!
-    func reconcileAllHistoryFromRawLayers(triggerNapNotifications: Bool = true, persist: Bool = true) {
+    func reconcileAllHistoryFromRawLayers(
+        triggerNapNotifications: Bool = true,
+        persist: Bool = true,
+        bypassMorningLock: Bool = false
+    ) {
         guard !watchRawByDate.isEmpty || !whoopSensorCacheByDate.isEmpty else { return }
         let previousWorkoutIds = Set(realHistory.values.flatMap { $0.workouts.map(\.id) })
         let wasAlreadyInitialized = hasImportedOrPairedRealData
-        let config = makeReconcileConfig()
+        let config = makeReconcileConfig(bypassMorningLock: bypassMorningLock)
         let reconciled = DualSensorFusionEngine.reconcileHistory(
             watchRawByDate: watchRawByDate,
             whoopCacheByDate: whoopSensorCacheByDate,
@@ -1323,7 +1342,11 @@ extension ImprovingStore {
         guard dualSensorFusionMode != mode else { return }
         dualSensorFusionMode = mode
         if !whoopSensorCacheByDate.isEmpty || !watchRawByDate.isEmpty {
-            reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: true)
+            reconcileAllHistoryFromRawLayers(
+                triggerNapNotifications: false,
+                persist: true,
+                bypassMorningLock: userInitiated
+            )
         }
         invalidateSectionCoachingCache(sections: [.hoy, .recuperacion, .sueno, .estres, .energia, .esfuerzo])
         dataRevision += 1
@@ -1361,9 +1384,23 @@ extension ImprovingStore {
         let yesterdayIso = cal.date(byAdding: .day, value: -1, to: now).map { isoFormatter.string(from: $0) }
 
         var bestWatchHrEp = lastWatchWornSignalEpoch
+        var bestWatchActEp: Double? = nil
         for iso in [todayIso, yesterdayIso].compactMap({ $0 }) {
-            if let ep = watchRawByDate[iso]?.intradayHr5m.compactMap(\.epochSec).map(Double.init).max() {
-                bestWatchHrEp = max(bestWatchHrEp ?? 0, ep)
+            if let snap = watchRawByDate[iso] {
+                if let ep = snap.intradayHr5m.compactMap(\.epochSec).map(Double.init).max() {
+                    bestWatchHrEp = max(bestWatchHrEp ?? 0, ep)
+                }
+                if let dt = AppFormatters.parseIsoDay(iso, calendar: cal) {
+                    let dayStartEp = cal.startOfDay(for: dt).timeIntervalSince1970
+                    let latestStepBin = snap.stepBuckets5m.filter { $0.value > 0 }.keys.max()
+                    let latestKcalBin = snap.activeKcalBuckets5m.filter { $0.value > 0.5 }.keys.max()
+                    if let maxBin = [latestStepBin, latestKcalBin].compactMap({ $0 }).max() {
+                        let actEp = dayStartEp + Double(maxBin * 300)
+                        if actEp <= nowEp + 300.0 {
+                            bestWatchActEp = max(bestWatchActEp ?? 0, actEp)
+                        }
+                    }
+                }
             }
         }
         var bestWhoopEp = whoopLastWornSignalEpoch
@@ -1393,7 +1430,8 @@ extension ImprovingStore {
             whoopOffWristSinceEpoch: whoopOffWristSinceEpoch,
             whoopLastWornEpoch: bestWhoopEp,
             whoopHasTodayPrimarySleep: whoopHasTodaySleep,
-            currentMode: dualSensorFusionMode
+            currentMode: dualSensorFusionMode,
+            watchLastActivityEpoch: bestWatchActEp
         )
 
         let snap = DeviceWearModeEngine.evaluate(input)

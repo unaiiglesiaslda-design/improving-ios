@@ -256,8 +256,8 @@ final class MasterplanM1ToM4Tests: XCTestCase {
             wakeBins[m] = makeWhoopBin(dayStartEp: wakeStart, minute: m, bpm: 68, rmssd: 48, rrBeats: 220, motion: 0.09)
         }
         let whoopCache: [String: WhoopBleDailySensorCache] = [
-            prevIso: WhoopBleDailySensorCache(dateIso: prevIso, deviceFamilyRaw: "whoop4", binsByMinute: prevBins, lastUpdatedEpoch: Double(wakeStart)),
-            wakeIso: WhoopBleDailySensorCache(dateIso: wakeIso, deviceFamilyRaw: "whoop4", binsByMinute: wakeBins, lastUpdatedEpoch: Double(wakeStart + 12 * 3600))
+            prevIso: WhoopBleDailySensorCache(dateIso: prevIso, deviceFamilyRaw: "whoop4", binsByMinute: prevBins, lastUpdatedEpoch: wakeStart),
+            wakeIso: WhoopBleDailySensorCache(dateIso: wakeIso, deviceFamilyRaw: "whoop4", binsByMinute: wakeBins, lastUpdatedEpoch: wakeStart + 12 * 3600)
         ]
 
         // Build Apple Watch HealthKit snapshot arriving AFTER waking up (e.g. user opens Apple Health):
@@ -919,11 +919,28 @@ final class MasterplanM1ToM4Tests: XCTestCase {
         XCTAssertEqual(bothWorn.whoopStatus, .worn)
         XCTAssertEqual(bothWorn.recommendedMode, .autoBestOfBoth)
 
-        // 2. Watch removed (>45 min silence) + WHOOP worn -> .whoopPrimary
+        // 2a. Watch quiet for 55 min (normal HealthKit .hourly background delivery) -> MUST remain .worn (NO false off-wrist!)
+        let watchHourlyGap = DeviceWearModeEngine.evaluate(SensorWearEvaluationInput(
+            nowEpoch: nowEp,
+            hasWatchConfigured: true,
+            watchLastHrEpoch: nowEp - 55 * 60,
+            watchHasTodayPrimarySleep: true,
+            whoopHasStrapOrData: true,
+            whoopConnected: true,
+            whoopSkinContactDetected: true,
+            whoopOffWristSinceEpoch: nil,
+            whoopLastWornEpoch: nowEp - 3,
+            whoopHasTodayPrimarySleep: true,
+            currentMode: .autoBestOfBoth
+        ))
+        XCTAssertEqual(watchHourlyGap.watchStatus, .worn, "55-min HealthKit .hourly HR gap must NOT mark Apple Watch as off-wrist")
+        XCTAssertEqual(watchHourlyGap.recommendedMode, .autoBestOfBoth)
+
+        // 2b. Watch removed (>120 min silence) + WHOOP worn -> .whoopPrimary
         let watchRemoved = DeviceWearModeEngine.evaluate(SensorWearEvaluationInput(
             nowEpoch: nowEp,
             hasWatchConfigured: true,
-            watchLastHrEpoch: nowEp - 65 * 60,
+            watchLastHrEpoch: nowEp - 135 * 60,
             watchHasTodayPrimarySleep: false,
             whoopHasStrapOrData: true,
             whoopConnected: true,
@@ -982,12 +999,12 @@ final class MasterplanM1ToM4Tests: XCTestCase {
         store.whoopConnected = true
         store.whoopSkinContactDetected = true
         store.whoopLastWornSignalEpoch = nowEp - 10
-        store.lastWatchWornSignalEpoch = nowEp - 60 * 60 // Watch off-wrist 1 hour
+        store.lastWatchWornSignalEpoch = nowEp - 135 * 60 // Watch off-wrist > 2 hours
         store.dualSensorFusionMode = .autoBestOfBoth
         store.autoSensorModeSwitchingEnabled = true
 
         store.evaluateAutoSensorFusionModeIfNeeded(now: Date(timeIntervalSince1970: nowEp), force: true)
-        XCTAssertEqual(store.dualSensorFusionMode, .whoopPrimary, "Store must auto-switch to Solo WHOOP when Watch is off-wrist")
+        XCTAssertEqual(store.dualSensorFusionMode, .whoopPrimary, "Store must auto-switch to Solo WHOOP when Watch is off-wrist > 120 min")
 
         // User puts Apple Watch back on -> automatically returns to Fusión Dual!
         store.recordWatchWornSignal(at: Date(timeIntervalSince1970: nowEp + 30))
@@ -1003,5 +1020,224 @@ final class MasterplanM1ToM4Tests: XCTestCase {
         store.persistState(immediate: true)
         let reloaded = ImprovingStore(persistenceURL: url)
         XCTAssertFalse(reloaded.autoSensorModeSwitchingEnabled)
+    }
+
+    // MARK: - HRV Stability (0.0 ms Daytime Drift), WHOOP 4.0 RR Audit & Sleep Per-Vital Sources
+
+    func testMorningLockZeroDaytimeDriftAndSleepWhoopCardioWatchVitals() throws {
+        let cal = utcCalendar
+        let profile = UserPhysiologyProfile(ageYears: 29, sex: .male, weightKg: 75, heightCm: 178)
+        let prevIso = "2026-12-08"
+        let wakeIso = "2026-12-09"
+        let prevDt = try XCTUnwrap(AppFormatters.parseIsoDay(prevIso, calendar: cal))
+        let wakeDt = try XCTUnwrap(AppFormatters.parseIsoDay(wakeIso, calendar: cal))
+        let prevStart = Int64(cal.startOfDay(for: prevDt).timeIntervalSince1970)
+        let wakeStart = Int64(cal.startOfDay(for: wakeDt).timeIntervalSince1970)
+
+        // Complete WHOOP 4.0 overnight cache (23:30 -> 07:30, 8h): HRV ~83 ms, RHR ~48 bpm, historical authoritative
+        var prevBins: [Int: WhoopBleFiveMinBin] = [:]
+        var wakeBins: [Int: WhoopBleFiveMinBin] = [:]
+        for m in stride(from: 23 * 60 + 30, to: 24 * 60, by: 5) {
+            prevBins[m] = WhoopBleFiveMinBin(
+                minuteOfDay: m, epochSec: prevStart + Int64(m * 60),
+                avgHrBpm: 50.0, minHrBpm: 47.0, maxHrBpm: 54.0, hrSampleCount: 280,
+                rmssdMs: 81.0, rrBeatCount: 240, motionDeltaG: 0.008, isHistoricalAuthoritative: true
+            )
+        }
+        for m in stride(from: 0, to: 7 * 60 + 30, by: 5) {
+            let isLastSws = (m >= 5 * 60 && m < 5 * 60 + 40)
+            wakeBins[m] = WhoopBleFiveMinBin(
+                minuteOfDay: m, epochSec: wakeStart + Int64(m * 60),
+                avgHrBpm: isLastSws ? 47.5 : 49.5, minHrBpm: 46.0, maxHrBpm: 53.0, hrSampleCount: 285,
+                rmssdMs: isLastSws ? 83.0 : 82.5, rrBeatCount: 245, motionDeltaG: 0.007, isHistoricalAuthoritative: true
+            )
+        }
+        var whoopCache: [String: WhoopBleDailySensorCache] = [
+            prevIso: WhoopBleDailySensorCache(dateIso: prevIso, deviceFamilyRaw: "whoop4", binsByMinute: prevBins, lastUpdatedEpoch: wakeStart + 28_000),
+            wakeIso: WhoopBleDailySensorCache(dateIso: wakeIso, deviceFamilyRaw: "whoop4", binsByMinute: wakeBins, lastUpdatedEpoch: wakeStart + 28_000)
+        ]
+
+        // Apple Watch raw sleep with >180 HR samples (denser count than WHOOP's 96 5-min bins!), stages, FR & SpO2,
+        // and deliberately lower Watch HRV (61 ms) + higher Watch RHR (55 bpm).
+        let sleepStart = prevStart + Int64((23 * 60 + 30) * 60)
+        let sleepEnd = wakeStart + Int64((7 * 60 + 30) * 60)
+        var watchSleepHr: [TimedBiometricPoint] = []
+        for step in 0..<190 {
+            let ep = sleepStart + Int64(step * 150)
+            let mod = Int(((ep - wakeStart + 86_400) % 86_400) / 60)
+            watchSleepHr.append(TimedBiometricPoint(minuteOfDay: mod, value: 56.0, epochSec: ep))
+        }
+        let watchResp = [
+            TimedBiometricPoint(minuteOfDay: 60, value: 14.2, epochSec: wakeStart + 3600),
+            TimedBiometricPoint(minuteOfDay: 180, value: 13.8, epochSec: wakeStart + 10_800),
+            TimedBiometricPoint(minuteOfDay: 300, value: 14.0, epochSec: wakeStart + 18_000)
+        ]
+        let watchSpo2 = [
+            TimedBiometricPoint(minuteOfDay: 90, value: 98.0, epochSec: wakeStart + 5400),
+            TimedBiometricPoint(minuteOfDay: 240, value: 97.5, epochSec: wakeStart + 14_400),
+            TimedBiometricPoint(minuteOfDay: 360, value: 98.5, epochSec: wakeStart + 21_600)
+        ]
+        let watchStages: [SleepStageBlock] = [
+            SleepStageBlock(id: "st1", stage: .core, startEpochSec: sleepStart, endEpochSec: wakeStart + 3600),
+            SleepStageBlock(id: "st2", stage: .deep, startEpochSec: wakeStart + 3600, endEpochSec: wakeStart + 7200),
+            SleepStageBlock(id: "st3", stage: .rem, startEpochSec: wakeStart + 7200, endEpochSec: wakeStart + 5 * 3600),
+            SleepStageBlock(id: "st4", stage: .deep, startEpochSec: wakeStart + 5 * 3600, endEpochSec: wakeStart + 5 * 3600 + 2400),
+            SleepStageBlock(id: "st5", stage: .core, startEpochSec: wakeStart + 5 * 3600 + 2400, endEpochSec: sleepEnd)
+        ]
+        let watchRaw = WatchRawDaySnapshot(
+            dateIso: wakeIso,
+            capturedAtEpoch: Double(sleepEnd + 1800),
+            asleepMinutes: 465,
+            inBedMinutes: 480,
+            deepMinutes: 100,
+            remMinutes: 120,
+            coreMinutes: 245,
+            awakeMinutes: 15,
+            sleepSession: SleepSessionDetail(
+                startEpochSec: sleepStart,
+                endEpochSec: sleepEnd,
+                startTimeLabel: "23:30",
+                endTimeLabel: "07:30",
+                sourceName: "Apple Watch",
+                awakeSeconds: 900,
+                remSeconds: 7200,
+                coreSeconds: 14_700,
+                deepSeconds: 6000,
+                stages: watchStages,
+                sleepHrSamples: watchSleepHr,
+                sleepHrvSamples: [TimedBiometricPoint(minuteOfDay: 180, value: 61.0, epochSec: wakeStart + 10_800)],
+                sleepRespSamples: watchResp,
+                sleepSpo2Samples: watchSpo2
+            ),
+            hrvMs: 61.0,
+            hrvMethodLabel: "RMSSD · Bevel (Todo el sueño)",
+            hrvSampleCount: 14,
+            restingHrBpm: 55.0,
+            sleepingMeanHrBpm: 56.0,
+            respRateRpm: 14.0,
+            spo2Percent: 98.0,
+            stepsCount: 3200
+        )
+
+        // 1. Morning 08:00 reconciliation -> seals Final Morning Lock (~83 ms) + WHOOP FC/VFC curves in Sleep screen!
+        let morningCfg = DualSensorFusionEngine.ReconcileConfig(
+            profile: profile,
+            fusionMode: .autoBestOfBoth,
+            hrvMethod: .whoop,
+            clockDriftSeconds: 210,
+            calendar: cal,
+            autoSensorModeSwitchingEnabled: true,
+            isManualFusionModeOverride: false,
+            isWhoopOffloadInFlight: false,
+            bypassMorningLock: false,
+            nowEpoch: Double(sleepEnd + 30 * 60)
+        )
+        let at0800 = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: [wakeIso: watchRaw],
+            whoopCacheByDate: whoopCache,
+            existingHistory: [:],
+            config: morningCfg
+        )
+        let d0800 = try XCTUnwrap(at0800[wakeIso])
+        XCTAssertEqual(d0800.hrvMs ?? 0, 83.0, accuracy: 0.5)
+        XCTAssertEqual(d0800.morningLock?.isFinal, true, "Settled Watch sleep + complete WHOOP overnight must lock as final")
+        // Sleep screen per-vital source assertions (Bloque 5):
+        XCTAssertEqual(d0800.sleepSession?.sleepHrSourceLabel, "WHOOP 4.0 BLE", "Sleep FC chart MUST use WHOOP even when Watch has 190 raw samples")
+        XCTAssertEqual(d0800.sleepSession?.sleepHrvSourceLabel, "WHOOP 4.0 BLE", "Sleep VFC chart MUST use WHOOP")
+        XCTAssertEqual(d0800.sleepSession?.sleepRespSourceLabel, "Apple Watch", "Sleep FR chart MUST stay on Apple Watch")
+        XCTAssertEqual(d0800.sleepSession?.sleepSpo2SourceLabel, "Apple Watch", "Sleep SpO2 chart MUST stay on Apple Watch")
+        XCTAssertEqual(d0800.sleepSession?.stages.count, watchStages.count, "Sleep stages MUST stay on Apple Watch")
+        XCTAssertEqual(d0800.deepMinutes, 100)
+        XCTAssertEqual(d0800.sleepSession?.sleepSpo2Samples.count, 3)
+        XCTAssertLessThan(d0800.sleepSession?.sleepHrSamples.map(\.value).reduce(0, +) ?? 99_999, Double(d0800.sleepSession?.sleepHrSamples.count ?? 1) * 52.0, "Sleep HR values must come from WHOOP (~49 bpm), not Watch (56 bpm)")
+
+        // 2. Simulate 5.5 hours of daytime WHOOP bins (07:35 -> 13:05) with low awake RMSSD (~32 ms) & high HR (~82 bpm)
+        //    PLUS daytime BLE disconnect (`clockDriftSeconds = 0`)
+        //    PLUS daytime auto-switch to `.appleWatchPrimary` (WHOOP removed for shower at 12:30!)
+        for m in stride(from: 7 * 60 + 35, to: 13 * 60 + 5, by: 5) {
+            wakeBins[m] = WhoopBleFiveMinBin(
+                minuteOfDay: m, epochSec: wakeStart + Int64(m * 60),
+                avgHrBpm: 82.0, minHrBpm: 74.0, maxHrBpm: 94.0, hrSampleCount: 290,
+                rmssdMs: 32.0, rrBeatCount: 380, motionDeltaG: 0.09, isHistoricalAuthoritative: true
+            )
+        }
+        whoopCache[wakeIso] = WhoopBleDailySensorCache(
+            dateIso: wakeIso, deviceFamilyRaw: "whoop4", binsByMinute: wakeBins, lastUpdatedEpoch: wakeStart + 47_200
+        )
+
+        let middayAutoSwitchedCfg = DualSensorFusionEngine.ReconcileConfig(
+            profile: profile,
+            fusionMode: .appleWatchPrimary, // Daytime auto-switch because WHOOP removed in shower!
+            hrvMethod: .whoop,
+            clockDriftSeconds: 0,           // BLE disconnected!
+            calendar: cal,
+            autoSensorModeSwitchingEnabled: true,
+            isManualFusionModeOverride: false,
+            isWhoopOffloadInFlight: false,
+            bypassMorningLock: false,
+            nowEpoch: Double(wakeStart + 13 * 3600 + 8 * 60)
+        )
+        let at1308 = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: [wakeIso: watchRaw],
+            whoopCacheByDate: whoopCache,
+            existingHistory: at0800,
+            config: middayAutoSwitchedCfg
+        )
+        let d1308 = try XCTUnwrap(at1308[wakeIso])
+        XCTAssertEqual(d1308.hrvMs ?? 0, d0800.hrvMs ?? -1, accuracy: 0.001, "Daytime WHOOP bins, BLE disconnect & daytime auto-switch MUST cause 0.0 ms HRV drift!")
+        XCTAssertEqual(d1308.restingHrBpm ?? 0, d0800.restingHrBpm ?? -1, accuracy: 0.001, "RHR MUST have 0.0 drift at 13:08")
+        XCTAssertEqual(d1308.recoveryPct, d0800.recoveryPct, "Recovery % MUST have 0 drift at 13:08")
+        XCTAssertEqual(d1308.sleepSession?.sleepHrSourceLabel, "WHOOP 4.0 BLE")
+        XCTAssertEqual(d1308.sleepSession?.sleepHrvSourceLabel, "WHOOP 4.0 BLE")
+
+        // 3. Verify WHOOP standalone sleep detector is immune to 5h of daytime awake bins (07:35 -> 13:05)
+        let standaloneMorningOnly = DualSensorFusionEngine.detectStandaloneWhoopSleep(
+            wakeDateIso: wakeIso,
+            cache: [
+                prevIso: whoopCache[prevIso]!,
+                wakeIso: WhoopBleDailySensorCache(
+                    dateIso: wakeIso,
+                    deviceFamilyRaw: "whoop4",
+                    binsByMinute: wakeBins.filter { $0.key < 7 * 60 + 30 },
+                    lastUpdatedEpoch: wakeStart + 28_000
+                )
+            ],
+            restingHrHint: 49.0,
+            calendar: cal
+        )
+        let standaloneAt1308 = DualSensorFusionEngine.detectStandaloneWhoopSleep(
+            wakeDateIso: wakeIso,
+            cache: whoopCache,
+            restingHrHint: 49.0,
+            calendar: cal
+        )
+        XCTAssertEqual(standaloneMorningOnly?.asleepMinutes, standaloneAt1308?.asleepMinutes, "Daytime awake bins 08:00–13:00 must NOT shift standalone WHOOP sleep duration")
+        XCTAssertEqual(standaloneMorningOnly?.endEpochSec, standaloneAt1308?.endEpochSec, "Daytime awake bins 08:00–13:00 must NOT shift standalone WHOOP wake time")
+
+        // 4. Verify WHOOP 4.0 RR fencepost fix (16 beats over 14 Unix seconds at 66 bpm) & idempotent overlapping chunk merge
+        var boundaryBeats: [(ts: Int, rrMs: Int)] = []
+        let baseTs = Int(wakeStart + 4 * 3600)
+        for i in 0..<16 {
+            // 16 beats spanning [baseTs, baseTs + 13]: physiological ~66 bpm (910 ms alternating with 860 ms)
+            let t = baseTs + (i * 13) / 15
+            boundaryBeats.append((ts: t, rrMs: i % 2 == 0 ? 910 : 860))
+        }
+        let boundaryAudit = WhoopPhysiologyEngine.cleanAndAuditRRTachogram(samples: boundaryBeats)
+        XCTAssertNotEqual(boundaryAudit.verdict, .overCountRejected, "16 physiological beats across 14s chunk boundary must NOT trigger false overCountRejected")
+        XCTAssertNotNil(boundaryAudit.rmssdMs)
+
+        // Idempotent overlapping chunk re-ingestion
+        var idempCache: [String: WhoopBleDailySensorCache] = [:]
+        var rrChunk: [RRInterval] = []
+        for i in 0..<90 {
+            rrChunk.append(RRInterval(ts: baseTs + i, rrMs: i % 2 == 0 ? 980 : 910, srcChannel: .whoop4Historical))
+        }
+        let stream = Streams(rr: rrChunk)
+        _ = DualSensorFusionEngine.ingestStreamsIntoCache(stream, family: .whoop4, cache: &idempCache, isHistoricalOffload: true, calendar: cal)
+        let firstBin = try XCTUnwrap(idempCache[wakeIso]?.binsByMinute[240])
+        _ = DualSensorFusionEngine.ingestStreamsIntoCache(stream, family: .whoop4, cache: &idempCache, isHistoricalOffload: true, calendar: cal)
+        let secondBin = try XCTUnwrap(idempCache[wakeIso]?.binsByMinute[240])
+        XCTAssertEqual(secondBin.rrBeatCount, firstBin.rrBeatCount, "Re-ingesting identical historical chunk must NOT double-count RR beats")
+        XCTAssertEqual(secondBin.rmssdMs, firstBin.rmssdMs, "Re-ingesting identical historical chunk must produce identical RMSSD")
     }
 }

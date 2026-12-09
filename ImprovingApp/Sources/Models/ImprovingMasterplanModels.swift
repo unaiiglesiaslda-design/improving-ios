@@ -511,6 +511,45 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
     }
 }
 
+/// Immutable morning anchor sealing a day's overnight HRV, RHR, Sleep window, and WHOOP overnight curves
+/// once consolidated so daytime WHOOP backfills, HealthKit pings, BLE disconnects, or daytime device removals
+/// can NEVER retroactively drift the morning metrics (0.0 ms drift guarantee).
+struct MorningBiometricLock: Codable, Equatable, Sendable {
+    var hrvMs: Double
+    var hrvMethodLabel: String? = nil
+    var hrvSampleCount: Int? = nil
+    var hrvSourceDeviceLabel: String? = nil
+    var hrvCascadeLevel: Int? = nil
+    var rhrBpm: Double? = nil
+    var rhrSourceLabel: String? = nil
+    var sleepStartEpoch: Int64? = nil
+    var sleepEndEpoch: Int64? = nil
+    var sleepSourceLabel: String? = nil
+    var whoopNightCoveragePct: Int? = nil
+    var whoopOvernightRrBins: Int = 0
+    var hasAuthoritativeWhoopHistory: Bool = false
+    var hasPrimaryWatchSleep: Bool = false
+    var isFinal: Bool = false
+    var lockedAtEpoch: Double
+    var fusionModeAtLock: String
+    var hrvMethodAtLock: String
+    var lockedSleepHrSamples: [TimedBiometricPoint]? = nil
+    var lockedSleepHrvSamples: [TimedBiometricPoint]? = nil
+    var lockedSleepHrSourceLabel: String? = nil
+    var lockedSleepHrvSourceLabel: String? = nil
+}
+
+/// Compact audit trail entry recording why today's morning HRV was first established or legitimately upgraded
+/// (e.g. provisional WHOOP offload -> final Watch sleep + complete WHOOP overnight R-R).
+struct HrvAuditEvent: Identifiable, Codable, Equatable, Hashable, Sendable {
+    var id: String
+    var timestampEpoch: Double
+    var previousHrvMs: Double?
+    var newHrvMs: Double
+    var sourceLabel: String
+    var reason: String
+}
+
 /// Transparent per-metric provenance report showing exactly which sensor fed Sleep, HRV, RHR, Recovery, Vitals, and Stress.
 struct DayFusionProvenance: Codable, Equatable, Hashable, Sendable {
     var fusionModeRaw: String
@@ -531,6 +570,9 @@ struct DayFusionProvenance: Codable, Equatable, Hashable, Sendable {
     var whoopRhrBpm: Double? = nil
     var hasDivergenceWarning: Bool = false
     var divergenceSummary: String? = nil
+    var morningLockFinal: Bool? = nil
+    var morningLockedAtEpoch: Double? = nil
+    var morningLockSummary: String? = nil
 
     var hrvCascadeDescription: String? {
         switch hrvCascadeLevel {
@@ -805,6 +847,36 @@ struct SensorWearEvaluationInput: Equatable, Sendable {
     let whoopLastWornEpoch: Double?
     let whoopHasTodayPrimarySleep: Bool
     let currentMode: DualSensorFusionMode
+    /// Optional latest Apple Watch activity bucket epoch (steps / active kcal) to prevent false off-wrist flags between hourly HR deliveries.
+    let watchLastActivityEpoch: Double?
+
+    init(
+        nowEpoch: Double,
+        hasWatchConfigured: Bool,
+        watchLastHrEpoch: Double?,
+        watchHasTodayPrimarySleep: Bool,
+        whoopHasStrapOrData: Bool,
+        whoopConnected: Bool,
+        whoopSkinContactDetected: Bool?,
+        whoopOffWristSinceEpoch: Double?,
+        whoopLastWornEpoch: Double?,
+        whoopHasTodayPrimarySleep: Bool,
+        currentMode: DualSensorFusionMode,
+        watchLastActivityEpoch: Double? = nil
+    ) {
+        self.nowEpoch = nowEpoch
+        self.hasWatchConfigured = hasWatchConfigured
+        self.watchLastHrEpoch = watchLastHrEpoch
+        self.watchHasTodayPrimarySleep = watchHasTodayPrimarySleep
+        self.whoopHasStrapOrData = whoopHasStrapOrData
+        self.whoopConnected = whoopConnected
+        self.whoopSkinContactDetected = whoopSkinContactDetected
+        self.whoopOffWristSinceEpoch = whoopOffWristSinceEpoch
+        self.whoopLastWornEpoch = whoopLastWornEpoch
+        self.whoopHasTodayPrimarySleep = whoopHasTodayPrimarySleep
+        self.currentMode = currentMode
+        self.watchLastActivityEpoch = watchLastActivityEpoch
+    }
 }
 
 struct SensorWearStateSnapshot: Equatable, Sendable {
@@ -824,15 +896,15 @@ struct SensorWearStateSnapshot: Equatable, Sendable {
 }
 
 /// Pure deterministic wear-detection engine with anti-flap hysteresis.
-/// Automatically switches between `.autoBestOfBoth` (both worn), `.whoopPrimary` (Watch off-wrist),
-/// and `.appleWatchPrimary` (WHOOP off-wrist/disconnected) without flickering during short strap adjustments.
+/// Automatically switches daytime live tracking between `.autoBestOfBoth` (both worn), `.whoopPrimary` (Watch off-wrist),
+/// and `.appleWatchPrimary` (WHOOP off-wrist/disconnected) without flickering on Apple Health `.hourly` HR delivery intervals.
 enum DeviceWearModeEngine {
     /// Minimum sustained off-wrist skin contact duration on WHOOP BLE before switching away (2 minutes).
     static let whoopOffWristHysteresisSec: Double = 120.0
-    /// Maximum age of a Watch HR reading to treat Apple Watch as actively worn (40 minutes).
-    static let watchWornFreshnessSec: Double = 40.0 * 60.0
-    /// Minimum silence duration on Apple Watch HR before treating Watch as off-wrist (45 minutes).
-    static let watchOffWristThresholdSec: Double = 45.0 * 60.0
+    /// Maximum age of a Watch HR/activity reading to treat Apple Watch as actively worn (75 minutes, aligned with HealthKit `.hourly` delivery).
+    static let watchWornFreshnessSec: Double = 75.0 * 60.0
+    /// Minimum silence duration on Apple Watch HR/activity before treating Watch as off-wrist (120 minutes).
+    static let watchOffWristThresholdSec: Double = 120.0 * 60.0
     /// Maximum age of a WHOOP bin/HR reading to treat WHOOP as worn while BLE is momentarily disconnected (45 minutes).
     static let whoopDisconnectedWornGraceSec: Double = 45.0 * 60.0
     /// Disconnected WHOOP silence duration before treating WHOOP as off-wrist/inactive (90 minutes).
@@ -874,11 +946,19 @@ enum DeviceWearModeEngine {
             }
         }
 
-        // 2. Resolve Apple Watch wear status
+        // 2. Resolve Apple Watch wear status (combining latest HR + steps/kcal activity signal)
+        let effectiveWatchEpoch: Double? = {
+            switch (input.watchLastHrEpoch, input.watchLastActivityEpoch) {
+            case let (h?, a?): return max(h, a)
+            case let (h?, nil): return h
+            case let (nil, a?): return a
+            case (nil, nil): return nil
+            }
+        }()
         let watchStatus: DeviceWearStatus
         if !input.hasWatchConfigured {
             watchStatus = .unknown
-        } else if let lastWatch = input.watchLastHrEpoch {
+        } else if let lastWatch = effectiveWatchEpoch {
             let age = input.nowEpoch - lastWatch
             if age <= watchWornFreshnessSec {
                 watchStatus = .worn

@@ -166,28 +166,38 @@ extension WhoopPhysiologyEngine {
         }
 
         func computeCoverage(_ arr: [(ts: Int, rrMs: Int)]) -> Double {
-            guard let firstTs = arr.first?.ts, let lastTs = arr.last?.ts, lastTs > firstTs else { return 1.0 }
+            guard let firstTs = arr.first?.ts, let lastTs = arr.last?.ts, lastTs >= firstTs else { return 1.0 }
             let sumMs = arr.reduce(0.0) { $0 + Double($1.rrMs) }
-            let spanMs = Double(lastTs - firstTs) * 1000.0
+            // Integer Unix timestamps span [firstTs, lastTs] inclusive (+1s) to prevent fencepost false over-count on chunk boundaries.
+            let spanMs = Double(lastTs - firstTs + 1) * 1000.0
             return spanMs > 0 ? (sumMs / spanMs) : 1.0
         }
 
+        let spanSec = (valid.last?.ts ?? 0) - (valid.first?.ts ?? 0) + 1
         let rawCoverage = computeCoverage(valid)
         var working = valid
         var verdict: RRIntegrityVerdict
 
-        if rawCoverage > 1.10 {
-            // Attempt deterministic intra-second duplicate collapse (`|Δrr| <= 30 ms` inside identical `ts`)
+        // Only evaluate hardware over-count on segments spanning >= 20 s (short chunk-boundary slivers naturally cluster beats).
+        if spanSec >= 20 && rawCoverage > 1.15 {
+            // Preserve physiological 2-beat/second pairs (>60 bpm); only collapse true hardware duplicates:
+            // (a) 3+ beats stamped in the exact same Unix second, OR (b) near-identical intra-second echoes (|Δrr| <= 8 ms).
             var collapsed: [(ts: Int, rrMs: Int)] = []
             collapsed.reserveCapacity(valid.count)
+            var sameSecondCount = 0
             for item in valid {
-                if let last = collapsed.last, last.ts == item.ts, abs(last.rrMs - item.rrMs) <= 30 {
-                    continue
+                if let last = collapsed.last, last.ts == item.ts {
+                    sameSecondCount += 1
+                    if abs(last.rrMs - item.rrMs) <= 8 || sameSecondCount >= 2 {
+                        continue
+                    }
+                } else {
+                    sameSecondCount = 0
                 }
                 collapsed.append(item)
             }
             let postCov = computeCoverage(collapsed)
-            if postCov > 1.10 || collapsed.count < 15 {
+            if postCov > 1.15 || collapsed.count < 15 {
                 // Cross-second hardware over-count (e.g. 2.1x firmware bug) -> refuse to fabricate/poison RMSSD!
                 return CleanRRTachogram(
                     timesSec: [], rrMs: [], contiguous: [],
@@ -198,7 +208,7 @@ extension WhoopPhysiologyEngine {
             }
             working = collapsed
             verdict = .overCountCollapsed
-        } else if rawCoverage < 0.90 {
+        } else if rawCoverage < 0.85 {
             verdict = .underCovered
         } else {
             verdict = .plausible
