@@ -193,6 +193,25 @@ widgets_uuid, widgets_name = install_profile(widgets_profile, profile_dirs)
 watch_uuid, watch_name = install_profile(watch_profile, profile_dirs)
 watch_widgets_uuid, watch_widgets_name = install_profile(watch_widgets_profile, profile_dirs)
 
+# Query highest CFBundleVersion already uploaded in App Store Connect so CI never hits 409 duplicate build numbers
+max_asc_build = 0
+begin
+  apps_resp = asc_request("GET", "/v1/apps?filter[bundleId]=#{URI.encode_www_form_component(main_bundle_id)}&limit=1", jwt)
+  app_id = apps_resp.dig("data", 0, "id")
+  if app_id
+    builds_resp = asc_request("GET", "/v1/builds?filter[app]=#{app_id}&sort=-uploadedDate&limit=25", jwt)
+    (builds_resp["data"] || []).each do |b|
+      v = b.dig("attributes", "version").to_s.strip
+      if v =~ /\A\d+\z/ && v.to_i > max_asc_build
+        max_asc_build = v.to_i
+      end
+    end
+  end
+  puts ">> Último build detectado en App Store Connect para #{main_bundle_id}: #{max_asc_build}"
+rescue => e
+  warn "AVISO: No se pudo consultar el último build en App Store Connect (#{e.message}); usando respaldo automático."
+end
+
 if github_env && !github_env.empty?
   File.open(github_env, "a") do |f|
     f.puts "MAIN_PROFILE_UUID=#{main_uuid}"
@@ -203,6 +222,7 @@ if github_env && !github_env.empty?
     f.puts "WATCH_PROFILE_NAME=#{watch_name}"
     f.puts "WATCH_WIDGETS_PROFILE_UUID=#{watch_widgets_uuid}"
     f.puts "WATCH_WIDGETS_PROFILE_NAME=#{watch_widgets_name}"
+    f.puts "ASC_LATEST_BUILD=#{max_asc_build}"
   end
 end
 puts ">> Provisioning Profiles listos (4 targets: iOS + Widgets + Watch + WatchWidgets)."

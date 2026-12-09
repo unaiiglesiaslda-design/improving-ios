@@ -167,6 +167,9 @@ jobs:
           WATCH_WIDGETS_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}.watchkitapp.widgets
           APP_GROUP_ID: ${{ inputs.app_group_id || 'group.com.improving.health.ios' }}
           CUSTOM_MARKETING_VERSION: ${{ inputs.marketing_version }}
+          CUSTOM_BUILD_NUM: ${{ inputs.build_number }}
+          GITHUB_RUN_NUMBER_VAL: ${{ github.run_number }}
+          ASC_LATEST_BUILD_VAL: ${{ env.ASC_LATEST_BUILD || '0' }}
         run: |
           python3 - <<'PY'
           import os, re, sys
@@ -181,6 +184,18 @@ jobs:
           watch_widgets_bid = os.environ["WATCH_WIDGETS_BUNDLE_ID"].strip()
           app_group = os.environ["APP_GROUP_ID"].strip()
           custom_ver = os.environ.get("CUSTOM_MARKETING_VERSION", "").strip()
+          custom_build = os.environ.get("CUSTOM_BUILD_NUM", "").strip()
+          run_num = int(os.environ.get("GITHUB_RUN_NUMBER_VAL", "1").strip() or "1")
+          asc_latest = int(os.environ.get("ASC_LATEST_BUILD_VAL", "0").strip() or "0")
+          if custom_build:
+              resolved_build = custom_build
+          else:
+              resolved_build = str(max(100 + run_num, asc_latest + 1, 154))
+          env_path = os.environ.get("GITHUB_ENV")
+          if env_path:
+              with open(env_path, "a", encoding="utf-8") as ef:
+                  ef.write(f"RESOLVED_BUILD_NUM={resolved_build}\n")
+
           main_prof = os.environ["MAIN_PROFILE_UUID"].strip()
           widgets_prof = os.environ["WIDGETS_PROFILE_UUID"].strip()
           watch_prof = os.environ["WATCH_PROFILE_UUID"].strip()
@@ -192,6 +207,9 @@ jobs:
                   sys.exit(1)
               text = re.sub(r'MARKETING_VERSION:\s*.*', f'MARKETING_VERSION: "{custom_ver}"', text)
               print(f"Overriding MARKETING_VERSION -> {custom_ver}")
+
+          text = re.sub(r'CURRENT_PROJECT_VERSION:\s*.*', f'CURRENT_PROJECT_VERSION: "{resolved_build}"', text)
+          print(f"Resolved CURRENT_PROJECT_VERSION -> {resolved_build} (run={run_num}, asc_latest={asc_latest})")
 
           text = re.sub(r'APP_GROUP_ID:\s*.*', f'APP_GROUP_ID: {app_group}', text)
           text = re.sub(r'COMPANION_BUNDLE_IDENTIFIER:\s*.*', f'COMPANION_BUNDLE_IDENTIFIER: {main_bid}', text)
@@ -236,7 +254,7 @@ jobs:
           CUSTOM_MARKETING_VERSION: ${{ inputs.marketing_version }}
         run: |
           set -euo pipefail
-          BUILD_NUM="${CUSTOM_BUILD_NUM:-$((100 + GITHUB_RUN_NUMBER))}"
+          BUILD_NUM="${RESOLVED_BUILD_NUM:-${CUSTOM_BUILD_NUM:-$((100 + GITHUB_RUN_NUMBER))}}"
           RESOLVED_VER=$(python3 -c 'import re; t=open("project.yml").read(); m=re.search(r"MARKETING_VERSION:\s*\"?([^\s\"]+)\"?", t); print(m.group(1) if m else "1.0.0")')
           echo "Archiving Improving v${RESOLVED_VER} (iOS + Widgets + Watch + WatchWidgets) build #$BUILD_NUM..."
 
