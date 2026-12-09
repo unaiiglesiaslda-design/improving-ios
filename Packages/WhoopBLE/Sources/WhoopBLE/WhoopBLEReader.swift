@@ -100,14 +100,16 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
     @Published public private(set) var offloadBatchIndex: Int = 1
     @Published public private(set) var offloadSessionStartBacklogPages: Int? = nil
     @Published public private(set) var offloadFramesThisSession: Int = 0
+    @Published public private(set) var lastSyncedChunkUnix: Int? = nil
     @Published public private(set) var lastDisconnectReasonText: String? = nil
     @Published public private(set) var pairingGuideHint: String? = nil
     @Published public private(set) var rapidReconnectPaused: Bool = false
 
-    private static let lastStrapUUIDKey  = "improving_last_whoop_peripheral_uuid_v1"
-    private static let lastStrapNameKey  = "improving_last_whoop_peripheral_name_v1"
-    private static let autoReconnectKey  = "improving_whoop_auto_reconnect_v1"
-    private static let restoreIdentifier = "com.improving.whoop.ble.central.v1"
+    private static let lastStrapUUIDKey      = "improving_last_whoop_peripheral_uuid_v1"
+    private static let lastStrapNameKey      = "improving_last_whoop_peripheral_name_v1"
+    private static let autoReconnectKey      = "improving_whoop_auto_reconnect_v1"
+    private static let lastSyncedChunkUnixKey = "improving_whoop_last_synced_chunk_unix_v1"
+    private static let restoreIdentifier     = "com.improving.whoop.ble.central.v1"
 
     /// Pure, deterministic classifier translating WHOOP BLE `EventNumber` names (`CHARGING_ON`, `CHARGING_OFF`,
     /// `BATTERY_PACK_CONNECTED`, `BATTERY_PACK_REMOVED`) and `BATTERY_LEVEL` charging bits into a charging Bool.
@@ -157,11 +159,14 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         let savedName = UserDefaults.standard.string(forKey: Self.lastStrapNameKey)
         let savedAuto: Bool = UserDefaults.standard.object(forKey: Self.autoReconnectKey) as? Bool ?? true
         let savedModel = WhoopModel.persisted
+        let savedSyncedUnix = UserDefaults.standard.integer(forKey: Self.lastSyncedChunkUnixKey)
+        let maxPlausibleUnix = Int(Date().timeIntervalSince1970) + 86_400
 
         self.lastKnownStrapUUID = savedUUID
         self.strapName = savedName
         self.connectedModel = savedUUID != nil ? savedModel : nil
         self.autoReconnectEnabled = savedAuto
+        self.lastSyncedChunkUnix = (savedUUID != nil && savedSyncedUnix > 1_700_000_000 && savedSyncedUnix <= maxPlausibleUnix) ? savedSyncedUnix : nil
 
         let bleCore = BleCore(
             continuation: cont,
@@ -352,6 +357,7 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         if let v = diff.offloadBatchIndex, v != offloadBatchIndex { offloadBatchIndex = v }
         if diff.updateOffloadSessionStartBacklogPages, diff.offloadSessionStartBacklogPages != offloadSessionStartBacklogPages { offloadSessionStartBacklogPages = diff.offloadSessionStartBacklogPages }
         if let v = diff.offloadFramesThisSession, v != offloadFramesThisSession { offloadFramesThisSession = v }
+        if diff.updateLastSyncedChunkUnix, diff.lastSyncedChunkUnix != lastSyncedChunkUnix { lastSyncedChunkUnix = diff.lastSyncedChunkUnix }
         if diff.updateLastDisconnectReason, diff.lastDisconnectReasonText != lastDisconnectReasonText { lastDisconnectReasonText = diff.lastDisconnectReasonText }
         if diff.updatePairingGuideHint, diff.pairingGuideHint != pairingGuideHint { pairingGuideHint = diff.pairingGuideHint }
         if let v = diff.rapidReconnectPaused, v != rapidReconnectPaused { rapidReconnectPaused = v }
@@ -394,6 +400,8 @@ private struct BleStateDiff: Sendable {
     var updateOffloadSessionStartBacklogPages: Bool = false
     var offloadSessionStartBacklogPages: Int? = nil
     var offloadFramesThisSession: Int? = nil
+    var updateLastSyncedChunkUnix: Bool = false
+    var lastSyncedChunkUnix: Int? = nil
     var updateLastDisconnectReason: Bool = false
     var lastDisconnectReasonText: String? = nil
     var updatePairingGuideHint: Bool = false
@@ -421,6 +429,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private static let lastStrapNameKey  = "improving_last_whoop_peripheral_name_v1"
     private static let autoReconnectKey  = "improving_whoop_auto_reconnect_v1"
     private static let lastBackfillAtKey = "improving_whoop_last_backfill_epoch_v1"
+    private static let lastSyncedChunkUnixKey = "improving_whoop_last_synced_chunk_unix_v1"
+    private static let lastSyncedTrimCursorKey = "improving_whoop_last_synced_trim_v1"
     private static let selectedModelKey  = "selectedWhoopModel"
     private static let restoreIdentifier = "com.improving.whoop.ble.central.v1"
 
@@ -511,6 +521,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private var strapClockDriftSeconds: Int?
     private var lastKnownBacklogPages: Int? = nil
     private var lastBackfillAt: TimeInterval?
+    private var lastSyncedChunkUnixValue: Int?
+    private var lastSyncedTrimCursorValue: UInt32?
     private var emptySyncStreak: Int = 0
     private var currentOffloadReceivedRecords: Bool = false
     private var currentSessionLastTrim: UInt32? = nil
@@ -566,10 +578,22 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         self.autoReconnectEnabled = initialAutoReconnect
         self.reassemblers = [:]
         self.lastBackfillAt = UserDefaults.standard.object(forKey: Self.lastBackfillAtKey) as? TimeInterval
+        let savedUnix = UserDefaults.standard.integer(forKey: Self.lastSyncedChunkUnixKey)
+        let maxPlausibleUnix = Int(Date().timeIntervalSince1970) + 86_400
+        self.lastSyncedChunkUnixValue = (savedUnix > 1_700_000_000 && savedUnix <= maxPlausibleUnix) ? savedUnix : nil
+        if let savedTrim = UserDefaults.standard.object(forKey: Self.lastSyncedTrimCursorKey) as? NSNumber {
+            self.lastSyncedTrimCursorValue = savedTrim.uint32Value
+        }
         super.init()
     }
 
     func startCentralManager() {
+        if let savedUnix = self.lastSyncedChunkUnixValue {
+            var initDiff = BleStateDiff()
+            initDiff.updateLastSyncedChunkUnix = true
+            initDiff.lastSyncedChunkUnix = savedUnix
+            self.pushDiff(initDiff)
+        }
         // Use synchronous dispatch on bleQueue so CBCentralManager(restoreIdentifier:) is registered
         // BEFORE UIApplicationDelegate.didFinishLaunchingWithOptions returns during iOS background BLE wakes!
         bleQueue.sync {
@@ -766,9 +790,13 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             if forgetUUID {
                 UserDefaults.standard.removeObject(forKey: Self.lastStrapUUIDKey)
                 UserDefaults.standard.removeObject(forKey: Self.lastStrapNameKey)
+                UserDefaults.standard.removeObject(forKey: Self.lastSyncedChunkUnixKey)
+                UserDefaults.standard.removeObject(forKey: Self.lastSyncedTrimCursorKey)
                 self.lastKnownStrapUUID = nil
                 self.strapName = nil
                 self.connectedModel = nil
+                self.lastSyncedChunkUnixValue = nil
+                self.lastSyncedTrimCursorValue = nil
             }
 
             self.central?.stopScan()
@@ -787,6 +815,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 diff.strapName = nil
                 diff.updateConnectedModel = true
                 diff.connectedModel = nil
+                diff.updateLastSyncedChunkUnix = true
+                diff.lastSyncedChunkUnix = nil
             }
             self.pushDiff(diff)
         }
@@ -1382,6 +1412,24 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             armRealtimeHrIfIdle()
             return
         }
+        let nowUnixInt = Int(now)
+        if WhoopIncrementalSyncGate.shouldSkipOffload(
+            trigger: trigger,
+            pagesBehind: lastKnownBacklogPages,
+            newestUnix: sessionNewestUnix,
+            lastSyncedChunkUnix: lastSyncedChunkUnixValue,
+            nowUnix: nowUnixInt
+        ) {
+            lastOffloadInterruptedByDisconnect = false
+            lastBackfillAt = now
+            UserDefaults.standard.set(now, forKey: Self.lastBackfillAtKey)
+            armRealtimeHrIfIdle()
+            if manualRequested {
+                emit(.log("✓ WHOOP al día (sin datos nuevos pendientes)"))
+                emit(.historicalComplete)
+            }
+            return
+        }
         startHistoricalOffloadNow()
     }
 
@@ -1699,6 +1747,27 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         pushDiff(diff)
     }
 
+    private func recordDurableSyncedWatermark(unix: UInt32, trimCursor: UInt32) {
+        let uInt = Int(unix)
+        let maxPlausibleUnix = Int(Date().timeIntervalSince1970) + 86_400
+        var changed = false
+        if uInt > 1_700_000_000 && uInt <= maxPlausibleUnix && uInt > (lastSyncedChunkUnixValue ?? 0) {
+            lastSyncedChunkUnixValue = uInt
+            UserDefaults.standard.set(uInt, forKey: Self.lastSyncedChunkUnixKey)
+            changed = true
+        }
+        if trimCursor != 0xFFFF_FFFF {
+            lastSyncedTrimCursorValue = trimCursor
+            UserDefaults.standard.set(NSNumber(value: trimCursor), forKey: Self.lastSyncedTrimCursorKey)
+        }
+        if changed {
+            var diff = BleStateDiff()
+            diff.updateLastSyncedChunkUnix = true
+            diff.lastSyncedChunkUnix = lastSyncedChunkUnixValue
+            pushDiff(diff)
+        }
+    }
+
     private func nextSeq() -> UInt8 {
         let s = commandSeq
         commandSeq = commandSeq &+ 1
@@ -1774,10 +1843,18 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 pushDiff(endDiff)
                 let ackStart = (activeFamily == .whoop5) ? 21 : 17
                 let endData = raw.count >= ackStart + 8 ? Array(raw[ackStart..<(ackStart + 8)]) : []
-                if !hasAnySamples {
-                    // Empty metadata-only chunk: ACK immediately in < 0.1 ms!
+                let alreadyStoredChunk = WhoopIncrementalSyncGate.isAlreadySavedChunk(
+                    unix: unix,
+                    trimCursor: trim,
+                    lastSyncedChunkUnix: lastSyncedChunkUnixValue,
+                    lastSyncedTrimCursor: lastSyncedTrimCursorValue
+                )
+                if !hasAnySamples || alreadyStoredChunk {
+                    // Empty metadata-only or already-stored chunk: fast-ACK (< 0.1 ms) to advance strap trim cursor with zero disk/CPU cost!
                     ackHistoricalChunkOnBleQueue(endData: endData)
-                    emit(.historicalChunk(unix: unix, trimCursor: trim, endData: endData, streams: streams, persistedRowId: 0))
+                    if !alreadyStoredChunk {
+                        emit(.historicalChunk(unix: unix, trimCursor: trim, endData: endData, streams: streams, persistedRowId: 0))
+                    }
                 } else if let persistHandler = immediateChunkPersistHandler {
                     // Zero-MainActor fast durable WAL persist + immediate CMD 23 ACK!
                     let fam = activeFamily
@@ -1786,7 +1863,9 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                         guard let self else { return }
                         if let rowId {
                             self.bleQueue.async { [weak self] in
-                                self?.ackHistoricalChunkOnBleQueue(endData: endData)
+                                guard let self else { return }
+                                self.recordDurableSyncedWatermark(unix: unix, trimCursor: trim)
+                                self.ackHistoricalChunkOnBleQueue(endData: endData)
                             }
                             self.emit(.historicalChunk(unix: unix, trimCursor: trim, endData: endData, streams: streams, persistedRowId: rowId))
                         } else {
@@ -1794,6 +1873,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                         }
                     }
                 } else {
+                    recordDurableSyncedWatermark(unix: unix, trimCursor: trim)
                     emit(.historicalChunk(unix: unix, trimCursor: trim, endData: endData, streams: streams, persistedRowId: nil))
                 }
                 return

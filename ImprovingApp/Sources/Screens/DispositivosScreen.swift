@@ -2882,7 +2882,20 @@ private struct WhoopBleStatusHeaderRow: View {
                 : "Descargando historial de la pulsera…"
         }
         if store.whoopConnected {
-            var parts: [String] = [telemetry.isCharging ? "⚡ Cargando" : "Conectado · 2º plano activo"]
+            var parts: [String] = []
+            if telemetry.isCharging {
+                parts.append("⚡ Cargando")
+            } else if let syncedUnix = telemetry.lastSyncedChunkUnix, syncedUnix > 1_700_000_000 {
+                let dt = Date(timeIntervalSince1970: TimeInterval(syncedUnix))
+                let hhmm = AppFormatters.hhmmString(from: dt)
+                if Calendar.current.isDateInToday(dt) {
+                    parts.append("Al día · \(hhmm)")
+                } else {
+                    parts.append("Al día · \(AppFormatters.dMMM.string(from: dt)) \(hhmm)")
+                }
+            } else {
+                parts.append("Conectado · 2º plano activo")
+            }
             if let batt = store.whoopBatteryPct { parts.append("Batería \(batt)%") }
             if let pack = telemetry.batteryPackPercent, telemetry.isCharging { parts.append("Pack \(pack)%") }
             if let fw = store.whoopFirmwareVersion, !fw.isEmpty { parts.append("FW \(fw)") }

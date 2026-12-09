@@ -191,4 +191,119 @@ final class WhoopBleSyncLoopTests: XCTestCase {
         // Compaction purges journal cleanly once folded into whoop_sensor_days
         XCTAssertTrue(sqlite.commitBatchedWhoopDays(recoveredDays, purgeChunksUpToId: rowId))
     }
+
+    // MARK: - Incremental Sync Gates (WHOOP + HealthKit)
+
+    func testWhoopIncrementalSyncGateSkipsAutoWhenCaughtUp() {
+        let now = 1_776_000_000
+        // Auto trigger with < 3 pages behind → skip offload completely
+        XCTAssertTrue(WhoopIncrementalSyncGate.shouldSkipOffload(
+            trigger: .connect,
+            pagesBehind: 0,
+            newestUnix: now,
+            lastSyncedChunkUnix: now - 3600,
+            nowUnix: now
+        ))
+        XCTAssertTrue(WhoopIncrementalSyncGate.shouldSkipOffload(
+            trigger: .foreground,
+            pagesBehind: 2,
+            newestUnix: now,
+            lastSyncedChunkUnix: now - 3600,
+            nowUnix: now
+        ))
+        // Auto trigger with <= 5 min of new samples → skip offload
+        XCTAssertTrue(WhoopIncrementalSyncGate.shouldSkipOffload(
+            trigger: .connect,
+            pagesBehind: 10,
+            newestUnix: now,
+            lastSyncedChunkUnix: now - 180,
+            nowUnix: now
+        ))
+        // Auto trigger with genuine new pages AND > 5 min new data → allow offload
+        XCTAssertFalse(WhoopIncrementalSyncGate.shouldSkipOffload(
+            trigger: .connect,
+            pagesBehind: 15,
+            newestUnix: now,
+            lastSyncedChunkUnix: now - 1800,
+            nowUnix: now
+        ))
+        // Manual tap skips ONLY when GET_DATA_RANGE explicitly says 0 pages
+        XCTAssertTrue(WhoopIncrementalSyncGate.shouldSkipOffload(
+            trigger: .manual,
+            pagesBehind: 0,
+            newestUnix: now,
+            lastSyncedChunkUnix: now - 60,
+            nowUnix: now
+        ))
+        XCTAssertFalse(WhoopIncrementalSyncGate.shouldSkipOffload(
+            trigger: .manual,
+            pagesBehind: 2,
+            newestUnix: now,
+            lastSyncedChunkUnix: now - 60,
+            nowUnix: now
+        ))
+    }
+
+    func testWhoopIncrementalSyncGateFastSkipsAlreadySavedChunksOnly() {
+        let savedUnix = 1_776_000_000
+        // Older chunk with trim cursor at or behind last saved trim → already saved (fast-ACK only)
+        XCTAssertTrue(WhoopIncrementalSyncGate.isAlreadySavedChunk(
+            unix: UInt32(savedUnix - 600),
+            trimCursor: 4_000,
+            lastSyncedChunkUnix: savedUnix,
+            lastSyncedTrimCursor: 4_500
+        ))
+        // Newer chunk → must be persisted
+        XCTAssertFalse(WhoopIncrementalSyncGate.isAlreadySavedChunk(
+            unix: UInt32(savedUnix + 120),
+            trimCursor: 4_600,
+            lastSyncedChunkUnix: savedUnix,
+            lastSyncedTrimCursor: 4_500
+        ))
+        // Ring-buffer wraparound (huge gap between cursors) → never falsely skipped
+        XCTAssertFalse(WhoopIncrementalSyncGate.isAlreadySavedChunk(
+            unix: UInt32(savedUnix - 600),
+            trimCursor: 100,
+            lastSyncedChunkUnix: savedUnix,
+            lastSyncedTrimCursor: 900_000
+        ))
+    }
+
+    func testComputeIncrementalHealthKitDaysOnlyFetchesDelta() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let day10Noon = Date(timeIntervalSince1970: 1_775_822_400) // 2026-04-10 12:00 UTC
+        // Empty local history → one-time 60d bootstrap
+        XCTAssertEqual(ImprovingStore.computeIncrementalHealthKitDays(
+            now: day10Noon,
+            lastSyncEpoch: 0,
+            hasExistingWatchHistory: false,
+            dayChanged: false,
+            calendar: cal
+        ), 60)
+        // Existing history, same-day sync 2 hours earlier → fetch ONLY 1 day (today)
+        XCTAssertEqual(ImprovingStore.computeIncrementalHealthKitDays(
+            now: day10Noon,
+            lastSyncEpoch: day10Noon.timeIntervalSince1970 - 7200,
+            hasExistingWatchHistory: true,
+            dayChanged: false,
+            calendar: cal
+        ), 1)
+        // Existing history, crossed midnight (1 day later) → fetch 2 days (yesterday + today)
+        XCTAssertEqual(ImprovingStore.computeIncrementalHealthKitDays(
+            now: day10Noon,
+            lastSyncEpoch: day10Noon.timeIntervalSince1970 - 86_400,
+            hasExistingWatchHistory: true,
+            dayChanged: true,
+            calendar: cal
+        ), 2)
+        // Existing history, app unopened for 4 days → fetch 5 days (capped at 14)
+        XCTAssertEqual(ImprovingStore.computeIncrementalHealthKitDays(
+            now: day10Noon,
+            lastSyncEpoch: day10Noon.timeIntervalSince1970 - 4 * 86_400,
+            hasExistingWatchHistory: true,
+            dayChanged: false,
+            calendar: cal
+        ), 5)
+    }
 }

@@ -64,6 +64,7 @@ final class LiveBleTelemetryState {
     var offloadBatchIndex: Int = 1
     var offloadSessionStartBacklogPages: Int? = nil
     var offloadFramesThisSession: Int = 0
+    var lastSyncedChunkUnix: Int? = nil
     var lastDisconnectReason: String? = nil
     var pairingGuideHint: String? = nil
     var rapidReconnectPaused: Bool = false
@@ -551,6 +552,7 @@ final class ImprovingStore {
     }
     @ObservationIgnored var healthKitPreviouslyAuthorized: Bool = false
     @ObservationIgnored var lastForegroundHealthKitSyncAt: Date = .distantPast
+    @ObservationIgnored var lastHealthKitPersistedSyncEpoch: TimeInterval = UserDefaults.standard.double(forKey: "improving_hk_last_sync_epoch_v1")
     @ObservationIgnored var lastWhoopHistoryCommitAt: Date? = nil
     @ObservationIgnored var lastWhoopLiveHrRealHistoryCommitAt: Date? = nil
     @ObservationIgnored var lastCommittedLiveHrBpm: Int? = nil

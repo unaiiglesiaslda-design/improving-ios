@@ -129,7 +129,13 @@ extension ImprovingStore {
         }
         #if os(iOS)
         if healthKitAuthorized && !healthKitSyncing {
-            await syncRecentAppleHealth(days: 3, showBanner: true)
+            let deltaDays = Self.computeIncrementalHealthKitDays(
+                now: Date(),
+                lastSyncEpoch: lastHealthKitPersistedSyncEpoch,
+                hasExistingWatchHistory: !watchRawByDate.isEmpty,
+                dayChanged: false
+            )
+            await syncRecentAppleHealth(days: deltaDays, showBanner: true)
         }
         #endif
         if calendarSyncEnabled {
@@ -178,11 +184,17 @@ extension ImprovingStore {
         var launchedHealthKitRefresh = false
         if healthKitAuthorized && !healthKitSyncing {
             let now = Date()
-            if dayChanged || now.timeIntervalSince(lastForegroundHealthKitSyncAt) >= 15 * 60 {
+            if dayChanged || now.timeIntervalSince(lastForegroundHealthKitSyncAt) >= 20 * 60 {
                 lastForegroundHealthKitSyncAt = now
                 launchedHealthKitRefresh = true
+                let deltaDays = Self.computeIncrementalHealthKitDays(
+                    now: now,
+                    lastSyncEpoch: lastHealthKitPersistedSyncEpoch,
+                    hasExistingWatchHistory: !watchRawByDate.isEmpty,
+                    dayChanged: dayChanged
+                )
                 Task {
-                    await self.syncRecentAppleHealth(days: dayChanged ? 4 : 2, showBanner: false)
+                    await self.syncRecentAppleHealth(days: deltaDays, showBanner: false)
                     self.evaluateAutoSensorFusionModeIfNeeded(force: true)
                 }
             }
@@ -697,10 +709,40 @@ extension ImprovingStore {
         #endif
     }
 
-    func connectAndSyncAppleHealth(days: Int = 60) {
+    /// Computes the exact incremental day window needed from Apple HealthKit so already-saved
+    /// historical days are NEVER re-downloaded on every open or pull-to-refresh.
+    nonisolated static func computeIncrementalHealthKitDays(
+        now: Date = Date(),
+        lastSyncEpoch: TimeInterval,
+        hasExistingWatchHistory: Bool,
+        dayChanged: Bool,
+        calendar: Calendar = .current
+    ) -> Int {
+        guard hasExistingWatchHistory else { return 60 }
+        guard lastSyncEpoch > 0 else { return dayChanged ? 3 : 2 }
+        let lastDate = Date(timeIntervalSince1970: lastSyncEpoch)
+        let startLast = calendar.startOfDay(for: lastDate)
+        let startNow = calendar.startOfDay(for: now)
+        let daysDiff = calendar.dateComponents([.day], from: startLast, to: startNow).day ?? 0
+        if !dayChanged && daysDiff <= 0 {
+            return 1 // Same day: fetch ONLY today's live delta (sleep/steps/workouts/HRV)
+        }
+        return min(14, max(2, daysDiff + 1))
+    }
+
+    func connectAndSyncAppleHealth(days: Int? = nil) {
         #if os(iOS)
         guard !healthKitSyncing else { return }
         healthKitSyncing = true
+        let resolvedDays: Int = {
+            if let explicit = days { return explicit }
+            return Self.computeIncrementalHealthKitDays(
+                now: Date(),
+                lastSyncEpoch: lastHealthKitPersistedSyncEpoch,
+                hasExistingWatchHistory: watchRawByDate.count >= 7,
+                dayChanged: false
+            )
+        }()
         healthKitLastSyncText = "Conectando con Apple Salud..."
         syncHealthKitConfiguration()
         Task {
@@ -712,14 +754,26 @@ extension ImprovingStore {
                     self.persistState()
                 }
                 self.syncHealthKitConfiguration()
-                self.healthKitLastSyncText = "Sincronizando \(days) días (\(self.hrvCalculationMethod.displayName))..."
-                let historySnaps = await HealthKitReader.shared.syncHistoryDays(days: days)
+                self.healthKitLastSyncText = resolvedDays == 1
+                    ? "Actualizando datos nuevos de hoy..."
+                    : "Sincronizando \(resolvedDays) días (\(self.hrvCalculationMethod.displayName))..."
+                let historySnaps: [DailyHealthSnapshot]
+                if resolvedDays <= 3 {
+                    historySnaps = await HealthKitReader.shared.syncRecentDays(days: resolvedDays)
+                } else {
+                    historySnaps = await HealthKitReader.shared.syncHistoryDays(days: resolvedDays)
+                }
                 self.ingestHealthKitSnapshots(historySnaps)
                 let realDays = self.realHistory.count
                 let hrvDays = self.realHistory.values.filter { $0.hrvMs != nil }.count
                 let workoutsTotal = self.realHistory.values.reduce(0) { $0 + $1.workouts.count }
-                self.lastForegroundHealthKitSyncAt = Date()
-                self.healthKitLastSyncText = "Sincronizado \(Self.currentHHMM()) · \(realDays)d · \(hrvDays) VFC · \(workoutsTotal) ent."
+                let now = Date()
+                self.lastForegroundHealthKitSyncAt = now
+                self.lastHealthKitPersistedSyncEpoch = now.timeIntervalSince1970
+                if self.customPersistenceURL == nil {
+                    UserDefaults.standard.set(self.lastHealthKitPersistedSyncEpoch, forKey: "improving_hk_last_sync_epoch_v1")
+                }
+                self.healthKitLastSyncText = "Al día \(Self.currentHHMM()) · \(realDays)d guardados · \(hrvDays) VFC · \(workoutsTotal) ent."
             } catch {
                 self.healthKitLastSyncText = error.localizedDescription
             }
@@ -728,20 +782,25 @@ extension ImprovingStore {
         #endif
     }
 
-    func syncRecentAppleHealth(days: Int = 3, showBanner: Bool = false) async {
+    func syncRecentAppleHealth(days: Int = 1, showBanner: Bool = false) async {
         #if os(iOS)
         guard healthKitAuthorized, !healthKitSyncing else { return }
         healthKitSyncing = true
         syncHealthKitConfiguration()
-        let snaps = await HealthKitReader.shared.syncRecentDays(days: days)
+        let snaps = await HealthKitReader.shared.syncRecentDays(days: max(1, days))
         ingestHealthKitSnapshots(snaps)
-        lastForegroundHealthKitSyncAt = Date()
+        let now = Date()
+        lastForegroundHealthKitSyncAt = now
+        lastHealthKitPersistedSyncEpoch = now.timeIntervalSince1970
+        if customPersistenceURL == nil {
+            UserDefaults.standard.set(lastHealthKitPersistedSyncEpoch, forKey: "improving_hk_last_sync_epoch_v1")
+        }
         let realDays = realHistory.count
         let hrvDays = realHistory.values.filter { $0.hrvMs != nil }.count
-        healthKitLastSyncText = "Sincronizado \(Self.currentHHMM()) · \(realDays)d · \(hrvDays) VFC (\(hrvCalculationMethod.displayName))"
+        healthKitLastSyncText = "Al día \(Self.currentHHMM()) · \(realDays)d guardados · \(hrvDays) VFC (\(hrvCalculationMethod.displayName))"
         healthKitSyncing = false
         if showBanner {
-            presentSyncBanner(.synced("Salud sincronizada"), autoDismissAfter: 1.8)
+            presentSyncBanner(.synced("Salud al día"), autoDismissAfter: 1.8)
         }
         #endif
     }
@@ -1304,12 +1363,15 @@ extension ImprovingStore {
                 cal: cal
             )
             if incomingRaw.hasAnyTelemetry || updatedRaw[iso] != nil {
-                updatedRaw[iso] = WatchRawDaySnapshot.mergeNonRegressively(
+                let merged = WatchRawDaySnapshot.mergeNonRegressively(
                     existing: updatedRaw[iso],
                     incoming: incomingRaw,
                     allowExplicitClear: false
                 )
-                touchedAny = true
+                if merged != updatedRaw[iso] {
+                    updatedRaw[iso] = merged
+                    touchedAny = true
+                }
             }
         }
 
@@ -1726,6 +1788,12 @@ extension ImprovingStore {
             .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] f in self?.liveBleTelemetry.offloadFramesThisSession = f }
+            .store(in: &cancellables)
+
+        whoopBleReader.$lastSyncedChunkUnix
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] u in self?.liveBleTelemetry.lastSyncedChunkUnix = u }
             .store(in: &cancellables)
 
         whoopBleReader.$lastDisconnectReasonText
@@ -2153,24 +2221,27 @@ extension ImprovingStore {
                 return
             }
             self.activeOffMainFusionTask = nil
-            let previousWorkoutIds = Set(self.realHistory.values.flatMap { $0.workouts.map(\.id) })
-            let wasAlreadyInitialized = self.hasImportedOrPairedRealData
-            self.realHistory = reconciled
-            _ = self.liveStrengthSession.attachPendingLiveExercisesIfMatched(into: &self.realHistory)
-            self.physiologyCalibrationVersion = Self.currentPhysiologyCalibrationVersion
-            self.dataRevision += 1
-            self.notifyPendingNapsIfNeeded()
-            self.notifyNewlyFinishedWorkoutsIfNeeded(
-                previousWorkoutIds: previousWorkoutIds,
-                allowDelivery: wasAlreadyInitialized
-            )
-            self.persistState(immediate: false)
-            self.refreshSmartNotificationSchedules(promptPermission: false)
-            self.publishWidgetSnapshot(triggerReload: true, forceReload: false)
+            let historyChanged = (reconciled != self.realHistory)
+            if historyChanged {
+                let previousWorkoutIds = Set(self.realHistory.values.flatMap { $0.workouts.map(\.id) })
+                let wasAlreadyInitialized = self.hasImportedOrPairedRealData
+                self.realHistory = reconciled
+                _ = self.liveStrengthSession.attachPendingLiveExercisesIfMatched(into: &self.realHistory)
+                self.physiologyCalibrationVersion = Self.currentPhysiologyCalibrationVersion
+                self.dataRevision += 1
+                self.notifyPendingNapsIfNeeded()
+                self.notifyNewlyFinishedWorkoutsIfNeeded(
+                    previousWorkoutIds: previousWorkoutIds,
+                    allowDelivery: wasAlreadyInitialized
+                )
+                self.persistState(immediate: false)
+                self.refreshSmartNotificationSchedules(promptPermission: false)
+                self.publishWidgetSnapshot(triggerReload: true, forceReload: false)
+            }
             self.evaluateAutoSensorFusionModeIfNeeded(force: true)
             if announceCompletion {
-                self.appendBleLog("✓ Descarga histórica WHOOP completada y reconciliada con Apple Watch")
-                self.presentSyncBanner(.synced("WHOOP sincronizada"), autoDismissAfter: 2.0)
+                self.appendBleLog(historyChanged ? "✓ Nuevos datos WHOOP guardados y sincronizados" : "✓ WHOOP al día (sin cambios nuevos)")
+                self.presentSyncBanner(.synced("WHOOP al día"), autoDismissAfter: 2.0)
             }
         }
     }

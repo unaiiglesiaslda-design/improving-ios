@@ -242,3 +242,68 @@ public enum WhoopOffloadProgressCalculator: Sendable {
         }
     }
 }
+
+/// Pure incremental sync gate ensuring WHOOP historical offload ONLY runs when genuinely new
+/// data exists on the strap, and skips disk/CPU work on any already-stored chunk while still
+/// sending `CMD 23` trim ACK so the strap permanently moves past old flash records.
+public enum WhoopIncrementalSyncGate: Sendable {
+    public static func shouldSkipOffload(
+        trigger: BackfillTrigger,
+        pagesBehind: Int?,
+        newestUnix: Int?,
+        lastSyncedChunkUnix: Int?,
+        nowUnix: Int,
+        minNewSecondsForAuto: Int = 300,
+        minPagesForAuto: Int = 3
+    ) -> Bool {
+        if trigger == .manual {
+            // Manual tap still confirms with the strap; skip only when GET_DATA_RANGE explicitly reports 0 pages.
+            if let pages = pagesBehind, pages == 0 {
+                return true
+            }
+            return false
+        }
+        if trigger == .autoContinue {
+            if let pages = pagesBehind, pages <= 2 { return true }
+            return false
+        }
+        // Automatic triggers (.connect, .foreground, .strap, .periodic)
+        if let pages = pagesBehind, pages < minPagesForAuto {
+            return true
+        }
+        if let newest = newestUnix, let lastSaved = lastSyncedChunkUnix, lastSaved > 0 {
+            if newest <= lastSaved + minNewSecondsForAuto {
+                return true
+            }
+        }
+        // When firmware omits both pagesBehind and newestUnix, stay calm for 10 min after a recent sync
+        if pagesBehind == nil && newestUnix == nil,
+           let lastSaved = lastSyncedChunkUnix, lastSaved > 0,
+           (nowUnix - lastSaved) < 600 {
+            return true
+        }
+        return false
+    }
+
+    /// True if a `HISTORY_END` chunk is strictly older than already-persisted history AND its trim cursor
+    /// is at or behind the last acknowledged trim cursor (ignoring wraparound), meaning we can ACK
+    /// immediately to advance strap flash without writing duplicate records to SQLite or CPU fusion.
+    public static func isAlreadySavedChunk(
+        unix: UInt32,
+        trimCursor: UInt32,
+        lastSyncedChunkUnix: Int?,
+        lastSyncedTrimCursor: UInt32?
+    ) -> Bool {
+        guard unix > 0, trimCursor != 0xFFFF_FFFF,
+              let lastUnix = lastSyncedChunkUnix, lastUnix > 0,
+              let lastTrim = lastSyncedTrimCursor, lastTrim != 0xFFFF_FFFF else {
+            return false
+        }
+        guard Int(unix) <= lastUnix - 120 else { return false }
+        // Guard against ring wraparound (if difference > 500_000 assume wrapped and don't skip)
+        if trimCursor <= lastTrim && (lastTrim - trimCursor) < 500_000 {
+            return true
+        }
+        return false
+    }
+}
