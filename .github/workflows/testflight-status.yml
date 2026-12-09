@@ -1,0 +1,37 @@
+name: TestFlight Status & Auto-Fix
+
+on:
+  push:
+    branches:
+      - check-testflight
+  workflow_dispatch:
+
+jobs:
+  check-testflight:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Query App Store Connect & Auto-Fix TestFlight Build
+        env:
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          ASC_P8: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8 }}
+          MAIN_BUNDLE_ID: com.improving.health.ios
+        run: |
+          set -euo pipefail
+          P8_FILE="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          if echo "$ASC_P8" | grep -q "BEGIN PRIVATE KEY"; then
+            printf "%s\n" "$ASC_P8" > "$P8_FILE"
+          else
+            echo "$ASC_P8" | tr -d '\r\n ' | base64 --decode > "$P8_FILE"
+          fi
+          chmod 600 "$P8_FILE"
+          ASC_P8_PATH="$P8_FILE" ruby scripts/ci_testflight_status.rb
+
+      - name: Cleanup Temporary Key
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP"/AuthKey_*.p8 2>/dev/null || true
