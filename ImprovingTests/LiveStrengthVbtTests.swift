@@ -481,14 +481,14 @@ final class LiveStrengthVbtTests: XCTestCase {
             kcal: 280,
             dateIso: iso,
             startEpochSec: wkStart + 90,
+            totalSets: 1,
+            totalVolumeKg: 240.0,
             rpe: 8,
-            userNote: "Buena sesión VBT",
             activeDurationSec: 2400,
             totalDurationSec: 2400,
             sourceName: "Apple Watch + WHOOP VBT",
-            loggedExercises: [WorkoutExerciseEntry(name: "Remo con mancuerna", trackingMode: .reps, sets: [vbtSet])],
-            totalSets: 1,
-            totalVolumeKg: 240.0
+            reflectionNote: "Buena sesión VBT",
+            loggedExercises: [WorkoutExerciseEntry(name: "Remo con mancuerna", trackingMode: .reps, sets: [vbtSet])]
         )
 
         let hkId = UUID().uuidString
@@ -538,7 +538,7 @@ final class LiveStrengthVbtTests: XCTestCase {
         let merged = try XCTUnwrap(day.workouts.first)
         XCTAssertEqual(merged.id, hkId)
         XCTAssertEqual(merged.rpe, 8)
-        XCTAssertEqual(merged.userNote, "Buena sesión VBT")
+        XCTAssertEqual(merged.reflectionNote, "Buena sesión VBT")
         let mergedSet = try XCTUnwrap(merged.loggedExercises?.first?.sets.first)
         XCTAssertEqual(mergedSet.workoutOffsetStartSec, 600, "Absorbed VBT set offset must re-align to HKWorkout start epoch")
         XCTAssertEqual(mergedSet.workoutOffsetEndSec, 645)

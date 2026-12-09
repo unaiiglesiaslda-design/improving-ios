@@ -325,7 +325,7 @@ extension DualSensorFusionEngine {
                                 target.totalVolumeKg = vol > 0 ? AppleHealthExportImporter.round1(vol) : target.totalVolumeKg
                             }
                             if target.rpe == nil { target.rpe = m.rpe }
-                            if target.userNote == nil { target.userNote = m.userNote }
+                            if target.reflectionNote == nil { target.reflectionNote = m.reflectionNote }
                             mergedWks[tIdx] = target
                             continue
                         }

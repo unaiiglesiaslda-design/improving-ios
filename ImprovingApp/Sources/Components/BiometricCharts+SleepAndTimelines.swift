@@ -210,25 +210,6 @@ struct Timeline24hChart: View {
                 }
                 .padding(.top, showTopBadges ? 18 : 2)
 
-                if !comparisonSamples.isEmpty {
-                    HStack(spacing: 12) {
-                        HStack(spacing: 5) {
-                            Capsule().fill(accent).frame(width: 12, height: 3)
-                            Text(primaryLegendLabel ?? "WHOOP")
-                                .font(ImprovingFont.microLabel(9.5))
-                                .foregroundColor(BevelColors.textSecondary)
-                        }
-                        HStack(spacing: 5) {
-                            Capsule().fill(compAccent).frame(width: 12, height: 2.5)
-                            Text(comparisonLegendLabel ?? "Apple Watch")
-                                .font(ImprovingFont.microLabel(9.5))
-                                .foregroundColor(BevelColors.textSecondary)
-                        }
-                        Spacer()
-                    }
-                    .padding(.trailing, 28)
-                }
-
                 HStack {
                     Text("0:00"); Spacer(); Text("6:00"); Spacer(); Text("12:00"); Spacer(); Text("18:00"); Spacer(); Text("24:00")
                 }
