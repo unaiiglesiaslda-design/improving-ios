@@ -2015,7 +2015,7 @@ extension ImprovingStore {
             var compactionSubset: [String: WhoopBleDailySensorCache]? = nil
             var compactionDeleted: Set<String> = []
             var compactionCurKeys: Set<String> = []
-            var compactionTargetRev: Int = whoopCacheRevision
+            var compactionTargetRev: UInt64 = whoopCacheRevision
             if shouldCompactNow {
                 var map: [String: WhoopBleDailySensorCache] = [:]
                 map.reserveCapacity(pendingWhoopCompactionDates.count)

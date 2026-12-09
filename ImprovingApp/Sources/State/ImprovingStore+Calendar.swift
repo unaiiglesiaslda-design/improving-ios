@@ -186,14 +186,20 @@ extension ImprovingStore {
         let privacy = effectiveCalendarPrivacyMode
         guard privacy != .disabled,
               let calSnap = calendarContextSnapshot,
-              let samples = day?.stressTimelineSamples,
-              !samples.isEmpty else {
+              let day,
+              !day.stressSamples5m.isEmpty else {
             return nil
         }
-        guard let maxSample = samples.max(by: { $0.stress < $1.stress }), maxSample.stress >= 58 else {
+        guard let maxSample = day.stressSamples5m.max(by: { $0.value < $1.value }), maxSample.value >= 58 else {
             return nil
         }
-        let peakEpoch = Double(maxSample.timestampSec)
+        let peakEpoch: TimeInterval
+        if let ep = maxSample.epochSec, ep > 0 {
+            peakEpoch = Double(ep)
+        } else {
+            let dayDate = isoFormatter.date(from: day.dateIso) ?? Calendar.current.startOfDay(for: Date())
+            peakEpoch = Calendar.current.startOfDay(for: dayDate).addingTimeInterval(TimeInterval(maxSample.minuteOfDay * 60)).timeIntervalSince1970
+        }
         guard let matched = CalendarContextAnalyzer.correlateStressPeakWithCalendar(
             peakEpoch: peakEpoch,
             todayEvents: calSnap.todayBrief.events,
@@ -201,7 +207,7 @@ extension ImprovingStore {
         ) else {
             return nil
         }
-        return (peakEpoch, Int(maxSample.stress.rounded()), matched)
+        return (peakEpoch, Int(maxSample.value.rounded()), matched)
     }
 
     func upcomingEarlyWakeWarning() -> (startEpoch: TimeInterval, label: String)? {

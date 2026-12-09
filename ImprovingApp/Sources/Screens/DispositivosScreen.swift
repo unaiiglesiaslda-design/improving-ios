@@ -1958,7 +1958,7 @@ struct DispositivosScreen: View {
                 if !store.calendarStatusMessage.isEmpty {
                     Text(store.calendarStatusMessage)
                         .font(ImprovingFont.caption(11))
-                        .foregroundColor(store.calendarEventKitDenied ? BevelColors.coral : BevelColors.textSecondary)
+                        .foregroundColor(store.calendarEventKitDenied ? BevelColors.coralHigh : BevelColors.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -2351,7 +2351,7 @@ private struct WhoopDualSensorHubCard: View {
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 13))
-                                .foregroundColor(BevelColors.coral)
+                                .foregroundColor(BevelColors.coralHigh)
                                 .padding(.top, 1)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("Enlace BLE interrumpido")
@@ -2383,17 +2383,17 @@ private struct WhoopDualSensorHubCard: View {
                             .foregroundColor(.white)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 8)
-                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.coral))
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.coralHigh))
                         }
                         .buttonStyle(.plain)
                     }
                     .padding(10)
                     .background(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(BevelColors.coral.opacity(0.08))
+                            .fill(BevelColors.coralHigh.opacity(0.08))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .stroke(BevelColors.coral.opacity(0.28), lineWidth: 1)
+                                    .stroke(BevelColors.coralHigh.opacity(0.28), lineWidth: 1)
                             )
                     )
                 }
