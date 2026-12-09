@@ -432,7 +432,7 @@ final class ImprovingStore {
     var coachAutoMemoryMode: CoachAutoMemoryMode = .automatic
     var dismissedCoachingSlotKeys: Set<String> = []
     var physiologyCalibrationVersion: Int = 0
-    nonisolated static let currentPhysiologyCalibrationVersion: Int = 4
+    nonisolated static let currentPhysiologyCalibrationVersion: Int = 5
     var globalGoalMode: GlobalGoalMode = .longevidad {
         didSet {
             _fitnessGen &+= 1
@@ -565,6 +565,10 @@ final class ImprovingStore {
     @ObservationIgnored var pendingWhoopCompactionDates: Set<String> = []
     @ObservationIgnored var pendingWhoopCompactionMaxChunkId: Int64 = 0
     @ObservationIgnored var pendingWhoopChunksSinceCompaction: Int = 0
+    @ObservationIgnored var pendingOffloadBufferedChunks: [(streams: Streams, family: DeviceFamily, rowId: Int64)] = []
+    #if os(iOS)
+    @ObservationIgnored var whoopOffloadBackgroundTaskId: UIBackgroundTaskIdentifier = .invalid
+    #endif
     @ObservationIgnored var activeOffMainFusionTask: Task<Void, Never>? = nil
     @ObservationIgnored var bleStallRetryTask: Task<Void, Never>? = nil
     @ObservationIgnored var bleStallRetryCount: Int = 0

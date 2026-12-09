@@ -122,21 +122,21 @@ final class WhoopBleSyncLoopTests: XCTestCase {
     }
 
     func testFollowUpProbeOnlyContinuesWhenFreshBacklogActuallyDecreasedAndRemainsHigh() {
-        // Small tail batch (< 6 chunks) finishes immediately without extra GET_DATA_RANGE round-trip
+        // Tiny tail batch (< 2 chunks) finishes immediately without extra GET_DATA_RANGE round-trip
         XCTAssertFalse(WhoopOffloadProgressCalculator.shouldQueryMoreAfterComplete(
             receivedRecords: true,
             trimAdvanced: true,
-            chunksInBatch: 3,
+            chunksInBatch: 1,
             batchIndex: 0,
             liveImuStreaming: false,
             isReady: true
         ))
-        // Substantial batch probes fresh GET_DATA_RANGE
+        // Substantial batch (and even multi-day batch #60) probes fresh GET_DATA_RANGE
         XCTAssertTrue(WhoopOffloadProgressCalculator.shouldQueryMoreAfterComplete(
             receivedRecords: true,
             trimAdvanced: true,
-            chunksInBatch: 14,
-            batchIndex: 2,
+            chunksInBatch: 4,
+            batchIndex: 60,
             liveImuStreaming: false,
             isReady: true
         ))
@@ -154,9 +154,9 @@ final class WhoopBleSyncLoopTests: XCTestCase {
             currentChunkUnix: 1_760_005_000,
             newestUnix: 1_760_010_000
         ))
-        // Caught up (<= 10 pages): STOP immediately
+        // Caught up (<= 2 pages): STOP immediately
         XCTAssertFalse(WhoopOffloadProgressCalculator.shouldLaunchFollowUpBatch(
-            freshBacklogPages: 6,
+            freshBacklogPages: 2,
             previousBatchBacklogPages: 110,
             currentChunkUnix: 1_760_009_900,
             newestUnix: 1_760_010_000
@@ -305,5 +305,88 @@ final class WhoopBleSyncLoopTests: XCTestCase {
             dayChanged: false,
             calendar: cal
         ), 5)
+    }
+
+    // MARK: - Strict Zero-Phantom-Sleep Gates (Midnight Awake / Evening Sofa / Real Night)
+
+    func testMidnightAwakeEveningSittingNeverProducesPhantomSleepOrRecovery() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let wakeIso = "2026-12-10"
+        let wakeDate = try XCTUnwrap(AppFormatters.parseIsoDay(wakeIso, calendar: cal))
+        let wakeStart = Int(cal.startOfDay(for: wakeDate).timeIntervalSince1970)
+
+        // Scenario 1: Calm sitting from 20:00 -> 00:04 (4h total, ended right at 00:04 while user opens app!)
+        var cache: [String: WhoopBleDailySensorCache] = [:]
+        var hrs: [HRSample] = []
+        for s in stride(from: -4 * 3600, to: 4 * 60, by: 30) {
+            hrs.append(HRSample(ts: wakeStart + s, bpm: 56))
+        }
+        DualSensorFusionEngine.ingestStreamsIntoCache(Streams(hr: hrs), family: .whoop4, cache: &cache, calendar: cal)
+
+        let at0004 = Double(wakeStart + 4 * 60)
+        XCTAssertNil(DualSensorFusionEngine.detectStandaloneWhoopSleep(
+            wakeDateIso: wakeIso,
+            cache: cache,
+            restingHrHint: 52.0,
+            daytimeHrRef: 68.0,
+            calendar: cal,
+            nowEpoch: at0004
+        ), "Sitting awake until 00:04 AM MUST NOT produce phantom sleep!")
+
+        // Even full reconcileHistory at 00:04 AM MUST keep Sleep & Recovery nil!
+        let reconciled = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: [:],
+            whoopCacheByDate: cache,
+            existingHistory: [:],
+            config: DualSensorFusionEngine.ReconcileConfig(
+                profile: UserPhysiologyProfile(),
+                fusionMode: .autoBestOfBoth,
+                hrvMethod: .bevel,
+                calendar: cal,
+                nowEpoch: at0004
+            )
+        )
+        let today = reconciled[wakeIso]
+        XCTAssertFalse(today?.hasRecordedSleep ?? false, "Must NOT report recorded sleep at 00:04 AM before sleeping")
+        XCTAssertNil(today?.sleepPct, "Sleep % MUST remain nil before real sleep")
+        XCTAssertNil(today?.recoveryPct, "Recovery % MUST remain nil before real sleep")
+
+        // Scenario 2: Awake sofa HR (~64 bpm vs 52 RHR) lasting 23:00 -> 02:30 MUST be rejected
+        var sofaCache: [String: WhoopBleDailySensorCache] = [:]
+        var sofaHrs: [HRSample] = []
+        for s in stride(from: -3600, to: 2 * 3600 + 30 * 60, by: 30) {
+            sofaHrs.append(HRSample(ts: wakeStart + s, bpm: 64))
+        }
+        DualSensorFusionEngine.ingestStreamsIntoCache(Streams(hr: sofaHrs), family: .whoop4, cache: &sofaCache, calendar: cal)
+        XCTAssertNil(DualSensorFusionEngine.detectStandaloneWhoopSleep(
+            wakeDateIso: wakeIso,
+            cache: sofaCache,
+            restingHrHint: 52.0,
+            daytimeHrRef: 68.0,
+            calendar: cal,
+            nowEpoch: Double(wakeStart + 9 * 3600)
+        ), "Elevated awake sofa HR (64 bpm vs 52 RHR) MUST NOT pass as sleep!")
+
+        // Scenario 3: Genuine completed Watch-off night (23:30 -> 07:00 at 50 bpm, checked at 07:40 AM) MUST succeed!
+        var realNightCache: [String: WhoopBleDailySensorCache] = [:]
+        var nightHrs: [HRSample] = []
+        for s in stride(from: -30 * 60, to: 7 * 3600, by: 30) {
+            nightHrs.append(HRSample(ts: wakeStart + s, bpm: 50))
+        }
+        for s in stride(from: 7 * 3600, to: 7 * 3600 + 35 * 60, by: 30) {
+            nightHrs.append(HRSample(ts: wakeStart + s, bpm: 78))
+        }
+        DualSensorFusionEngine.ingestStreamsIntoCache(Streams(hr: nightHrs), family: .whoop4, cache: &realNightCache, calendar: cal)
+        let realSleep = DualSensorFusionEngine.detectStandaloneWhoopSleep(
+            wakeDateIso: wakeIso,
+            cache: realNightCache,
+            restingHrHint: 52.0,
+            daytimeHrRef: 68.0,
+            calendar: cal,
+            nowEpoch: Double(wakeStart + 7 * 3600 + 40 * 60)
+        )
+        XCTAssertNotNil(realSleep, "Genuine completed 7.5h WHOOP night MUST still be detected after waking up")
+        XCTAssertGreaterThanOrEqual(realSleep?.asleepMinutes ?? 0, 420)
     }
 }

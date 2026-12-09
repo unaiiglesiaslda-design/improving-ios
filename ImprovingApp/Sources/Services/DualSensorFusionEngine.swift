@@ -709,16 +709,27 @@ enum DualSensorFusionEngine {
     /// Detects consolidated nocturnal sleep from WHOOP 4.0 continuous 5-min HR + gravity stillness
     /// strictly when Apple Watch has NO primary sleep recorded for that night (`>= 120 min`).
     /// Computes honest `continuityPct` and `hrDipPct` (using daytime HR reference when available).
+    /// Enforces strict midnight-crossing, physiological HR, Watch-activity contradiction, and today wake-completion
+    /// gates so evening couch/desk sitting (e.g. 20:00–00:04) NEVER creates phantom Sleep or Recovery!
     static func detectStandaloneWhoopSleep(
         wakeDateIso: String,
         cache: [String: WhoopBleDailySensorCache],
         restingHrHint: Double,
         daytimeHrRef: Double? = nil,
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        nowEpoch: Double? = nil,
+        watchStepBuckets5m: [Int: Int] = [:],
+        watchActiveKcalBuckets5m: [Int: Double] = [:]
     ) -> StandaloneWhoopSleepResult? {
         let nightBins = overnightBins(forWakeDateIso: wakeDateIso, cache: cache, calendar: calendar)
             .filter { $0.avgHrBpm >= 28.0 && $0.avgHrBpm <= 160.0 }
         guard nightBins.count >= 24 else { return nil }
+        guard let wakeDate = AppFormatters.parseIsoDay(wakeDateIso, calendar: calendar) else { return nil }
+        let dayStartEp = Int64(calendar.startOfDay(for: wakeDate).timeIntervalSince1970)
+        let isEvaluatingToday: Bool = {
+            guard let nowEp = nowEpoch else { return false }
+            return AppFormatters.isoDayString(from: Date(timeIntervalSince1970: nowEp), calendar: calendar) == wakeDateIso
+        }()
 
         // Anchor nocturnal HR floor (`q25Hr`) strictly on the nocturnal core (22:00–07:30) so daytime awake bins
         // arriving between 08:00 and 13:00 NEVER drift `sleepHrThreshold`, sleep end time, or Viterbi stages!
@@ -727,10 +738,20 @@ enum DualSensorFusionEngine {
         let sortedHrs = thresholdPool.map(\.avgHrBpm).sorted()
         let q25Hr = sortedHrs[max(sortedHrs.count / 4, 0)]
         let hrFloor = min(max(restingHrHint, 38.0), 85.0)
-        let sleepHrThreshold = min(max(hrFloor * 1.16, q25Hr + 7.5), hrFloor + 16.0)
+        // Tightened ceiling (max +11.5 bpm over resting HR, down from +16 bpm) so calm awake couch/desk HR never passes!
+        let sleepHrThreshold = min(max(hrFloor * 1.12, q25Hr + 6.0), hrFloor + 11.5)
         let hasMotionSignal = nightBins.contains { $0.motionDeltaG != nil }
 
+        func isWatchActiveAwakeOnWakeDay(_ bin: WhoopBleFiveMinBin) -> Bool {
+            guard bin.epochSec >= dayStartEp else { return false }
+            let bIdx = min(max(bin.minuteOfDay / 5, 0), 287)
+            if (watchStepBuckets5m[bIdx] ?? 0) > 0 { return true }
+            if (watchActiveKcalBuckets5m[bIdx] ?? 0) >= 1.5 { return true }
+            return false
+        }
+
         func isAsleepCandidate(_ bin: WhoopBleFiveMinBin) -> Bool {
+            guard !isWatchActiveAwakeOnWakeDay(bin) else { return false }
             guard bin.avgHrBpm <= sleepHrThreshold else { return false }
             if hasMotionSignal, let m = bin.motionDeltaG {
                 return m <= 0.025
@@ -801,14 +822,48 @@ enum DualSensorFusionEngine {
         guard asleepMin >= RealBiometricDaySummary.minimumPrimarySleepMinutes, inBedMin >= asleepMin else {
             return nil
         }
+        // Must genuinely extend into the wake date's night (>= 01:30 AM) — NEVER attribute an evening-only block
+        // ending before midnight (e.g. sitting quietly 19:30–23:50 on the previous evening) as today's sleep!
+        guard endEp >= dayStartEp + 90 * 60 else { return nil }
+
         let coverageRatio = Double(best.asleepCount * 5) / Double(max(inBedMin, 1))
         guard coverageRatio >= 0.60 else { return nil }
+
+        let sliceBins = Array(nightBins[best.startIdx...best.endIdx])
+        let asleepSlice = sliceBins.filter { isAsleepCandidate($0) }
+        let asleepMeanHrCheck: Double = {
+            let src = asleepSlice.isEmpty ? sliceBins : asleepSlice
+            return src.map(\.avgHrBpm).reduce(0.0, +) / Double(max(src.count, 1))
+        }()
+        // Genuine sleeping HR must actually approach resting HR (not awake sofa HR 10–15 bpm above RHR!)
+        let maxPlausibleAsleepMeanHr = hasMotionSignal ? (hrFloor + 8.5) : (hrFloor + 7.0)
+        guard asleepMeanHrCheck <= maxPlausibleAsleepMeanHr else { return nil }
+        if !hasMotionSignal, let dayHr = daytimeHrRef, dayHr > 45.0 {
+            let rawDipPct = (dayHr - asleepMeanHrCheck) / dayHr * 100.0
+            guard rawDipPct >= 6.0 else { return nil }
+        }
+
+        // Strict TODAY wake-completion gate: never emit premature Sleep/Recovery while awake past midnight (00:00–03:30)
+        // or while a candidate "sleep" has not genuinely ended with sustained wakefulness!
+        if isEvaluatingToday, let nowEp = nowEpoch {
+            // Require >= 20 min elapsed after candidate endEp so live midnight sitting is never marked as finished sleep
+            guard nowEp >= Double(endEp) + 20.0 * 60.0 else { return nil }
+            // Before 03:30 AM, require a full >= 4h session AND >= 30 min post-wake elapsed
+            if endEp < dayStartEp + 3 * 3600 + 30 * 60 {
+                guard asleepMin >= 240, nowEp >= Double(endEp) + 30.0 * 60.0 else { return nil }
+            }
+            // Before 05:00 AM, also confirm real post-sleep wakefulness (elevated HR / motion or >= 45 min elapsed)
+            if endEp < dayStartEp + 5 * 3600 {
+                let postAwakeBins = nightBins.filter { b in
+                    b.epochSec >= endEp && (b.avgHrBpm > sleepHrThreshold + 5.0 || (hasMotionSignal && (b.motionDeltaG ?? 0) > 0.032))
+                }
+                guard postAwakeBins.count >= 2 || nowEp >= Double(endEp) + 45.0 * 60.0 else { return nil }
+            }
+        }
 
         let awakeMin = max(inBedMin - asleepMin, 0)
         let effPct = min(100, max(1, Int((Double(asleepMin) / Double(max(inBedMin, 1)) * 100.0).rounded())))
 
-        let sliceBins = Array(nightBins[best.startIdx...best.endIdx])
-        let asleepSlice = sliceBins.filter { isAsleepCandidate($0) }
         let binKinds: [SleepStageKind] = classifyWhoopFourStages(
             sliceBins: sliceBins,
             isAsleep: { isAsleepCandidate($0) },
@@ -1473,7 +1528,8 @@ enum DualSensorFusionEngine {
         existingAuditEvents: [HrvAuditEvent]? = nil,
         isWhoopOffloadInFlight: Bool = false,
         bypassMorningLock: Bool = false,
-        nowEpoch: Double = Date().timeIntervalSince1970
+        nowEpoch: Double = Date().timeIntervalSince1970,
+        hasRecentWatchSleepHistory: Bool = false
     ) -> RealBiometricDaySummary {
         let activeNightMode = nocturnalFusionMode ?? fusionMode
         let iso = inputDay.dateIso
@@ -1531,7 +1587,10 @@ enum DualSensorFusionEngine {
             cache: cache,
             restingHrHint: restingHrHint,
             daytimeHrRef: daytimeHrRef,
-            calendar: calendar
+            calendar: calendar,
+            nowEpoch: nowEpoch,
+            watchStepBuckets5m: stepBuckets5m,
+            watchActiveKcalBuckets5m: activeKcalBuckets5m
         )
         let watchSleepMinutesForAudit: Int? = hasWatchSleep ? d.asleepMinutes : nil
         let whoopSleepMinutesForAudit: Int? = detectedWhoopSleep?.asleepMinutes
@@ -1543,12 +1602,54 @@ enum DualSensorFusionEngine {
             return min(100, Int((Double(inSpan.count) / Double(expected) * 100.0).rounded()))
         }()
 
+        let isEvaluatingToday = (AppFormatters.isoDayString(from: Date(timeIntervalSince1970: nowEpoch), calendar: calendar) == iso)
+        let wakeDayStartEp: Int64? = AppFormatters.parseIsoDay(iso, calendar: calendar)
+            .map { Int64(calendar.startOfDay(for: $0).timeIntervalSince1970) }
+
+        // Check whether Apple Watch telemetry actively contradicts a standalone WHOOP sleep candidate
+        // (e.g., user is wearing Watch awake with steps/active kcal/elevated HR during the candidate window).
+        let watchActivelyContradictsWhoopSleep: Bool = {
+            guard let ws = detectedWhoopSleep, !hasWatchSleep else { return false }
+            let hrFloor = min(max(restingHrHint, 38.0), 85.0)
+            let watchHrInSpan = healthKitIntradayHr
+                .filter { $0.0 >= ws.startEpochSec && $0.0 <= ws.endEpochSec }
+                .map(\.2)
+            if watchHrInSpan.count >= 4, let medHr = WhoopPhysiologyEngine.robustMedian(watchHrInSpan), medHr > hrFloor + 12.0 {
+                return true
+            }
+            if let ds = wakeDayStartEp {
+                let overlapStart = max(ws.startEpochSec, ds)
+                if ws.endEpochSec > overlapStart {
+                    let bStart = max(0, Int((overlapStart - ds) / 300))
+                    let bEnd = min(287, Int((ws.endEpochSec - ds) / 300))
+                    if bEnd >= bStart {
+                        var stepsSum = 0
+                        var kcalSum = 0.0
+                        for b in bStart...bEnd {
+                            stepsSum += stepBuckets5m[b] ?? 0
+                            kcalSum += activeKcalBuckets5m[b] ?? 0.0
+                        }
+                        if stepsSum >= 40 || kcalSum >= 25.0 {
+                            return true
+                        }
+                    }
+                }
+            }
+            return false
+        }()
+
         // ── A. SLEEP ARBITRATION BY FUSION MODE (M2)
         // - `.whoopPrimary`: WHOOP owns Sleep whenever WHOOP has valid night coverage (>= 60% & >= 120 min) -> 0 shift on opening Apple Health!
         // - `.autoBestOfBoth`: Apple Watch owns phases & duration when complete (>= 120 min & >= 65% of WHOOP night), else WHOOP rescues!
         // - `.appleWatchPrimary`: Apple Watch primary, WHOOP fallback on Watch-off nights.
         let useWhoopSleep: Bool = {
             guard let ws = detectedWhoopSleep, ws.asleepMinutes >= RealBiometricDaySummary.minimumPrimarySleepMinutes else {
+                return false
+            }
+            guard !watchActivelyContradictsWhoopSleep else { return false }
+            // For regular Apple Watch sleepers in Watch-sleep modes, NEVER jump ahead of Apple Watch before 05:00 AM on Today!
+            if isEvaluatingToday && !hasWatchSleep && hasRecentWatchSleepHistory && activeNightMode != .whoopPrimary,
+               let ds = wakeDayStartEp, Int64(nowEpoch) < ds + 5 * 3600 {
                 return false
             }
             switch activeNightMode {

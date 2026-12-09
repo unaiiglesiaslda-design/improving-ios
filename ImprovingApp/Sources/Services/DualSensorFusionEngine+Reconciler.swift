@@ -85,15 +85,19 @@ extension DualSensorFusionEngine {
         allDates.formUnion(watchRawByDate.keys)
         allDates.formUnion(whoopCacheByDate.keys)
         allDates.formUnion(existingHistory.keys)
+        let todayStartDate = cal.startOfDay(for: Date(timeIntervalSince1970: config.nowEpoch))
         for iso in whoopCacheByDate.keys {
             if let dt = AppFormatters.parseIsoDay(iso, calendar: cal),
                let nextDt = cal.date(byAdding: .day, value: 1, to: dt),
+               nextDt <= todayStartDate,
                whoopCacheByDate[iso]?.binsByMinute.keys.contains(where: { $0 >= 19 * 60 }) == true {
                 allDates.insert(AppFormatters.isoDayString(from: nextDt, calendar: cal))
             }
         }
         let sortedIsos = allDates.sorted()
         guard !sortedIsos.isEmpty else { return existingHistory }
+        let recentWatchSleepCount = watchRawByDate.values.filter(\.hasPrimaryWatchSleep).count
+        let hasRecentWatchSleepHistory = recentWatchSleepCount >= 2
 
         // Precompute personal physiological norms, peak HR, 1RM map & cross-device calibrations
         let observedPeak = WhoopPhysiologyEngine.computeObservedPeakHrBpm(
@@ -432,7 +436,8 @@ extension DualSensorFusionEngine {
                     existingAuditEvents: existing?.hrvAuditEvents,
                     isWhoopOffloadInFlight: config.isWhoopOffloadInFlight,
                     bypassMorningLock: config.bypassMorningLock,
-                    nowEpoch: config.nowEpoch
+                    nowEpoch: config.nowEpoch,
+                    hasRecentWatchSleepHistory: hasRecentWatchSleepHistory
                 )
             } else {
                 // Watch-only day: annotate Apple Watch per-vital labels, honor Morning Lock (still upgradable if WHOOP arrives later!),

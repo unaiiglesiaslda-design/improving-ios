@@ -148,7 +148,13 @@ extension ImprovingStore {
     /// Pauses 1 Hz live HR custom flood (saving battery & avoiding iOS jetsam) while keeping the BLE link
     /// 100% connected, flushes any pending coalesced WHOOP fusion, and commits dirty state to disk.
     func handleAppEnteredBackground(flushDisk: Bool = true) {
+        #if os(iOS)
+        if customPersistenceURL == nil {
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
+        #endif
         whoopBleReader.setAppInBackground(true)
+        drainBufferedWhoopOffloadChunks()
         if !pendingWhoopFusionDates.isEmpty {
             pendingWhoopFusionTask?.cancel()
             pendingWhoopFusionTask = nil
@@ -1681,6 +1687,8 @@ extension ImprovingStore {
                         self.whoopOffloadingHistory = false
                         self.liveBleTelemetry.isOffloadingHistory = false
                         self.liveBleTelemetry.offloadProgress = nil
+                        self.updateWhoopOffloadSystemProtection(active: false)
+                        self.drainBufferedWhoopOffloadChunks()
                         self.flushPendingWhoopCompactionAsync(skipStats: true)
                         self.presentSyncBanner(.notice("WHOOP desconectada · datos a salvo en la pulsera"), autoDismissAfter: 2.5)
                     }
@@ -1750,6 +1758,7 @@ extension ImprovingStore {
                 if self.liveBleTelemetry.isOffloadingHistory != active {
                     self.liveBleTelemetry.isOffloadingHistory = active
                 }
+                self.updateWhoopOffloadSystemProtection(active: active)
                 if !active { self.applyDeferredWhoopSetupIfIdle() }
             }
             .store(in: &cancellables)
@@ -1981,8 +1990,10 @@ extension ImprovingStore {
                     self.whoopOffloadingHistory = false
                     self.liveBleTelemetry.isOffloadingHistory = false
                     self.liveBleTelemetry.offloadProgress = nil
+                    self.updateWhoopOffloadSystemProtection(active: false)
                     self.pendingWhoopFusionTask?.cancel()
                     self.pendingWhoopFusionTask = nil
+                    self.drainBufferedWhoopOffloadChunks()
                     self.flushPendingWhoopCompactionAsync(skipStats: false)
                     let pending = self.pendingWhoopFusionDates
                     self.pendingWhoopFusionDates.removeAll()
@@ -1999,8 +2010,10 @@ extension ImprovingStore {
                     self.whoopOffloadingHistory = false
                     self.liveBleTelemetry.isOffloadingHistory = false
                     self.liveBleTelemetry.offloadProgress = nil
+                    self.updateWhoopOffloadSystemProtection(active: false)
                     self.pendingWhoopFusionTask?.cancel()
                     self.pendingWhoopFusionTask = nil
+                    self.drainBufferedWhoopOffloadChunks()
                     self.flushPendingWhoopCompactionAsync(skipStats: true)
                     let partialDates = self.pendingWhoopFusionDates
                     self.pendingWhoopFusionDates.removeAll()
@@ -2047,6 +2060,82 @@ extension ImprovingStore {
         liveBleTelemetry.bleLogs = next
     }
 
+    /// Keeps iOS BLE in fast foreground connection interval (~15 ms instead of ~400 ms auto-lock throttle)
+    /// and protects in-flight SQLite WAL chunk commits with a brief `beginBackgroundTask` ONLY during active offload.
+    private func updateWhoopOffloadSystemProtection(active: Bool) {
+        #if os(iOS)
+        guard customPersistenceURL == nil else { return }
+        if active {
+            if UIApplication.shared.applicationState == .active {
+                UIApplication.shared.isIdleTimerDisabled = true
+            }
+            if whoopOffloadBackgroundTaskId == .invalid {
+                whoopOffloadBackgroundTaskId = UIApplication.shared.beginBackgroundTask(withName: "WHOOPHistoryOffload") { [weak self] in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.drainBufferedWhoopOffloadChunks()
+                        self.flushPendingWhoopCompactionAsync(skipStats: true)
+                        self.endWhoopOffloadBackgroundTaskOnly()
+                    }
+                }
+            }
+        } else {
+            UIApplication.shared.isIdleTimerDisabled = false
+            endWhoopOffloadBackgroundTaskOnly()
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    private func endWhoopOffloadBackgroundTaskOnly() {
+        guard whoopOffloadBackgroundTaskId != .invalid else { return }
+        let id = whoopOffloadBackgroundTaskId
+        whoopOffloadBackgroundTaskId = .invalid
+        UIApplication.shared.endBackgroundTask(id)
+    }
+    #endif
+
+    /// Folds any buffered already-WAL-persisted offload chunks into `whoopSensorCacheByDate` in a single burst.
+    func drainBufferedWhoopOffloadChunks() {
+        guard !pendingOffloadBufferedChunks.isEmpty else { return }
+        let batch = pendingOffloadBufferedChunks
+        pendingOffloadBufferedChunks.removeAll(keepingCapacity: true)
+        let nowEp = Int64(Date().timeIntervalSince1970)
+        var allTouched: Set<String> = []
+        var badClockHrCount = 0
+        for item in batch {
+            badClockHrCount += item.streams.hr.filter { $0.ts < DualSensorFusionEngine.minPlausibleEpochSec || $0.ts > Int(nowEp) + 86_400 }.count
+            let touched = DualSensorFusionEngine.ingestStreamsIntoCache(
+                item.streams,
+                family: item.family,
+                cache: &whoopSensorCacheByDate,
+                isHistoricalOffload: true,
+                nowEpoch: nowEp,
+                enforceStrictWallClockCeiling: true
+            )
+            allTouched.formUnion(touched)
+            if item.rowId > pendingWhoopCompactionMaxChunkId {
+                pendingWhoopCompactionMaxChunkId = item.rowId
+            }
+        }
+        if badClockHrCount > 0 {
+            appendBleLog("⚠ Cuarentena reloj WHOOP: \(badClockHrCount) lecturas con fecha corrupta descartadas")
+        }
+        if !allTouched.isEmpty {
+            if !hasImportedOrPairedRealData {
+                hasImportedOrPairedRealData = true
+                clearPreviewSeededArtifactsOnRealData()
+            }
+            pendingWhoopFusionDates.formUnion(allTouched)
+            pendingWhoopCompactionDates.formUnion(allTouched)
+            pendingWhoopChunksSinceCompaction += batch.count
+            let family = batch.last?.family ?? preferredWhoopModel.deviceFamily
+            let label = (family == .whoop5) ? "WHOOP 5.0" : "WHOOP 4.0"
+            let pctText = liveBleTelemetry.offloadProgress.map { " · \(Int(($0 * 100).rounded()))%" } ?? ""
+            appendBleLog("✓ \(label): \(max(liveBleTelemetry.offloadChunksAcked, pendingWhoopChunksSinceCompaction)) bloques guardados (\(allTouched.count)d\(pctText))")
+        }
+    }
+
     /// Folds decoded WHOOP 4.0 / 5.0 historical chunk into durable `whoopSensorCacheByDate`,
     /// writes ONLY the dirty `whoopcache` partition asynchronously on `persistenceQueue` (zero main-thread stall!),
     /// sends `ackHistoricalChunk(endData:)` STRICTLY AFTER the atomic disk write completes (100% safe-trim!),
@@ -2060,6 +2149,18 @@ extension ImprovingStore {
             return
         }
         let family = (whoopBleReader.connectedModel ?? preferredWhoopModel).deviceFamily
+        // Ultra-fast MainActor path during active offload: chunk is ALREADY durably saved in SQLite WAL & ACKed;
+        // buffer in memory and fold in bursts of 20 (or on complete/stall/background) so UI stays 120 FPS!
+        if let rowId = persistedRowId, whoopOffloadingHistory {
+            if rowId > pendingWhoopCompactionMaxChunkId {
+                pendingWhoopCompactionMaxChunkId = rowId
+            }
+            pendingOffloadBufferedChunks.append((streams: streams, family: family, rowId: rowId))
+            if pendingOffloadBufferedChunks.count >= 20 {
+                drainBufferedWhoopOffloadChunks()
+            }
+            return
+        }
         let familyRaw = (family == .whoop5) ? "whoop5" : "whoop4"
         let nowEp = Int64(Date().timeIntervalSince1970)
         let badClockHrCount = streams.hr.filter { $0.ts < DualSensorFusionEngine.minPlausibleEpochSec || $0.ts > Int(nowEp) + 86_400 }.count

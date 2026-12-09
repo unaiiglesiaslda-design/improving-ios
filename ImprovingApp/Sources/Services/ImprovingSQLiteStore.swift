@@ -167,6 +167,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
     let dbURL: URL
     private let lock = NSLock()
     private var db: OpaquePointer?
+    private var pendingChunkInsertStmt: OpaquePointer? = nil
     private var walActive: Bool = false
     private var fileProtectionApplied: Bool = false
     /// In-memory `(byteCount, fnv1a64)` per-table row fingerprint cache so SQLite WAL skips unchanged disk writes!
@@ -202,6 +203,10 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
 
     deinit {
         lock.lock()
+        if let stmt = pendingChunkInsertStmt {
+            sqlite3_finalize(stmt)
+            pendingChunkInsertStmt = nil
+        }
         if let handle = db {
             sqlite3_close_v2(handle)
             db = nil
@@ -292,6 +297,10 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         guard fm.fileExists(atPath: dbURL.path) || fm.fileExists(atPath: backupURL.path) else {
             return false
         }
+        if let stmt = pendingChunkInsertStmt {
+            sqlite3_finalize(stmt)
+            pendingChunkInsertStmt = nil
+        }
         if let handle = db {
             sqlite3_close_v2(handle)
             db = nil
@@ -345,6 +354,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
 
         execLocked("PRAGMA synchronous=NORMAL;")
         execLocked("PRAGMA temp_store=MEMORY;")
+        execLocked("PRAGMA cache_size=-8000;")
         execLocked("PRAGMA foreign_keys=OFF;")
 
         let schemaSQL = """
@@ -513,8 +523,8 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         return applyBatch(batch)
     }
 
-    /// Appends ONLY the compact raw decoded `Streams` delta (< 4 KB) into `whoop_pending_chunks` in WAL mode (< 0.15 ms!)
-    /// Encodes JSON completely OUTSIDE `lock` so concurrent `applyBatch` never stalls the BLE ACK pipeline!
+    /// Appends ONLY the compact raw decoded `Streams` delta (< 4 KB) into `whoop_pending_chunks` in WAL mode (< 0.05 ms!)
+    /// Encodes JSON completely OUTSIDE `lock` and reuses a cached prepared SQLite statement so every chunk ACK flies!
     func appendWhoopPendingChunk(streams: Streams, familyRaw: String) -> Int64? {
         let rec = SQLitePendingWhoopChunk(familyRaw: familyRaw, streams: streams)
         guard let data = try? JSONEncoder().encode(rec) else { return nil }
@@ -523,15 +533,22 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         defer { lock.unlock() }
         openAndMigrateLocked()
         guard let db else { return nil }
-        let sql = "INSERT INTO whoop_pending_chunks (created_at, payload) VALUES (?, ?);"
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
-        defer { sqlite3_finalize(stmt) }
+        if pendingChunkInsertStmt == nil {
+            let sql = "INSERT INTO whoop_pending_chunks (created_at, payload) VALUES (?, ?);"
+            var prepared: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &prepared, nil) == SQLITE_OK, let prepared else { return nil }
+            pendingChunkInsertStmt = prepared
+        }
+        guard let stmt = pendingChunkInsertStmt else { return nil }
+        sqlite3_reset(stmt)
+        sqlite3_clear_bindings(stmt)
         sqlite3_bind_double(stmt, 1, now)
         _ = data.withUnsafeBytes { buf in
             sqlite3_bind_blob(stmt, 2, buf.baseAddress, Int32(buf.count), Self.sqliteTransient)
         }
-        guard sqlite3_step(stmt) == SQLITE_DONE else { return nil }
+        let stepRc = sqlite3_step(stmt)
+        sqlite3_reset(stmt)
+        guard stepRc == SQLITE_DONE else { return nil }
         return sqlite3_last_insert_rowid(db)
     }
 

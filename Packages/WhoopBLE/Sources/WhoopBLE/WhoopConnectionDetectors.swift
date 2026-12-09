@@ -197,23 +197,23 @@ public enum WhoopOffloadProgressCalculator: Sendable {
 
     /// Decide on `HISTORY_COMPLETE` whether it is worth querying a fresh `GET_DATA_RANGE`
     /// to see if substantial backlog still remains on the strap.
-    /// Small tail batches (< 6 chunks) or stagnant trim cursors finish immediately at 100%.
+    /// Tiny tail batches (< 2 chunks) or stagnant trim cursors finish immediately at 100%.
     public static func shouldQueryMoreAfterComplete(
         receivedRecords: Bool,
         trimAdvanced: Bool,
         chunksInBatch: Int,
         batchIndex: Int,
-        maxBatchesPerSession: Int = 25,
+        maxBatchesPerSession: Int = 120,
         liveImuStreaming: Bool,
         isReady: Bool
     ) -> Bool {
         guard receivedRecords, trimAdvanced, !liveImuStreaming, isReady else { return false }
         guard batchIndex < maxBatchesPerSession else { return false }
-        return chunksInBatch >= 6
+        return chunksInBatch >= 2
     }
 
     /// Decide after a fresh post-`HISTORY_COMPLETE` `GET_DATA_RANGE` reply whether to start another batch.
-    /// Requires real remaining pages (> 10) AND verified downward progress so we NEVER spin on stale counters.
+    /// Requires real remaining pages (> 2) AND verified downward progress so we NEVER spin on stale counters.
     public static func shouldLaunchFollowUpBatch(
         freshBacklogPages: Int?,
         previousBatchBacklogPages: Int?,
@@ -221,7 +221,7 @@ public enum WhoopOffloadProgressCalculator: Sendable {
         newestUnix: Int?
     ) -> Bool {
         if let fresh = freshBacklogPages {
-            guard fresh > 10 else { return false }
+            guard fresh > 2 else { return false }
             if let prev = previousBatchBacklogPages, fresh >= prev {
                 return false
             }
