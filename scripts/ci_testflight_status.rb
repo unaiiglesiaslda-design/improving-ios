@@ -70,7 +70,7 @@ app_id = apps_resp.dig("data", 0, "id") || die("App not found for bundleId #{bun
 
 builds_resp = asc_request(
   "GET",
-  "/v1/builds?filter[app]=#{app_id}&sort=-uploadedDate&limit=5&include=preReleaseVersion,buildBetaDetail",
+  "/v1/builds?filter[app]=#{app_id}&sort=-uploadedDate&limit=4&include=preReleaseVersion,buildBetaDetail",
   jwt
 )
 
@@ -87,118 +87,104 @@ included.each do |inc|
 end
 
 builds = builds_resp["data"] || []
-summaries = []
+deep_rows = []
 latest_build = builds.first
 
 builds.each do |b|
+  b_id = b["id"]
   attrs = b["attributes"] || {}
-  pre_id = b.dig("relationships", "preReleaseVersion", "data", "id")
-  det_id = b.dig("relationships", "buildBetaDetail", "data", "id")
-  mkt = pre_versions[pre_id] || "?"
-  det = beta_details[det_id] || {}
   ver = attrs["version"] || "?"
+  pre_id = b.dig("relationships", "preReleaseVersion", "data", "id")
+  mkt = pre_versions[pre_id] || "?"
+  aud = attrs["buildAudienceType"] || "nil"
+  min_os = attrs["minOsVersion"] || "?"
   proc_st = attrs["processingState"] || "?"
-  enc = attrs.key?("usesNonExemptEncryption") ? (attrs["usesNonExemptEncryption"].nil? ? "nil" : attrs["usesNonExemptEncryption"].to_s) : "missing"
-  int_st = det["internalBuildState"] || "?"
-  ext_st = det["externalBuildState"] || "?"
-  auto_n = det.key?("autoNotifyEnabled") ? det["autoNotifyEnabled"].to_s : "?"
-  exp = attrs["expired"].to_s
-  up = (attrs["uploadedDate"] || "?")[0, 19]
-  summaries << "v#{mkt}(b#{ver}) proc=#{proc_st} enc=#{enc} int=#{int_st} ext=#{ext_st} autoNotify=#{auto_n} exp=#{exp} up=#{up}"
+
+  # Direct endpoint query for buildBetaDetail!
+  direct_det = asc_request("GET", "/v1/builds/#{b_id}/buildBetaDetail", jwt, nil, allow_fail: true)
+  det_summary = if direct_det["_error_status"]
+    "direct_err=#{direct_det['_error_status']}(#{direct_det['_error_detail']})"
+  elsif direct_det["data"].nil?
+    "direct_data=nil"
+  else
+    da = direct_det.dig("data", "attributes") || {}
+    "int=#{da['internalBuildState'] || '?'} ext=#{da['externalBuildState'] || '?'} auto=#{da['autoNotifyEnabled']}"
+  end
+
+  deep_rows << "v#{mkt}(b#{ver}) proc=#{proc_st} aud=#{aud} minOS=#{min_os} #{det_summary}"
 end
 
-puts "::notice title=TestFlight Builds::#{summaries.empty? ? 'NO_BUILDS_FOUND' : summaries.join(' || ')}"
+puts "::notice title=TestFlight Deep::#{deep_rows.join(' || ')}"
 
-# Check Beta Groups (non-PII summary only)
-groups_resp = asc_request("GET", "/v1/apps/#{app_id}/betaGroups?limit=50", jwt, nil, allow_fail: true)
+# Inspect internal beta group builds & testers count
+groups_resp = asc_request("GET", "/v1/apps/#{app_id}/betaGroups?limit=20", jwt, nil, allow_fail: true)
 groups = groups_resp["data"] || []
+group_rows = []
 internal_groups = groups.select { |g| g.dig("attributes", "isInternalGroup") == true }
-external_groups = groups.select { |g| g.dig("attributes", "isInternalGroup") != true }
-all_builds_internal = internal_groups.count { |g| g.dig("attributes", "hasAccessToAllBuilds") == true }
 
-group_summary = "internal=#{internal_groups.length}(allBuilds=#{all_builds_internal}) external=#{external_groups.length}"
-if groups_resp["_error_status"]
-  group_summary += " err=#{groups_resp['_error_status']}"
+internal_groups.each_with_index do |g, idx|
+  gid = g["id"]
+  ga = g["attributes"] || {}
+  gb_resp = asc_request("GET", "/v1/betaGroups/#{gid}/builds?limit=6", jwt, nil, allow_fail: true)
+  gb_vers = (gb_resp["data"] || []).map { |x| "b#{x.dig('attributes', 'version')}" }.join(",")
+  gt_resp = asc_request("GET", "/v1/betaGroups/#{gid}/betaTesters?limit=20", jwt, nil, allow_fail: true)
+  gt_count = (gt_resp["data"] || []).length
+  group_rows << "grp#{idx}:allBuilds=#{ga['hasAccessToAllBuilds']} testers=#{gt_count} builds=[#{gb_vers}]"
 end
-puts "::notice title=TestFlight Groups::#{group_summary}"
+puts "::notice title=TestFlight GroupBuilds::#{group_rows.empty? ? 'none' : group_rows.join(' || ')}"
 
-# Attempt safe automatic fixes on latest build if VALID
-fixes = []
+# Try explicit notification + check what Apple returns for latest build
+actions = []
 if latest_build
   b_id = latest_build["id"]
-  b_attrs = latest_build["attributes"] || {}
-  b_ver = b_attrs["version"] || "?"
-  b_proc = b_attrs["processingState"]
-  det_id = latest_build.dig("relationships", "buildBetaDetail", "data", "id")
-  det = beta_details[det_id] || {}
+  b_ver = latest_build.dig("attributes", "version") || "?"
 
-  if b_proc == "VALID"
-    # 1. Clear missing export compliance if usesNonExemptEncryption is nil
-    if b_attrs["usesNonExemptEncryption"].nil?
-      r = asc_request(
-        "PATCH",
-        "/v1/builds/#{b_id}",
-        jwt,
-        {
-          data: {
-            type: "builds",
-            id: b_id,
-            attributes: { usesNonExemptEncryption: false },
-          },
-        },
-        allow_fail: true
-      )
-      if r["_error_status"]
-        fixes << "enc_patch_err=#{r['_error_status']}"
-      else
-        fixes << "cleared_missing_compliance_b#{b_ver}"
-      end
-    end
-
-    # 2. Ensure autoNotifyEnabled is true
-    if det_id && det["autoNotifyEnabled"] == false
-      r = asc_request(
+  # Check direct buildBetaDetail id
+  direct_det = asc_request("GET", "/v1/builds/#{b_id}/buildBetaDetail", jwt, nil, allow_fail: true)
+  det_id = direct_det.dig("data", "id")
+  if det_id
+    da = direct_det.dig("data", "attributes") || {}
+    if da["autoNotifyEnabled"] == false
+      pr = asc_request(
         "PATCH",
         "/v1/buildBetaDetails/#{det_id}",
         jwt,
-        {
-          data: {
-            type: "buildBetaDetails",
-            id: det_id,
-            attributes: { autoNotifyEnabled: true },
-          },
-        },
+        { data: { type: "buildBetaDetails", id: det_id, attributes: { autoNotifyEnabled: true } } },
         allow_fail: true
       )
-      if r["_error_status"]
-        fixes << "autonotify_err=#{r['_error_status']}"
-      else
-        fixes << "enabled_autoNotify_b#{b_ver}"
-      end
+      actions << (pr["_error_status"] ? "patch_auto_err=#{pr['_error_status']}" : "enabled_autoNotify")
     end
-
-    # 3. Ensure build is attached to any internal group that does not auto-include all builds
-    internal_groups.each_with_index do |g, idx|
-      next if g.dig("attributes", "hasAccessToAllBuilds") == true
-      gid = g["id"]
-      r = asc_request(
-        "POST",
-        "/v1/betaGroups/#{gid}/relationships/builds",
-        jwt,
-        { data: [{ type: "builds", id: b_id }] },
-        allow_fail: true
-      )
-      if r["_error_status"]
-        fixes << "attach_internal_#{idx}_err=#{r['_error_status']}"
-      else
-        fixes << "attached_b#{b_ver}_to_internal_group_#{idx}"
-      end
-    end
-  else
-    fixes << "latest_b#{b_ver}_not_valid_yet(proc=#{b_proc})"
   end
-else
-  fixes << "no_builds_found"
+
+  # Trigger TestFlight notification for latest build (if already ready, pushes immediately; if blocked, reveals exact Apple reason!)
+  notif_resp = asc_request(
+    "POST",
+    "/v1/buildBetaNotifications",
+    jwt,
+    {
+      data: {
+        type: "buildBetaNotifications",
+        relationships: {
+          build: { data: { type: "builds", id: b_id } },
+        },
+      },
+    },
+    allow_fail: true
+  )
+  if notif_resp["_error_status"]
+    actions << "notify_b#{b_ver}_err=#{notif_resp['_error_status']}:#{notif_resp['_error_detail']}"
+  else
+    actions << "notify_b#{b_ver}_SENT_OK"
+  end
+
+  # Also check latest build betaAppReviewSubmission or processing diagnostics via buildBundles
+  bundles_resp = asc_request("GET", "/v1/builds/#{b_id}/buildBundles?limit=5", jwt, nil, allow_fail: true)
+  if bundles_resp["_error_status"]
+    actions << "bundles_err=#{bundles_resp['_error_status']}"
+  else
+    btypes = (bundles_resp["data"] || []).map { |x| "#{x.dig('attributes', 'bundleType')}:#{x.dig('attributes', 'platformBuild')}" }.join(",")
+    actions << "bundles=[#{btypes}]"
+  end
 end
 
-puts "::notice title=TestFlight AutoFix::#{fixes.empty? ? 'none_needed' : fixes.join(' ; ')}"
+puts "::notice title=TestFlight Action::#{actions.join(' || ')}"
