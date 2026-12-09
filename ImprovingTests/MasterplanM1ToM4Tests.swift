@@ -1401,4 +1401,114 @@ final class MasterplanM1ToM4Tests: XCTestCase {
         XCTAssertEqual(d0850.fusionProvenance?.whoopHrvMs ?? 0, d0850.hrvMs ?? -1, accuracy: 0.1, "Provenance whoopHrvMs must stay 100% aligned with locked HRV")
         XCTAssertTrue(d0850.hrvAuditEvents?.contains(where: { $0.reason.contains("Sueño extendido") }) == true, "Extended sleep reopen must be logged in hrvAuditEvents")
     }
+
+    // MARK: - B.5, B.7 & C.9 Regressions: Dismissed Coaching Persistence, Chat Cleanup & Short-Phrase Memory Undo
+
+    @MainActor
+    func testDismissedCoachingKeysPersistAcrossSqliteReload() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("improving_dismiss_coach_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let url = tmpDir.appendingPathComponent("state.json")
+
+        let store = ImprovingStore(persistenceURL: url)
+        XCTAssertFalse(store.isCoachingMessageDismissed(for: .hoy))
+        store.dismissedCoachingSlotKeys.insert("hoy_2025-01-01_b2_2025-01-01_stale")
+        store.dismissCoachingMessage(for: .hoy)
+        XCTAssertTrue(store.isCoachingMessageDismissed(for: .hoy))
+        XCTAssertFalse(store.dismissedCoachingSlotKeys.contains("hoy_2025-01-01_b2_2025-01-01_stale"), "Stale >7d dismissed coaching keys must be pruned")
+
+        store.persistState(immediate: true)
+        let reloaded = ImprovingStore(persistenceURL: url)
+        XCTAssertTrue(reloaded.isCoachingMessageDismissed(for: .hoy), "Dismissed coaching banners must persist across SQLite WAL restarts")
+        XCTAssertFalse(reloaded.dismissedCoachingSlotKeys.contains("hoy_2025-01-01_b2_2025-01-01_stale"))
+        XCTAssertFalse(reloaded.isCoachingMessageDismissed(for: .sueno))
+    }
+
+    @MainActor
+    func testShortHighSignalMemoriesAndUndoUpdateRollback() throws {
+        // 1. Short high-signal personal statements (>= 8 chars) pass zero-token pre-filter while greetings stay blocked
+        XCTAssertTrue(CoachConsciousnessEngine.shouldDistill(userPrompt: "Soy celíaco"))
+        XCTAssertEqual(CoachConsciousnessEngine.inferCategory(for: "Soy celíaco"), .nutrition)
+        XCTAssertTrue(CoachConsciousnessEngine.shouldDistill(userPrompt: "Tengo gripe"))
+        XCTAssertEqual(CoachConsciousnessEngine.inferCategory(for: "Tengo gripe"), .temporaryContext)
+        XCTAssertTrue(CoachConsciousnessEngine.shouldDistill(userPrompt: "Tengo hernia"))
+        XCTAssertEqual(CoachConsciousnessEngine.inferCategory(for: "Tengo hernia"), .healthInjury)
+        XCTAssertFalse(CoachConsciousnessEngine.shouldDistill(userPrompt: "Hola qué tal"))
+        XCTAssertFalse(CoachConsciousnessEngine.shouldDistill(userPrompt: "ok"))
+
+        // 2. Updating a memory stores previousContent & undo rolls it back instead of deleting!
+        let existing = CoachMemoryRecord(
+            id: "mem_shoulder_1",
+            content: "Dolor leve en hombro derecho",
+            category: .healthInjury,
+            importance: .high,
+            origin: .autoExtracted,
+            expiresAtEpoch: nil
+        )
+        let updateOp = CoachMemoryOperation(
+            action: .update,
+            content: "Dolor moderado en hombro derecho al hacer press de banca",
+            category: .healthInjury,
+            importance: .critical,
+            ttlDays: 14,
+            matchText: "hombro derecho"
+        )
+        let applied = CoachConsciousnessEngine.applyOperations(
+            [updateOp],
+            to: [existing],
+            threadId: "thread_1",
+            autoSave: true,
+            nowEpoch: 1_765_250_000
+        )
+        let ev = try XCTUnwrap(applied.events.first)
+        XCTAssertEqual(ev.kind, .updated)
+        XCTAssertEqual(ev.previousContent, "Dolor leve en hombro derecho")
+        XCTAssertEqual(ev.previousCategory, .healthInjury)
+        XCTAssertNil(ev.previousExpiresAtEpoch)
+
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("improving_mem_undo_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("state.json"))
+        store.coachMemories = applied.memories
+        let msg = CoachChatMessage(
+            id: "msg_ai_1",
+            isUser: false,
+            text: "Tomo nota de la molestia en el hombro.",
+            timestampLabel: "10:15",
+            isSuggestionChip: false,
+            memoryEvents: [ev]
+        )
+        store.coachMessages = [msg]
+
+        store.undoMemoryChatEvent(messageId: "msg_ai_1", eventId: ev.id)
+        let restored = try XCTUnwrap(store.coachMemories.first(where: { $0.id == "mem_shoulder_1" }))
+        XCTAssertEqual(restored.content, "Dolor leve en hombro derecho", "Undoing an .updated memory event must roll back previousContent instead of wiping the record")
+        XCTAssertEqual(restored.category, .healthInjury)
+        XCTAssertNil(restored.expiresAtEpoch)
+    }
+
+    @MainActor
+    func testStartNewCleanChatStripsEmptyStreamingPlaceholderAndRefreshesTitleOnDelete() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("improving_chat_clean_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("state.json"))
+
+        let m1 = CoachChatMessage(id: "u1", isUser: true, text: "Primer mensaje de prueba", timestampLabel: "09:00", isSuggestionChip: false)
+        let m2 = CoachChatMessage(id: "u2", isUser: true, text: "Segundo mensaje importante", timestampLabel: "09:01", isSuggestionChip: false)
+        let emptyStream = CoachChatMessage(id: "a_stream", isUser: false, text: "   ", timestampLabel: "09:01", isSuggestionChip: false, isStreaming: true)
+        store.coachMessages = [m1, m2, emptyStream]
+
+        store.startNewCleanChat()
+        XCTAssertTrue(store.coachMessages.isEmpty)
+        let archived = try XCTUnwrap(store.coachThreads.first)
+        XCTAssertEqual(archived.messages.count, 2, "Empty unfinished streaming placeholder must be stripped before archiving thread")
+        XCTAssertEqual(archived.title, "Primer mensaje de prueba")
+
+        store.selectCoachThread(archived.id)
+        store.deleteCoachMessage(id: "u1")
+        XCTAssertEqual(store.coachThreads.first?.title, "Segundo mensaje importante", "Deleting the first user message must refresh the archived thread title")
+    }
 }

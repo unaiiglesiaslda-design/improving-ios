@@ -679,6 +679,11 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                     self.sendCommandOnQueue(.toggleRealtimeHR, payload: [0x01], withResponse: true)
                 }
                 self.emit(.log("IMU 100 Hz detenido en \(self.connectedModel?.displayName ?? "WHOOP")"))
+                // Gently recover any 5-min historical bins paused during the live strength session
+                self.bleQueue.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                    guard let self, !self.liveImuStreamingEnabled else { return }
+                    self.triggerBackfillOnQueue(trigger: .foreground)
+                }
             }
         }
     }

@@ -261,6 +261,15 @@ struct WorkoutDetailScreen: View {
                 exerciseName: ctx.exerciseName,
                 setNumber: ctx.setNumber,
                 setEntry: ctx.setEntry,
+                onUpdateSet: { newW, newR in
+                    var updated = w.loggedExercises ?? []
+                    if let exIdx = updated.firstIndex(where: { $0.name.lowercased() == ctx.exerciseName.lowercased() }),
+                       let sIdx = updated[exIdx].sets.firstIndex(where: { $0.id == ctx.setEntry.id }) {
+                        updated[exIdx].sets[sIdx].weightKg = max((newW * 2.0).rounded() / 2.0, 0.0)
+                        updated[exIdx].sets[sIdx].reps = max(newR, 1)
+                        store.saveWorkoutExercises(workoutId: w.id, dateIso: iso, exercises: updated)
+                    }
+                },
                 onClose: { inspectedFinishedSet = nil }
             )
         }

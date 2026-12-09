@@ -464,7 +464,11 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         let sleepIsWatch = day.hasRecordedSleep && !(day.sleepSession?.sourceName?.uppercased().contains("WHOOP") ?? false)
         let hrvIsWatch = day.watchBaselineHrvMs != nil
             || (day.hrvMs != nil && !(day.hrvSourceDeviceLabel?.uppercased().contains("WHOOP") ?? false) && !(day.hrvMethodLabel?.uppercased().contains("WHOOP 4.0") ?? false) && !(day.hrvMethodLabel?.uppercased().contains("WHOOP 5.0") ?? false))
-        let watchWorkouts = day.workouts.filter { !($0.sourceName?.uppercased().contains("WHOOP") ?? false) && !$0.id.hasPrefix("whoop_ble_") }
+        let watchWorkouts = day.workouts.filter {
+            !($0.sourceName?.uppercased().contains("WHOOP") ?? false)
+                && !$0.id.hasPrefix("whoop_ble_")
+                && !$0.id.hasPrefix("vbt_")
+        }
 
         let seeded = WatchRawDaySnapshot(
             dateIso: day.dateIso,
@@ -814,6 +818,10 @@ struct CoachMemoryChatEvent: Identifiable, Codable, Equatable, Hashable, Sendabl
     var ttlDays: Int? = nil
     var isUndone: Bool = false
     var isAccepted: Bool = true
+    /// Preserved prior values for `.updated` events so tapping "Deshacer" rolls back cleanly instead of deleting the memory.
+    var previousContent: String? = nil
+    var previousCategory: CoachMemoryCategory? = nil
+    var previousExpiresAtEpoch: Double? = nil
 }
 
 // MARK: - Automatic Device Wear-State Detection & Dual-Sensor Mode Switching

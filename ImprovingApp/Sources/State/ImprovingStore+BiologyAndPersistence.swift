@@ -1457,7 +1457,8 @@ extension ImprovingStore {
             coachEpisodes: Array(coachEpisodes.prefix(12)),
             coachAutoMemoryMode: coachAutoMemoryMode,
             physiologyCalibrationVersion: physiologyCalibrationVersion,
-            autoSensorModeSwitchingEnabled: autoSensorModeSwitchingEnabled
+            autoSensorModeSwitchingEnabled: autoSensorModeSwitchingEnabled,
+            dismissedCoachingSlotKeys: Array(dismissedCoachingSlotKeys).sorted()
         )
     }
 
@@ -2135,6 +2136,10 @@ extension ImprovingStore {
         if let mindful = snap.useMindfulMorningHrv { useMindfulMorningHrv = mindful }
         if let fMode = snap.dualSensorFusionMode { dualSensorFusionMode = fMode }
         if let autoSwitch = snap.autoSensorModeSwitchingEnabled { autoSensorModeSwitchingEnabled = autoSwitch }
+        if let dismissed = snap.dismissedCoachingSlotKeys {
+            let cutoffIso = isoFormatter.string(from: Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date())
+            dismissedCoachingSlotKeys = Self.pruneDismissedCoachingSlotKeys(Set(dismissed), cutoffIso: cutoffIso)
+        }
         if let wModelRaw = snap.preferredWhoopModelRaw, let wModel = WhoopModel(rawValue: wModelRaw) {
             preferredWhoopModel = wModel
             whoopDeviceName = wModel.displayName

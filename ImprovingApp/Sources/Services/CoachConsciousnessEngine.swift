@@ -58,19 +58,20 @@ enum CoachConsciousnessEngine {
     /// while admitting personal context, injuries, goals, preferences, schedules, and temporary life states.
     static func shouldDistill(userPrompt: String) -> Bool {
         let trimmed = userPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 16 else { return false }
+        guard trimmed.count >= 8 else { return false }
         let folded = normalizeText(trimmed)
 
         // Reject trivial greetings/acks even if slightly padded
         let trivialExact: Set<String> = [
-            "hola", "buenos dias", "buenas tardes", "buenas noches", "gracias", "muchas gracias",
-            "ok", "vale", "perfecto", "genial", "entendido", "de acuerdo", "si", "no"
+            "hola", "hola que tal", "buenos dias", "buenas tardes", "buenas noches", "gracias", "muchas gracias",
+            "ok", "vale", "perfecto", "genial", "entendido", "de acuerdo", "si", "no", "como voy", "que tal"
         ]
         if trivialExact.contains(folded) { return false }
 
         // Positive personal / durable / temporal signal markers
         let signalTokens: [String] = [
             "tengo ", "llevo ", "sufro", "me duele", "molestia", "lesion", "tendinitis", "sobrecarga",
+            "hernia", "menisco", "esguince", "rotura", "operado", "cirugia", "fisio", "asma", "diabet", "hipertens", "embaraz",
             "curado", "se me paso", "ya no me duele", "recuperado de",
             "alerg", "intoleran", "celiac", "lactosa", "gluten", "vegano", "vegetariano",
             "odio ", "no me gusta", "me encanta", "prefiero", "evito ", "no como", "suelo ",
@@ -78,7 +79,7 @@ enum CoachConsciousnessEngine {
             "trabajo ", "turno", "horario", "entreno ", "gimnasio", "en casa", "mancuernas", "barra",
             "tomo ", "creatina", "magnesio", "suplemento", "medicacion", "cafeina", "ayuno",
             "resfriado", "catarro", "gripe", "fiebre", "enfermo", "examenes", "viaje", "vacaciones", "boda", "estresado", "esta semana", "estos dias", "hasta el ",
-            "recuerda", "apunta", "guarda en memoria", "ten en cuenta", "soy ", "mi rutina", "me levanto", "me acuesto", "ceno "
+            "recuerda", "apunta", "guarda en memoria", "ten en cuenta", "soy ", "mi rutina", "me levanto", "me acuesto", "ceno ", "peso ", "mido "
         ]
         if signalTokens.contains(where: { folded.contains($0) }) {
             return true
@@ -105,10 +106,10 @@ enum CoachConsciousnessEngine {
         if ["resfriado", "catarro", "gripe", "fiebre", "viaje", "examenes", "esta semana", "estos dias", "vacaciones", "boda", "agujetas"].contains(where: { f.contains($0) }) {
             return .temporaryContext
         }
-        if ["lesion", "dolor", "molestia", "hombro", "rodilla", "lumbar", "espalda", "tobillo", "tendinitis", "suplement", "creatina", "magnesio", "medicacion", "asma"].contains(where: { f.contains($0) }) {
+        if ["lesion", "dolor", "molestia", "hombro", "rodilla", "lumbar", "espalda", "tobillo", "tendinitis", "hernia", "menisco", "esguince", "rotura", "operado", "cirugia", "fisio", "diabet", "hipertens", "embaraz", "suplement", "creatina", "magnesio", "medicacion", "asma"].contains(where: { f.contains($0) }) {
             return .healthInjury
         }
-        if ["lactosa", "gluten", "alerg", "intoleran", "vegano", "vegetariano", "no como", "odio ", "ceno ", "desayuno", "proteina", "dieta", "salmon", "huevo", "cafe"].contains(where: { f.contains($0) }) {
+        if ["lactosa", "gluten", "celiac", "alerg", "intoleran", "vegano", "vegetariano", "no como", "odio ", "ceno ", "desayuno", "proteina", "dieta", "salmon", "huevo", "cafe"].contains(where: { f.contains($0) }) {
             return .nutrition
         }
         if ["objetivo", "meta ", "maraton", "carrera", "definicion", "volumen", "bajar grasa", "ganar musculo", "longevidad", "competicion", "marca"].contains(where: { f.contains($0) }) {
@@ -242,6 +243,9 @@ enum CoachConsciousnessEngine {
                 guard !clipped.isEmpty else { continue }
                 let targetQuery = (op.matchText?.isEmpty == false ? op.matchText! : clipped)
                 if let idx = findBestActiveMatch(query: targetQuery) {
+                    let prevContent = list[idx].content
+                    let prevCategory = list[idx].category
+                    let prevExpires = list[idx].expiresAtEpoch
                     let ttl = sanitizeTtlDays(op.ttlDays, category: op.category)
                     if autoSave {
                         list[idx].content = clipped
@@ -258,7 +262,10 @@ enum CoachConsciousnessEngine {
                         summaryText: clipped,
                         ttlDays: ttl,
                         isUndone: false,
-                        isAccepted: autoSave
+                        isAccepted: autoSave,
+                        previousContent: prevContent,
+                        previousCategory: prevCategory,
+                        previousExpiresAtEpoch: prevExpires
                     ))
                     continue
                 }
@@ -271,6 +278,9 @@ enum CoachConsciousnessEngine {
                 if let dupIdx = list.indices.first(where: { !list[$0].isArchived && (normalizeText(list[$0].content) == normalizeText(clipped) || jaccardSimilarity(list[$0].content, clipped) >= 0.58) }) {
                     // Only emit update if new text adds meaningful specificity
                     if clipped.count > list[dupIdx].content.count + 8 {
+                        let prevContent = list[dupIdx].content
+                        let prevCategory = list[dupIdx].category
+                        let prevExpires = list[dupIdx].expiresAtEpoch
                         let ttl = sanitizeTtlDays(op.ttlDays, category: op.category)
                         if autoSave {
                             list[dupIdx].content = clipped
@@ -285,7 +295,10 @@ enum CoachConsciousnessEngine {
                             summaryText: clipped,
                             ttlDays: ttl,
                             isUndone: false,
-                            isAccepted: autoSave
+                            isAccepted: autoSave,
+                            previousContent: prevContent,
+                            previousCategory: prevCategory,
+                            previousExpiresAtEpoch: prevExpires
                         ))
                     }
                     continue

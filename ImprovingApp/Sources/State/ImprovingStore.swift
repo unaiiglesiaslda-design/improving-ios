@@ -138,6 +138,7 @@ final class ImprovingStore {
         var coachAutoMemoryMode: CoachAutoMemoryMode? = nil
         var physiologyCalibrationVersion: Int? = nil
         var autoSensorModeSwitchingEnabled: Bool? = nil
+        var dismissedCoachingSlotKeys: [String]? = nil
     }
 
     /// Shared app-wide store instance booted synchronously from `ImprovingAppDelegate` for background BLE state restoration.
@@ -191,6 +192,7 @@ final class ImprovingStore {
             )
         } else {
             liveStrengthSession.ensureWhoopImuStreamingIfConnected(store: self)
+            liveStrengthSession.ensureLiveActivityActiveIfRunning()
         }
         showLiveWorkoutModal = true
     }

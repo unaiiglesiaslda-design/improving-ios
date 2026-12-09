@@ -46,6 +46,7 @@ final class LiveStrengthSessionController {
     var selectedSecondaryMuscles: [MuscleGroupKind] = [.biceps, .espaldaAlta]
 
     // Active sensors (Phase 1 WHOOP 100 Hz + Phase 3 Watch 50 Hz Bi-Wrist)
+    var isRepDetectionArmed: Bool = true
     var whoopImuStreaming: Bool = false
     var whoopPacketsReceived: Int = 0
     var watchMotionActive: Bool = false
@@ -129,6 +130,7 @@ final class LiveStrengthSessionController {
         self.startedFromWatch = fromWatch
         self.startedAt = startedAt
         self.isPaused = false
+        self.isRepDetectionArmed = true
         self.elapsedSeconds = max(Int(Date().timeIntervalSince(startedAt)), 0)
         self.targetWorkoutIdToAttach = attachToWorkoutId
         self.targetWorkoutDateIso = attachDateIso
@@ -159,6 +161,7 @@ final class LiveStrengthSessionController {
         self.maxHrRef = Double(max(norms.maxHrBpm, 145))
 
         coordinator.resetSet(keepWaveHistory: false)
+        coordinator.setCountingArmed(true)
         coordinator.configure(
             exerciseName: selectedExerciseName,
             weightKg: selectedWeightKg,
@@ -244,7 +247,8 @@ final class LiveStrengthSessionController {
         stopTicker()
 
         // Archive any recorded VBT exercises so the incoming Watch/HealthKit finished workout links them automatically!
-        if !recordedExercises.isEmpty {
+        let hasRecorded = !recordedExercises.isEmpty
+        if hasRecorded {
             let iso = store.isoFormatter.string(from: startedAt)
             let arch = PendingLiveVbtArchive(
                 sessionId: sessionId,
@@ -262,6 +266,58 @@ final class LiveStrengthSessionController {
         isSessionActive = false
         smartRest = nil
         WorkoutLiveActivityManager.shared.endAll()
+
+        // Immediately link to any already-imported Watch workout, or pull the freshly finished HKWorkout right away!
+        if hasRecorded {
+            let linkedNow = attachPendingLiveExercisesIfMatched(into: &store.realHistory)
+            if linkedNow {
+                store.dataRevision += 1
+                store.persistState()
+            } else {
+                #if os(iOS)
+                if store.healthKitAuthorized && store.customPersistenceURL == nil {
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 2_500_000_000)
+                        await store.syncRecentAppleHealth(days: 1, showBanner: false)
+                    }
+                }
+                #endif
+            }
+        }
+    }
+
+    /// Re-launches or refreshes the iOS Dynamic Island & Lock Screen Live Activity when returning to foreground
+    /// (crucial when the session started from Apple Watch while the iPhone screen was locked!).
+    func ensureLiveActivityActiveIfRunning() {
+        guard isSessionActive else { return }
+        pushLiveActivityUpdate(force: true)
+    }
+
+    /// Arms or pauses automatic rep counting while walking between machines or changing plates
+    /// without stopping HR, clock, or 6-axis gravity tracking.
+    func setRepDetectionArmed(_ armed: Bool, store: ImprovingStore) {
+        guard isRepDetectionArmed != armed else { return }
+        if !armed && !currentSetReps.isEmpty {
+            closeCurrentSetIfNeeded(store: store)
+        }
+        isRepDetectionArmed = armed
+        coordinator.setCountingArmed(armed)
+        if !armed {
+            currentPhase = .rest
+        }
+        pushLiveActivityUpdate(force: true)
+    }
+
+    /// Allows editing weight & reps on any already-finished set inside the live session while keeping all VBT telemetry intact.
+    func updateRecordedSet(exerciseName: String, setId: String, newWeightKg: Double, newReps: Int, store: ImprovingStore) {
+        let cleanWeight = max((newWeightKg * 2.0).rounded() / 2.0, 0.0)
+        let cleanReps = max(newReps, 1)
+        guard let exIdx = recordedExercises.firstIndex(where: { $0.name.lowercased() == exerciseName.lowercased() }),
+              let sIdx = recordedExercises[exIdx].sets.firstIndex(where: { $0.id == setId }) else { return }
+        recordedExercises[exIdx].sets[sIdx].weightKg = cleanWeight
+        recordedExercises[exIdx].sets[sIdx].reps = cleanReps
+        persistLiveDraftArchive(store: store)
+        pushLiveActivityUpdate(force: true)
     }
 
     // MARK: - WHOOP 4.0 / 5.0 100 Hz Raw IMU Ingestion

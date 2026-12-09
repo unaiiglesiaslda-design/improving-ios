@@ -1956,7 +1956,7 @@ extension ImprovingStore {
         persistState()
     }
 
-    func syncCurrentChatIntoThreads(updatedAtLabel: String) {
+    func syncCurrentChatIntoThreads(updatedAtLabel: String, refreshTitle: Bool = false) {
         guard !coachMessages.isEmpty else { return }
         let todayIso = isoFormatter.string(from: Date())
         let firstUserText = coachMessages.first(where: { $0.isUser })?.text ?? "Conversación"
@@ -1965,7 +1965,9 @@ extension ImprovingStore {
         if let activeId = activeCoachThreadId, let idx = coachThreads.firstIndex(where: { $0.id == activeId }) {
             coachThreads[idx].messages = coachMessages
             coachThreads[idx].updatedAtLabel = updatedAtLabel
-            if coachThreads[idx].title.isEmpty { coachThreads[idx].title = cleanTitle }
+            if coachThreads[idx].title.isEmpty || refreshTitle {
+                coachThreads[idx].title = cleanTitle.isEmpty ? "Consulta Coach IA" : cleanTitle
+            }
             let updated = coachThreads.remove(at: idx)
             coachThreads.insert(updated, at: 0)
         } else {
@@ -2028,13 +2030,26 @@ extension ImprovingStore {
     }
 
     func startNewCleanChat() {
-        // Preserve any active messages inside chat history before opening a fresh conversation
+        // Cancel any in-flight reply first so streaming tokens cannot mutate the archived thread.
+        coachReplyTask?.cancel()
+        coachReplyTask = nil
+
+        // Strip empty unfinished streaming placeholders and freeze any partial assistant text before archiving.
+        coachMessages.removeAll { msg in
+            msg.isStreaming
+                && msg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && msg.appliedActions.isEmpty
+                && msg.memoryEvents.isEmpty
+        }
+        for idx in coachMessages.indices where coachMessages[idx].isStreaming {
+            coachMessages[idx].isStreaming = false
+        }
+
+        // Preserve any remaining non-empty messages inside chat history before opening a fresh conversation
         if !coachMessages.isEmpty {
             let lastTs = coachMessages.last?.timestampLabel ?? AppFormatters.hhmmString(from: Date())
             syncCurrentChatIntoThreads(updatedAtLabel: lastTs)
         }
-        coachReplyTask?.cancel()
-        coachReplyTask = nil
         coachMessages = []
         activeCoachThreadId = nil
         activeCoachInteractionId = nil
@@ -2046,6 +2061,12 @@ extension ImprovingStore {
     func deleteCoachMessage(id: String) {
         guard let idx = coachMessages.firstIndex(where: { $0.id == id }) else { return }
         let removed = coachMessages.remove(at: idx)
+        if removed.isStreaming {
+            coachReplyTask?.cancel()
+            coachReplyTask = nil
+            isCoachThinking = false
+            activeCoachInteractionId = nil
+        }
         if let fn = removed.attachedPhotoFilename {
             MealPhotoStorage.deletePhoto(filename: fn)
         }
@@ -2056,13 +2077,31 @@ extension ImprovingStore {
             }
         } else {
             let ts = coachMessages.last?.timestampLabel ?? AppFormatters.hhmmString(from: Date())
-            syncCurrentChatIntoThreads(updatedAtLabel: ts)
+            syncCurrentChatIntoThreads(updatedAtLabel: ts, refreshTitle: removed.isUser)
         }
         persistState()
     }
 
+    /// Prunes dismissed coaching banner keys older than `cutoffIso` (`yyyy-MM-dd`).
+    /// Key format from `coachingSlotKey(for:)`: `"<section>_<yyyy-MM-dd>_b<0..5>_<selectedDateIso>_<signature>"`.
+    static func pruneDismissedCoachingSlotKeys(_ keys: Set<String>, cutoffIso: String) -> Set<String> {
+        keys.filter { key in
+            let parts = key.split(separator: "_")
+            if parts.count >= 2 {
+                let isoCandidate = String(parts[1])
+                if isoCandidate.count == 10, isoCandidate.contains("-") {
+                    return isoCandidate >= cutoffIso
+                }
+            }
+            return true
+        }
+    }
+
     func dismissCoachingMessage(for section: CoachingSection) {
         dismissedCoachingSlotKeys.insert(coachingSlotKey(for: section))
+        let cutoffIso = isoFormatter.string(from: Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date())
+        dismissedCoachingSlotKeys = Self.pruneDismissedCoachingSlotKeys(dismissedCoachingSlotKeys, cutoffIso: cutoffIso)
+        persistState()
     }
 
     func isCoachingMessageDismissed(for section: CoachingSection) -> Bool {
@@ -2246,8 +2285,22 @@ extension ImprovingStore {
         guard !ev.isUndone else { return }
         coachMessages[mIdx].memoryEvents[eIdx].isUndone = true
         switch ev.kind {
-        case .added, .updated:
+        case .added:
             coachMemories.removeAll { $0.id == ev.memoryId }
+        case .updated:
+            if let prevContent = ev.previousContent,
+               let memIdx = coachMemories.firstIndex(where: { $0.id == ev.memoryId }) {
+                coachMemories[memIdx].content = prevContent
+                if let prevCategory = ev.previousCategory {
+                    coachMemories[memIdx].category = prevCategory
+                }
+                coachMemories[memIdx].expiresAtEpoch = ev.previousExpiresAtEpoch
+                coachMemories[memIdx].isArchived = false
+                coachMemories[memIdx].archivedReason = nil
+                coachMemories[memIdx].updatedAtEpoch = Date().timeIntervalSince1970
+            } else {
+                coachMemories.removeAll { $0.id == ev.memoryId }
+            }
         case .resolved:
             restoreCoachMemory(id: ev.memoryId)
         case .proposed:

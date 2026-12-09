@@ -159,6 +159,7 @@ extension ImprovingStore {
             shortcutTimeoutTask?.cancel()
         }
         scanAutoSyncInboxIfNeeded(force: false, showBanner: false)
+        liveStrengthSession.ensureLiveActivityActiveIfRunning()
         whoopBleReader.setAppInBackground(false)
         if !whoopConnected && !whoopScanning {
             _ = whoopBleReader.reconnectLastStrapIfKnown(model: preferredWhoopModel)

@@ -214,6 +214,10 @@ extension DualSensorFusionEngine {
             // Preserve user nap decisions (manual / confirmed / dismissed / didNotify) and manual non-HK/non-WHOOP workouts
             d.napSessions = existing?.napSessions
             let manualWorkouts: [EffortEventItem] = (existing?.workouts ?? []).filter { w in
+                // Provisional live VBT sessions (`vbt_*`) are user-recorded strength workouts even when their
+                // sourceName mentions "WHOOP VBT"; keep them here so they survive reconciliation or get absorbed
+                // cleanly into an overlapping Watch HKWorkout below.
+                if w.id.hasPrefix("vbt_") { return true }
                 let isHK = (UUID(uuidString: w.id) != nil) && !(w.sourceName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
                 let isWhoop = w.id.hasPrefix("whoop_ble_") || (w.sourceName?.uppercased().contains("WHOOP") ?? false)
                 return !isHK && !isWhoop
@@ -289,6 +293,8 @@ extension DualSensorFusionEngine {
                 }
 
                 // Merge Watch workouts preserving user annotations (RPE, reflection notes, Strength exercises)
+                // AND absorb any provisional `vbt_*` live-strength workout overlapping a real Watch HKWorkout (±15 min)
+                // so finishing from iPhone before HealthKit syncs NEVER leaves duplicate workouts!
                 var mergedWks: [EffortEventItem] = wr.workouts.map { w in
                     if let prev = existingById[w.id] {
                         return ImprovingStore.mergeWorkoutPreservingUserAnnotations(fresh: w, existing: prev)
@@ -297,6 +303,33 @@ extension DualSensorFusionEngine {
                 }
                 let watchIds = Set(mergedWks.map(\.id))
                 for m in manualWorkouts where !watchIds.contains(m.id) {
+                    if m.id.hasPrefix("vbt_"),
+                       let mStart = m.startEpochSec {
+                        let mEnd = mStart + Int64(max(m.totalDurationSec ?? (m.durationMin * 60), 60))
+                        if let overlapTarget = LiveStrengthSessionController.findOverlappingWorkout(
+                            in: mergedWks,
+                            startEp: mStart,
+                            endEp: mEnd
+                        ),
+                           let tIdx = mergedWks.firstIndex(where: { $0.id == overlapTarget.id }) {
+                            var target = mergedWks[tIdx]
+                            if let vbtEx = m.loggedExercises, !vbtEx.isEmpty {
+                                let combined = LiveStrengthSessionController.mergeExercises(
+                                    existing: target.loggedExercises ?? [],
+                                    incoming: vbtEx,
+                                    workoutStartEpochSec: target.startEpochSec
+                                )
+                                target.loggedExercises = combined
+                                target.totalSets = combined.flatMap { $0.sets.filter(\.completed) }.count
+                                let vol = combined.reduce(0.0) { $0 + $1.totalVolumeKg }
+                                target.totalVolumeKg = vol > 0 ? AppleHealthExportImporter.round1(vol) : target.totalVolumeKg
+                            }
+                            if target.rpe == nil { target.rpe = m.rpe }
+                            if target.userNote == nil { target.userNote = m.userNote }
+                            mergedWks[tIdx] = target
+                            continue
+                        }
+                    }
                     mergedWks.append(m)
                 }
                 d.workouts = mergedWks.sorted { ($0.startEpochSec ?? 0) < ($1.startEpochSec ?? 0) }

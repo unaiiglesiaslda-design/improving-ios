@@ -205,6 +205,15 @@ struct LiveStrengthVbtScreen: View {
                     exerciseName: ctx.exerciseName,
                     setNumber: ctx.setNumber,
                     setEntry: ctx.setEntry,
+                    onUpdateSet: { newW, newR in
+                        live.updateRecordedSet(
+                            exerciseName: ctx.exerciseName,
+                            setId: ctx.setEntry.id,
+                            newWeightKg: newW,
+                            newReps: newR,
+                            store: store
+                        )
+                    },
                     onClose: { inspectedSet = nil }
                 )
             }
@@ -412,17 +421,46 @@ struct LiveStrengthVbtScreen: View {
     private var livePhaseWaveformCard: some View {
         BevelCard(cornerRadius: 20) {
             VStack(alignment: .leading, spacing: 12) {
-                HStack {
+                HStack(alignment: .center, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("GRÁFICO DE FASES EN VIVO")
                             .font(ImprovingFont.microLabel(10))
                             .foregroundColor(BevelColors.textMuted)
-                        Text("Empieza a moverte: cuenta reps, velocidad y profundidad solo")
+                        Text(live.isRepDetectionArmed
+                             ? "Empieza a moverte: cuenta reps, velocidad y profundidad solo"
+                             : "Conteo pausado (caminando / cambiando discos)")
                             .font(ImprovingFont.caption(11))
-                            .foregroundColor(BevelColors.textSecondary)
+                            .foregroundColor(live.isRepDetectionArmed ? BevelColors.textSecondary : BevelColors.amberStart)
                     }
                     Spacer()
                     phasePill(live.currentPhase)
+                }
+
+                // 1-tap Arm / Pause rep-detection bar (prevents phantom reps while walking or loading plates!)
+                HStack(spacing: 8) {
+                    Button {
+                        AppHaptics.selection()
+                        live.setRepDetectionArmed(!live.isRepDetectionArmed, store: store)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: live.isRepDetectionArmed ? "pause.circle.fill" : "play.circle.fill")
+                                .font(.system(size: 12, weight: .bold))
+                            Text(live.isRepDetectionArmed ? "Pausar conteo" : "Armar conteo")
+                                .font(ImprovingFont.caption(11.5))
+                                .fontWeight(.bold)
+                        }
+                        .foregroundColor(live.isRepDetectionArmed ? BevelColors.amberStart : BevelColors.emeraldEnd)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(live.isRepDetectionArmed ? BevelColors.amberSoftBg : BevelColors.greenSoftBg))
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    Text(live.isRepDetectionArmed ? "● Sensor armado" : "○ En pausa")
+                        .font(ImprovingFont.microLabel(9.5))
+                        .foregroundColor(live.isRepDetectionArmed ? BevelColors.emeraldEnd : BevelColors.textMuted)
                 }
 
                 // Real-time color-coded Canvas waveform
@@ -961,9 +999,29 @@ struct CompletedSetVbtDetailSheet: View {
     let exerciseName: String
     let setNumber: Int
     let setEntry: WorkoutExerciseSetEntry
+    var onUpdateSet: ((Double, Int) -> Void)?
     let onClose: () -> Void
 
     @State private var scrubbedIndex: Int? = nil
+    @State private var isEditingValues: Bool = false
+    @State private var draftWeightKg: Double
+    @State private var draftReps: Int
+
+    init(
+        exerciseName: String,
+        setNumber: Int,
+        setEntry: WorkoutExerciseSetEntry,
+        onUpdateSet: ((Double, Int) -> Void)? = nil,
+        onClose: @escaping () -> Void
+    ) {
+        self.exerciseName = exerciseName
+        self.setNumber = setNumber
+        self.setEntry = setEntry
+        self.onUpdateSet = onUpdateSet
+        self.onClose = onClose
+        _draftWeightKg = State(initialValue: setEntry.weightKg)
+        _draftReps = State(initialValue: max(setEntry.reps ?? 1, 1))
+    }
 
     var body: some View {
         NavigationStack {
@@ -997,6 +1055,11 @@ struct CompletedSetVbtDetailSheet: View {
                     Button("Cerrar", action: onClose)
                 }
             }
+            .onChange(of: setEntry.id) { _, _ in
+                draftWeightKg = setEntry.weightKg
+                draftReps = max(setEntry.reps ?? 1, 1)
+                isEditingValues = false
+            }
         }
     }
 
@@ -1008,19 +1071,130 @@ struct CompletedSetVbtDetailSheet: View {
                         Text(exerciseName)
                             .font(ImprovingFont.sectionTitle(18))
                             .foregroundColor(BevelColors.textPrimary)
-                        let wText = setEntry.weightKg > 0 ? String(format: "%.1f kg × ", locale: Locale(identifier: "es_ES"), setEntry.weightKg) : "Peso corporal × "
-                        Text("Serie \(setNumber) · \(wText)\(setEntry.reps ?? 0) reps")
+                        let wText = draftWeightKg > 0 ? String(format: "%.1f kg × ", locale: Locale(identifier: "es_ES"), draftWeightKg) : "Peso corporal × "
+                        Text("Serie \(setNumber) · \(wText)\(draftReps) reps")
                             .font(ImprovingFont.body(14))
                             .foregroundColor(BevelColors.textSecondary)
                     }
                     Spacer()
-                    if let sensors = setEntry.vbtTelemetry?.sensorsUsedLabel {
-                        Text(sensors)
-                            .font(ImprovingFont.microLabel(9))
-                            .foregroundColor(BevelColors.emeraldEnd)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(BevelColors.greenSoftBg))
+                    VStack(alignment: .trailing, spacing: 5) {
+                        if let sensors = setEntry.vbtTelemetry?.sensorsUsedLabel {
+                            Text(sensors)
+                                .font(ImprovingFont.microLabel(9))
+                                .foregroundColor(BevelColors.emeraldEnd)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Capsule().fill(BevelColors.greenSoftBg))
+                        }
+                        if onUpdateSet != nil {
+                            Button {
+                                AppHaptics.selection()
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    isEditingValues.toggle()
+                                }
+                            } label: {
+                                Label(isEditingValues ? "Listo" : "Editar peso/reps", systemImage: isEditingValues ? "checkmark" : "pencil")
+                                    .font(ImprovingFont.caption(11))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(BevelColors.skyBlue)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Capsule().fill(BevelColors.skySoftBg))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                if isEditingValues, let onUpdateSet {
+                    Divider().background(BevelColors.divider)
+                    VStack(spacing: 10) {
+                        HStack {
+                            Text("Peso")
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.textSecondary)
+                            Spacer()
+                            Button {
+                                AppHaptics.selection()
+                                draftWeightKg = max(0, draftWeightKg - 2.5)
+                            } label: {
+                                Text("-2,5")
+                                    .font(ImprovingFont.caption(11.5)).fontWeight(.bold)
+                                    .foregroundColor(BevelColors.textPrimary)
+                                    .padding(.horizontal, 9).padding(.vertical, 5)
+                                    .background(Capsule().fill(BevelColors.cardSubtle))
+                            }
+                            .buttonStyle(.plain)
+                            Text(draftWeightKg <= 0 ? "Corporal" : String(format: "%.1f kg", locale: Locale(identifier: "es_ES"), draftWeightKg))
+                                .font(ImprovingFont.cardTitle(14))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textPrimary)
+                                .frame(minWidth: 64)
+                            Button {
+                                AppHaptics.selection()
+                                draftWeightKg = min(400, draftWeightKg + 2.5)
+                            } label: {
+                                Text("+2,5")
+                                    .font(ImprovingFont.caption(11.5)).fontWeight(.bold)
+                                    .foregroundColor(BevelColors.textPrimary)
+                                    .padding(.horizontal, 9).padding(.vertical, 5)
+                                    .background(Capsule().fill(BevelColors.cardSubtle))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        HStack {
+                            Text("Repeticiones")
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.textSecondary)
+                            Spacer()
+                            Button {
+                                AppHaptics.selection()
+                                draftReps = max(1, draftReps - 1)
+                            } label: {
+                                Text("-1")
+                                    .font(ImprovingFont.caption(11.5)).fontWeight(.bold)
+                                    .foregroundColor(BevelColors.textPrimary)
+                                    .padding(.horizontal, 11).padding(.vertical, 5)
+                                    .background(Capsule().fill(BevelColors.cardSubtle))
+                            }
+                            .buttonStyle(.plain)
+                            Text("\(draftReps) reps")
+                                .font(ImprovingFont.cardTitle(14))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textPrimary)
+                                .frame(minWidth: 64)
+                            Button {
+                                AppHaptics.selection()
+                                draftReps = min(100, draftReps + 1)
+                            } label: {
+                                Text("+1")
+                                    .font(ImprovingFont.caption(11.5)).fontWeight(.bold)
+                                    .foregroundColor(BevelColors.textPrimary)
+                                    .padding(.horizontal, 11).padding(.vertical, 5)
+                                    .background(Capsule().fill(BevelColors.cardSubtle))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Button {
+                            AppHaptics.success()
+                            onUpdateSet(draftWeightKg, draftReps)
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                isEditingValues = false
+                            }
+                        } label: {
+                            Text("Guardar ajuste (mantiene telemetría VBT)")
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.bold)
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.emeraldEnd))
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
 

@@ -232,12 +232,17 @@ final class SingleWristVbtProcessor {
     private var gravZ: Double = 1.0
     private var gravityInitialized: Bool = false
 
-    // Adaptive horizontal axis tracking (for seated cable/machine rows)
+    // Adaptive horizontal axis tracking (for seated cable/machine rows, polarity-locked per set!)
     private var horizAxisX: Double = 1.0
     private var horizAxisY: Double = 0.0
     private var horizAxisZ: Double = 0.0
+    private var horizAxisLocked: Bool = false
     private var vertEnergyEma: Double = 0.05
     private var horizEnergyEma: Double = 0.02
+
+    /// Arming toggle so the user can pause rep detection while walking between machines or loading plates
+    /// while keeping 6-axis gravity estimation continuously aligned.
+    var isCountingArmed: Bool = true
 
     // Filtered kinematics
     private var lastSampleTs: Double? = nil
@@ -305,6 +310,7 @@ final class SingleWristVbtProcessor {
         currentPhase = .rest
         setStartTs = nil
         lastActiveMotionTs = nil
+        horizAxisLocked = false
         velocityMs = 0.0
         displacementCm = 0.0
         stillnessSec = 0.0
@@ -404,15 +410,25 @@ final class SingleWristVbtProcessor {
         vertEnergyEma = (1.0 - energyAlpha) * vertEnergyEma + energyAlpha * abs(vertG)
         horizEnergyEma = (1.0 - energyAlpha) * horizEnergyEma + energyAlpha * hMag
 
-        if hMag > 0.14 {
-            let proj = hx * horizAxisX + hy * horizAxisY + hz * horizAxisZ
-            let sign = proj >= 0 ? 1.0 : -1.0
-            let axAlpha = min(dt * 2.5, 0.15)
-            horizAxisX = (1.0 - axAlpha) * horizAxisX + axAlpha * (sign * hx / hMag)
-            horizAxisY = (1.0 - axAlpha) * horizAxisY + axAlpha * (sign * hy / hMag)
-            horizAxisZ = (1.0 - axAlpha) * horizAxisZ + axAlpha * (sign * hz / hMag)
-            let hNorm = max((horizAxisX * horizAxisX + horizAxisY * horizAxisY + horizAxisZ * horizAxisZ).squareRoot(), 1e-6)
-            horizAxisX /= hNorm; horizAxisY /= hNorm; horizAxisZ /= hNorm
+        if hMag > 0.16 {
+            if isCountingArmed && !horizAxisLocked && hMag > 0.22 {
+                // Lock horizontal polarity to the very first strong armed pull/push impulse of the set
+                // so seated cable rows NEVER invert concentric vs eccentric depending on body heading!
+                let polaritySign: Double = (pattern == .pullFromBottom) ? 1.0 : -1.0
+                horizAxisX = polaritySign * hx / hMag
+                horizAxisY = polaritySign * hy / hMag
+                horizAxisZ = polaritySign * hz / hMag
+                horizAxisLocked = true
+            } else {
+                let proj = hx * horizAxisX + hy * horizAxisY + hz * horizAxisZ
+                let sign = proj >= 0 ? 1.0 : -1.0
+                let axAlpha = horizAxisLocked ? min(dt * 0.8, 0.04) : min(dt * 2.5, 0.15)
+                horizAxisX = (1.0 - axAlpha) * horizAxisX + axAlpha * (sign * hx / hMag)
+                horizAxisY = (1.0 - axAlpha) * horizAxisY + axAlpha * (sign * hy / hMag)
+                horizAxisZ = (1.0 - axAlpha) * horizAxisZ + axAlpha * (sign * hz / hMag)
+                let hNorm = max((horizAxisX * horizAxisX + horizAxisY * horizAxisY + horizAxisZ * horizAxisZ).squareRoot(), 1e-6)
+                horizAxisX /= hNorm; horizAxisY /= hNorm; horizAxisZ /= hNorm
+            }
         }
 
         let horizG = hx * horizAxisX + hy * horizAxisY + hz * horizAxisZ
@@ -423,6 +439,31 @@ final class SingleWristVbtProcessor {
         let lpfAlpha = min(max(dt / (dt + 0.028), 0.08), 0.65)
         prevFiltAccelMs2 = filtAccelMs2
         filtAccelMs2 = filtAccelMs2 + lpfAlpha * (activeAccelMs2 - filtAccelMs2)
+
+        // When disarmed (user walking / loading plates), keep gravity locked & live wave calm without counting phantom reps!
+        guard isCountingArmed else {
+            if currentSetReps.isEmpty {
+                horizAxisLocked = false
+            }
+            velocityMs *= exp(-dt / 0.08)
+            displacementCm *= exp(-dt / 0.15)
+            currentPhase = .rest
+            if s.timestampSec - lastLiveWaveTs >= 0.05 {
+                lastLiveWaveTs = s.timestampSec
+                liveWaveBuffer.append(LiveVbtWavePoint(
+                    id: nextWaveId,
+                    timeSec: setStartTs.map { max(s.timestampSec - $0, 0.0) } ?? s.timestampSec,
+                    displacementCm: 0.0,
+                    velocityMs: 0.0,
+                    phase: .rest
+                ))
+                nextWaveId += 1
+                if liveWaveBuffer.count > 180 {
+                    liveWaveBuffer.removeFirst(liveWaveBuffer.count - 180)
+                }
+            }
+            return (nil, false)
+        }
 
         let gyroMag = (s.gx * s.gx + s.gy * s.gy + s.gz * s.gz).squareRoot()
         let isStillNow = abs(filtAccelMs2) < 0.45 && gyroMag < 24.0
@@ -603,8 +644,11 @@ final class SingleWristVbtProcessor {
         guard let rStart = repStartTs else { return nil }
         let totalDur = nowSec - rStart
         let romCm = max(maxDispCm - minDispCm, 0.0)
-        guard totalDur >= 0.50 && totalDur <= 16.0 else { return nil }
-        guard romCm >= 9.0 || repArcDeg >= 20.0 else { return nil }
+        // Reject walking-gait arm swings & casual plate-loading jolts:
+        // Genuine resistance reps last >= 0.70s with both concentric & eccentric phases >= 0.22s and >= 12 cm ROM (or >= 28 deg arc).
+        guard totalDur >= 0.70 && totalDur <= 16.0 else { return nil }
+        guard conDurSec >= 0.22 && eccDurSec >= 0.22 else { return nil }
+        guard romCm >= 12.0 || repArcDeg >= 28.0 else { return nil }
         guard conVelCount > 0 else { return nil }
 
         let meanConVel = max(conVelSum / Double(conVelCount), 0.06)
@@ -823,6 +867,11 @@ final class DualWristVbtCoordinator {
     func configure(exerciseName: String, weightKg: Double, userBodyMassKg: Double = 75.0) {
         whoopProcessor.configure(exerciseName: exerciseName, weightKg: weightKg, userBodyMassKg: userBodyMassKg)
         watchProcessor.configure(exerciseName: exerciseName, weightKg: weightKg, userBodyMassKg: userBodyMassKg)
+    }
+
+    func setCountingArmed(_ armed: Bool) {
+        whoopProcessor.isCountingArmed = armed
+        watchProcessor.isCountingArmed = armed
     }
 
     func updateLiveHr(_ bpm: Int) {

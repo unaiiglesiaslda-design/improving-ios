@@ -366,4 +366,233 @@ final class LiveStrengthVbtTests: XCTestCase {
         XCTAssertTrue(WatchConnectivityBridge.shared.handleInboundEvent(endEv, into: store))
         XCTAssertFalse(store.liveStrengthSession.isSessionActive)
     }
+
+    func testDisarmedCountingAndWalkingGaitRejection() {
+        let proc = SingleWristVbtProcessor()
+        proc.configure(exerciseName: "Remo con mancuerna", weightKg: 24.0, userBodyMassKg: 78.0)
+
+        // 1. Disarmed mode ignores full 46 cm rep trajectories while keeping phase in .rest
+        proc.isCountingArmed = false
+        let fullSamples = generateRepSamples(
+            startTs: 1_765_240_000.0,
+            repDurations: [1.5, 1.6, 1.7],
+            amplitudesM: [0.46, 0.46, 0.46],
+            sampleRateHz: 100.0,
+            trailingStillSec: 0.5
+        )
+        var disarmedReps = 0
+        for s in fullSamples {
+            if proc.process(s).completedRep != nil { disarmedReps += 1 }
+        }
+        XCTAssertEqual(disarmedReps, 0, "Disarmed VBT processor must never count reps while walking or loading plates")
+        XCTAssertEqual(proc.currentPhase, .rest)
+
+        // 2. Re-armed mode rejects rapid short walking-gait swings (< 0.70 s duration & < 12 cm ROM)
+        proc.isCountingArmed = true
+        let walkingSamples = generateRepSamples(
+            startTs: 1_765_240_020.0,
+            repDurations: [0.45, 0.50, 0.52, 0.48],
+            amplitudesM: [0.08, 0.09, 0.08, 0.09],
+            sampleRateHz: 100.0,
+            trailingStillSec: 0.6
+        )
+        var walkReps = 0
+        for s in walkingSamples {
+            if proc.process(s).completedRep != nil { walkReps += 1 }
+        }
+        XCTAssertEqual(walkReps, 0, "Short rapid walking swings must not generate phantom strength reps")
+    }
+
+    func testHorizontalSeatedRowLocksPolarityConsistently() {
+        let proc = SingleWristVbtProcessor()
+        proc.configure(exerciseName: "Remo en polea baja", weightKg: 45.0, userBodyMassKg: 78.0)
+
+        // Pure horizontal pull along -X (reversed wrist heading) while gravity stays +1g on Z.
+        // Because pattern is `.pullFromBottom`, first strong impulse locks +concentric along that pull direction!
+        var samples: [SingleWristVbtProcessor.InputSample] = []
+        let dt = 0.01
+        var t = 1_765_241_000.0
+        for _ in 0..<40 {
+            samples.append(.init(timestampSec: t, ax: 0, ay: 0, az: 1.0, gx: 0, gy: 0, gz: 0))
+            t += dt
+        }
+        for _ in 0..<3 {
+            let dur = 1.6
+            let ampM = 0.48
+            let omega = 2.0 * Double.pi / dur
+            let steps = Int(dur * 100.0)
+            for k in 0..<steps {
+                let u = Double(k) * dt
+                let aPullMs2 = (ampM * 0.5) * omega * omega * cos(omega * u)
+                // Reversed wrist heading: pull accelerates along -X
+                let axG = -(aPullMs2 / 9.80665)
+                samples.append(.init(timestampSec: t, ax: axG, ay: 0, az: 1.0, gx: 0, gy: 0, gz: 30.0 * sin(omega * u)))
+                t += dt
+            }
+        }
+        for _ in 0..<60 {
+            samples.append(.init(timestampSec: t, ax: 0, ay: 0, az: 1.0, gx: 0, gy: 0, gz: 0))
+            t += dt
+        }
+
+        var firstNonRestPhase: StrengthRepPhase? = nil
+        var repsCount = 0
+        for s in samples {
+            let res = proc.process(s)
+            if firstNonRestPhase == nil && proc.currentPhase != .rest {
+                firstNonRestPhase = proc.currentPhase
+            }
+            if res.completedRep != nil { repsCount += 1 }
+        }
+        XCTAssertEqual(firstNonRestPhase, .concentric, "Seated horizontal row must lock first pull impulse as concentric regardless of -X/+X heading")
+        XCTAssertGreaterThanOrEqual(repsCount, 2, "Polarity-locked horizontal seated row must count reps cleanly")
+    }
+
+    @MainActor
+    func testProvisionalVbtWorkoutAbsorbedIntoWatchHKWorkoutWithoutDuplicates() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let iso = "2026-12-09"
+        let dayStart = Int64(cal.startOfDay(for: try XCTUnwrap(AppFormatters.parseIsoDay(iso, calendar: cal))).timeIntervalSince1970)
+        let wkStart = dayStart + 18 * 3600 // 18:00 UTC
+
+        let vbtSet = WorkoutExerciseSetEntry(
+            id: "set_absorb_1",
+            weightKg: 30.0,
+            reps: 8,
+            setKind: .effective,
+            completed: true,
+            startedAtEpochSec: wkStart + 600,
+            endedAtEpochSec: wkStart + 645,
+            workoutOffsetStartSec: 510,
+            workoutOffsetEndSec: 555,
+            restBeforeSec: 90,
+            vbtTelemetry: nil
+        )
+        let vbtWorkout = EffortEventItem(
+            id: "vbt_live_42",
+            title: "Fuerza funcional",
+            timeRange: "18:01 - 18:41",
+            durationMin: 40,
+            avgHrBpm: 126,
+            strainScore: 0,
+            strainPct: 0,
+            categoryLabel: "Fuerza",
+            kcal: 280,
+            dateIso: iso,
+            startEpochSec: wkStart + 90,
+            rpe: 8,
+            userNote: "Buena sesión VBT",
+            activeDurationSec: 2400,
+            totalDurationSec: 2400,
+            sourceName: "Apple Watch + WHOOP VBT",
+            loggedExercises: [WorkoutExerciseEntry(name: "Remo con mancuerna", trackingMode: .reps, sets: [vbtSet])],
+            totalSets: 1,
+            totalVolumeKg: 240.0
+        )
+
+        let hkId = UUID().uuidString
+        let hkWorkout = EffortEventItem(
+            id: hkId,
+            title: "Fuerza funcional",
+            timeRange: "18:00 - 18:45",
+            durationMin: 45,
+            avgHrBpm: 130,
+            strainScore: 11.2,
+            strainPct: 38,
+            categoryLabel: "Fuerza",
+            kcal: 360,
+            dateIso: iso,
+            startEpochSec: wkStart,
+            activeDurationSec: 2700,
+            totalDurationSec: 2700,
+            sourceName: "Apple Watch"
+        )
+
+        let existingHistory: [String: RealBiometricDaySummary] = [
+            iso: RealBiometricDaySummary(dateIso: iso, workouts: [vbtWorkout])
+        ]
+        let watchRawByDate: [String: WatchRawDaySnapshot] = [
+            iso: WatchRawDaySnapshot(
+                dateIso: iso,
+                capturedAtEpoch: Double(wkStart + 3600),
+                workouts: [hkWorkout]
+            )
+        ]
+
+        let cfg = DualSensorFusionEngine.ReconcileConfig(
+            profile: UserPhysiologyProfile(ageYears: 29, sex: .male, weightKg: 76, heightCm: 178),
+            fusionMode: .autoBestOfBoth,
+            hrvMethod: .whoop,
+            calendar: cal
+        )
+        let reconciled = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: watchRawByDate,
+            whoopCacheByDate: [:],
+            existingHistory: existingHistory,
+            config: cfg
+        )
+
+        let day = try XCTUnwrap(reconciled[iso])
+        XCTAssertEqual(day.workouts.count, 1, "Provisional vbt_* workout must be absorbed into overlapping Watch HKWorkout with zero duplicates")
+        let merged = try XCTUnwrap(day.workouts.first)
+        XCTAssertEqual(merged.id, hkId)
+        XCTAssertEqual(merged.rpe, 8)
+        XCTAssertEqual(merged.userNote, "Buena sesión VBT")
+        let mergedSet = try XCTUnwrap(merged.loggedExercises?.first?.sets.first)
+        XCTAssertEqual(mergedSet.workoutOffsetStartSec, 600, "Absorbed VBT set offset must re-align to HKWorkout start epoch")
+        XCTAssertEqual(mergedSet.workoutOffsetEndSec, 645)
+    }
+
+    @MainActor
+    func testUpdateRecordedSetPreservesVbtTelemetry() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("improving_edit_set_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("state.json"))
+        let vbt = VbtSetTelemetry(
+            sensorsUsedLabel: "WHOOP 100 Hz (6 ejes)",
+            meanConcentricVelMs: 0.62,
+            peakConcentricVelMs: 0.78,
+            firstRepVelMs: 0.69,
+            lastRepVelMs: 0.55,
+            velocityLossPct: 20.3,
+            estimatedRir: 2,
+            estimatedRpe: 8,
+            avgRomCm: 42.0,
+            avgRomArcDeg: 55.0,
+            avgDepthPct: 95,
+            partialRepsCount: 0,
+            totalTutSec: 26.0,
+            eccentricTutSec: 15.0,
+            concentricTutSec: 10.0,
+            peakPowerW: 390,
+            meanPowerW: 280,
+            totalWorkJ: 2900,
+            formQualityScore: 91,
+            stimulusLabel: "Hipertrofia óptima",
+            interpretationSummary: "Hipertrofia óptima.",
+            reps: [],
+            waveSamples: []
+        )
+        let setEntry = WorkoutExerciseSetEntry(id: "edit_set_1", weightKg: 20.0, reps: 9, completed: true, vbtTelemetry: vbt)
+        store.liveStrengthSession.recordedExercises = [
+            WorkoutExerciseEntry(name: "Remo con mancuerna", trackingMode: .reps, sets: [setEntry])
+        ]
+
+        store.liveStrengthSession.updateRecordedSet(
+            exerciseName: "Remo con mancuerna",
+            setId: "edit_set_1",
+            newWeightKg: 25.0,
+            newReps: 10,
+            store: store
+        )
+
+        let updated = try XCTUnwrap(store.liveStrengthSession.recordedExercises.first?.sets.first)
+        XCTAssertEqual(updated.weightKg, 25.0)
+        XCTAssertEqual(updated.reps, 10)
+        XCTAssertEqual(updated.vbtTelemetry?.meanConcentricVelMs, 0.62, "Editing weight/reps must preserve full VBT telemetry")
+        XCTAssertEqual(updated.vbtTelemetry?.estimatedRir, 2)
+    }
 }

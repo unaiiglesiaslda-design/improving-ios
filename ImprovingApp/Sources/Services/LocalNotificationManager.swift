@@ -340,10 +340,12 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
            let napId, let dateIso {
             if actionId == napConfirmActionId {
                 store.confirmNapSession(id: napId, for: dateIso)
+                store.persistState(immediate: true)
                 pendingLaunchRoute = (route: "sueno", dateIso: dateIso)
                 store.handleDeepLinkRoute("sueno", dateIso: dateIso)
             } else {
                 store.dismissNapSession(id: napId, for: dateIso)
+                store.persistState(immediate: true)
             }
             return
         }
