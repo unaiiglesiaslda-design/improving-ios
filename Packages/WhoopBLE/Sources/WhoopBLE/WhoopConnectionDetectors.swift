@@ -140,7 +140,9 @@ public enum WhoopConnectionDiagnostics: Sendable {
 public enum WhoopOffloadProgressCalculator: Sendable {
     public static func computeProgress(
         oldestUnix: Int?,
+        firstChunkUnix: Int? = nil,
         newestUnix: Int?,
+        wallNowUnix: Int? = nil,
         currentChunkUnix: Int?,
         startBacklogPages: Int?,
         currentBacklogPages: Int?,
@@ -150,65 +152,93 @@ public enum WhoopOffloadProgressCalculator: Sendable {
     ) -> Double {
         let floorPrev = max(0.02, min(0.99, previousProgress ?? 0.02))
         var candidates: [Double] = [floorPrev]
+        var hasRealSpan = false
 
-        if let o = oldestUnix, let n = newestUnix, let cur = currentChunkUnix,
-           n > o + 120, cur >= o - 3600, cur <= n + 3600 {
-            let ratio = Double(cur - o) / Double(n - o)
-            candidates.append(min(0.98, max(0.03, ratio)))
+        // On real WHOOP 4.0 frames `DataRange.oldestUnix` is often nil, while the strap drains
+        // strictly oldest-first — so the very first HISTORY_END chunk's unix anchors the real span!
+        let effectiveStart: Int? = {
+            if let o = oldestUnix, let f = firstChunkUnix { return min(o, f) }
+            return oldestUnix ?? firstChunkUnix
+        }()
+        let effectiveEnd: Int? = {
+            if let n = newestUnix, let w = wallNowUnix { return max(n, min(w, n + 600)) }
+            return newestUnix ?? wallNowUnix
+        }()
+
+        if let startU = effectiveStart, let endU = effectiveEnd, let cur = currentChunkUnix,
+           endU > startU + 120, cur >= startU - 3600, cur <= endU + 3600 {
+            hasRealSpan = true
+            let ratio = Double(cur - startU) / Double(endU - startU)
+            candidates.append(min(0.99, max(0.03, ratio)))
         }
 
         if let startP = startBacklogPages, startP > 0, let curP = currentBacklogPages, curP >= 0 {
+            hasRealSpan = true
             let drained = max(0, startP - curP)
             let ratio = Double(drained) / Double(startP)
-            candidates.append(min(0.98, max(0.03, ratio)))
+            candidates.append(min(0.99, max(0.03, ratio)))
         }
 
-        // Smooth intra-batch pulse so the progress bar moves visibly while chunks save
-        if chunksAckedInSession > 0 {
-            let asymptotic = 0.06 + 0.88 * (1.0 - exp(-Double(chunksAckedInSession) / 28.0))
-            if oldestUnix == nil || newestUnix == nil || startBacklogPages == nil {
-                candidates.append(min(0.95, asymptotic))
-            } else {
-                // Tiny intra-batch nudge capped at +0.02 so real page/time cursor remains dominant
-                candidates.append(min(0.98, floorPrev + 0.004))
+        if !hasRealSpan {
+            if chunksAckedInSession > 0 {
+                // Smooth fallback ONLY when neither time span nor page backlog is known yet
+                let asymptotic = 0.06 + 0.90 * (1.0 - exp(-Double(chunksAckedInSession) / 22.0))
+                candidates.append(min(0.96, asymptotic))
+            } else if framesInSession > 0 {
+                candidates.append(min(0.05, 0.02 + Double(framesInSession) * 0.001))
             }
-        } else if framesInSession > 0 {
-            let frameWarmup = min(0.05, 0.02 + Double(framesInSession) * 0.001)
-            candidates.append(frameWarmup)
+        } else if chunksAckedInSession > 0 {
+            // Subtle intra-batch advance so the bar visibly moves between page-counter refreshes
+            candidates.append(min(0.99, floorPrev + 0.003))
         }
 
         return min(0.99, max(0.02, candidates.max() ?? 0.02))
     }
 
-    public static func shouldContinueBatch(
+    /// Decide on `HISTORY_COMPLETE` whether it is worth querying a fresh `GET_DATA_RANGE`
+    /// to see if substantial backlog still remains on the strap.
+    /// Small tail batches (< 6 chunks) or stagnant trim cursors finish immediately at 100%.
+    public static func shouldQueryMoreAfterComplete(
         receivedRecords: Bool,
         trimAdvanced: Bool,
-        backlogPagesBehind: Int?,
-        currentChunkUnix: Int?,
-        newestUnix: Int?,
         chunksInBatch: Int,
         batchIndex: Int,
-        maxBatchesPerSession: Int = 40,
+        maxBatchesPerSession: Int = 25,
         liveImuStreaming: Bool,
         isReady: Bool
     ) -> Bool {
         guard receivedRecords, trimAdvanced, !liveImuStreaming, isReady else { return false }
         guard batchIndex < maxBatchesPerSession else { return false }
-        if let behind = backlogPagesBehind {
-            return behind > 4
+        return chunksInBatch >= 6
+    }
+
+    /// Decide after a fresh post-`HISTORY_COMPLETE` `GET_DATA_RANGE` reply whether to start another batch.
+    /// Requires real remaining pages (> 10) AND verified downward progress so we NEVER spin on stale counters.
+    public static func shouldLaunchFollowUpBatch(
+        freshBacklogPages: Int?,
+        previousBatchBacklogPages: Int?,
+        currentChunkUnix: Int?,
+        newestUnix: Int?
+    ) -> Bool {
+        if let fresh = freshBacklogPages {
+            guard fresh > 10 else { return false }
+            if let prev = previousBatchBacklogPages, fresh >= prev {
+                return false
+            }
+            return true
         }
-        // Fallback when strap firmware omits W/U/T page counters in GET_DATA_RANGE
-        if let cur = currentChunkUnix, let newest = newestUnix, newest > cur + 180 {
-            return chunksInBatch >= 6
+        // Only if firmware omits page counters entirely AND cursor is still > 15 min behind newest
+        if let cur = currentChunkUnix, let newest = newestUnix, newest > cur + 900 {
+            return true
         }
         return false
     }
 
     public static func stallRetryBackoffSeconds(attempt: Int) -> TimeInterval {
         switch attempt {
-        case ...0: return 8.0
-        case 1:    return 16.0
-        default:   return 30.0
+        case ...0: return 6.0
+        case 1:    return 12.0
+        default:   return 24.0
         }
     }
 }

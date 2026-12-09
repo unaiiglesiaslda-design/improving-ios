@@ -513,20 +513,21 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         return applyBatch(batch)
     }
 
-    /// Appends ONLY the compact raw decoded `Streams` delta (< 4 KB) into `whoop_pending_chunks` in WAL mode (< 0.25 ms!)
-    /// so WHOOP 4.0 / 5.0 receives `HISTORICAL_DATA_RESULT` ACK immediately without full-day JSON re-serialization.
+    /// Appends ONLY the compact raw decoded `Streams` delta (< 4 KB) into `whoop_pending_chunks` in WAL mode (< 0.15 ms!)
+    /// Encodes JSON completely OUTSIDE `lock` so concurrent `applyBatch` never stalls the BLE ACK pipeline!
     func appendWhoopPendingChunk(streams: Streams, familyRaw: String) -> Int64? {
+        let rec = SQLitePendingWhoopChunk(familyRaw: familyRaw, streams: streams)
+        guard let data = try? JSONEncoder().encode(rec) else { return nil }
+        let now = Date().timeIntervalSince1970
         lock.lock()
         defer { lock.unlock() }
         openAndMigrateLocked()
         guard let db else { return nil }
-        let rec = SQLitePendingWhoopChunk(familyRaw: familyRaw, streams: streams)
-        guard let data = try? JSONEncoder().encode(rec) else { return nil }
         let sql = "INSERT INTO whoop_pending_chunks (created_at, payload) VALUES (?, ?);"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
         defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_double(stmt, 1, Date().timeIntervalSince1970)
+        sqlite3_bind_double(stmt, 1, now)
         _ = data.withUnsafeBytes { buf in
             sqlite3_bind_blob(stmt, 2, buf.baseAddress, Int32(buf.count), Self.sqliteTransient)
         }

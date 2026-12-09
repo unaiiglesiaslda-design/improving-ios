@@ -1593,6 +1593,13 @@ extension ImprovingStore {
         liveBleTelemetry.connectionState = whoopBleReader.connectionState
         liveBleTelemetry.cachedDaysCount = whoopSensorCacheByDate.count
 
+        // Wire zero-MainActor SQLite WAL chunk journaler so WHOOP receives CMD 23 ACK in < 1 ms!
+        let sqliteForFastAck = sqliteStore
+        whoopBleReader.setImmediateChunkPersistHandler { streams, family in
+            let familyRaw = (family == .whoop5) ? "whoop5" : "whoop4"
+            return sqliteForFastAck.appendWhoopPendingChunk(streams: streams, familyRaw: familyRaw)
+        }
+
         whoopBleReader.$connectionState
             .removeDuplicates()
             .receive(on: RunLoop.main)
@@ -1896,8 +1903,8 @@ extension ImprovingStore {
                     }
                 case .rawImu(let batch, _):
                     self.liveStrengthSession.ingestWhoopImuBatch(batch, store: self)
-                case .historicalChunk(_, _, let endData, let streams):
-                    self.ingestWhoopHistoricalChunk(streams: streams, endData: endData)
+                case .historicalChunk(_, _, let endData, let streams, let persistedRowId):
+                    self.ingestWhoopHistoricalChunk(streams: streams, endData: endData, persistedRowId: persistedRowId)
                 case .historicalComplete:
                     self.bleStallRetryTask?.cancel()
                     self.bleStallRetryTask = nil
@@ -1976,9 +1983,12 @@ extension ImprovingStore {
     /// writes ONLY the dirty `whoopcache` partition asynchronously on `persistenceQueue` (zero main-thread stall!),
     /// sends `ackHistoricalChunk(endData:)` STRICTLY AFTER the atomic disk write completes (100% safe-trim!),
     /// and coalesces heavy physiological fusion off the main thread so the UI stays 120 FPS smooth during offload!
-    func ingestWhoopHistoricalChunk(streams: Streams, endData: [UInt8]) {
+    func ingestWhoopHistoricalChunk(streams: Streams, endData: [UInt8], persistedRowId: Int64? = nil) {
+        let alreadyAcked = (persistedRowId != nil)
         guard !streams.hr.isEmpty || !streams.rr.isEmpty || !streams.skinTemp.isEmpty || !streams.gravity.isEmpty || !streams.steps.isEmpty || !streams.ppgHr.isEmpty else {
-            whoopBleReader.ackHistoricalChunkFromAnyThread(endData: endData)
+            if !alreadyAcked {
+                whoopBleReader.ackHistoricalChunkFromAnyThread(endData: endData)
+            }
             return
         }
         let family = (whoopBleReader.connectedModel ?? preferredWhoopModel).deviceFamily
@@ -2005,66 +2015,40 @@ extension ImprovingStore {
             pendingWhoopCompactionDates.formUnion(touchedDates)
             pendingWhoopChunksSinceCompaction += 1
 
-            if pendingWhoopChunksSinceCompaction == 1 || pendingWhoopChunksSinceCompaction % 10 == 0 {
+            if pendingWhoopChunksSinceCompaction == 1 || pendingWhoopChunksSinceCompaction % 15 == 0 {
                 let label = (family == .whoop5) ? "WHOOP 5.0" : "WHOOP 4.0"
                 let pctText = liveBleTelemetry.offloadProgress.map { " · \(Int(($0 * 100).rounded()))%" } ?? ""
-                appendBleLog("✓ \(label): \(liveBleTelemetry.offloadChunksAcked + 1) bloques guardados (\(touchedDates.count)d\(pctText))")
+                appendBleLog("✓ \(label): \(max(liveBleTelemetry.offloadChunksAcked, pendingWhoopChunksSinceCompaction)) bloques guardados (\(touchedDates.count)d\(pctText))")
             }
 
-            let shouldCompactNow = (pendingWhoopChunksSinceCompaction >= 16)
-            var compactionSubset: [String: WhoopBleDailySensorCache]? = nil
-            var compactionDeleted: Set<String> = []
-            var compactionCurKeys: Set<String> = []
-            var compactionTargetRev: UInt64 = whoopCacheRevision
-            if shouldCompactNow {
-                var map: [String: WhoopBleDailySensorCache] = [:]
-                map.reserveCapacity(pendingWhoopCompactionDates.count)
-                for iso in pendingWhoopCompactionDates {
-                    if let cached = whoopSensorCacheByDate[iso] { map[iso] = cached }
+            if let rowId = persistedRowId {
+                // Fast path: already durably written to SQLite WAL & ACKed off-main; defer full-day compaction
+                // until HISTORY_COMPLETE / stall / background so persistenceQueue NEVER blocks mid-offload!
+                if rowId > pendingWhoopCompactionMaxChunkId {
+                    pendingWhoopCompactionMaxChunkId = rowId
                 }
-                compactionSubset = map
-                compactionCurKeys = Set(whoopSensorCacheByDate.keys)
-                compactionDeleted = previousWhoopCacheKeys.subtracting(compactionCurKeys)
-                pendingWhoopCompactionDates.removeAll()
-                pendingWhoopChunksSinceCompaction = 0
-                compactionTargetRev = whoopCacheRevision
-            }
-
-            let sqlite = sqliteStore
-            let reader = whoopBleReader
-            let ackBytes = endData
-            persistenceQueue.async { [weak self] in
-                if let rowId = sqlite.appendWhoopPendingChunk(streams: streams, familyRaw: familyRaw) {
-                    // Send CMD 23 ACK in < 1 ms after WAL delta INSERT — zero waiting on full-day JSON re-encoding!
-                    reader.ackHistoricalChunkFromAnyThread(endData: ackBytes)
-                    if let subset = compactionSubset {
-                        let compacted = sqlite.commitBatchedWhoopDays(subset, deleteDates: compactionDeleted, purgeChunksUpToId: rowId)
+            } else {
+                let sqlite = sqliteStore
+                let reader = whoopBleReader
+                let ackBytes = endData
+                persistenceQueue.async { [weak self] in
+                    if let rowId = sqlite.appendWhoopPendingChunk(streams: streams, familyRaw: familyRaw) {
+                        reader.ackHistoricalChunkFromAnyThread(endData: ackBytes)
                         Task { @MainActor [weak self] in
                             guard let self else { return }
                             if self.pendingWhoopCompactionMaxChunkId < rowId {
                                 self.pendingWhoopCompactionMaxChunkId = rowId
-                            }
-                            if compacted && self.persistedWhoopCacheRevision < compactionTargetRev {
-                                self.persistedWhoopCacheRevision = compactionTargetRev
-                                self.previousWhoopCacheKeys = compactionCurKeys
                             }
                         }
                     } else {
                         Task { @MainActor [weak self] in
-                            guard let self else { return }
-                            if self.pendingWhoopCompactionMaxChunkId < rowId {
-                                self.pendingWhoopCompactionMaxChunkId = rowId
-                            }
+                            self?.appendBleLog("⚠ Error al persistir bloque WHOOP en SQLite (trim retenido para no perder datos)")
                         }
-                    }
-                } else {
-                    Task { @MainActor [weak self] in
-                        self?.appendBleLog("⚠ Error al persistir bloque WHOOP en SQLite (trim retenido para no perder datos)")
                     }
                 }
             }
             scheduleCoalescedWhoopFusion()
-        } else {
+        } else if !alreadyAcked {
             whoopBleReader.ackHistoricalChunkFromAnyThread(endData: endData)
         }
     }

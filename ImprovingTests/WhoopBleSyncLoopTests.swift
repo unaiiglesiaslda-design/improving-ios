@@ -69,10 +69,13 @@ final class WhoopBleSyncLoopTests: XCTestCase {
         XCTAssertTrue(WhoopConnectionDiagnostics.describeError(timeoutErr).contains("connectionTimeout"))
     }
 
-    func testOffloadProgressMonotonicAndStallBackoff() {
+    func testOffloadProgressMonotonicReaches98PctWithoutOldestUnixAndStallBackoff() {
+        // Real WHOOP 4.0 frames often have oldestUnix == nil; firstChunkUnix anchors the real span
         let p1 = WhoopOffloadProgressCalculator.computeProgress(
-            oldestUnix: 1_760_000_000,
+            oldestUnix: nil,
+            firstChunkUnix: 1_760_000_000,
             newestUnix: 1_760_010_000,
+            wallNowUnix: 1_760_010_000,
             currentChunkUnix: 1_760_002_500,
             startBacklogPages: 200,
             currentBacklogPages: 160,
@@ -83,59 +86,80 @@ final class WhoopBleSyncLoopTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(p1, 0.24)
         XCTAssertLessThanOrEqual(p1, 0.99)
 
+        // Near end of real span reaches >= 98% (never stuck at 93% asymptotic ceiling!)
+        let pNearEnd = WhoopOffloadProgressCalculator.computeProgress(
+            oldestUnix: nil,
+            firstChunkUnix: 1_760_000_000,
+            newestUnix: 1_760_010_000,
+            wallNowUnix: 1_760_010_000,
+            currentChunkUnix: 1_760_009_850,
+            startBacklogPages: 200,
+            currentBacklogPages: 10,
+            chunksAckedInSession: 95,
+            framesInSession: 950,
+            previousProgress: p1
+        )
+        XCTAssertGreaterThanOrEqual(pNearEnd, 0.98)
+
         // Never regresses even if currentChunkUnix lags behind prior progress
         let p2 = WhoopOffloadProgressCalculator.computeProgress(
-            oldestUnix: 1_760_000_000,
+            oldestUnix: nil,
+            firstChunkUnix: 1_760_000_000,
             newestUnix: 1_760_010_000,
+            wallNowUnix: 1_760_010_000,
             currentChunkUnix: 1_760_001_000,
             startBacklogPages: 200,
             currentBacklogPages: 170,
-            chunksAckedInSession: 5,
-            framesInSession: 50,
-            previousProgress: p1
+            chunksAckedInSession: 96,
+            framesInSession: 960,
+            previousProgress: pNearEnd
         )
-        XCTAssertGreaterThanOrEqual(p2, p1)
+        XCTAssertGreaterThanOrEqual(p2, pNearEnd)
 
-        XCTAssertEqual(WhoopOffloadProgressCalculator.stallRetryBackoffSeconds(attempt: 0), 8.0)
-        XCTAssertEqual(WhoopOffloadProgressCalculator.stallRetryBackoffSeconds(attempt: 1), 16.0)
-        XCTAssertEqual(WhoopOffloadProgressCalculator.stallRetryBackoffSeconds(attempt: 2), 30.0)
+        XCTAssertEqual(WhoopOffloadProgressCalculator.stallRetryBackoffSeconds(attempt: 0), 6.0)
+        XCTAssertEqual(WhoopOffloadProgressCalculator.stallRetryBackoffSeconds(attempt: 1), 12.0)
+        XCTAssertEqual(WhoopOffloadProgressCalculator.stallRetryBackoffSeconds(attempt: 2), 24.0)
     }
 
-    func testShouldContinueBatchSupportsDeepBacklogBeyond8BatchesAndNilPagesFallback() {
-        XCTAssertTrue(WhoopOffloadProgressCalculator.shouldContinueBatch(
+    func testFollowUpProbeOnlyContinuesWhenFreshBacklogActuallyDecreasedAndRemainsHigh() {
+        // Small tail batch (< 6 chunks) finishes immediately without extra GET_DATA_RANGE round-trip
+        XCTAssertFalse(WhoopOffloadProgressCalculator.shouldQueryMoreAfterComplete(
             receivedRecords: true,
             trimAdvanced: true,
-            backlogPagesBehind: 120,
-            currentChunkUnix: 1_760_005_000,
-            newestUnix: 1_760_010_000,
-            chunksInBatch: 12,
-            batchIndex: 15,
+            chunksInBatch: 3,
+            batchIndex: 0,
             liveImuStreaming: false,
             isReady: true
         ))
-        // Fallback when firmware omits W/U/T counters (`backlogPagesBehind == nil`)
-        XCTAssertTrue(WhoopOffloadProgressCalculator.shouldContinueBatch(
+        // Substantial batch probes fresh GET_DATA_RANGE
+        XCTAssertTrue(WhoopOffloadProgressCalculator.shouldQueryMoreAfterComplete(
             receivedRecords: true,
             trimAdvanced: true,
-            backlogPagesBehind: nil,
-            currentChunkUnix: 1_760_005_000,
-            newestUnix: 1_760_010_000,
-            chunksInBatch: 8,
-            batchIndex: 3,
+            chunksInBatch: 14,
+            batchIndex: 2,
             liveImuStreaming: false,
             isReady: true
         ))
-        // Stops cleanly once backlog <= 4 pages
-        XCTAssertFalse(WhoopOffloadProgressCalculator.shouldContinueBatch(
-            receivedRecords: true,
-            trimAdvanced: true,
-            backlogPagesBehind: 2,
+        // Fresh GET_DATA_RANGE decreased from 200 -> 110 pages: continue!
+        XCTAssertTrue(WhoopOffloadProgressCalculator.shouldLaunchFollowUpBatch(
+            freshBacklogPages: 110,
+            previousBatchBacklogPages: 200,
+            currentChunkUnix: 1_760_005_000,
+            newestUnix: 1_760_010_000
+        ))
+        // Stale / unchanged page count (110 -> 110): STOP immediately (prevents infinite 93% loop!)
+        XCTAssertFalse(WhoopOffloadProgressCalculator.shouldLaunchFollowUpBatch(
+            freshBacklogPages: 110,
+            previousBatchBacklogPages: 110,
+            currentChunkUnix: 1_760_005_000,
+            newestUnix: 1_760_010_000
+        ))
+        // Caught up (<= 10 pages): STOP immediately
+        XCTAssertFalse(WhoopOffloadProgressCalculator.shouldLaunchFollowUpBatch(
+            freshBacklogPages: 6,
+            previousBatchBacklogPages: 110,
             currentChunkUnix: 1_760_009_900,
-            newestUnix: 1_760_010_000,
-            chunksInBatch: 4,
-            batchIndex: 3,
-            liveImuStreaming: false,
-            isReady: true
+            newestUnix: 1_760_010_000
         ))
     }
 
