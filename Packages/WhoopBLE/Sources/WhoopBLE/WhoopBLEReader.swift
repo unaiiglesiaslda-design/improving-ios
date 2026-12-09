@@ -1585,11 +1585,12 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             diff.offloadSessionStartBacklogPages = offloadSessionStartBacklogPages
             diff.updateOffloadProgress = true
             diff.offloadProgress = 0.02
-            // Quiesce competing realtime streams BEFORE offload so 100% of BLE radio airtime goes to HISTORICAL_DATA!
+            // Quiesce competing realtime streams BEFORE offload so 100% of BLE radio airtime goes to HISTORICAL_DATA
+            // AND WHOOP 4.0 permanently stops writing R10/R11 raw bloat into flash!
             let quiesceNoResp = (commandCharacteristic?.properties.contains(.writeWithoutResponse) == true)
             sendCommandOnQueue(.toggleRealtimeHR, payload: [0x00], withResponse: !quiesceNoResp)
             if activeFamily == .whoop4 {
-                sendCommandOnQueue(.sendR10R11Realtime, payload: [0x00], withResponse: !quiesceNoResp)
+                sendCommandOnQueue(.sendR10R11Realtime, payload: [0x00], withResponse: true)
             }
         } else {
             offloadBatchIndexValue = autoContinueCountThisLink + 1
@@ -1869,7 +1870,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             trimAdvanced: trimAdvanced,
             chunksInBatch: offloadChunksInBatchCount,
             batchIndex: autoContinueCountThisLink,
-            maxBatchesPerSession: 120,
+            maxBatchesPerSession: 1000,
             liveImuStreaming: liveImuStreamingEnabled,
             isReady: connectionState == .ready
         )
@@ -2624,6 +2625,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         let uuid = characteristic.uuid
 
         if uuid == WhoopBLEReader.heartRateMeasurementUUID {
+            if isOffloadingHistory { return }
             if let parsed = StandardHeartRate.parse(bytes) {
                 let rrMs = (activeFamily == .whoop5) ? parsed.rrRawTicks : parsed.rr
                 publishThrottledHr(parsed.hr)

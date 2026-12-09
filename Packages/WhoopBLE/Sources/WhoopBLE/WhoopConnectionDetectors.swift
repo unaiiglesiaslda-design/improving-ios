@@ -203,7 +203,7 @@ public enum WhoopOffloadProgressCalculator: Sendable {
         trimAdvanced: Bool,
         chunksInBatch: Int,
         batchIndex: Int,
-        maxBatchesPerSession: Int = 120,
+        maxBatchesPerSession: Int = 1000,
         liveImuStreaming: Bool,
         isReady: Bool
     ) -> Bool {
