@@ -1058,6 +1058,10 @@ struct SleepSessionDetail: Codable, Equatable {
     var sleepHrvSourceLabel: String? = nil
     var sleepRespSourceLabel: String? = nil
     var sleepSpo2SourceLabel: String? = nil
+    /// Preserved Apple Watch HR & HRV overnight curves when WHOOP owns the primary sleep HR/HRV charts
+    /// so the user can optionally toggle an overlay comparison in `SleepSessionDetailScreen`.
+    var watchComparisonHrSamples: [TimedBiometricPoint]? = nil
+    var watchComparisonHrvSamples: [TimedBiometricPoint]? = nil
 }
 
 enum JournalCheckState: String, Codable {

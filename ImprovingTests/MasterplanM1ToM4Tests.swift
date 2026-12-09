@@ -1240,4 +1240,165 @@ final class MasterplanM1ToM4Tests: XCTestCase {
         XCTAssertEqual(secondBin.rrBeatCount, firstBin.rrBeatCount, "Re-ingesting identical historical chunk must NOT double-count RR beats")
         XCTAssertEqual(secondBin.rmssdMs, firstBin.rmssdMs, "Re-ingesting identical historical chunk must produce identical RMSSD")
     }
+
+    @MainActor
+    func testExtendedSleepReopenPartialRrMergeAndContinuousLiveRr() throws {
+        let cal = utcCalendar
+        let profile = UserPhysiologyProfile(ageYears: 29, sex: .male, weightKg: 75, heightCm: 178)
+        let prevIso = "2026-12-08"
+        let wakeIso = "2026-12-09"
+        let prevDt = try XCTUnwrap(AppFormatters.parseIsoDay(prevIso, calendar: cal))
+        let wakeDt = try XCTUnwrap(AppFormatters.parseIsoDay(wakeIso, calendar: cal))
+        let prevStart = Int64(cal.startOfDay(for: prevDt).timeIntervalSince1970)
+        let wakeStart = Int64(cal.startOfDay(for: wakeDt).timeIntervalSince1970)
+
+        // 1. Partial RR span overlap merge: [0..179] + [170..299] (10s overlap + 120s novel) must merge proportionally without dropping the second half
+        let binStartTs = Int(wakeStart + 3 * 3600) // 03:00 UTC (minuteOfDay = 180)
+        var partialCache: [String: WhoopBleDailySensorCache] = [:]
+        var chunk1: [RRInterval] = []
+        for s in 0..<180 {
+            chunk1.append(RRInterval(ts: binStartTs + s, rrMs: s % 2 == 0 ? 1040 : 960, srcChannel: .whoop4Historical))
+        }
+        var chunk2: [RRInterval] = []
+        for s in 170..<300 {
+            chunk2.append(RRInterval(ts: binStartTs + s, rrMs: s % 2 == 0 ? 1050 : 950, srcChannel: .whoop4Historical))
+        }
+        _ = DualSensorFusionEngine.ingestStreamsIntoCache(Streams(rr: chunk1), family: .whoop4, cache: &partialCache, isHistoricalOffload: true, calendar: cal)
+        _ = DualSensorFusionEngine.ingestStreamsIntoCache(Streams(rr: chunk2), family: .whoop4, cache: &partialCache, isHistoricalOffload: true, calendar: cal)
+        let mergedBin = try XCTUnwrap(partialCache[wakeIso]?.binsByMinute[180])
+        XCTAssertGreaterThan(mergedBin.rrBeatCount, 240, "Partial 10s overlap chunk must merge novel 120s instead of discarding second half")
+        XCTAssertLessThanOrEqual(mergedBin.rrBeatCount, 315, "Partial overlap merge must not double-count the 10s overlap")
+        XCTAssertEqual(mergedBin.rrSpanStartSec, binStartTs)
+        XCTAssertEqual(mergedBin.rrSpanEndSec, binStartTs + 299)
+        XCTAssertNotNil(mergedBin.rmssdMs)
+
+        // 2. Live BLE overnight RR accumulator produces continuous 5-min RMSSD bins from 1-beat/sec live stream
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("improving_liverr_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("liverr.json"))
+        let liveBaseTs = Int(wakeStart + 2 * 3600) // 02:00 UTC
+        for s in 0..<420 {
+            let rr = (s % 2 == 0) ? 1080 : 960 // ~120 ms high-RSA vagal swing (11% around mean)
+            store.appendLiveWhoopRrSamples([(ts: liveBaseTs + s, rrMs: rr)], family: .whoop4, calendar: cal)
+        }
+        let liveDayBins = store.whoopSensorCacheByDate[wakeIso]?.binsByMinute ?? [:]
+        XCTAssertNotNil(liveDayBins[120]?.rmssdMs, "Live BLE 1-beat/s overnight stream must populate 5-min RMSSD for first bin (02:00)")
+        XCTAssertNotNil(liveDayBins[125]?.rmssdMs, "Live BLE 1-beat/s overnight stream must populate 5-min RMSSD for rolled-over bin (02:05)")
+
+        // 3. High-RSA short 12-beat chunk slice is preserved (never clipped by overly tight 0.22 ectopic gate)
+        var shortHighRsa: [(ts: Int, rrMs: Int)] = []
+        for i in 0..<12 {
+            shortHighRsa.append((ts: liveBaseTs + i, rrMs: i % 2 == 0 ? 1280 : 1020))
+        }
+        let rsaAudit = WhoopPhysiologyEngine.cleanAndAuditRRTachogram(samples: shortHighRsa)
+        XCTAssertNotNil(rsaAudit.rmssdMs, "12-beat high-RSA chunk slice must compute valid RMSSD instead of dropping bin")
+
+        // 4. Extended morning sleep reopens a Final Morning Lock cleanly & preserves Apple Watch comparison curves
+        var prevBins: [Int: WhoopBleFiveMinBin] = [:]
+        var wakeBins: [Int: WhoopBleFiveMinBin] = [:]
+        for m in stride(from: 23 * 60 + 30, to: 24 * 60, by: 5) {
+            prevBins[m] = makeWhoopBin(dayStartEp: prevStart, minute: m, bpm: 50, rmssd: 78, rrBeats: 240, motion: 0.01)
+        }
+        for m in stride(from: 0, to: 8 * 60 + 30, by: 5) {
+            let isLateExtension = (m >= 7 * 60)
+            wakeBins[m] = makeWhoopBin(dayStartEp: wakeStart, minute: m, bpm: isLateExtension ? 47 : 49, rmssd: isLateExtension ? 92 : 79, rrBeats: 245, motion: 0.008)
+        }
+        let whoopCache: [String: WhoopBleDailySensorCache] = [
+            prevIso: WhoopBleDailySensorCache(dateIso: prevIso, deviceFamilyRaw: "whoop4", binsByMinute: prevBins, lastUpdatedEpoch: wakeStart + 32_000),
+            wakeIso: WhoopBleDailySensorCache(dateIso: wakeIso, deviceFamilyRaw: "whoop4", binsByMinute: wakeBins, lastUpdatedEpoch: wakeStart + 32_000)
+        ]
+
+        let slStart = prevStart + Int64((23 * 60 + 30) * 60)
+        let earlyEnd = wakeStart + Int64((6 * 60 + 30) * 60)
+        let extendedEnd = wakeStart + Int64((8 * 60 + 30) * 60)
+        let watch4Hrv = [
+            TimedBiometricPoint(minuteOfDay: 60, value: 64.0, epochSec: wakeStart + 3600),
+            TimedBiometricPoint(minuteOfDay: 180, value: 68.0, epochSec: wakeStart + 10_800),
+            TimedBiometricPoint(minuteOfDay: 300, value: 62.0, epochSec: wakeStart + 18_000),
+            TimedBiometricPoint(minuteOfDay: 380, value: 60.0, epochSec: wakeStart + 22_800)
+        ]
+
+        let earlyWatch = WatchRawDaySnapshot(
+            dateIso: wakeIso,
+            capturedAtEpoch: Double(earlyEnd + 1200),
+            asleepMinutes: 400,
+            inBedMinutes: 420,
+            deepMinutes: 90,
+            remMinutes: 95,
+            coreMinutes: 215,
+            awakeMinutes: 20,
+            sleepSession: SleepSessionDetail(
+                startEpochSec: slStart,
+                endEpochSec: earlyEnd,
+                startTimeLabel: "23:30",
+                endTimeLabel: "06:30",
+                sourceName: "Apple Watch",
+                stages: [
+                    SleepStageBlock(id: "e1", stage: .deep, startEpochSec: wakeStart + 4 * 3600, endEpochSec: wakeStart + 5 * 3600),
+                    SleepStageBlock(id: "e2", stage: .core, startEpochSec: wakeStart + 5 * 3600, endEpochSec: earlyEnd)
+                ],
+                sleepHrSamples: [TimedBiometricPoint(minuteOfDay: 180, value: 55.0, epochSec: wakeStart + 10_800)],
+                sleepHrvSamples: watch4Hrv
+            ),
+            hrvMs: 63.5,
+            restingHrBpm: 55.0
+        )
+        let cfg0650 = DualSensorFusionEngine.ReconcileConfig(
+            profile: profile, fusionMode: .autoBestOfBoth, hrvMethod: .whoop, calendar: cal,
+            nowEpoch: Double(earlyEnd + 20 * 60)
+        )
+        let at0650 = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: [wakeIso: earlyWatch],
+            whoopCacheByDate: whoopCache,
+            existingHistory: [:],
+            config: cfg0650
+        )
+        let d0650 = try XCTUnwrap(at0650[wakeIso])
+        XCTAssertEqual(d0650.morningLock?.isFinal, true)
+        XCTAssertGreaterThan(d0650.sleepSession?.sleepHrvSamples.count ?? 0, 70, "WHOOP must populate continuous 5-min overnight HRV curve (not Watch's 4 samples!)")
+        XCTAssertEqual(d0650.sleepSession?.watchComparisonHrvSamples?.count, 4, "Watch 4-sample HRV must be preserved separately for optional overlay comparison")
+
+        // User sleeps again 07:00 -> 08:30 (Watch extends primary sleep by +120 min and asleepMinutes by +100 min!)
+        let extendedWatch = WatchRawDaySnapshot(
+            dateIso: wakeIso,
+            capturedAtEpoch: Double(extendedEnd + 1200),
+            asleepMinutes: 500,
+            inBedMinutes: 540,
+            deepMinutes: 130,
+            remMinutes: 130,
+            coreMinutes: 240,
+            awakeMinutes: 40,
+            sleepSession: SleepSessionDetail(
+                startEpochSec: slStart,
+                endEpochSec: extendedEnd,
+                startTimeLabel: "23:30",
+                endTimeLabel: "08:30",
+                sourceName: "Apple Watch",
+                stages: [
+                    SleepStageBlock(id: "x1", stage: .deep, startEpochSec: wakeStart + 4 * 3600, endEpochSec: wakeStart + 5 * 3600),
+                    SleepStageBlock(id: "x2", stage: .deep, startEpochSec: wakeStart + 7 * 3600, endEpochSec: wakeStart + 8 * 3600),
+                    SleepStageBlock(id: "x3", stage: .core, startEpochSec: wakeStart + 8 * 3600, endEpochSec: extendedEnd)
+                ],
+                sleepHrSamples: [TimedBiometricPoint(minuteOfDay: 180, value: 55.0, epochSec: wakeStart + 10_800)],
+                sleepHrvSamples: watch4Hrv
+            ),
+            hrvMs: 65.0,
+            restingHrBpm: 54.0
+        )
+        let cfg0850 = DualSensorFusionEngine.ReconcileConfig(
+            profile: profile, fusionMode: .autoBestOfBoth, hrvMethod: .whoop, calendar: cal,
+            nowEpoch: Double(extendedEnd + 20 * 60)
+        )
+        let at0850 = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: [wakeIso: extendedWatch],
+            whoopCacheByDate: whoopCache,
+            existingHistory: at0650,
+            config: cfg0850
+        )
+        let d0850 = try XCTUnwrap(at0850[wakeIso])
+        XCTAssertEqual(d0850.hrvMs ?? 0, 92.0, accuracy: 0.5, "Extended morning sleep (+2h) must legitimately reopen Final Morning Lock to capture final SWS HRV")
+        XCTAssertEqual(d0850.fusionProvenance?.whoopHrvMs ?? 0, d0850.hrvMs ?? -1, accuracy: 0.1, "Provenance whoopHrvMs must stay 100% aligned with locked HRV")
+        XCTAssertTrue(d0850.hrvAuditEvents?.contains(where: { $0.reason.contains("Sueño extendido") }) == true, "Extended sleep reopen must be logged in hrvAuditEvents")
+    }
 }

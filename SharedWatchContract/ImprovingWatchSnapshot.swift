@@ -634,6 +634,8 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
     var rhrAboveNormal: Bool? = nil
     var hrvDeltaDirection: String? = nil
     var syncSourceLabel: String? = nil
+    var hrvSourceShortLabel: String? = nil
+    var isMorningLockFinal: Bool? = nil
     var schemaVersion: Int = ImprovingWatchSnapshot.currentSchemaVersion
 
     static let currentSchemaVersion: Int = 2
@@ -691,6 +693,8 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
         rhrAboveNormal: Bool? = nil,
         hrvDeltaDirection: String? = nil,
         syncSourceLabel: String? = nil,
+        hrvSourceShortLabel: String? = nil,
+        isMorningLockFinal: Bool? = nil,
         schemaVersion: Int = ImprovingWatchSnapshot.currentSchemaVersion
     ) {
         self.dateIso = dateIso
@@ -745,6 +749,8 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
         self.rhrAboveNormal = rhrAboveNormal
         self.hrvDeltaDirection = hrvDeltaDirection
         self.syncSourceLabel = syncSourceLabel
+        self.hrvSourceShortLabel = hrvSourceShortLabel
+        self.isMorningLockFinal = isMorningLockFinal
         self.schemaVersion = schemaVersion
     }
 
@@ -760,7 +766,7 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
         case sleepDetail, stressCurve24h, stressEvents24h, stressHighMin, stressMediumMin, stressLowMin
         case energyCurve24h, energyRechargeSpans, energyChargedPct, energyDrainedPct, energyEvents24h
         case healthMetrics, cardioLoad, nutrition, journalHabits
-        case rhrAboveNormal, hrvDeltaDirection, syncSourceLabel, schemaVersion
+        case rhrAboveNormal, hrvDeltaDirection, syncSourceLabel, hrvSourceShortLabel, isMorningLockFinal, schemaVersion
     }
 
     init(from decoder: Decoder) throws {
@@ -817,6 +823,8 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
         rhrAboveNormal = try c.decodeIfPresent(Bool.self, forKey: .rhrAboveNormal)
         hrvDeltaDirection = try c.decodeIfPresent(String.self, forKey: .hrvDeltaDirection)
         syncSourceLabel = try c.decodeIfPresent(String.self, forKey: .syncSourceLabel)
+        hrvSourceShortLabel = try c.decodeIfPresent(String.self, forKey: .hrvSourceShortLabel)
+        isMorningLockFinal = try c.decodeIfPresent(Bool.self, forKey: .isMorningLockFinal)
         schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
     }
 

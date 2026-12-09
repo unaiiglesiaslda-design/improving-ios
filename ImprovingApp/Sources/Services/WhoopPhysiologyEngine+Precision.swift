@@ -156,7 +156,7 @@ extension WhoopPhysiologyEngine {
     /// and applies strict Task Force / Lipponen gap-aware artifact filtering (zero cross-gap splicing!).
     static func cleanAndAuditRRTachogram(samples: [(ts: Int, rrMs: Int)]) -> CleanRRTachogram {
         let valid = samples.filter { (300...2000).contains($0.rrMs) }
-        guard valid.count >= 15 else {
+        guard valid.count >= 10 else {
             return CleanRRTachogram(
                 timesSec: [], rrMs: [], contiguous: [],
                 rmssdMs: nil, sdnnMs: nil, pnn50Pct: nil,
@@ -197,7 +197,7 @@ extension WhoopPhysiologyEngine {
                 collapsed.append(item)
             }
             let postCov = computeCoverage(collapsed)
-            if postCov > 1.15 || collapsed.count < 15 {
+            if postCov > 1.15 || collapsed.count < 10 {
                 // Cross-second hardware over-count (e.g. 2.1x firmware bug) -> refuse to fabricate/poison RMSSD!
                 return CleanRRTachogram(
                     timesSec: [], rrMs: [], contiguous: [],
@@ -280,7 +280,8 @@ extension WhoopPhysiologyEngine {
 
             let localDevFrac = abs(rr - localMed) / max(localMed, 300.0)
             let globalDevFrac = abs(rr - globalMed) / max(globalMed, 300.0)
-            guard localDevFrac <= 0.22 && globalDevFrac <= 0.42 else { continue }
+            // 28% local tolerance preserves genuine high-RSA vagal breathing peaks (80-130 ms RMSSD) while still rejecting ectopics (>= 40%)
+            guard localDevFrac <= 0.28 && globalDevFrac <= 0.45 else { continue }
 
             cleanTimes.append(cumTime)
             cleanVals.append(rr)
@@ -288,7 +289,7 @@ extension WhoopPhysiologyEngine {
         }
 
         let rejFrac = 1.0 - (Double(cleanVals.count) / Double(max(rawVals.count, 1)))
-        guard cleanVals.count >= 12 else {
+        guard cleanVals.count >= 8 else {
             return CleanRRTachogram(
                 timesSec: cleanTimes, rrMs: cleanVals, contiguous: [],
                 rmssdMs: nil, sdnnMs: nil, pnn50Pct: nil,
@@ -314,12 +315,12 @@ extension WhoopPhysiologyEngine {
             }
         }
 
-        let rmssd: Double? = pairCount >= 10 ? {
+        let rmssd: Double? = pairCount >= 6 ? {
             let v = sqrt(sqDiffSum / Double(pairCount))
             return (3.0...350.0).contains(v) ? v : nil
         }() : nil
 
-        let pnn50: Double? = pairCount >= 10 ? (Double(nn50Count) / Double(pairCount) * 100.0) : nil
+        let pnn50: Double? = pairCount >= 6 ? (Double(nn50Count) / Double(pairCount) * 100.0) : nil
 
         let meanRR = cleanVals.reduce(0.0, +) / Double(cleanVals.count)
         let varRR = cleanVals.reduce(0.0) { $0 + ($1 - meanRR) * ($1 - meanRR) } / Double(max(cleanVals.count - 1, 1))

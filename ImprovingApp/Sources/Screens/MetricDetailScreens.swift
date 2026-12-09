@@ -591,6 +591,87 @@ struct HealthMetricDetailScreen: View {
                     .background(BevelColors.sheetHeaderBg)
 
                     VStack(alignment: .leading, spacing: 18) {
+                        // Continuous Overnight HRV Curve (WHOOP 4.0 full 5-min curve + min/median/max + Morning Lock pill)
+                        if kind == .hrv,
+                           let sess = store.currentDaySummary?.sleepSession,
+                           sess.sleepHrvSamples.count >= 2 {
+                            let pts = sess.sleepHrvSamples
+                            let vals = pts.map(\.value).sorted()
+                            let minV = vals.first ?? 0
+                            let maxV = vals.last ?? 0
+                            let medV = vals[vals.count / 2]
+                            let srcRaw = sess.sleepHrvSourceLabel ?? store.currentDaySummary?.hrvSourceDeviceLabel ?? "Apple Watch"
+                            let srcClean = srcRaw.replacingOccurrences(of: " BLE", with: "")
+                            let isWhoop = srcClean.uppercased().contains("WHOOP")
+                            let densityLabel = isWhoop
+                                ? "\(pts.count) lecturas · cada 5 min"
+                                : "\(pts.count) lecturas"
+
+                            BevelCard(cornerRadius: 20) {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    HStack(alignment: .center, spacing: 8) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("VFC continua durante el sueño")
+                                                .font(ImprovingFont.cardTitle(15))
+                                                .foregroundColor(BevelColors.textPrimary)
+                                            Text(densityLabel)
+                                                .font(ImprovingFont.caption(11))
+                                                .foregroundColor(BevelColors.textSecondary)
+                                        }
+                                        Spacer()
+                                        HStack(spacing: 4) {
+                                            Image(systemName: isWhoop ? "waveform.path.ecg" : "applewatch")
+                                                .font(.system(size: 10, weight: .bold))
+                                            Text(srcClean)
+                                                .font(ImprovingFont.microLabel(10))
+                                        }
+                                        .foregroundColor(isWhoop ? BevelColors.emeraldEnd : BevelColors.skyBlue)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(Capsule().fill(isWhoop ? BevelColors.greenSoftBg : BevelColors.cardSubtle))
+                                    }
+
+                                    if let lockStatus = store.morningLockDisplayStatus {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: lockStatus.isFinal ? "lock.fill" : "clock.arrow.circlepath")
+                                                .font(.system(size: 9.5, weight: .bold))
+                                                .foregroundColor(lockStatus.isFinal ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                                            Text(lockStatus.summary)
+                                                .font(ImprovingFont.microLabel(10))
+                                                .foregroundColor(lockStatus.isFinal ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                                        }
+                                    }
+
+                                    OvernightVitalChart(tab: .vfc, samples: pts)
+
+                                    HStack(spacing: 10) {
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text("MÍNIMA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
+                                            Text(String(format: "%.0f ms", locale: Locale(identifier: "es_ES"), minV))
+                                                .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
+                                                .foregroundColor(BevelColors.textPrimary)
+                                        }
+                                        Spacer()
+                                        VStack(alignment: .center, spacing: 1) {
+                                            Text("MEDIANA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
+                                            Text(String(format: "%.1f ms", locale: Locale(identifier: "es_ES"), medV))
+                                                .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
+                                                .foregroundColor(BevelColors.emeraldEnd)
+                                        }
+                                        Spacer()
+                                        VStack(alignment: .trailing, spacing: 1) {
+                                            Text("MÁXIMA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
+                                            Text(String(format: "%.0f ms", locale: Locale(identifier: "es_ES"), maxV))
+                                                .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
+                                                .foregroundColor(BevelColors.textPrimary)
+                                        }
+                                    }
+                                    .padding(.top, 2)
+                                }
+                                .padding(14)
+                            }
+                        }
+
                         // Real Weekly Sleep Distribution (only if real sleep days exist!)
                         if kind == .sleepDuration && !weekdaySleepAvgs.isEmpty {
                             let maxHrs = max(weekdaySleepAvgs.map(\.1).max() ?? 9.0, 1.0)

@@ -529,8 +529,14 @@ final class ImprovingStore {
     @ObservationIgnored var lastWhoopLiveHrRealHistoryCommitAt: Date? = nil
     @ObservationIgnored var lastCommittedLiveHrBpm: Int? = nil
     @ObservationIgnored var whoopPendingRrBuffer: [Double] = []
+    @ObservationIgnored var whoopLiveRrBinId: Int? = nil
+    @ObservationIgnored var whoopLiveRrBinSamples: [(ts: Int, rrMs: Int)] = []
+    @ObservationIgnored var whoopLiveRrLastFlushCount: Int = 0
     @ObservationIgnored var pendingWhoopFusionDates: Set<String> = []
     @ObservationIgnored var pendingWhoopFusionTask: Task<Void, Never>? = nil
+    @ObservationIgnored var activeOffMainFusionTask: Task<Void, Never>? = nil
+    @ObservationIgnored var bleStallRetryTask: Task<Void, Never>? = nil
+    @ObservationIgnored var reconcileGeneration: UInt64 = 0
     @ObservationIgnored var rawBlePacketCount: Int = 0
     @ObservationIgnored var lastBlePacketUiSyncAt: TimeInterval = 0
     @ObservationIgnored var inboxDebounceTask: Task<Void, Never>? = nil
@@ -792,6 +798,8 @@ final class ImprovingStore {
     deinit {
         pendingPersistWorkItem?.cancel()
         pendingWhoopFusionTask?.cancel()
+        activeOffMainFusionTask?.cancel()
+        bleStallRetryTask?.cancel()
         cloudSyncTask?.cancel()
         bleStreamTask?.cancel()
         timerTask?.cancel()
@@ -860,6 +868,25 @@ final class ImprovingStore {
 
     var currentDaySummary: RealBiometricDaySummary? {
         realHistory[selectedDateIso]
+    }
+
+    /// Unified Morning Lock status for the selected day (consumed by Hoy, Recuperación, VFC detail, Watch & Widgets).
+    var morningLockDisplayStatus: (isProvisional: Bool, isFinal: Bool, summary: String, sourceShort: String)? {
+        guard let day = currentDaySummary, let lock = day.morningLock else { return nil }
+        let rawSrc = lock.hrvSourceDeviceLabel ?? day.hrvSourceDeviceLabel ?? day.fusionProvenance?.hrvSource ?? "Apple Watch"
+        let cleanSrc = rawSrc.replacingOccurrences(of: " BLE", with: "")
+        let offloadingToday = (dayOffset == 0 && whoopOffloadingHistory)
+        let isProvisional = !lock.isFinal || offloadingToday
+        let hhmm = AppFormatters.hhmmString(from: Date(timeIntervalSince1970: lock.lockedAtEpoch))
+        let summary: String
+        if offloadingToday {
+            summary = "Sincronizando noche \(cleanSrc)…"
+        } else if lock.isFinal {
+            summary = "Sellada \(hhmm) · \(cleanSrc)"
+        } else {
+            summary = "Provisional · Esperando cierre \(cleanSrc)"
+        }
+        return (isProvisional: isProvisional, isFinal: lock.isFinal && !offloadingToday, summary: summary, sourceShort: cleanSrc)
     }
 
     var latestAvailableDay: RealBiometricDaySummary? {

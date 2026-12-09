@@ -27,6 +27,8 @@ struct ImprovingWidgetSnapshot: Codable, Equatable {
     var stepsCount: Int?
     var optimalStrainLowPct: Int? = nil
     var optimalStrainHighPct: Int? = nil
+    var hrvSourceShortLabel: String? = nil
+    var isMorningLockFinal: Bool? = nil
     var updatedAt: Date
 
     var isEmpty: Bool {
@@ -37,7 +39,7 @@ struct ImprovingWidgetSnapshot: Codable, Equatable {
         case dateIso, dateLabel, strainPct, recoveryPct, sleepPct, energyPct, stressScore
         case hrvMs, restingHrBpm, sleepDurationText, nutritionScore
         case caloriesToday, caloriesGoal, proteinG, carbsG, fatG, stepsCount
-        case optimalStrainLowPct, optimalStrainHighPct, updatedAt
+        case optimalStrainLowPct, optimalStrainHighPct, hrvSourceShortLabel, isMorningLockFinal, updatedAt
     }
 
     init(
@@ -60,6 +62,8 @@ struct ImprovingWidgetSnapshot: Codable, Equatable {
         stepsCount: Int?,
         optimalStrainLowPct: Int? = nil,
         optimalStrainHighPct: Int? = nil,
+        hrvSourceShortLabel: String? = nil,
+        isMorningLockFinal: Bool? = nil,
         updatedAt: Date
     ) {
         self.dateIso = dateIso
@@ -81,6 +85,8 @@ struct ImprovingWidgetSnapshot: Codable, Equatable {
         self.stepsCount = stepsCount
         self.optimalStrainLowPct = optimalStrainLowPct
         self.optimalStrainHighPct = optimalStrainHighPct
+        self.hrvSourceShortLabel = hrvSourceShortLabel
+        self.isMorningLockFinal = isMorningLockFinal
         self.updatedAt = updatedAt
     }
 
@@ -105,6 +111,8 @@ struct ImprovingWidgetSnapshot: Codable, Equatable {
         stepsCount = try c.decodeIfPresent(Int.self, forKey: .stepsCount)
         optimalStrainLowPct = try c.decodeIfPresent(Int.self, forKey: .optimalStrainLowPct)
         optimalStrainHighPct = try c.decodeIfPresent(Int.self, forKey: .optimalStrainHighPct)
+        hrvSourceShortLabel = try c.decodeIfPresent(String.self, forKey: .hrvSourceShortLabel)
+        isMorningLockFinal = try c.decodeIfPresent(Bool.self, forKey: .isMorningLockFinal)
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
 

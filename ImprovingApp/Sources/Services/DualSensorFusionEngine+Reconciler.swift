@@ -415,7 +415,12 @@ extension DualSensorFusionEngine {
                 var watchLock: MorningBiometricLock? = nil
                 if d.hasRecordedSleep, let eEp = d.sleepSession?.endEpochSec, let hVal = d.hrvMs, hVal > 2.0 {
                     let wakeSettled = config.nowEpoch >= Double(eEp) + 15.0 * 60.0
+                    let prevEnd = existing?.morningLock?.sleepEndEpoch ?? 0
+                    let prevAsleep = existing?.morningLock?.asleepMinutesAtLock ?? 0
+                    let curAsleep = d.asleepMinutes ?? 0
+                    let watchExtendedSleep = prevEnd > 0 && eEp >= prevEnd + 25 * 60 && curAsleep >= prevAsleep + 20
                     let lockMatches = !config.bypassMorningLock
+                        && !watchExtendedSleep
                         && existing?.morningLock?.hrvMethodAtLock == activeMethod.rawValue
                         && existing?.morningLock?.fusionModeAtLock == effectiveNocturnalMode.rawValue
                         && existing?.morningLock?.hrvCascadeLevel == 5
@@ -424,6 +429,12 @@ extension DualSensorFusionEngine {
                         d.hrvMethodLabel = prevLock.hrvMethodLabel ?? d.hrvMethodLabel
                         d.hrvSampleCount = prevLock.hrvSampleCount ?? d.hrvSampleCount
                         if let lr = prevLock.rhrBpm { d.restingHrBpm = lr }
+                        if var sess = d.sleepSession {
+                            if let lDip = prevLock.lockedHrDipPct { sess.hrDipPct = lDip }
+                            if let lSlope = prevLock.lockedRecoverySlopeBpmPerHour { sess.recoverySlopeBpmPerHour = lSlope }
+                            if let lNadir = prevLock.lockedNadirMinuteOfDay { sess.nadirMinuteOfDay = lNadir }
+                            d.sleepSession = sess
+                        }
                         if wakeSettled && !prevLock.isFinal {
                             prevLock.isFinal = true
                             prevLock.lockedAtEpoch = config.nowEpoch
@@ -452,9 +463,23 @@ extension DualSensorFusionEngine {
                             lockedSleepHrSamples: d.sleepSession?.sleepHrSamples,
                             lockedSleepHrvSamples: d.sleepSession?.sleepHrvSamples,
                             lockedSleepHrSourceLabel: d.sleepSession?.sleepHrSourceLabel,
-                            lockedSleepHrvSourceLabel: d.sleepSession?.sleepHrvSourceLabel
+                            lockedSleepHrvSourceLabel: d.sleepSession?.sleepHrvSourceLabel,
+                            asleepMinutesAtLock: d.asleepMinutes,
+                            lockedHrDipPct: d.sleepSession?.hrDipPct,
+                            lockedRecoverySlopeBpmPerHour: d.sleepSession?.recoverySlopeBpmPerHour,
+                            lockedNadirMinuteOfDay: d.sleepSession?.nadirMinuteOfDay
                         )
-                        if watchAuditTrail.isEmpty {
+                        if watchExtendedSleep, let prevH = existing?.morningLock?.hrvMs, abs(prevH - hVal) >= 0.05 {
+                            let hhmm = AppFormatters.hhmmString(from: Date(timeIntervalSince1970: Double(eEp)), calendar: cal)
+                            watchAuditTrail.append(HrvAuditEvent(
+                                id: "\(iso)_\(Int(config.nowEpoch))_\(watchAuditTrail.count)",
+                                timestampEpoch: config.nowEpoch,
+                                previousHrvMs: prevH,
+                                newHrvMs: hVal,
+                                sourceLabel: "Apple Watch",
+                                reason: "Sueño extendido hasta \(hhmm)"
+                            ))
+                        } else if watchAuditTrail.isEmpty {
                             watchAuditTrail.append(HrvAuditEvent(
                                 id: "\(iso)_\(Int(config.nowEpoch))_0",
                                 timestampEpoch: config.nowEpoch,

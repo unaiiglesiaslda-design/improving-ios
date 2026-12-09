@@ -23,6 +23,9 @@ public enum WhoopReading: @unchecked Sendable {
     case historicalChunk(unix: UInt32, trimCursor: UInt32, endData: [UInt8], streams: Streams)
     /// Strap signalled `HISTORY_COMPLETE`.
     case historicalComplete
+    /// Historical offload stalled mid-stream (e.g. strap walked out of BLE range for 18s).
+    /// Consumers should reconcile any already-saved chunks in provisional mode and schedule a soft retry.
+    case historicalStalled
     /// Raw Device Information Service value (`0x2A24` model, `0x2A25` serial, `0x2A27` hwRev).
     case deviceInfo(model: String?, serial: String?, hardwareRevision: String?)
     /// Diagnostic / lifecycle log message.
@@ -1046,6 +1049,10 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             guard self.connectHandshakeDone, !self.autoOffloadDispatchedThisLink, !self.isOffloadingHistory else { return }
+            if let drift = self.strapClockDriftSeconds, abs(drift) > 86_400 {
+                self.emit(.log("⚠ Reloj WHOOP desincronizado (\(drift)s): descarga inicial pospuesta"))
+                return
+            }
             self.autoOffloadDispatchedThisLink = true
             self.startHistoricalOffloadNow()
         }
@@ -1085,6 +1092,10 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         let fallbackItem = DispatchWorkItem { [weak self] in
             guard let self else { return }
             guard self.connectHandshakeDone, !self.autoOffloadDispatchedThisLink, !self.isOffloadingHistory else { return }
+            if let drift = self.strapClockDriftSeconds, abs(drift) > 86_400 {
+                self.emit(.log("⚠ Reloj WHOOP desincronizado (\(drift)s): descarga pospuesta hasta corregir reloj"))
+                return
+            }
             self.autoOffloadDispatchedThisLink = true
             self.startHistoricalOffloadNow()
         }
@@ -1117,6 +1128,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             self.pendingHistoryFrames.removeAll(keepingCapacity: true)
             self.setOffloadingHistory(false)
             self.emit(.log("Descarga histórica en pausa (sin respuesta de la pulsera tras 18s)"))
+            self.emit(.historicalStalled)
         }
         offloadStallWatchdogWorkItem = item
         bleQueue.asyncAfter(deadline: .now() + 18.0, execute: item)

@@ -334,6 +334,40 @@ struct HoyScreen: View {
                     }
                 }
 
+                // Discreet provisional Morning Lock / WHOOP overnight sync pill (auto-hides once morning HRV is final!)
+                if store.dayOffset == 0, let lockStatus = store.morningLockDisplayStatus, lockStatus.isProvisional {
+                    Button {
+                        AppHaptics.selection()
+                        onNavigate(.dispositivos)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: store.whoopOffloadingHistory ? "arrow.triangle.2.circlepath" : "clock.arrow.circlepath")
+                                .font(.system(size: 11.5, weight: .bold))
+                                .foregroundColor(BevelColors.amberStart)
+                            Text(lockStatus.summary)
+                                .font(ImprovingFont.caption(11.5))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.textPrimary)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text("Ver")
+                                .font(ImprovingFont.microLabel(10))
+                                .foregroundColor(BevelColors.amberStart)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundColor(BevelColors.amberStart)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.amberSoftBg))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(BevelColors.amberStart.opacity(0.32), lineWidth: 0.8)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 // Customizable Ordered Home Sections (N2!)
                 ForEach(store.homeLayout.normalizedOrder) { section in
                     if store.homeLayout.isSectionVisible(section) {

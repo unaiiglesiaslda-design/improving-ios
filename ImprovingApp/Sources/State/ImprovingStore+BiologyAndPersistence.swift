@@ -527,6 +527,8 @@ extension ImprovingStore {
         let optRange = personalizedEffortTarget(for: targetIso).range
         let optLo = Int((optRange.lowerBound * 100.0).rounded())
         let optHi = Int((optRange.upperBound * 100.0).rounded())
+        let widgetHrvSrc = (targetDay?.morningLock?.hrvSourceDeviceLabel ?? targetDay?.hrvSourceDeviceLabel)?.replacingOccurrences(of: " BLE", with: "")
+        let widgetLockFinal = targetDay?.morningLock?.isFinal
 
         let snap = ImprovingWidgetSnapshot(
             dateIso: targetIso,
@@ -548,6 +550,8 @@ extension ImprovingStore {
             stepsCount: targetDay?.stepsCount,
             optimalStrainLowPct: optLo,
             optimalStrainHighPct: optHi,
+            hrvSourceShortLabel: widgetHrvSrc,
+            isMorningLockFinal: widgetLockFinal,
             updatedAt: Date()
         )
         WidgetSnapshotStore.save(snap, triggerReload: triggerReload, forceReload: forceReload)
@@ -1293,6 +1297,8 @@ extension ImprovingStore {
             rhrAboveNormal: rhrElevated,
             hrvDeltaDirection: hrvDirectionToday,
             syncSourceLabel: targetDay?.dualSensorFusionLabel ?? (whoopConnected ? "Apple Watch + WHOOP" : "Apple Watch"),
+            hrvSourceShortLabel: (targetDay?.morningLock?.hrvSourceDeviceLabel ?? targetDay?.hrvSourceDeviceLabel)?.replacingOccurrences(of: " BLE", with: ""),
+            isMorningLockFinal: targetDay?.morningLock?.isFinal,
             schemaVersion: ImprovingWatchSnapshot.currentSchemaVersion
         )
     }

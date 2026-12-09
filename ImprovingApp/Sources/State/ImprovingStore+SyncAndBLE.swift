@@ -906,6 +906,10 @@ extension ImprovingStore {
         bypassMorningLock: Bool = false
     ) {
         guard !watchRawByDate.isEmpty || !whoopSensorCacheByDate.isEmpty else { return }
+        // Invalidate any in-flight off-main fusion task so stale snapshots can NEVER overwrite a newer sync!
+        reconcileGeneration &+= 1
+        activeOffMainFusionTask?.cancel()
+        activeOffMainFusionTask = nil
         let previousWorkoutIds = Set(realHistory.values.flatMap { $0.workouts.map(\.id) })
         let wasAlreadyInitialized = hasImportedOrPairedRealData
         let config = makeReconcileConfig(bypassMorningLock: bypassMorningLock)
@@ -1685,15 +1689,20 @@ extension ImprovingStore {
                     if self.liveStrengthSession.isSessionActive {
                         self.liveStrengthSession.ingestExternalLiveHr(bpm)
                     }
-                    // Buffer clean RR intervals (300..2000 ms) without clobbering overnight sleeping HRV!
-                    let validRr = rrMs.map(Double.init).filter { (300.0...2000.0).contains($0) }
+                    // Buffer clean RR intervals (300..2000 ms) into rolling 5-min accumulator so live BLE overnight
+                    // stretches preserve continuous 5-min RMSSD bins (never throwing away single-beat ticks!).
+                    let validRrInt = rrMs.filter { (300...2000).contains($0) }
+                    let validRr = validRrInt.map(Double.init)
                     if !validRr.isEmpty {
                         self.whoopPendingRrBuffer.append(contentsOf: validRr)
                         if self.whoopPendingRrBuffer.count > 120 {
                             self.whoopPendingRrBuffer.removeFirst(self.whoopPendingRrBuffer.count - 120)
                         }
+                        let family = (self.whoopBleReader.connectedModel ?? self.preferredWhoopModel).deviceFamily
+                        let tsSec = Int(ts.timeIntervalSince1970)
+                        self.appendLiveWhoopRrSamples(validRrInt.map { (ts: tsSec, rrMs: $0) }, family: family)
                     }
-                    // Fold into NON-@Published WHOOP sensor cache at most every 10s (ZERO SwiftUI redraws!)
+                    // Fold HR into NON-@Published WHOOP sensor cache at most every 10s (ZERO SwiftUI redraws!)
                     let now = Date()
                     let shouldCache = self.lastWhoopHistoryCommitAt == nil || now.timeIntervalSince(self.lastWhoopHistoryCommitAt!) >= 10.0
                     if shouldCache {
@@ -1701,10 +1710,7 @@ extension ImprovingStore {
                         let family = (self.whoopBleReader.connectedModel ?? self.preferredWhoopModel).deviceFamily
                         let tsSec = Int(ts.timeIntervalSince1970)
                         let liveStream = Streams(
-                            hr: (28...235).contains(bpm) ? [HRSample(ts: tsSec, bpm: bpm)] : [],
-                            rr: rrMs.filter { (300...2000).contains($0) }.map {
-                                RRInterval(ts: tsSec, rrMs: $0, srcChannel: family == .whoop5 ? .whoop5Standard : .whoop4Standard)
-                            }
+                            hr: (28...235).contains(bpm) ? [HRSample(ts: tsSec, bpm: bpm)] : []
                         )
                         _ = DualSensorFusionEngine.ingestStreamsIntoCache(
                             liveStream,
@@ -1754,18 +1760,25 @@ extension ImprovingStore {
                     if !streams.hr.isEmpty || !streams.rr.isEmpty {
                         // @ObservationIgnored cache update -> ZERO main-thread SwiftUI redraws!
                         let family = (self.whoopBleReader.connectedModel ?? self.preferredWhoopModel).deviceFamily
-                        _ = DualSensorFusionEngine.ingestStreamsIntoCache(
-                            streams,
-                            family: family,
-                            cache: &self.whoopSensorCacheByDate,
-                            isHistoricalOffload: false
-                        )
+                        if !streams.rr.isEmpty {
+                            self.appendLiveWhoopRrSamples(streams.rr.map { (ts: $0.ts, rrMs: $0.rrMs) }, family: family)
+                        }
+                        if !streams.hr.isEmpty || !streams.skinTemp.isEmpty || !streams.gravity.isEmpty || !streams.steps.isEmpty {
+                            _ = DualSensorFusionEngine.ingestStreamsIntoCache(
+                                Streams(hr: streams.hr, skinTemp: streams.skinTemp, gravity: streams.gravity, steps: streams.steps),
+                                family: family,
+                                cache: &self.whoopSensorCacheByDate,
+                                isHistoricalOffload: false
+                            )
+                        }
                     }
                 case .rawImu(let batch, _):
                     self.liveStrengthSession.ingestWhoopImuBatch(batch, store: self)
                 case .historicalChunk(_, _, let endData, let streams):
                     self.ingestWhoopHistoricalChunk(streams: streams, endData: endData)
                 case .historicalComplete:
+                    self.bleStallRetryTask?.cancel()
+                    self.bleStallRetryTask = nil
                     self.whoopPacketsReceived = self.rawBlePacketCount
                     self.whoopOffloadingHistory = false
                     self.pendingWhoopFusionTask?.cancel()
@@ -1779,6 +1792,16 @@ extension ImprovingStore {
                     } else {
                         self.appendBleLog("✓ Historial WHOOP al día")
                     }
+                case .historicalStalled:
+                    self.whoopOffloadingHistory = false
+                    self.pendingWhoopFusionTask?.cancel()
+                    self.pendingWhoopFusionTask = nil
+                    let partialDates = self.pendingWhoopFusionDates
+                    self.pendingWhoopFusionDates.removeAll()
+                    if !partialDates.isEmpty || !self.whoopSensorCacheByDate.isEmpty {
+                        self.runOffMainWhoopFusionAndPersist(forDates: partialDates.isEmpty ? nil : partialDates, announceCompletion: false)
+                    }
+                    self.scheduleBleStallSoftRetry()
                 case .battery(let pct, _, let charging, _):
                     if self.whoopBatteryPct != pct {
                         self.whoopBatteryPct = pct
@@ -1875,15 +1898,67 @@ extension ImprovingStore {
         }
     }
 
+    /// Accumulates live WHOOP R-R beats per 5-minute bin (`ts / 300`) and flushes complete multi-beat
+    /// batches (`>= 25` beats or on bin rollover with `>= 10` beats) into `whoopSensorCacheByDate`
+    /// so live overnight BLE connections never discard beat-to-beat RMSSD!
+    func appendLiveWhoopRrSamples(_ samples: [(ts: Int, rrMs: Int)], family: DeviceFamily, calendar: Calendar = .current) {
+        let src: RRSourceChannel = (family == .whoop5) ? .whoop5Standard : .whoop4Standard
+        func flushCurrentBuffer() {
+            guard whoopLiveRrBinSamples.count >= 10 else { return }
+            let rrRows = whoopLiveRrBinSamples.map { RRInterval(ts: $0.ts, rrMs: $0.rrMs, srcChannel: src) }
+            _ = DualSensorFusionEngine.ingestStreamsIntoCache(
+                Streams(rr: rrRows),
+                family: family,
+                cache: &whoopSensorCacheByDate,
+                isHistoricalOffload: false,
+                calendar: calendar
+            )
+            whoopLiveRrLastFlushCount = whoopLiveRrBinSamples.count
+        }
+        for s in samples where (300...2000).contains(s.rrMs) && s.ts >= DualSensorFusionEngine.minPlausibleEpochSec {
+            let binId = s.ts / 300
+            if let curBin = whoopLiveRrBinId, curBin != binId {
+                flushCurrentBuffer()
+                whoopLiveRrBinSamples.removeAll(keepingCapacity: true)
+                whoopLiveRrLastFlushCount = 0
+            }
+            whoopLiveRrBinId = binId
+            whoopLiveRrBinSamples.append(s)
+            if whoopLiveRrBinSamples.count > 420 {
+                whoopLiveRrBinSamples.removeFirst(whoopLiveRrBinSamples.count - 420)
+            }
+        }
+        if whoopLiveRrBinSamples.count >= 25 && (whoopLiveRrBinSamples.count - whoopLiveRrLastFlushCount) >= 25 {
+            flushCurrentBuffer()
+        }
+    }
+
+    /// Schedules one gentle retry 60s after a stalled historical offload (e.g. walked briefly out of BLE range).
+    private func scheduleBleStallSoftRetry() {
+        bleStallRetryTask?.cancel()
+        bleStallRetryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.bleStallRetryTask = nil
+            guard self.whoopConnected, !self.whoopOffloadingHistory, !self.liveStrengthSession.isSessionActive else { return }
+            self.appendBleLog("↻ Reintento automático tras pausa de descarga WHOOP")
+            self.whoopBleReader.triggerBackfillIfAllowed(manual: true)
+        }
+    }
+
     /// Runs the unified commutative Dual-Sensor Reconciler completely OFF `@MainActor`,
-    /// then swaps the reconciled `realHistory` cleanly in one single UI update!
+    /// guarded by a monotonic `reconcileGeneration` token so concurrent HealthKit/BLE updates can NEVER race or overwrite newer state!
     private func runOffMainWhoopFusionAndPersist(forDates subset: Set<String>?, announceCompletion: Bool) {
+        reconcileGeneration &+= 1
+        let myGen = reconcileGeneration
+        activeOffMainFusionTask?.cancel()
+
         let watchRawSnap = watchRawByDate
         let cacheSnap = whoopSensorCacheByDate
         let historySnap = realHistory
         let config = makeReconcileConfig()
 
-        Task { @MainActor [weak self] in
+        activeOffMainFusionTask = Task { @MainActor [weak self] in
             let reconciled = await Task.detached(priority: .utility) {
                 DualSensorFusionEngine.reconcileHistory(
                     watchRawByDate: watchRawSnap,
@@ -1892,7 +1967,12 @@ extension ImprovingStore {
                     config: config
                 )
             }.value
-            guard let self else { return }
+            guard !Task.isCancelled, let self else { return }
+            guard self.reconcileGeneration == myGen else {
+                // Newer synchronous or off-main reconcile landed while this detached task was computing -> drop stale result!
+                return
+            }
+            self.activeOffMainFusionTask = nil
             let previousWorkoutIds = Set(self.realHistory.values.flatMap { $0.workouts.map(\.id) })
             let wasAlreadyInitialized = self.hasImportedOrPairedRealData
             self.realHistory = reconciled

@@ -245,9 +245,11 @@ enum DualSensorFusionEngine {
 
                 let chosenRRSamples: [(ts: Int, rrMs: Int)] = {
                     guard let rr = rrEntry else { return [] }
-                    return rr.hist.count >= 15 ? rr.hist : (!rr.hist.isEmpty ? rr.hist : rr.other)
+                    if rr.hist.count >= 10 { return rr.hist }
+                    if rr.other.count >= 10 { return rr.other }
+                    return !rr.hist.isEmpty ? rr.hist : rr.other
                 }()
-                let rrAudit = chosenRRSamples.count >= 15
+                let rrAudit = chosenRRSamples.count >= 10
                     ? WhoopPhysiologyEngine.cleanAndAuditRRTachogram(samples: chosenRRSamples)
                     : nil
                 let isOverCountRejected = (rrAudit?.verdict == .overCountRejected)
@@ -257,7 +259,7 @@ enum DualSensorFusionEngine {
 
                 let computedRmssd: Double? = isOverCountRejected
                     ? nil
-                    : (rrAudit?.rmssdMs ?? (chosenRR.count >= 15 ? WhoopPhysiologyEngine.computeRmssdFromRRSegments([chosenRR]) : nil))
+                    : (rrAudit?.rmssdMs ?? (chosenRR.count >= 10 ? WhoopPhysiologyEngine.computeRmssdFromRRSegments([chosenRR]) : nil))
                 let incomingRrSpanStart: Int? = computedRmssd != nil ? chosenRRSamples.first?.ts : nil
                 let incomingRrSpanEnd: Int? = computedRmssd != nil ? chosenRRSamples.last?.ts : nil
                 let computedRsa: Double? = (!isOverCountRejected && chosenRR.count >= 120)
@@ -335,7 +337,7 @@ enum DualSensorFusionEngine {
                             lfHfRatio: computedFreq?.lfHfRatio ?? existing.lfHfRatio,
                             baevskySi: computedBaevskySi ?? existing.baevskySi,
                             dynAccelG: computedDynAccelG ?? existing.dynAccelG,
-                            rrOverCountRejected: isOverCountRejected ? true : existing.rrOverCountRejected,
+                            rrOverCountRejected: isOverCountRejected ? true : (computedRmssd != nil ? nil : existing.rrOverCountRejected),
                             rrSpanStartSec: incomingRrSpanStart ?? existing.rrSpanStartSec,
                             rrSpanEndSec: incomingRrSpanEnd ?? existing.rrSpanEndSec
                         )
@@ -384,19 +386,43 @@ enum DualSensorFusionEngine {
                             existing.maxHrBpm = AppleHealthExportImporter.round1(hrRR)
                         }
 
-                        // Idempotent span-aware RMS combine for chunk-split RR intervals (never double-counts overlapping re-offloads!)
+                        // Idempotent span-aware RMS combine for chunk-split RR intervals:
+                        // - Disjoint spans: combine full beat counts.
+                        // - Small partial boundary overlap (<= 25s overlap with >= 20s new coverage): merge only the novel fraction!
+                        // - Large overlap / identical replay: 100% idempotent (replace only when strictly denser).
                         if let rmssd = computedRmssd {
-                            let spansDisjoint: Bool = {
+                            enum RrSpanMergeMode {
+                                case disjoint
+                                case partialOverlap(novelBeats: Int)
+                                case fullOverlap
+                            }
+                            let mergeMode: RrSpanMergeMode = {
                                 guard let oldS = existing.rrSpanStartSec, let oldE = existing.rrSpanEndSec,
                                       let newS = incomingRrSpanStart, let newE = incomingRrSpanEnd else {
                                     // Legacy bin without span bounds: only combine complementary short halves
-                                    return existing.rrBeatCount > 0 && (existing.rrBeatCount + chosenRR.count) <= 360
+                                    return (existing.rrBeatCount > 0 && (existing.rrBeatCount + chosenRR.count) <= 360)
+                                        ? .disjoint
+                                        : .fullOverlap
                                 }
-                                return newS > oldE || newE < oldS
+                                if newS > oldE || newE < oldS {
+                                    return .disjoint
+                                }
+                                let overlapStart = max(oldS, newS)
+                                let overlapEnd = min(oldE, newE)
+                                let overlapSec = max(0, overlapEnd - overlapStart + 1)
+                                let newSpanSec = max(1, newE - newS + 1)
+                                let novelSec = max(0, newSpanSec - overlapSec)
+                                if overlapSec <= 25 && novelSec >= 20 {
+                                    let novelFrac = Double(novelSec) / Double(newSpanSec)
+                                    let novelBeats = max(1, Int((Double(chosenRR.count) * novelFrac).rounded()))
+                                    return .partialOverlap(novelBeats: novelBeats)
+                                }
+                                return .fullOverlap
                             }()
-                            if let oldRmssd = existing.rmssdMs, existing.rrBeatCount > 0,
-                               spansDisjoint,
-                               existing.rrBeatCount + chosenRR.count <= 480 {
+
+                            switch mergeMode {
+                            case .disjoint where existing.rmssdMs != nil && existing.rrBeatCount > 0 && existing.rrBeatCount + chosenRR.count <= 480:
+                                let oldRmssd = existing.rmssdMs!
                                 let w1 = Double(existing.rrBeatCount)
                                 let w2 = Double(chosenRR.count)
                                 let combinedRms = sqrt((w1 * oldRmssd * oldRmssd + w2 * rmssd * rmssd) / (w1 + w2))
@@ -406,12 +432,25 @@ enum DualSensorFusionEngine {
                                     existing.rrSpanStartSec = existing.rrSpanStartSec.map { min($0, newS) } ?? newS
                                     existing.rrSpanEndSec = existing.rrSpanEndSec.map { max($0, newE) } ?? newE
                                 }
-                            } else if chosenRR.count > existing.rrBeatCount || existing.rmssdMs == nil {
-                                // Overlapping re-offload: only replace when strictly denser clean beats arrive (100% idempotent on equal replays!)
-                                existing.rmssdMs = AppleHealthExportImporter.round1(rmssd)
-                                existing.rrBeatCount = chosenRR.count
-                                existing.rrSpanStartSec = incomingRrSpanStart ?? existing.rrSpanStartSec
-                                existing.rrSpanEndSec = incomingRrSpanEnd ?? existing.rrSpanEndSec
+                            case .partialOverlap(let novelBeats) where existing.rmssdMs != nil && existing.rrBeatCount > 0 && existing.rrBeatCount + novelBeats <= 480:
+                                let oldRmssd = existing.rmssdMs!
+                                let w1 = Double(existing.rrBeatCount)
+                                let w2 = Double(novelBeats)
+                                let combinedRms = sqrt((w1 * oldRmssd * oldRmssd + w2 * rmssd * rmssd) / (w1 + w2))
+                                existing.rmssdMs = AppleHealthExportImporter.round1(combinedRms)
+                                existing.rrBeatCount += novelBeats
+                                if let newS = incomingRrSpanStart, let newE = incomingRrSpanEnd {
+                                    existing.rrSpanStartSec = existing.rrSpanStartSec.map { min($0, newS) } ?? newS
+                                    existing.rrSpanEndSec = existing.rrSpanEndSec.map { max($0, newE) } ?? newE
+                                }
+                            default:
+                                if chosenRR.count > existing.rrBeatCount || existing.rmssdMs == nil {
+                                    // Overlapping re-offload: only replace when strictly denser clean beats arrive (100% idempotent on equal replays!)
+                                    existing.rmssdMs = AppleHealthExportImporter.round1(rmssd)
+                                    existing.rrBeatCount = chosenRR.count
+                                    existing.rrSpanStartSec = incomingRrSpanStart ?? existing.rrSpanStartSec
+                                    existing.rrSpanEndSec = incomingRrSpanEnd ?? existing.rrSpanEndSec
+                                }
                             }
                         }
 
@@ -1793,6 +1832,18 @@ enum DualSensorFusionEngine {
                     TimedBiometricPoint(minuteOfDay: $0.minuteOfDay, value: AppleHealthExportImporter.round1($0.avgHrBpm), epochSec: $0.epochSec)
                 }
 
+                // Preserve Apple Watch HR & HRV overnight curves for optional visual overlay comparison in SleepSessionDetailScreen
+                if let watchHrvRef = watchRaw?.sleepSession?.sleepHrvSamples, !watchHrvRef.isEmpty {
+                    sess.watchComparisonHrvSamples = watchHrvRef
+                } else if sess.sleepHrvSourceLabel?.uppercased().contains("WHOOP") != true, !sess.sleepHrvSamples.isEmpty {
+                    sess.watchComparisonHrvSamples = sess.sleepHrvSamples
+                }
+                if let watchHrRef = watchRaw?.sleepSession?.sleepHrSamples, !watchHrRef.isEmpty {
+                    sess.watchComparisonHrSamples = watchHrRef
+                } else if sess.sleepHrSourceLabel?.uppercased().contains("WHOOP") != true, !sess.sleepHrSamples.isEmpty {
+                    sess.watchComparisonHrSamples = sess.sleepHrSamples
+                }
+
                 if whoopHrvPts.count >= 2 && (preferWhoopOvernight || sess.sleepHrvSamples.isEmpty) {
                     sess.sleepHrvSamples = whoopHrvPts
                     sess.sleepHrvSourceLabel = "\(deviceLabel) BLE"
@@ -1909,7 +1960,11 @@ enum DualSensorFusionEngine {
                     lockedSleepHrSamples: d.sleepSession?.sleepHrSamples,
                     lockedSleepHrvSamples: d.sleepSession?.sleepHrvSamples,
                     lockedSleepHrSourceLabel: d.sleepSession?.sleepHrSourceLabel,
-                    lockedSleepHrvSourceLabel: d.sleepSession?.sleepHrvSourceLabel
+                    lockedSleepHrvSourceLabel: d.sleepSession?.sleepHrvSourceLabel,
+                    asleepMinutesAtLock: d.asleepMinutes,
+                    lockedHrDipPct: d.sleepSession?.hrDipPct,
+                    lockedRecoverySlopeBpmPerHour: d.sleepSession?.recoverySlopeBpmPerHour,
+                    lockedNadirMinuteOfDay: d.sleepSession?.nadirMinuteOfDay
                 )
             }
 
@@ -1928,6 +1983,10 @@ enum DualSensorFusionEngine {
                 whoopOvernightRrBinsCount = max(whoopOvernightRrBinsCount, lock.whoopOvernightRrBins)
                 if lock.hrvSourceDeviceLabel?.uppercased().contains("WHOOP") == true {
                     usedWhoopData = true
+                    whoopMeasuredOvernightHrv = lock.hrvMs
+                }
+                if lock.rhrSourceLabel?.uppercased().contains("WHOOP") == true, let lr = lock.rhrBpm {
+                    whoopMeasuredOvernightRhr = lr
                 }
                 if var sess = d.sleepSession {
                     if let lHr = lock.lockedSleepHrSamples, !lHr.isEmpty {
@@ -1937,6 +1996,15 @@ enum DualSensorFusionEngine {
                     if let lHrv = lock.lockedSleepHrvSamples, !lHrv.isEmpty {
                         sess.sleepHrvSamples = lHrv
                         sess.sleepHrvSourceLabel = lock.lockedSleepHrvSourceLabel ?? sess.sleepHrvSourceLabel
+                    }
+                    if let lDip = lock.lockedHrDipPct {
+                        sess.hrDipPct = lDip
+                    }
+                    if let lSlope = lock.lockedRecoverySlopeBpmPerHour {
+                        sess.recoverySlopeBpmPerHour = lSlope
+                    }
+                    if let lNadir = lock.lockedNadirMinuteOfDay {
+                        sess.nadirMinuteOfDay = lNadir
                     }
                     d.sleepSession = sess
                 }
@@ -1977,12 +2045,28 @@ enum DualSensorFusionEngine {
                 let upgradeWatchSleepFirstArrival = !prevLock.hasPrimaryWatchSleep
                     && chosenWatchSleep
                     && activeNightMode == .autoBestOfBoth
+                // Legitimate segmented / extended morning sleep (e.g. woke briefly at 06:30 then slept again 07:00–08:30):
+                // allow reopen ONLY when primary sleep end extended >= 25 min AND total asleep duration rose >= 20 min.
+                let prevSleepEnd = prevLock.sleepEndEpoch ?? 0
+                let prevAsleepMin = prevLock.asleepMinutesAtLock ?? 0
+                let curAsleepMin = d.asleepMinutes ?? 0
+                let upgradeExtendedSleep = prevSleepEnd > 0
+                    && eEp >= prevSleepEnd + 25 * 60
+                    && curAsleepMin >= prevAsleepMin + 20
+                    && (chosenWatchSleep || !prevLock.hasPrimaryWatchSleep)
 
                 if prevLock.isFinal {
-                    if upgradeWhoopFirstArrival || upgradeWatchSleepFirstArrival {
-                        let reason = upgradeWhoopFirstArrival
-                            ? "Llegaron datos R-R nocturnos \(deviceLabel)"
-                            : "Llegó sueño completo de Apple Watch"
+                    if upgradeWhoopFirstArrival || upgradeWatchSleepFirstArrival || upgradeExtendedSleep {
+                        let reason: String = {
+                            if upgradeExtendedSleep {
+                                let hhmm = AppFormatters.hhmmString(from: Date(timeIntervalSince1970: Double(eEp)), calendar: calendar)
+                                return "Sueño extendido hasta \(hhmm)"
+                            }
+                            if upgradeWhoopFirstArrival {
+                                return "Llegaron datos R-R nocturnos \(deviceLabel)"
+                            }
+                            return "Llegó sueño completo de Apple Watch"
+                        }()
                         if let nextHrv = d.hrvMs, abs(nextHrv - prevLock.hrvMs) >= 0.05 {
                             appendAudit(prev: prevLock.hrvMs, next: nextHrv, source: d.hrvSourceDeviceLabel ?? deviceLabel, reason: reason)
                         }
@@ -1998,8 +2082,12 @@ enum DualSensorFusionEngine {
                         || (covPct >= (prevLock.whoopNightCoveragePct ?? 0) + 15 && whoopOvernightRrBinsCount > prevLock.whoopOvernightRrBins)
                         || (!prevLock.hasAuthoritativeWhoopHistory && hasAuthWhoopOvernight && whoopOvernightRrBinsCount >= 12)
                     )
-                    if !isWhoopOffloadInFlight && (upgradeWhoopFirstArrival || upgradeWatchSleepFirstArrival || upgradeWhoopOffload) {
+                    if !isWhoopOffloadInFlight && (upgradeWhoopFirstArrival || upgradeWatchSleepFirstArrival || upgradeExtendedSleep || upgradeWhoopOffload) {
                         let reason: String = {
+                            if upgradeExtendedSleep {
+                                let hhmm = AppFormatters.hhmmString(from: Date(timeIntervalSince1970: Double(eEp)), calendar: calendar)
+                                return "Sueño extendido hasta \(hhmm)"
+                            }
                             if upgradeWatchSleepFirstArrival { return "Llegó sueño completo de Apple Watch" }
                             if upgradeWhoopFirstArrival { return "Llegaron datos R-R nocturnos \(deviceLabel)" }
                             return "Descarga nocturna \(deviceLabel) completada (\(covPct)%)"

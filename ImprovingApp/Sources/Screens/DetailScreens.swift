@@ -460,6 +460,18 @@ struct RecuperacionScreen: View {
                             }
                             Spacer(minLength: 0)
                         }
+                        if let lockStatus = store.morningLockDisplayStatus {
+                            HStack(spacing: 5) {
+                                Image(systemName: lockStatus.isFinal ? "lock.fill" : "clock.arrow.circlepath")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundColor(lockStatus.isFinal ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                                Text(lockStatus.summary)
+                                    .font(ImprovingFont.microLabel(10))
+                                    .foregroundColor(lockStatus.isFinal ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                        }
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
@@ -819,6 +831,7 @@ struct SleepSessionDetailScreen: View {
     let onOpenSleepNeed: () -> Void
 
     @State private var selectedVital: OvernightVitalTab = .fc
+    @State private var showWatchComparisonOverlay: Bool = false
     @State private var scrollCollapseSignal: Int = 0
     @State private var aiInsight: MetricFloatingAiInsight = MetricFloatingAiInsight(
         shortPillText: "Analizando sueño…",
@@ -1349,10 +1362,24 @@ struct SleepSessionDetailScreen: View {
                             case .spo2: "%"
                             }
 
+                            let activeComparisonSamples: [TimedBiometricPoint] = switch selectedVital {
+                            case .fc: activeSourceIsWhoop ? (sess?.watchComparisonHrSamples ?? []) : []
+                            case .vfc: activeSourceIsWhoop ? (sess?.watchComparisonHrvSamples ?? []) : []
+                            case .fr, .spo2: []
+                            }
+                            let canCompareWatch = activeSourceIsWhoop && !activeComparisonSamples.isEmpty
+                            let sampleCountText: String? = {
+                                guard !activeSamples.isEmpty else { return nil }
+                                if activeSourceIsWhoop {
+                                    return "\(activeSamples.count) lecturas · cada 5 min"
+                                }
+                                return "\(activeSamples.count) \(activeSamples.count == 1 ? "lectura" : "lecturas")"
+                            }()
+
                             HStack(alignment: .center, spacing: 8) {
                                 Text(titleStr)
                                     .font(ImprovingFont.sectionTitle(17.5))
-                                    .foregroundColor(.white)
+                                    .foregroundColor(BevelColors.textPrimary)
                                 Spacer()
                                 HStack(spacing: 4) {
                                     Image(systemName: activeSourceIsWhoop ? "waveform.path.ecg" : "applewatch")
@@ -1360,7 +1387,7 @@ struct SleepSessionDetailScreen: View {
                                     Text(activeSourceLabel)
                                         .font(ImprovingFont.microLabel(10))
                                 }
-                                .foregroundColor(activeSourceIsWhoop ? BevelColors.emeraldEnd : Color(hex: 0x9BB5FF))
+                                .foregroundColor(activeSourceIsWhoop ? BevelColors.emeraldEnd : (BevelColors.isDarkMode ? Color(hex: 0x9BB5FF) : BevelColors.indigoEnd))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                                 .background(
@@ -1377,7 +1404,7 @@ struct SleepSessionDetailScreen: View {
                                     Text(activePrimaryValue.map { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) } ?? "--")
                                         .font(ImprovingFont.displayLarge(31))
                                         .monospacedDigit()
-                                        .foregroundColor(activePrimaryValue != nil ? .white : BevelColors.textMuted)
+                                        .foregroundColor(activePrimaryValue != nil ? BevelColors.textPrimary : BevelColors.textMuted)
                                     if activePrimaryValue != nil {
                                         Text(unitStr)
                                             .font(ImprovingFont.sectionTitle(18))
@@ -1391,19 +1418,64 @@ struct SleepSessionDetailScreen: View {
                                             .foregroundColor(BevelColors.textSecondary)
                                     }
                                 }
-                                Text(subLabelStr)
-                                    .font(ImprovingFont.microLabel(11))
-                                    .foregroundColor(BevelColors.textSecondary)
+                                HStack(spacing: 8) {
+                                    Text(subLabelStr)
+                                        .font(ImprovingFont.microLabel(11))
+                                        .foregroundColor(BevelColors.textSecondary)
+                                    if let cntStr = sampleCountText {
+                                        Text("· \(cntStr)")
+                                            .font(ImprovingFont.caption(10.5))
+                                            .foregroundColor(BevelColors.textMuted)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                if canCompareWatch {
+                                    Button {
+                                        AppHaptics.selection()
+                                        withAnimation(.easeInOut(duration: 0.2)) {
+                                            showWatchComparisonOverlay.toggle()
+                                        }
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: showWatchComparisonOverlay ? "checkmark.circle.fill" : "applewatch")
+                                                .font(.system(size: 10.5, weight: .bold))
+                                            Text(showWatchComparisonOverlay ? "Comparando con Apple Watch (\(activeComparisonSamples.count))" : "Superponer Apple Watch (\(activeComparisonSamples.count))")
+                                                .font(ImprovingFont.caption(11))
+                                                .fontWeight(.semibold)
+                                        }
+                                        .foregroundColor(showWatchComparisonOverlay ? Color(hex: 0x8BA8FF) : BevelColors.textSecondary)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4)
+                                        .background(
+                                            Capsule().fill(
+                                                showWatchComparisonOverlay
+                                                    ? Color(hex: 0x7A9BF8).opacity(0.18)
+                                                    : BevelColors.cardSubtle
+                                            )
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .padding(.top, 3)
+                                }
                             }
 
-                            OvernightVitalChart(tab: selectedVital, samples: activeSamples)
+                            OvernightVitalChart(
+                                tab: selectedVital,
+                                samples: activeSamples,
+                                comparisonSamples: (canCompareWatch && showWatchComparisonOverlay) ? activeComparisonSamples : [],
+                                primaryLegendLabel: activeSourceLabel,
+                                comparisonLegendLabel: "Apple Watch"
+                            )
 
-                            // 4 Selector Buttons: [ FC | VFC | FR | SpO₂ ]
+                            // 4 Selector Buttons: [ FC | VFC | FR | SpO₂ ] with per-vital sensor micro-badges!
+                            let shortTag: (String) -> String = { raw in
+                                raw.uppercased().contains("WHOOP") ? "WHOOP" : "Watch"
+                            }
                             HStack(spacing: 8) {
-                                vitalTabCard(.fc, icon: "heart.fill", color: Color(hex: 0xF06498), hasData: !hrSamples.isEmpty)
-                                vitalTabCard(.vfc, icon: "waveform.path.ecg", color: Color(hex: 0x5CE1E6), hasData: !hrvSamples.isEmpty)
-                                vitalTabCard(.fr, icon: "lungs.fill", color: Color(hex: 0xA884FF), hasData: !respSamples.isEmpty)
-                                vitalTabCard(.spo2, icon: "drop.fill", color: Color(hex: 0x26B4F6), hasData: !spo2Samples.isEmpty)
+                                vitalTabCard(.fc, icon: "heart.fill", color: Color(hex: 0xF06498), hasData: !hrSamples.isEmpty, sensorTag: shortTag(hrSourceRaw), isWhoop: hrSourceRaw.uppercased().contains("WHOOP"))
+                                vitalTabCard(.vfc, icon: "waveform.path.ecg", color: Color(hex: 0x5CE1E6), hasData: !hrvSamples.isEmpty, sensorTag: shortTag(hrvSourceRaw), isWhoop: hrvSourceRaw.uppercased().contains("WHOOP"))
+                                vitalTabCard(.fr, icon: "lungs.fill", color: Color(hex: 0xA884FF), hasData: !respSamples.isEmpty, sensorTag: shortTag(respSourceRaw), isWhoop: respSourceRaw.uppercased().contains("WHOOP"))
+                                vitalTabCard(.spo2, icon: "drop.fill", color: Color(hex: 0x26B4F6), hasData: !spo2Samples.isEmpty, sensorTag: shortTag(spo2SourceRaw), isWhoop: spo2SourceRaw.uppercased().contains("WHOOP"))
                             }
                             .padding(.top, 4)
                         }
@@ -1467,7 +1539,7 @@ struct SleepSessionDetailScreen: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Luces apagadas · \(AppFormatters.hhmm.string(from: lo))")
                             .font(ImprovingFont.cardTitle(14))
-                            .foregroundColor(.white)
+                            .foregroundColor(BevelColors.textPrimary)
                             .monospacedDigit()
                         Text("Mañana calcularemos exactamente cuánto tardaste en dormirte.")
                             .font(ImprovingFont.caption(11.5))
@@ -1490,7 +1562,7 @@ struct SleepSessionDetailScreen: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("¿Te metes a dormir ahora?")
                             .font(ImprovingFont.cardTitle(14))
-                            .foregroundColor(.white)
+                            .foregroundColor(BevelColors.textPrimary)
                         Text("Marca el momento exacto para medir tu tiempo en dormirte.")
                             .font(ImprovingFont.caption(11.5))
                             .foregroundColor(BevelColors.textSecondary)
@@ -1517,24 +1589,40 @@ struct SleepSessionDetailScreen: View {
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(BevelColors.periwinkleStart.opacity(activeLo != nil ? 0.45 : 0.18), lineWidth: 1))
     }
 
-    private func vitalTabCard(_ tab: OvernightVitalTab, icon: String, color: Color, hasData: Bool) -> some View {
+    private func vitalTabCard(
+        _ tab: OvernightVitalTab,
+        icon: String,
+        color: Color,
+        hasData: Bool,
+        sensorTag: String,
+        isWhoop: Bool
+    ) -> some View {
         let active = selectedVital == tab
+        let inactiveBg = BevelColors.isDarkMode ? Color(hex: 0x171C32) : BevelColors.card
         return Button {
             UISelectionFeedbackGenerator().selectionChanged()
             selectedVital = tab
         } label: {
-            VStack(spacing: 5) {
+            VStack(spacing: 4) {
                 Image(systemName: icon)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 15.5, weight: .semibold))
                     .foregroundColor(active ? color : color.opacity(hasData ? 0.55 : 0.25))
                 Text(tab.rawValue)
                     .font(ImprovingFont.caption(12))
                     .fontWeight(.semibold)
-                    .foregroundColor(active ? .white : (hasData ? BevelColors.textSecondary : BevelColors.textMuted.opacity(0.5)))
+                    .foregroundColor(active ? BevelColors.textPrimary : (hasData ? BevelColors.textSecondary : BevelColors.textMuted.opacity(0.5)))
+                Text(hasData ? sensorTag : "—")
+                    .font(ImprovingFont.microLabel(8.5))
+                    .foregroundColor(
+                        !hasData
+                            ? BevelColors.textMuted.opacity(0.45)
+                            : (isWhoop ? BevelColors.emeraldEnd : (BevelColors.isDarkMode ? Color(hex: 0x9BB5FF) : BevelColors.indigoEnd))
+                    )
+                    .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 11)
-            .background(RoundedRectangle(cornerRadius: 14).fill(active ? color.opacity(0.14) : Color(hex: 0x171C32)))
+            .padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 14).fill(active ? color.opacity(0.14) : inactiveBg))
             .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(active ? color : color.opacity(0.28), lineWidth: active ? 1.6 : 0.9))
         }
     }

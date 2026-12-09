@@ -537,6 +537,11 @@ struct MorningBiometricLock: Codable, Equatable, Sendable {
     var lockedSleepHrvSamples: [TimedBiometricPoint]? = nil
     var lockedSleepHrSourceLabel: String? = nil
     var lockedSleepHrvSourceLabel: String? = nil
+    /// Sealed asleep duration + nocturnal HR dip & slope (prevents midday drift & enables legitimate extended-sleep reopen).
+    var asleepMinutesAtLock: Int? = nil
+    var lockedHrDipPct: Double? = nil
+    var lockedRecoverySlopeBpmPerHour: Double? = nil
+    var lockedNadirMinuteOfDay: Int? = nil
 }
 
 /// Compact audit trail entry recording why today's morning HRV was first established or legitimately upgraded

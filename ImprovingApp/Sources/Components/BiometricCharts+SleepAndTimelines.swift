@@ -210,6 +210,25 @@ struct Timeline24hChart: View {
                 }
                 .padding(.top, showTopBadges ? 18 : 2)
 
+                if !comparisonSamples.isEmpty {
+                    HStack(spacing: 12) {
+                        HStack(spacing: 5) {
+                            Capsule().fill(accent).frame(width: 12, height: 3)
+                            Text(primaryLegendLabel ?? "WHOOP")
+                                .font(ImprovingFont.microLabel(9.5))
+                                .foregroundColor(BevelColors.textSecondary)
+                        }
+                        HStack(spacing: 5) {
+                            Capsule().fill(compAccent).frame(width: 12, height: 2.5)
+                            Text(comparisonLegendLabel ?? "Apple Watch")
+                                .font(ImprovingFont.microLabel(9.5))
+                                .foregroundColor(BevelColors.textSecondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(.trailing, 28)
+                }
+
                 HStack {
                     Text("0:00"); Spacer(); Text("6:00"); Spacer(); Text("12:00"); Spacer(); Text("18:00"); Spacer(); Text("24:00")
                 }
@@ -312,6 +331,9 @@ enum OvernightVitalTab: String, CaseIterable, Identifiable {
 struct OvernightVitalChart: View {
     let tab: OvernightVitalTab
     let samples: [TimedBiometricPoint]
+    var comparisonSamples: [TimedBiometricPoint] = []
+    var primaryLegendLabel: String? = nil
+    var comparisonLegendLabel: String? = nil
 
     @State private var selectedIdx: Int? = nil
 
@@ -352,27 +374,39 @@ struct OvernightVitalChart: View {
             .background(RoundedRectangle(cornerRadius: 14).fill(BevelColors.chartTrackSubtle.opacity(0.45)))
         } else {
             let vals = samples.map(\.value)
-            let rawMin = vals.min() ?? 0
-            let rawMax = vals.max() ?? 100
+            let compVals = comparisonSamples.map(\.value)
+            let allVals = vals + compVals
+            let rawMin = allVals.min() ?? 0
+            let rawMax = allVals.max() ?? 100
             let span = max(rawMax - rawMin, tab == .spo2 ? 3.0 : (tab == .fr ? 3.0 : 12.0))
             let yMin = floor(rawMin - span * 0.12)
             let yMax = ceil(rawMax + span * 0.14)
             let ySpan = max(yMax - yMin, 1.0)
 
-            let startEp = samples.first?.epochSec ?? 0
-            let endEp = samples.last?.epochSec ?? Int64(max(samples.count - 1, 1))
+            let primaryFirstEp = samples.first?.epochSec ?? 0
+            let primaryLastEp = samples.last?.epochSec ?? Int64(max(samples.count - 1, 1))
+            let compFirstEp = comparisonSamples.first?.epochSec ?? primaryFirstEp
+            let compLastEp = comparisonSamples.last?.epochSec ?? primaryLastEp
+            let startEp = (primaryFirstEp > 0 && compFirstEp > 0) ? min(primaryFirstEp, compFirstEp) : primaryFirstEp
+            let endEp = (primaryLastEp > 0 && compLastEp > 0) ? max(primaryLastEp, compLastEp) : primaryLastEp
             let hasEpochs = startEp > 0 && endEp > startEp
+            let nodeInnerFill = BevelColors.isDarkMode ? Color(hex: 0x111526) : BevelColors.card
+            let compAccent = Color(hex: 0x8BA8FF)
 
             VStack(spacing: 8) {
                 HStack(spacing: 6) {
                     GeometryReader { geo in
                         let w = geo.size.width
                         let h = geo.size.height
-                        let xFor: (Int) -> CGFloat = { idx in
-                            if hasEpochs, let ep = samples[idx].epochSec {
-                                return CGFloat(Double(ep - startEp) / Double(endEp - startEp)) * w
+                        let xForEpoch: (Int64?, Int, Int) -> CGFloat = { ep, idx, total in
+                            if hasEpochs, let e = ep {
+                                let frac = min(max(Double(e - startEp) / Double(endEp - startEp), 0.0), 1.0)
+                                return CGFloat(frac) * w
                             }
-                            return samples.count <= 1 ? w / 2 : CGFloat(idx) / CGFloat(samples.count - 1) * w
+                            return total <= 1 ? w / 2 : CGFloat(idx) / CGFloat(total - 1) * w
+                        }
+                        let xFor: (Int) -> CGFloat = { idx in
+                            xForEpoch(samples[idx].epochSec, idx, samples.count)
                         }
                         let yFor: (Double) -> CGFloat = { v in
                             h * (1.0 - CGFloat(min(max((v - yMin) / ySpan, 0), 1)))
@@ -386,6 +420,30 @@ struct OvernightVitalChart: View {
                                     gp.move(to: CGPoint(x: 0, y: y))
                                     gp.addLine(to: CGPoint(x: size.width, y: y))
                                     ctx.stroke(gp, with: .color(BevelColors.chartGridLine), style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
+                                }
+
+                                // Optional secondary sensor comparison overlay (e.g. Apple Watch dashed reference behind WHOOP)
+                                if !comparisonSamples.isEmpty {
+                                    if comparisonSamples.count >= 2 {
+                                        var compLine = Path()
+                                        for (idx, pt) in comparisonSamples.enumerated() {
+                                            let p = CGPoint(x: xForEpoch(pt.epochSec, idx, comparisonSamples.count), y: yFor(pt.value))
+                                            if idx == 0 { compLine.move(to: p) } else { compLine.addLine(to: p) }
+                                        }
+                                        ctx.stroke(
+                                            compLine,
+                                            with: .color(compAccent.opacity(0.85)),
+                                            style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round, dash: [5, 4])
+                                        )
+                                    }
+                                    if comparisonSamples.count <= 45 {
+                                        for (idx, pt) in comparisonSamples.enumerated() {
+                                            let p = CGPoint(x: xForEpoch(pt.epochSec, idx, comparisonSamples.count), y: yFor(pt.value))
+                                            let r = CGRect(x: p.x - 3.0, y: p.y - 3.0, width: 6.0, height: 6.0)
+                                            ctx.fill(Path(ellipseIn: r), with: .color(nodeInnerFill))
+                                            ctx.stroke(Path(ellipseIn: r), with: .color(compAccent), lineWidth: 1.5)
+                                        }
+                                    }
                                 }
 
                                 if tab == .fc {
@@ -433,7 +491,7 @@ struct OvernightVitalChart: View {
                                         for (idx, pt) in samples.enumerated() {
                                             let p = CGPoint(x: xFor(idx), y: yFor(pt.value))
                                             let r = CGRect(x: p.x - 3.6, y: p.y - 3.6, width: 7.2, height: 7.2)
-                                            ctx.fill(Path(ellipseIn: r), with: .color(Color(hex: 0x111526)))
+                                            ctx.fill(Path(ellipseIn: r), with: .color(nodeInnerFill))
                                             ctx.stroke(Path(ellipseIn: r), with: .color(accent), lineWidth: 1.9)
                                         }
                                     }
@@ -495,6 +553,25 @@ struct OvernightVitalChart: View {
                     .monospacedDigit()
                     .foregroundColor(BevelColors.textMuted)
                     .frame(height: 172)
+                }
+
+                if !comparisonSamples.isEmpty {
+                    HStack(spacing: 12) {
+                        HStack(spacing: 5) {
+                            Capsule().fill(accent).frame(width: 12, height: 3)
+                            Text(primaryLegendLabel ?? "WHOOP")
+                                .font(ImprovingFont.microLabel(9.5))
+                                .foregroundColor(BevelColors.textSecondary)
+                        }
+                        HStack(spacing: 5) {
+                            Capsule().fill(compAccent).frame(width: 12, height: 2.5)
+                            Text(comparisonLegendLabel ?? "Apple Watch")
+                                .font(ImprovingFont.microLabel(9.5))
+                                .foregroundColor(BevelColors.textSecondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(.trailing, 28)
                 }
 
                 HStack {

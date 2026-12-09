@@ -689,9 +689,17 @@ struct WatchRecoveryDetailView: View {
                             .font(.system(size: 22, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .foregroundColor(.white)
-                        Text("VFC")
-                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
-                            .foregroundColor(WatchPalette.textSecondary)
+                        HStack(spacing: 4) {
+                            Text(snap?.hrvSourceShortLabel.map { "VFC · \($0)" } ?? "VFC")
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(WatchPalette.textSecondary)
+                                .lineLimit(1)
+                            if let locked = snap?.isMorningLockFinal {
+                                Image(systemName: locked ? "lock.fill" : "clock.arrow.circlepath")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundColor(locked ? WatchPalette.recoveryGreen : WatchPalette.strainAmber)
+                            }
+                        }
                     }
                     Spacer()
                     if snap?.hrvDeltaDirection == "up" {
