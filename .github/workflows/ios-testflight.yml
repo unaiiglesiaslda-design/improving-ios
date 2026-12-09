@@ -21,6 +21,11 @@ on:
         required: false
         type: string
         default: "group.com.improving.health.ios"
+      marketing_version:
+        description: "Versión visible opcional ej. 1.0.5 (vacío = usar MARKETING_VERSION de project.yml)"
+        required: false
+        type: string
+        default: ""
       build_number:
         description: "Build number opcional (vacío = automático incremental)"
         required: false
@@ -161,6 +166,7 @@ jobs:
           WATCH_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}.watchkitapp
           WATCH_WIDGETS_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}.watchkitapp.widgets
           APP_GROUP_ID: ${{ inputs.app_group_id || 'group.com.improving.health.ios' }}
+          CUSTOM_MARKETING_VERSION: ${{ inputs.marketing_version }}
         run: |
           python3 - <<'PY'
           import os, re, sys
@@ -174,10 +180,18 @@ jobs:
           watch_bid = os.environ["WATCH_BUNDLE_ID"].strip()
           watch_widgets_bid = os.environ["WATCH_WIDGETS_BUNDLE_ID"].strip()
           app_group = os.environ["APP_GROUP_ID"].strip()
+          custom_ver = os.environ.get("CUSTOM_MARKETING_VERSION", "").strip()
           main_prof = os.environ["MAIN_PROFILE_UUID"].strip()
           widgets_prof = os.environ["WIDGETS_PROFILE_UUID"].strip()
           watch_prof = os.environ["WATCH_PROFILE_UUID"].strip()
           watch_widgets_prof = os.environ["WATCH_WIDGETS_PROFILE_UUID"].strip()
+
+          if custom_ver:
+              if not re.fullmatch(r'\d+\.\d+(?:\.\d+)?', custom_ver):
+                  print(f"ERROR: marketing_version inválida '{custom_ver}' (usa formato X.Y o X.Y.Z, ej. 1.0.5)", file=sys.stderr)
+                  sys.exit(1)
+              text = re.sub(r'MARKETING_VERSION:\s*.*', f'MARKETING_VERSION: "{custom_ver}"', text)
+              print(f"Overriding MARKETING_VERSION -> {custom_ver}")
 
           text = re.sub(r'APP_GROUP_ID:\s*.*', f'APP_GROUP_ID: {app_group}', text)
           text = re.sub(r'COMPANION_BUNDLE_IDENTIFIER:\s*.*', f'COMPANION_BUNDLE_IDENTIFIER: {main_bid}', text)
@@ -219,10 +233,12 @@ jobs:
           WATCH_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}.watchkitapp
           WATCH_WIDGETS_BUNDLE_ID: ${{ inputs.bundle_id || 'com.improving.health.ios' }}.watchkitapp.widgets
           CUSTOM_BUILD_NUM: ${{ inputs.build_number }}
+          CUSTOM_MARKETING_VERSION: ${{ inputs.marketing_version }}
         run: |
           set -euo pipefail
           BUILD_NUM="${CUSTOM_BUILD_NUM:-$((100 + GITHUB_RUN_NUMBER))}"
-          echo "Archiving Improving (iOS + Widgets + Watch + WatchWidgets) build #$BUILD_NUM..."
+          RESOLVED_VER=$(python3 -c 'import re; t=open("project.yml").read(); m=re.search(r"MARKETING_VERSION:\s*\"?([^\s\"]+)\"?", t); print(m.group(1) if m else "1.0.0")')
+          echo "Archiving Improving v${RESOLVED_VER} (iOS + Widgets + Watch + WatchWidgets) build #$BUILD_NUM..."
 
           # Use generic/platform=iOS (NOT -sdk iphoneos!) so Xcode compiles iOS targets with iphoneos AND embedded watchOS targets with watchos!
           xcodebuild archive \
@@ -231,6 +247,7 @@ jobs:
             -configuration Release \
             -destination "generic/platform=iOS" \
             -archivePath build/Improving.xcarchive \
+            MARKETING_VERSION="$RESOLVED_VER" \
             CURRENT_PROJECT_VERSION="$BUILD_NUM"
 
           cat > build/ExportOptions.plist <<EOF
