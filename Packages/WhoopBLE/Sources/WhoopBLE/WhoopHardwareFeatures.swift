@@ -1,8 +1,21 @@
 import Foundation
 import WhoopProtocol
 
+/// One timed motor burst for precision WHOOP 4.0 haptics (`RUN_HAPTICS_PATTERN` cmd 79
+/// followed by `STOP_HAPTICS` cmd 122 after `onMs` milliseconds).
+public struct WhoopHapticPulseStep: Equatable, Sendable {
+    public let onMs: Int
+    public let gapAfterMs: Int
+
+    public init(onMs: Int, gapAfterMs: Int) {
+        self.onMs = onMs
+        self.gapAfterMs = gapAfterMs
+    }
+}
+
 /// The 7 native preset haptic patterns exposed by WHOOP 4.0 (`RUN_HAPTICS_PATTERN`, cmd 79, `patternId 0...6`),
-/// with automatic Maverick notification-buzz fallback on WHOOP 5.0 / MG.
+/// enhanced with precision `STOP_HAPTICS` (cmd 122) timed rhythms so alerts feel crisp and distinct instead of
+/// running multi-second alarm loops, plus Maverick notification-buzz fallback on WHOOP 5.0 / MG.
 public enum WhoopHapticPattern: UInt8, CaseIterable, Identifiable, Sendable {
     case pulseSoft = 0
     case doubleTap = 1
@@ -19,22 +32,22 @@ public enum WhoopHapticPattern: UInt8, CaseIterable, Identifiable, Sendable {
         case .pulseSoft: return "Pulso suave"
         case .doubleTap: return "Serie cerrada"
         case .restReady: return "Descanso listo"
-        case .velocityLossAlert: return "Alerta VBT >20%"
-        case .zoneAlert: return "Cambio de zona"
-        case .longCue: return "Pulso largo"
+        case .velocityLossAlert: return "Alerta VBT"
+        case .zoneAlert: return "Colapso / Zona"
+        case .longCue: return "Pulso medio"
         case .strongAlarm: return "Alarma fuerte"
         }
     }
 
     public var subtitle: String {
         switch self {
-        case .pulseSoft: return "Patrón 0 · toque sutil"
-        case .doubleTap: return "Patrón 1 · confirmación rápida"
-        case .restReady: return "Patrón 2 · estándar WHOOP"
-        case .velocityLossAlert: return "Patrón 3 · pérdida de velocidad"
-        case .zoneAlert: return "Patrón 4 · aviso rítmico"
-        case .longCue: return "Patrón 5 · cierre de bloque"
-        case .strongAlarm: return "Patrón 6 · vibración intensa"
+        case .pulseSoft: return "1 toque corto (180 ms)"
+        case .doubleTap: return "Doble toque rápido (2×160 ms)"
+        case .restReady: return "Doble toque medio (2×240 ms)"
+        case .velocityLossAlert: return "Triple toque rápido (3×150 ms)"
+        case .zoneAlert: return "1 pulso firme (420 ms)"
+        case .longCue: return "1 pulso largo (650 ms)"
+        case .strongAlarm: return "Alarma larga sin corte"
         }
     }
 
@@ -44,6 +57,54 @@ public enum WhoopHapticPattern: UInt8, CaseIterable, Identifiable, Sendable {
         case .restReady, .velocityLossAlert, .zoneAlert, .longCue: return 2
         case .strongAlarm: return 3
         }
+    }
+
+    /// Single-loop official WHOOP 4.0 trigger payload (`patternId = 2`, `loops = 1`) used by precision
+    /// timed sequences that cut off the motor cleanly via `STOP_HAPTICS` (cmd 122).
+    public static let whoop4TimedTriggerPayload: [UInt8] = [0x02, 0x01, 0x00, 0x00, 0x00]
+
+    /// Distinct short rhythmic pulse schedule for WHOOP 4.0 (cut cleanly with `STOP_HAPTICS` cmd 122).
+    /// Returns `nil` only for `.strongAlarm`, which intentionally runs the full uncut alarm preset.
+    public func whoop4TimedPulses(explicitLoops: Int? = nil) -> [WhoopHapticPulseStep]? {
+        if self == .strongAlarm { return nil }
+        let base: [WhoopHapticPulseStep]
+        switch self {
+        case .pulseSoft:
+            base = [WhoopHapticPulseStep(onMs: 180, gapAfterMs: 0)]
+        case .doubleTap:
+            base = [
+                WhoopHapticPulseStep(onMs: 160, gapAfterMs: 220),
+                WhoopHapticPulseStep(onMs: 160, gapAfterMs: 0)
+            ]
+        case .restReady:
+            base = [
+                WhoopHapticPulseStep(onMs: 240, gapAfterMs: 260),
+                WhoopHapticPulseStep(onMs: 240, gapAfterMs: 0)
+            ]
+        case .velocityLossAlert:
+            base = [
+                WhoopHapticPulseStep(onMs: 150, gapAfterMs: 180),
+                WhoopHapticPulseStep(onMs: 150, gapAfterMs: 180),
+                WhoopHapticPulseStep(onMs: 150, gapAfterMs: 0)
+            ]
+        case .zoneAlert:
+            base = [WhoopHapticPulseStep(onMs: 420, gapAfterMs: 0)]
+        case .longCue:
+            base = [WhoopHapticPulseStep(onMs: 650, gapAfterMs: 0)]
+        case .strongAlarm:
+            return nil
+        }
+
+        // If caller explicitly requests a loop count on a single-pulse pattern (e.g. `.pulseSoft, loops: 2`),
+        // expand cleanly into short discrete taps instead of a multi-second buzz!
+        if let req = explicitLoops, base.count == 1 {
+            let count = min(max(req, 1), 3)
+            let on = base[0].onMs
+            return (0..<count).map { idx in
+                WhoopHapticPulseStep(onMs: on, gapAfterMs: idx < count - 1 ? 220 : 0)
+            }
+        }
+        return base
     }
 
     /// Hardware-verified 5-byte WHOOP 4.0 `RUN_HAPTICS_PATTERN` (cmd 79) payload: `[patternId, numLoops, 0, 0, 0]`.

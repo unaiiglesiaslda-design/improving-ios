@@ -331,9 +331,9 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         core.abortHistoricalData()
     }
 
-    /// Trigger a short, reversible haptic vibration test on the connected strap.
+    /// Trigger a crisp double-tap haptic vibration test on the connected strap.
     public func sendHapticTest() {
-        core.sendHapticPattern(.restReady, loops: 3)
+        core.sendHapticPattern(.doubleTap, loops: nil)
     }
 
     /// Trigger one of the 7 native WHOOP 4.0 preset haptic patterns (`RUN_HAPTICS_PATTERN` cmd 79),
@@ -563,6 +563,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private var isOffloadingHistory: Bool = false
     private var liveImuStreamingEnabled: Bool = false
     private var liveOpticalStreamingEnabled: Bool = false
+    private var activeHapticWorkItems: [DispatchWorkItem] = []
     private var lastBodyLocationPayloadHex: String? = nil
     /// Raw undecoded historical frame bytes buffered at ~1 µs/packet on `bleQueue` and persisted+decoded off `bleQueue`.
     private var pendingRawHistoryFrames: [[UInt8]] = []
@@ -1206,6 +1207,13 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         self.emit(.log("Monitor óptico PPG detenido (stream raw apagado)"))
     }
 
+    private func cancelPendingHapticSequenceOnQueue() {
+        for item in activeHapticWorkItems {
+            item.cancel()
+        }
+        activeHapticWorkItems.removeAll(keepingCapacity: true)
+    }
+
     func sendHapticPattern(_ pattern: WhoopHapticPattern, loops: Int?) {
         bleQueue.async { [weak self] in
             guard let self else { return }
@@ -1217,14 +1225,54 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 // Avoid competing with active CMD 23 historical ACK writes
                 return
             }
+            self.cancelPendingHapticSequenceOnQueue()
             switch self.activeFamily {
             case .whoop4:
-                self.sendCommandOnQueue(
-                    .runHapticsPattern,
-                    payload: pattern.whoop4Payload(loops: loops),
-                    withResponse: true
-                )
-                self.emit(.log("Vibración «\(pattern.spanishName)» enviada a WHOOP 4.0"))
+                if let pulses = pattern.whoop4TimedPulses(explicitLoops: loops), !pulses.isEmpty {
+                    // Precision timed rhythm: trigger 1-loop motor burst (cmd 79) and cut cleanly via STOP_HAPTICS (cmd 122)
+                    // so every coaching cue feels crisp and distinct instead of a multi-second alarm buzz!
+                    var offsetMs = 0
+                    for step in pulses {
+                        let startOffset = offsetMs
+                        let stopOffset = offsetMs + max(step.onMs, 100)
+
+                        if startOffset == 0 {
+                            self.sendCommandOnQueue(
+                                .runHapticsPattern,
+                                payload: WhoopHapticPattern.whoop4TimedTriggerPayload,
+                                withResponse: true
+                            )
+                        } else {
+                            let startWork = DispatchWorkItem { [weak self] in
+                                guard let self, self.peripheral != nil, self.commandCharacteristic != nil, !self.isOffloadingHistory else { return }
+                                self.sendCommandOnQueue(
+                                    .runHapticsPattern,
+                                    payload: WhoopHapticPattern.whoop4TimedTriggerPayload,
+                                    withResponse: true
+                                )
+                            }
+                            self.activeHapticWorkItems.append(startWork)
+                            self.bleQueue.asyncAfter(deadline: .now() + .milliseconds(startOffset), execute: startWork)
+                        }
+
+                        let stopWork = DispatchWorkItem { [weak self] in
+                            guard let self, self.peripheral != nil, self.commandCharacteristic != nil, !self.isOffloadingHistory else { return }
+                            self.sendCommandOnQueue(.stopHaptics, payload: [0x00], withResponse: true)
+                        }
+                        self.activeHapticWorkItems.append(stopWork)
+                        self.bleQueue.asyncAfter(deadline: .now() + .milliseconds(stopOffset), execute: stopWork)
+
+                        offsetMs = stopOffset + max(step.gapAfterMs, 0)
+                    }
+                    self.emit(.log("Vibración «\(pattern.spanishName)» (\(pattern.subtitle)) enviada a WHOOP 4.0"))
+                } else {
+                    self.sendCommandOnQueue(
+                        .runHapticsPattern,
+                        payload: pattern.whoop4Payload(loops: loops),
+                        withResponse: true
+                    )
+                    self.emit(.log("Vibración «\(pattern.spanishName)» enviada a WHOOP 4.0"))
+                }
             case .whoop5:
                 let bytes = puffinCommandFrame(
                     cmd: 19,
@@ -1239,7 +1287,9 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
 
     func stopHaptics() {
         bleQueue.async { [weak self] in
-            guard let self, self.peripheral != nil, self.commandCharacteristic != nil, !self.isOffloadingHistory else { return }
+            guard let self else { return }
+            self.cancelPendingHapticSequenceOnQueue()
+            guard self.peripheral != nil, self.commandCharacteristic != nil, !self.isOffloadingHistory else { return }
             self.sendCommandOnQueue(.stopHaptics, payload: [0x00], withResponse: true)
         }
     }
@@ -2086,6 +2136,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         deferredInfoCommandsPending = false
         liveImuStreamingEnabled = false
         liveOpticalStreamingEnabled = false
+        cancelPendingHapticSequenceOnQueue()
         var imuDiff = BleStateDiff()
         imuDiff.isLiveImuStreaming = false
         imuDiff.isLiveOpticalStreaming = false

@@ -2018,6 +2018,12 @@ final class MasterplanM1ToM4Tests: XCTestCase {
         XCTAssertEqual(WhoopHapticPattern.velocityLossAlert.whoop4Payload(), [0x03, 0x02, 0x00, 0x00, 0x00])
         XCTAssertEqual(WhoopHapticPattern.restReady.whoop4Payload(loops: 3), [0x02, 0x03, 0x00, 0x00, 0x00])
         XCTAssertEqual(WhoopHapticPattern.strongAlarm.whoop4Payload(loops: 9), [0x06, 0x05, 0x00, 0x00, 0x00], "Loops must clamp cleanly to 1...5")
+        XCTAssertEqual(WhoopHapticPattern.whoop4TimedTriggerPayload, [0x02, 0x01, 0x00, 0x00, 0x00])
+        XCTAssertEqual(WhoopHapticPattern.pulseSoft.whoop4TimedPulses(), [WhoopHapticPulseStep(onMs: 180, gapAfterMs: 0)])
+        XCTAssertEqual(WhoopHapticPattern.doubleTap.whoop4TimedPulses()?.count, 2)
+        XCTAssertEqual(WhoopHapticPattern.velocityLossAlert.whoop4TimedPulses()?.count, 3)
+        XCTAssertEqual(WhoopHapticPattern.zoneAlert.whoop4TimedPulses(), [WhoopHapticPulseStep(onMs: 420, gapAfterMs: 0)])
+        XCTAssertNil(WhoopHapticPattern.strongAlarm.whoop4TimedPulses(), "Alarm must remain uncut long hardware buzz")
 
         // 2. Body Location Probe (`GET_BODY_LOCATION_AND_STATUS` cmd 84) WHOOP 4.0 decoding
         let wristFrame: [UInt8] = [0xAA, 0x09, 0x00, 0x00, 0x24, 0x00, 0x54, 0x01, 0x01, 0x5A, 0x00, 0xDE, 0xAD, 0xBE, 0xEF]
