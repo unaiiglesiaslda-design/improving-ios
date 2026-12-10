@@ -57,7 +57,10 @@ final class LiveStrengthSessionController {
     var targetVlReachedBannerText: String? = nil
 
     // Active sensors (200 Hz Bilateral: WHOOP 100 Hz + Apple Watch 100 Hz)
-    var isRepDetectionArmed: Bool = true
+    var isRepDetectionArmed: Bool = false
+    var countdownRemainingSec: Int = 0
+    var preferredCountdownSec: Int = 3
+    var autoDisarmAfterSet: Bool = true
     var whoopImuStreaming: Bool = false
     var whoopPacketsReceived: Int = 0
     var watchMotionActive: Bool = false
@@ -97,6 +100,7 @@ final class LiveStrengthSessionController {
     // Non-tracked internal engines & timers
     @ObservationIgnored private let coordinator = DualWristVbtCoordinator()
     @ObservationIgnored private var tickTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var countdownTask: Task<Void, Never>? = nil
     @ObservationIgnored private var aiInterpretTask: Task<Void, Never>? = nil
     @ObservationIgnored private var aiInterpretToken: Int = 0
     @ObservationIgnored private var aiProfileCache: [String: VbtAiExerciseProfile] = [:]
@@ -121,6 +125,8 @@ final class LiveStrengthSessionController {
     private static let whoopWristSideKey = "improving.live_vbt_whoop_wrist_side.v1"
     private static let trainingGoalKey = "improving.live_vbt_training_goal.v1"
     private static let asymmetryHapticKey = "improving.live_vbt_asym_haptic.v1"
+    private static let preferredCountdownKey = "improving.live_vbt_countdown_sec.v1"
+    private static let autoDisarmKey = "improving.live_vbt_auto_disarm.v1"
 
     init() {
         loadPendingArchives()
@@ -164,7 +170,12 @@ final class LiveStrengthSessionController {
         self.startedFromWatch = fromWatch
         self.startedAt = startedAt
         self.isPaused = false
-        self.isRepDetectionArmed = true
+        self.countdownTask?.cancel()
+        self.countdownTask = nil
+        self.countdownRemainingSec = 0
+        // Start disarmed by default when `autoDisarmAfterSet` is on so holding the iPhone and sitting down
+        // in the machine NEVER triggers phantom reps or locks a bogus horizontal axis!
+        self.isRepDetectionArmed = !self.autoDisarmAfterSet
         self.elapsedSeconds = max(Int(Date().timeIntervalSince(startedAt)), 0)
         self.targetWorkoutIdToAttach = attachToWorkoutId
         self.targetWorkoutDateIso = attachDateIso
@@ -218,7 +229,7 @@ final class LiveStrengthSessionController {
         applyAiProfileLocally(profile, updateWeightIfExtracted: false, updateGoalIfSuggested: false, store: store)
 
         coordinator.resetSet(keepWaveHistory: false)
-        coordinator.setCountingArmed(true)
+        coordinator.setCountingArmed(self.isRepDetectionArmed)
         coordinator.configure(
             exerciseName: selectedExerciseName,
             weightKg: selectedWeightKg,
@@ -358,12 +369,103 @@ final class LiveStrengthSessionController {
         pushLiveActivityUpdate(force: true)
     }
 
+    /// Starts a clean new set with a setup countdown (default 3 s) so the user can put the phone down,
+    /// sit into the machine, and grip the handles while the 6-axis filter locks posture gravity cleanly.
+    func startSetWithCountdown(store: ImprovingStore) {
+        countdownTask?.cancel()
+        countdownTask = nil
+        if !currentSetReps.isEmpty {
+            closeCurrentSetIfNeeded(store: store)
+        }
+        // Keep disarmed during countdown so posture/gravity calibrates cleanly without counting setup motion
+        isRepDetectionArmed = false
+        coordinator.resetSet(keepWaveHistory: false)
+        coordinator.setCountingArmed(false)
+        liveWavePoints = []
+        currentSetReps = []
+        currentPhase = .rest
+        targetVlReachedBannerText = nil
+        liveAsymmetryCollapseAlert = nil
+        didNotifyVelocityLossHapticForCurrentSet = false
+        didNotifyAsymmetryCollapseForCurrentSet = false
+
+        let secs = preferredCountdownSec
+        if secs <= 0 {
+            armForLiveSetNow(store: store)
+            return
+        }
+
+        countdownRemainingSec = secs
+        AppHaptics.selection()
+        store.triggerWhoopWorkoutHapticIfEnabled(.pulseSoft)
+
+        countdownTask = Task { @MainActor [weak self, weak store] in
+            var remaining = secs
+            while remaining > 0 && !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                remaining -= 1
+                self.countdownRemainingSec = remaining
+                if remaining > 0 {
+                    AppHaptics.selection()
+                }
+            }
+            guard let self, let store, !Task.isCancelled, self.isSessionActive else { return }
+            self.countdownTask = nil
+            self.armForLiveSetNow(store: store)
+        }
+    }
+
+    func cancelCountdown() {
+        countdownTask?.cancel()
+        countdownTask = nil
+        countdownRemainingSec = 0
+        isRepDetectionArmed = false
+        coordinator.setCountingArmed(false)
+        AppHaptics.selection()
+    }
+
+    private func armForLiveSetNow(store: ImprovingStore) {
+        countdownRemainingSec = 0
+        coordinator.resetSet(keepWaveHistory: false)
+        coordinator.setCountingArmed(true)
+        isRepDetectionArmed = true
+        liveWavePoints = []
+        currentPhase = .rest
+        AppHaptics.success()
+        store.triggerWhoopWorkoutHapticIfEnabled(.doubleTap)
+        pushLiveActivityUpdate(force: true)
+    }
+
+    func setPreferredCountdownSec(_ sec: Int) {
+        let clamped = [0, 3, 5].contains(sec) ? sec : 3
+        preferredCountdownSec = clamped
+        UserDefaults.standard.set(clamped, forKey: Self.preferredCountdownKey)
+        AppHaptics.selection()
+    }
+
+    func setAutoDisarmAfterSet(_ enabled: Bool, store: ImprovingStore) {
+        autoDisarmAfterSet = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.autoDisarmKey)
+        if !enabled && !isRepDetectionArmed && countdownRemainingSec == 0 {
+            setRepDetectionArmed(true, store: store)
+        }
+        AppHaptics.selection()
+    }
+
     /// Arms or pauses automatic rep counting while walking between machines or changing plates
     /// without stopping HR, clock, or 6-axis gravity tracking.
     func setRepDetectionArmed(_ armed: Bool, store: ImprovingStore) {
+        countdownTask?.cancel()
+        countdownTask = nil
+        countdownRemainingSec = 0
         guard isRepDetectionArmed != armed else { return }
         if !armed && !currentSetReps.isEmpty {
             closeCurrentSetIfNeeded(store: store)
+        }
+        if armed {
+            coordinator.resetSet(keepWaveHistory: false)
+            liveWavePoints = []
         }
         isRepDetectionArmed = armed
         coordinator.setCountingArmed(armed)
@@ -382,6 +484,13 @@ final class LiveStrengthSessionController {
         recordedExercises[exIdx].sets[sIdx].weightKg = cleanWeight
         recordedExercises[exIdx].sets[sIdx].reps = cleanReps
         recomputeDaily1RmEstimate(store: store)
+        // Auto-disarm right after saving the set so standing up, putting down the handles, or picking up
+        // the iPhone to inspect metrics NEVER counts phantom reps!
+        if autoDisarmAfterSet {
+            isRepDetectionArmed = false
+            coordinator.setCountingArmed(false)
+        }
+
         persistLiveDraftArchive(store: store)
         pushLiveActivityUpdate(force: true)
     }
@@ -805,6 +914,13 @@ final class LiveStrengthSessionController {
         if UserDefaults.standard.object(forKey: Self.asymmetryHapticKey) != nil {
             asymmetryHapticAlertEnabled = UserDefaults.standard.bool(forKey: Self.asymmetryHapticKey)
         }
+        if UserDefaults.standard.object(forKey: Self.preferredCountdownKey) != nil {
+            let saved = UserDefaults.standard.integer(forKey: Self.preferredCountdownKey)
+            if [0, 3, 5].contains(saved) { preferredCountdownSec = saved }
+        }
+        if UserDefaults.standard.object(forKey: Self.autoDisarmKey) != nil {
+            autoDisarmAfterSet = UserDefaults.standard.bool(forKey: Self.autoDisarmKey)
+        }
         if let data = UserDefaults.standard.data(forKey: Self.aiProfileCacheKey),
            let decoded = try? JSONDecoder().decode([String: VbtAiExerciseProfile].self, from: data) {
             aiProfileCache = decoded
@@ -880,6 +996,13 @@ final class LiveStrengthSessionController {
         didNotifyVelocityLossHapticForCurrentSet = false
         didNotifyAsymmetryCollapseForCurrentSet = false
         updateSmartRestState(now: now)
+
+        // Auto-disarm right after saving the set so standing up, putting down the handles, or picking up
+        // the iPhone to inspect metrics NEVER counts phantom reps!
+        if autoDisarmAfterSet {
+            isRepDetectionArmed = false
+            coordinator.setCountingArmed(false)
+        }
 
         persistLiveDraftArchive(store: store)
         refreshRecentCustomExercises(from: store)
@@ -978,6 +1101,9 @@ final class LiveStrengthSessionController {
     func discardLiveSession(store: ImprovingStore) {
         stopWhoopImuStream(store: store)
         stopTicker()
+        countdownTask?.cancel()
+        countdownTask = nil
+        countdownRemainingSec = 0
         removePendingArchive(sessionId: sessionId)
         isSessionActive = false
         smartRest = nil

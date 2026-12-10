@@ -2716,27 +2716,27 @@ final class MasterplanM1ToM4Tests: XCTestCase {
                 t += 0.01
             }
         }
-        func feedPushRep(conAccelG: Double) {
-            // Standard MEMS specific force (`f = a_linear + up_1g`):
-            // Lowering (eccentric: downward accel -> az < 1.0 -> dotG < 0 -> negative velocity)
-            for i in 0..<80 {
-                let az = 1.0 - sin(Double(i) / 80.0 * Double.pi) * 0.35
-                _ = proc.process(.init(timestampSec: t, ax: 0, ay: 0, az: az, gx: 15, gy: 0, gz: 0))
-                t += 0.01
-            }
-            // Pushing up (concentric: upward accel -> az > 1.0 -> dotG > 0 -> positive velocity)
-            for i in 0..<70 {
-                let az = 1.0 + sin(Double(i) / 70.0 * Double.pi) * conAccelG
-                _ = proc.process(.init(timestampSec: t, ax: 0, ay: 0, az: az, gx: 15, gy: 0, gz: 0))
+        func feedPushRep(durSec: Double, ampM: Double) {
+            // Physically exact full pushFromTop rep: starts at rest (top), lowers -ampM (eccentric),
+            // returns +ampM (concentric), ends at rest (top).
+            // Displacement z(u) = -(A/2)*(1 - cos(w*u)) -> accel a(u) = -(A/2)*w^2*cos(w*u).
+            let steps = Int((durSec * 100.0).rounded())
+            let omega = 2.0 * Double.pi / durSec
+            for i in 0..<steps {
+                let u = Double(i) * 0.01
+                let aUpMs2 = -(ampM * 0.5) * omega * omega * cos(omega * u)
+                let az = 1.0 + (aUpMs2 / 9.80665)
+                let gx = 32.0 * sin(omega * u)
+                _ = proc.process(.init(timestampSec: t, ax: 0, ay: 0, az: az, gx: gx, gy: 0, gz: 0))
                 t += 0.01
             }
             feedQuiet(0.45)
         }
 
         feedQuiet(0.4)
-        feedPushRep(conAccelG: 0.45)
-        feedPushRep(conAccelG: 0.40)
-        feedPushRep(conAccelG: 0.33)
+        feedPushRep(durSec: 1.5, ampM: 0.44)
+        feedPushRep(durSec: 1.7, ampM: 0.43)
+        feedPushRep(durSec: 2.0, ampM: 0.42)
         XCTAssertGreaterThanOrEqual(proc.currentSetReps.count, 3, "3 clean synthetic bench reps must be segmented")
 
         // Attach paired Watch readings: Rep 1 balanced (~2% asym), Rep 2 mild (~5%), Rep 3 LEFT collapses (-18% slower, -65 ms lag!)
@@ -2836,23 +2836,54 @@ final class MasterplanM1ToM4Tests: XCTestCase {
             _ = proc.process(.init(timestampSec: t, ax: 0, ay: 0, az: 1.0, gx: 0, gy: 0, gz: 0))
             t += 0.01
         }
-        // 3 horizontal push-and-return reps (pure X axis, gravity constant on Z = +1g)
+        // 3 physically exact horizontal push-and-return reps (pure X axis, gravity constant on Z = +1g)
+        // x(u) = (A/2)*(1 - cos(w*u)) -> ax(u) = (A/2)*w^2*cos(w*u) (starts & ends at zero velocity!)
+        let dur = 1.6
+        let ampM = 0.44
+        let omega = 2.0 * Double.pi / dur
+        let steps = Int((dur * 100.0).rounded())
         for _ in 0..<3 {
-            for i in 0..<60 {
-                let ax = sin(Double(i) / 60.0 * Double.pi) * 0.38
-                _ = proc.process(.init(timestampSec: t, ax: ax, ay: 0, az: 1.0, gx: 0, gy: 12, gz: 0))
+            for i in 0..<steps {
+                let u = Double(i) * 0.01
+                let aXMs2 = (ampM * 0.5) * omega * omega * cos(omega * u)
+                let axG = aXMs2 / 9.80665
+                _ = proc.process(.init(timestampSec: t, ax: axG, ay: 0, az: 1.0, gx: 0, gy: 25.0 * sin(omega * u), gz: 0))
                 t += 0.01
             }
-            for i in 0..<65 {
-                let ax = -sin(Double(i) / 65.0 * Double.pi) * 0.34
-                _ = proc.process(.init(timestampSec: t, ax: ax, ay: 0, az: 1.0, gx: 0, gy: 12, gz: 0))
-                t += 0.01
-            }
-            for _ in 0..<40 {
+            for _ in 0..<45 {
                 _ = proc.process(.init(timestampSec: t, ax: 0, ay: 0, az: 1.0, gx: 0, gy: 0, gz: 0))
                 t += 0.01
             }
         }
         XCTAssertGreaterThanOrEqual(proc.currentSetReps.count, 3, "Seated horizontal machine / standing simulation must auto-adapt axis & start phase and count all 3 reps")
+    }
+
+    func testMemsGravityBiasDriftRejectionAndOneWaySetupMotionRejection() {
+        // 1. Real MEMS straps often read |g| = 1.028 g at rest (not 1.000 g!).
+        //    Sitting still for 6 seconds must stay dead flat near 0 cm and count ZERO phantom reps.
+        let proc = SingleWristVbtProcessor()
+        proc.configure(exerciseName: "Press pecho en máquina", weightKg: 50.0, userBodyMassKg: 76.0)
+        var t = 1_765_403_000.0
+        for _ in 0..<600 {
+            let res = proc.process(.init(timestampSec: t, ax: 0.015, ay: -0.010, az: 1.028, gx: 0.5, gy: -0.4, gz: 0.3))
+            XCTAssertNil(res.completedRep, "Resting strap with 1.028 g MEMS norm bias must NEVER count a rep")
+            t += 0.01
+        }
+        let maxAbsDriftCm = proc.liveWaveBuffer.map { abs($0.displacementCm) }.max() ?? 0.0
+        XCTAssertLessThan(maxAbsDriftCm, 2.0, "Calibrated gravity norm + DC blocker must keep stillness waveform flat within ±2 cm")
+
+        // 2. One-way machine setup motion (lifting arm once to grab handles and staying there without returning) -> 0 reps!
+        for i in 0..<70 {
+            let u = Double(i) * 0.01
+            // Single unidirectional lift to grab overhead/forward handle (starts at 0, stops at +30 cm)
+            let aUp = 2.8 * sin(2.0 * Double.pi * u / 0.70)
+            _ = proc.process(.init(timestampSec: t, ax: 0.015, ay: -0.010, az: 1.028 + aUp / 9.80665, gx: 15, gy: 0, gz: 0))
+            t += 0.01
+        }
+        for _ in 0..<100 {
+            _ = proc.process(.init(timestampSec: t, ax: 0.015, ay: -0.010, az: 1.028, gx: 0, gy: 0, gz: 0))
+            t += 0.01
+        }
+        XCTAssertEqual(proc.currentSetReps.count, 0, "One-way setup motion (grabbing handles without return phase) must NEVER count as a rep")
     }
 }

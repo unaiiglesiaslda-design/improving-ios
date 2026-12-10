@@ -552,45 +552,134 @@ struct LiveStrengthVbtScreen: View {
                         Text("GRÁFICO DE FASES EN VIVO")
                             .font(ImprovingFont.microLabel(10))
                             .foregroundColor(BevelColors.textMuted)
-                        Text(live.isRepDetectionArmed
-                             ? "Empieza a moverte: cuenta reps, velocidad y profundidad solo"
-                             : "Conteo pausado (caminando / cambiando discos)")
+                        Text(live.countdownRemainingSec > 0
+                             ? "Colócate en la máquina y agarra el maneral…"
+                             : (live.isRepDetectionArmed
+                                ? "Midiendo serie · Se cierra sola al parar 3 s"
+                                : "En espera: colócate y pulsa «Iniciar serie»"))
                             .font(ImprovingFont.caption(11))
-                            .foregroundColor(live.isRepDetectionArmed ? BevelColors.textSecondary : BevelColors.amberStart)
+                            .foregroundColor(live.countdownRemainingSec > 0 ? BevelColors.amberStart : (live.isRepDetectionArmed ? BevelColors.emeraldEnd : BevelColors.textSecondary))
                     }
                     Spacer()
                     phasePill(live.currentPhase)
                 }
 
-                // 1-tap Arm / Pause rep-detection bar (prevents phantom reps while walking or loading plates!)
-                HStack(spacing: 8) {
-                    Button {
-                        AppHaptics.selection()
-                        live.setRepDetectionArmed(!live.isRepDetectionArmed, store: store)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: live.isRepDetectionArmed ? "pause.circle.fill" : "play.circle.fill")
-                                .font(.system(size: 12, weight: .bold))
-                            Text(live.isRepDetectionArmed ? "Pausar conteo" : "Armar conteo")
+                // Gym-ready Start Set with 3-2-1 setup countdown (zero phantom reps while sitting in the machine!)
+                if live.countdownRemainingSec > 0 {
+                    HStack(spacing: 12) {
+                        Text("\(live.countdownRemainingSec)")
+                            .font(.system(size: 32, weight: .heavy, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(BevelColors.amberStart)
+                            .frame(width: 44, height: 44)
+                            .background(Circle().fill(BevelColors.amberSoftBg))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("COLÓCATE EN LA MÁQUINA")
+                                .font(ImprovingFont.microLabel(10))
+                                .foregroundColor(BevelColors.amberStart)
+                            Text("Suelta el móvil y agarra las asas · Calibrando postura…")
                                 .font(ImprovingFont.caption(11.5))
-                                .fontWeight(.bold)
+                                .foregroundColor(BevelColors.textPrimary)
                         }
-                        .foregroundColor(live.isRepDetectionArmed ? BevelColors.amberStart : BevelColors.emeraldEnd)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(live.isRepDetectionArmed ? BevelColors.amberSoftBg : BevelColors.greenSoftBg))
+                        Spacer()
+                        Button("Cancelar") {
+                            live.cancelCountdown()
+                        }
+                        .font(ImprovingFont.caption(11.5))
+                        .fontWeight(.bold)
+                        .foregroundColor(BevelColors.coralHigh)
                     }
-                    .buttonStyle(.plain)
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.amberSoftBg.opacity(0.6)))
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(BevelColors.amberStart.opacity(0.6), lineWidth: 1.0))
+                } else if !live.isRepDetectionArmed {
+                    VStack(spacing: 8) {
+                        Button {
+                            live.startSetWithCountdown(store: store)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 13, weight: .bold))
+                                Text(live.preferredCountdownSec > 0
+                                     ? "Iniciar serie (\(live.preferredCountdownSec) s para colocarte)"
+                                     : "Iniciar serie ahora")
+                                    .font(ImprovingFont.cardTitle(14))
+                            }
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.emeraldEnd))
+                        }
+                        .buttonStyle(.plain)
 
+                        HStack(spacing: 6) {
+                            Text("Cuenta atrás:")
+                                .font(ImprovingFont.microLabel(9.5))
+                                .foregroundColor(BevelColors.textMuted)
+                            ForEach([0, 3, 5], id: \.self) { sec in
+                                let sel = live.preferredCountdownSec == sec
+                                Button {
+                                    live.setPreferredCountdownSec(sec)
+                                } label: {
+                                    Text(sec == 0 ? "Ya" : "\(sec) s")
+                                        .font(ImprovingFont.microLabel(9.5))
+                                        .foregroundColor(sel ? .white : BevelColors.textSecondary)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4)
+                                        .background(Capsule().fill(sel ? BevelColors.skyBlue : BevelColors.cardSubtle))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            Spacer()
+                            let hasLiveSignal = live.whoopPacketsReceived > 0 || live.watchPacketsReceived > 0
+                            Text(hasLiveSignal ? String(format: "● IMU %.2f g", live.liveMotionSignalG) : "○ Sin señal")
+                                .font(ImprovingFont.microLabel(9))
+                                .monospacedDigit()
+                                .foregroundColor(hasLiveSignal ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                        }
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        Button {
+                            AppHaptics.selection()
+                            live.setRepDetectionArmed(false, store: store)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "pause.circle.fill")
+                                    .font(.system(size: 12, weight: .bold))
+                                Text("Pausar conteo")
+                                    .font(ImprovingFont.caption(11.5))
+                                    .fontWeight(.bold)
+                            }
+                            .foregroundColor(BevelColors.amberStart)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(BevelColors.amberSoftBg))
+                        }
+                        .buttonStyle(.plain)
+
+                        Spacer()
+
+                        let hasLiveSignal = live.whoopPacketsReceived > 0 || live.watchPacketsReceived > 0
+                        Text(hasLiveSignal ? String(format: "● Midiendo · %.2f g", live.liveMotionSignalG) : "● Esperando señal IMU")
+                            .font(ImprovingFont.microLabel(9.5))
+                            .monospacedDigit()
+                            .foregroundColor(hasLiveSignal ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                    }
+                }
+
+                // Auto-pause after each set toggle (prevents phantom reps while resting / getting off machine)
+                HStack(spacing: 6) {
+                    Text("Pausar automáticamente al terminar serie")
+                        .font(ImprovingFont.caption(10.5))
+                        .foregroundColor(BevelColors.textMuted)
                     Spacer()
-
-                    let hasLiveSignal = live.whoopPacketsReceived > 0 || live.watchPacketsReceived > 0
-                    Text(live.isRepDetectionArmed
-                         ? (hasLiveSignal ? String(format: "● Señal %.2f g", live.liveMotionSignalG) : "● Esperando señal IMU")
-                         : "○ En pausa")
-                        .font(ImprovingFont.microLabel(9.5))
-                        .monospacedDigit()
-                        .foregroundColor(live.isRepDetectionArmed ? (hasLiveSignal ? BevelColors.emeraldEnd : BevelColors.amberStart) : BevelColors.textMuted)
+                    Toggle("", isOn: Binding(
+                        get: { live.autoDisarmAfterSet },
+                        set: { live.setAutoDisarmAfterSet($0, store: store) }
+                    ))
+                    .labelsHidden()
+                    .scaleEffect(0.75)
                 }
 
                 // Configurable Mid-Set WHOOP Haptic RIR / Velocity-Loss Target
@@ -1347,9 +1436,12 @@ private struct LiveVbtPhaseCanvas: View {
 
             guard points.count >= 2 else { return }
             let disps = points.map(\.displacementCm)
-            let minD = min(disps.min() ?? -10.0, -5.0)
-            let maxD = max(disps.max() ?? 35.0, 20.0)
-            let span = max(maxD - minD, 15.0)
+            // Stable symmetric baseline around 0 cm (minimum 36 cm window) so stillness renders as a calm flat line
+            // instead of wildly zooming in on ±2 cm tremor!
+            let maxAbsD = max(abs(disps.min() ?? 0.0), abs(disps.max() ?? 0.0), 18.0)
+            let minD = min(disps.min() ?? -18.0, -maxAbsD * 0.85)
+            let maxD = max(disps.max() ?? 18.0, maxAbsD * 0.85)
+            let span = max(maxD - minD, 36.0)
 
             func pointXY(index: Int) -> CGPoint {
                 let x = padX + w * CGFloat(index) / CGFloat(max(points.count - 1, 1))
@@ -1364,7 +1456,9 @@ private struct LiveVbtPhaseCanvas: View {
                 var seg = Path()
                 seg.move(to: p0)
                 seg.addLine(to: p1)
+                let isCalm = abs(points[i].velocityMs) < 0.06 && abs(points[i].displacementCm) < 1.5
                 let col: Color = {
+                    if isCalm { return BevelColors.textMuted.opacity(0.45) }
                     switch points[i].phase {
                     case .eccentric: return BevelColors.skyBlue
                     case .concentric:

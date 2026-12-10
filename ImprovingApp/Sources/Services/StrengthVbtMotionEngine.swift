@@ -462,28 +462,31 @@ final class SingleWristVbtProcessor {
     /// if the athlete initiates by pushing/pulling first.
     private var activeSetPattern: VbtExercisePattern? = nil
 
-    // Gravity unit vector estimate in sensor body frame
+    // Gravity unit vector estimate in sensor body frame + learned MEMS resting gravity norm (~0.97..1.03 g)
     private var gravX: Double = 0.0
     private var gravY: Double = 0.0
     private var gravZ: Double = 1.0
+    private var calibratedGravityMag: Double = 1.0
     private var gravityInitialized: Bool = false
 
-    // Adaptive horizontal axis tracking (for seated cable/machine rows, polarity-locked per set!)
+    // Adaptive horizontal axis tracking (gyro-stabilized & axis-locked once per set!)
     private var horizAxisX: Double = 1.0
     private var horizAxisY: Double = 0.0
     private var horizAxisZ: Double = 0.0
     private var horizAxisLocked: Bool = false
-    private var vertEnergyEma: Double = 0.05
-    private var horizEnergyEma: Double = 0.02
+    /// Once a set starts moving, lock vertical vs horizontal for the entire set so it NEVER flickers mid-rep!
+    private var lockedUseHorizontal: Bool? = nil
+    private var vertEnergyEma: Double = 0.02
+    private var horizEnergyEma: Double = 0.01
 
-    /// Arming toggle so the user can pause rep detection while walking between machines or loading plates
-    /// while keeping 6-axis gravity estimation continuously aligned.
+    /// Arming toggle so the user can get into position on machines / load plates without counting phantom reps.
     var isCountingArmed: Bool = true
     /// Lever-arm kinematic scale (`1.0` wrist, `1.18` bicep sleeve via `cmd 84` auto-calibration).
     var placementVelocityScale: Double = 1.0
 
-    // Filtered kinematics
+    // Filtered kinematics (DC-blocked accel -> leaky velocity -> drift-centered displacement)
     private var lastSampleTs: Double? = nil
+    private var accelDcBiasMs2: Double = 0.0
     private var filtAccelMs2: Double = 0.0
     private var prevFiltAccelMs2: Double = 0.0
     private var velocityMs: Double = 0.0
@@ -491,6 +494,7 @@ final class SingleWristVbtProcessor {
     private var stillnessSec: Double = 0.0
     private var jerkSum: Double = 0.0
     private var jerkCount: Int = 0
+    private var lastRepFinalizedTs: Double = 0.0
 
     // Rep state machine
     private(set) var currentPhase: StrengthRepPhase = .rest
@@ -502,6 +506,8 @@ final class SingleWristVbtProcessor {
     private var repStartTs: Double? = nil
     private var hasSeenFirstHalf: Bool = false
     private var firstHalfKind: StrengthRepPhase = .rest
+    private var firstHalfDispCm: Double = 0.0
+    private var secondHalfDispCm: Double = 0.0
     private var eccDurSec: Double = 0.0
     private var pauseDurSec: Double = 0.0
     private var conDurSec: Double = 0.0
@@ -561,11 +567,18 @@ final class SingleWristVbtProcessor {
         lastActiveMotionTs = nil
         activeSetPattern = nil
         horizAxisLocked = false
+        lockedUseHorizontal = nil
+        vertEnergyEma = 0.02
+        horizEnergyEma = 0.01
+        accelDcBiasMs2 = 0.0
+        filtAccelMs2 = 0.0
+        prevFiltAccelMs2 = 0.0
         velocityMs = 0.0
         displacementCm = 0.0
         stillnessSec = 0.0
         jerkSum = 0.0
         jerkCount = 0
+        lastRepFinalizedTs = 0.0
         resetRepAccumulators()
         currentSetReps.removeAll()
         savedSetWave.removeAll()
@@ -581,6 +594,8 @@ final class SingleWristVbtProcessor {
         repStartTs = nil
         hasSeenFirstHalf = false
         firstHalfKind = .rest
+        firstHalfDispCm = 0.0
+        secondHalfDispCm = 0.0
         eccDurSec = 0.0
         pauseDurSec = 0.0
         conDurSec = 0.0
@@ -608,19 +623,22 @@ final class SingleWristVbtProcessor {
         }
         lastSampleTs = s.timestampSec
 
-        // 1. Update gravity estimate using complementary 6-axis filter (gyro propagation + accel correction)
+        let degToRad = Double.pi / 180.0
+        let wx = s.gx * degToRad
+        let wy = s.gy * degToRad
+        let wz = s.gz * degToRad
+        let gyroMag = (s.gx * s.gx + s.gy * s.gy + s.gz * s.gz).squareRoot()
+
+        // 1. Update gravity estimate & resting MEMS norm (never let dynamic lifting accel tilt the gravity vector!)
         let accelMag = (s.ax * s.ax + s.ay * s.ay + s.az * s.az).squareRoot()
-        if !gravityInitialized && accelMag > 0.4 {
+        if !gravityInitialized && accelMag > 0.5 {
             gravX = s.ax / accelMag
             gravY = s.ay / accelMag
             gravZ = s.az / accelMag
+            calibratedGravityMag = min(max(accelMag, 0.90), 1.12)
             gravityInitialized = true
         } else if gravityInitialized {
-            let degToRad = Double.pi / 180.0
-            let wx = s.gx * degToRad
-            let wy = s.gy * degToRad
-            let wz = s.gz * degToRad
-            // Rotate gravity vector inversely by gyro delta: dg = -(w x g) * dt
+            // Propagate gravity vector inversely by gyro rotation: dg = -(w x g) * dt
             let dgx = -(wy * gravZ - wz * gravY) * dt
             let dgy = -(wz * gravX - wx * gravZ) * dt
             let dgz = -(wx * gravY - wy * gravX) * dt
@@ -628,88 +646,79 @@ final class SingleWristVbtProcessor {
             gravY += dgy
             gravZ += dgz
 
-            if accelMag > 0.72 && accelMag < 1.32 {
-                let alpha = min(max(dt * 3.0, 0.015), 0.15)
-                let nx = s.ax / accelMag
-                let ny = s.ay / accelMag
-                let nz = s.az / accelMag
+            // Also rotate locked horizontal axis with gyro so wrist pronation/supination NEVER corrupts horizontal rows/presses!
+            if horizAxisLocked {
+                let dhx = -(wy * horizAxisZ - wz * horizAxisY) * dt
+                let dhy = -(wz * horizAxisX - wx * horizAxisZ) * dt
+                let dhz = -(wx * horizAxisY - wy * horizAxisX) * dt
+                horizAxisX += dhx
+                horizAxisY += dhy
+                horizAxisZ += dhz
+            }
+
+            // Only trust accelerometer to pull gravity when near true 1g stasis (tight gate prevents lifting tilt!)
+            let magErr = abs(accelMag - calibratedGravityMag)
+            if magErr < 0.12 && gyroMag < 40.0 {
+                // Faster gravity convergence while disarmed (countdown/positioning) so posture locks in < 0.5 s!
+                let rate = isCountingArmed ? 1.1 : 4.5
+                let alpha = min(max(dt * rate, 0.008), 0.18)
+                let nx = s.ax / max(accelMag, 1e-6)
+                let ny = s.ay / max(accelMag, 1e-6)
+                let nz = s.az / max(accelMag, 1e-6)
                 gravX = (1.0 - alpha) * gravX + alpha * nx
                 gravY = (1.0 - alpha) * gravY + alpha * ny
                 gravZ = (1.0 - alpha) * gravZ + alpha * nz
+                // Learn the exact MEMS resting magnitude (~0.97–1.03 g) when truly still -> kills constant offset drift!
+                if magErr < 0.06 && gyroMag < 14.0 {
+                    let normAlpha = min(max(dt * (isCountingArmed ? 0.6 : 3.0), 0.005), 0.15)
+                    calibratedGravityMag = (1.0 - normAlpha) * calibratedGravityMag + normAlpha * min(max(accelMag, 0.90), 1.12)
+                }
             }
             let gNorm = max((gravX * gravX + gravY * gravY + gravZ * gravZ).squareRoot(), 1e-6)
             gravX /= gNorm; gravY /= gNorm; gravZ /= gNorm
-        }
 
-        // 2. Gravity-free linear acceleration (standard MEMS specific force: f = a_linear + up_1g)
-        // Both WHOOP 4.0/5.0 MEMS accelerometers and Watch (`-dm.gravity + dm.userAcceleration`) share this exact sign:
-        // at rest `grav` points UPWARD (+1g); accelerating UPWARD increases projection along `grav` (`dotG > 0`).
-        let linAx = s.ax - gravX
-        let linAy = s.ay - gravY
-        let linAz = s.az - gravZ
-
-        // Vertical acceleration (positive upward = same direction as MEMS specific-force gravity vector)
-        let dotG = linAx * gravX + linAy * gravY + linAz * gravZ
-        let vertG = dotG
-
-        // Horizontal residual acceleration (crucial for seated chest-press/row machines & standing simulations!)
-        let hx = linAx - dotG * gravX
-        let hy = linAy - dotG * gravY
-        let hz = linAz - dotG * gravZ
-        let hMag = (hx * hx + hy * hy + hz * hz).squareRoot()
-
-        let energyAlpha = min(dt * 1.8, 0.14)
-        vertEnergyEma = (1.0 - energyAlpha) * vertEnergyEma + energyAlpha * abs(vertG)
-        horizEnergyEma = (1.0 - energyAlpha) * horizEnergyEma + energyAlpha * hMag
-
-        if hMag > 0.10 {
-            if isCountingArmed && !horizAxisLocked && hMag > 0.14 {
-                // Lock horizontal polarity to the very first clear armed pull/push impulse of the set
-                // so seated machines & horizontal simulations work regardless of body heading!
-                let polaritySign: Double = 1.0
-                horizAxisX = polaritySign * hx / hMag
-                horizAxisY = polaritySign * hy / hMag
-                horizAxisZ = polaritySign * hz / hMag
-                horizAxisLocked = true
-            } else {
-                let proj = hx * horizAxisX + hy * horizAxisY + hz * horizAxisZ
-                let sign = proj >= 0 ? 1.0 : -1.0
-                let axAlpha = horizAxisLocked ? min(dt * 0.6, 0.03) : min(dt * 2.5, 0.15)
-                horizAxisX = (1.0 - axAlpha) * horizAxisX + axAlpha * (sign * hx / hMag)
-                horizAxisY = (1.0 - axAlpha) * horizAxisY + axAlpha * (sign * hy / hMag)
-                horizAxisZ = (1.0 - axAlpha) * horizAxisZ + axAlpha * (sign * hz / hMag)
+            // Keep horizontal axis strictly orthogonal to gravity after gyro propagation
+            if horizAxisLocked {
+                let hDotG = horizAxisX * gravX + horizAxisY * gravY + horizAxisZ * gravZ
+                horizAxisX -= hDotG * gravX
+                horizAxisY -= hDotG * gravY
+                horizAxisZ -= hDotG * gravZ
                 let hNorm = max((horizAxisX * horizAxisX + horizAxisY * horizAxisY + horizAxisZ * horizAxisZ).squareRoot(), 1e-6)
                 horizAxisX /= hNorm; horizAxisY /= hNorm; horizAxisZ /= hNorm
             }
         }
 
-        let horizG = hx * horizAxisX + hy * horizAxisY + hz * horizAxisZ
-        let useHorizontalDominant: Bool = {
-            switch dominantAxisOverride {
-            case .horizontal:
-                return !(vertEnergyEma > horizEnergyEma * 1.8 && vertEnergyEma > 0.14)
-            case .vertical:
-                // Prefer vertical, but automatically switch to horizontal for seated chest-press machines
-                // or standing dry-run simulations where horizontal motion clearly dominates!
-                return horizEnergyEma > vertEnergyEma * 1.35 && horizEnergyEma > 0.08
-            case .auto:
-                return horizEnergyEma > vertEnergyEma * 1.25 && horizEnergyEma > 0.08
-            }
-        }()
-        let activeAccelMs2 = (useHorizontalDominant ? horizG : vertG) * 9.80665 * placementVelocityScale
+        // 2. Gravity-free linear acceleration using calibrated MEMS norm (standard specific force: f = a_linear + up_g)
+        let linAx = s.ax - gravX * calibratedGravityMag
+        let linAy = s.ay - gravY * calibratedGravityMag
+        let linAz = s.az - gravZ * calibratedGravityMag
 
-        // Low-pass filter (~5.5 Hz)
-        let lpfAlpha = min(max(dt / (dt + 0.028), 0.08), 0.65)
-        prevFiltAccelMs2 = filtAccelMs2
-        filtAccelMs2 = filtAccelMs2 + lpfAlpha * (activeAccelMs2 - filtAccelMs2)
+        // Vertical acceleration (positive upward = same direction as MEMS specific-force gravity vector)
+        let dotG = linAx * gravX + linAy * gravY + linAz * gravZ
+        let vertG = dotG
 
-        // When disarmed (user walking / loading plates), keep gravity locked & live wave calm without counting phantom reps!
+        // Horizontal residual acceleration (orthogonal to gravity)
+        let hx = linAx - dotG * gravX
+        let hy = linAy - dotG * gravY
+        let hz = linAz - dotG * gravZ
+        let hMag = (hx * hx + hy * hy + hz * hz).squareRoot()
+
+        // When disarmed (user getting into machine / countdown / resting), keep gravity & norm calibrated,
+        // keep waveform dead flat at 0 cm, and NEVER lock axes or count phantom reps!
         guard isCountingArmed else {
             if currentSetReps.isEmpty {
                 horizAxisLocked = false
+                lockedUseHorizontal = nil
+                activeSetPattern = nil
+                vertEnergyEma = 0.02
+                horizEnergyEma = 0.01
             }
-            velocityMs *= exp(-dt / 0.08)
-            displacementCm *= exp(-dt / 0.15)
+            accelDcBiasMs2 = 0.0
+            filtAccelMs2 *= exp(-dt / 0.05)
+            prevFiltAccelMs2 = filtAccelMs2
+            velocityMs = 0.0
+            displacementCm *= exp(-dt / 0.12)
+            if abs(displacementCm) < 0.2 { displacementCm = 0.0 }
             currentPhase = .rest
             if s.timestampSec - lastLiveWaveTs >= 0.05 {
                 lastLiveWaveTs = s.timestampSec
@@ -728,28 +737,89 @@ final class SingleWristVbtProcessor {
             return (nil, false)
         }
 
-        let gyroMag = (s.gx * s.gx + s.gy * s.gy + s.gz * s.gz).squareRoot()
-        let isStillNow = abs(filtAccelMs2) < 0.30 && gyroMag < 16.0
+        let energyAlpha = min(dt * 2.2, 0.16)
+        vertEnergyEma = (1.0 - energyAlpha) * vertEnergyEma + energyAlpha * abs(vertG)
+        horizEnergyEma = (1.0 - energyAlpha) * horizEnergyEma + energyAlpha * hMag
+
+        if hMag > 0.12 {
+            if !horizAxisLocked && hMag > 0.16 {
+                // Lock horizontal axis polarity on the first real armed push/pull impulse
+                horizAxisX = hx / hMag
+                horizAxisY = hy / hMag
+                horizAxisZ = hz / hMag
+                horizAxisLocked = true
+            } else if !horizAxisLocked {
+                let proj = hx * horizAxisX + hy * horizAxisY + hz * horizAxisZ
+                let sign = proj >= 0 ? 1.0 : -1.0
+                let axAlpha = min(dt * 2.0, 0.12)
+                horizAxisX = (1.0 - axAlpha) * horizAxisX + axAlpha * (sign * hx / hMag)
+                horizAxisY = (1.0 - axAlpha) * horizAxisY + axAlpha * (sign * hy / hMag)
+                horizAxisZ = (1.0 - axAlpha) * horizAxisZ + axAlpha * (sign * hz / hMag)
+                let hNorm = max((horizAxisX * horizAxisX + horizAxisY * horizAxisY + horizAxisZ * horizAxisZ).squareRoot(), 1e-6)
+                horizAxisX /= hNorm; horizAxisY /= hNorm; horizAxisZ /= hNorm
+            }
+        }
+
+        let horizG = hx * horizAxisX + hy * horizAxisY + hz * horizAxisZ
+
+        // Choose vertical vs horizontal cleanly and LOCK it once the set begins so the waveform NEVER jumps mid-rep!
+        let useHorizontalDominant: Bool
+        if let locked = lockedUseHorizontal {
+            useHorizontalDominant = locked
+        } else {
+            let candidate: Bool = {
+                switch dominantAxisOverride {
+                case .horizontal:
+                    return !(vertEnergyEma > horizEnergyEma * 1.8 && vertEnergyEma > 0.14)
+                case .vertical:
+                    return horizEnergyEma > vertEnergyEma * 1.40 && horizEnergyEma > 0.10
+                case .auto:
+                    return horizEnergyEma > vertEnergyEma * 1.30 && horizEnergyEma > 0.10
+                }
+            }()
+            useHorizontalDominant = candidate
+            if setStartTs != nil && max(vertEnergyEma, horizEnergyEma) > 0.10 {
+                lockedUseHorizontal = candidate
+            }
+        }
+
+        let rawAccelMs2 = (useHorizontalDominant ? horizG : vertG) * 9.80665 * placementVelocityScale
+
+        // 3. Band-pass filter: high-pass DC blocker (~0.18 Hz) kills residual accel bias before integration,
+        //    low-pass (~3.8 Hz) removes machine/hand tremor for a buttery-smooth real waveform!
+        let dcAlpha = min(max(dt / (dt + 0.90), 0.002), 0.08)
+        accelDcBiasMs2 = accelDcBiasMs2 + dcAlpha * (rawAccelMs2 - accelDcBiasMs2)
+        let zeroMeanAccelMs2 = rawAccelMs2 - accelDcBiasMs2
+
+        let lpfAlpha = min(max(dt / (dt + 0.042), 0.06), 0.55)
+        prevFiltAccelMs2 = filtAccelMs2
+        filtAccelMs2 = filtAccelMs2 + lpfAlpha * (zeroMeanAccelMs2 - filtAccelMs2)
+
+        let isStillNow = abs(filtAccelMs2) < 0.28 && gyroMag < 14.0
         if isStillNow {
             stillnessSec += dt
         } else {
             stillnessSec = 0.0
         }
 
-        // 3. Velocity & displacement integration with Zero-Velocity Update (ZUPT)
-        if stillnessSec >= 0.16 {
-            velocityMs *= exp(-dt / 0.065)
+        // 4. Leaky velocity & drift-centered displacement integration with crisp ZUPT
+        if stillnessSec >= 0.13 {
+            velocityMs *= exp(-dt / 0.05)
             if abs(velocityMs) < 0.015 { velocityMs = 0.0 }
         } else {
-            velocityMs = (velocityMs + filtAccelMs2 * dt) * exp(-dt / 2.2)
-            velocityMs = min(max(velocityMs, -3.2), 3.2)
+            // Soft dead-zone below 0.12 m/s^2 prevents micro-jitter from integrating when holding the bar still
+            let effectiveAccel = abs(filtAccelMs2) < 0.12 ? 0.0 : filtAccelMs2
+            velocityMs = (velocityMs + effectiveAccel * dt) * exp(-dt / 1.45)
+            velocityMs = min(max(velocityMs, -2.8), 2.8)
         }
 
-        displacementCm += velocityMs * dt * 100.0
-        if currentPhase == .rest && stillnessSec >= 0.25 {
-            displacementCm *= exp(-dt / 0.25)
+        // Gentle elastic centering (tau ~ 2.4 s) guarantees the displacement curve NEVER runs away to ±140 cm!
+        displacementCm = (displacementCm + velocityMs * dt * 100.0) * exp(-dt / 2.4)
+        if currentPhase == .rest && stillnessSec >= 0.20 {
+            displacementCm *= exp(-dt / 0.18)
+            if abs(displacementCm) < 0.3 { displacementCm = 0.0 }
         }
-        displacementCm = min(max(displacementCm, -140.0), 140.0)
+        displacementCm = min(max(displacementCm, -110.0), 110.0)
 
         // Track high-frequency jerk while actively moving
         if !isStillNow && setStartTs != nil {
@@ -758,9 +828,9 @@ final class SingleWristVbtProcessor {
             jerkCount += 1
         }
 
-        // 4. Phase segmentation & rep detection
-        let velStartThreshold = 0.09 // m/s (sensitive to heavy slow lifts & light home simulations)
-        let velStopThreshold = 0.04  // m/s
+        // 5. Phase segmentation & rep detection (requires true bidirectional out-and-back excursion!)
+        let velStartThreshold = 0.11 // m/s
+        let velStopThreshold = 0.045 // m/s
         let signedPhase: StrengthRepPhase = {
             if velocityMs >= velStartThreshold {
                 return .concentric
@@ -788,32 +858,42 @@ final class SingleWristVbtProcessor {
             lastActiveMotionTs = s.timestampSec
 
             if repStartTs == nil {
-                // Auto-adapt Rep 1 start direction if the user begins from bottom/chest (e.g., seated press machine
-                // or standing simulation) so Rep 1 is NEVER silently dropped!
-                if currentSetReps.isEmpty && activeSetPattern == nil && signedPhase != expectedFirst {
-                    activeSetPattern = (signedPhase == .concentric) ? .pullFromBottom : .pushFromTop
-                    expectedFirst = signedPhase
-                    expectedSecond = (signedPhase == .concentric) ? .eccentric : .concentric
-                }
-                if signedPhase == expectedFirst {
-                    repStartTs = s.timestampSec
-                    hasSeenFirstHalf = true
-                    firstHalfKind = signedPhase
-                    minDispCm = displacementCm
-                    maxDispCm = displacementCm
-                    phaseStartTs = s.timestampSec
+                // Refractory guard (0.15 s) prevents turnaround tremor from immediately spawning a phantom rep
+                let pastRefractory = (s.timestampSec - lastRepFinalizedTs) >= 0.15
+                if pastRefractory {
+                    // Auto-adapt Rep 1 start direction if athlete starts pushing from chest (seated machine / home sim)
+                    if currentSetReps.isEmpty && activeSetPattern == nil && signedPhase != expectedFirst {
+                        activeSetPattern = (signedPhase == .concentric) ? .pullFromBottom : .pushFromTop
+                        expectedFirst = signedPhase
+                        expectedSecond = (signedPhase == .concentric) ? .eccentric : .concentric
+                    }
+                    if signedPhase == expectedFirst {
+                        repStartTs = s.timestampSec
+                        hasSeenFirstHalf = true
+                        firstHalfKind = signedPhase
+                        firstHalfDispCm = 0.0
+                        secondHalfDispCm = 0.0
+                        minDispCm = displacementCm
+                        maxDispCm = displacementCm
+                        phaseStartTs = s.timestampSec
+                    }
                 }
             } else {
-                // Check for transition back to firstHalf after completing secondHalf -> finalize rep!
-                let hadSecondHalf = (expectedSecond == .concentric ? conDurSec >= 0.16 : eccDurSec >= 0.16)
+                // Check for transition back to firstHalf after completing a real secondHalf return -> finalize rep!
+                let hadSecondHalf = (expectedSecond == .concentric ? conDurSec >= 0.20 : eccDurSec >= 0.20)
                 if hasSeenFirstHalf && hadSecondHalf && signedPhase == expectedFirst {
                     if let ev = finalizeCurrentRep(at: s.timestampSec) {
                         completedRepEvent = ev
+                        lastRepFinalizedTs = s.timestampSec
+                        // Re-center baseline cleanly between consecutive reps so wave stays tight around 0
+                        displacementCm *= 0.25
                     }
                     // Immediately start next rep in this same sample!
                     repStartTs = s.timestampSec
                     hasSeenFirstHalf = true
                     firstHalfKind = signedPhase
+                    firstHalfDispCm = 0.0
+                    secondHalfDispCm = 0.0
                     minDispCm = displacementCm
                     maxDispCm = displacementCm
                     phaseStartTs = s.timestampSec
@@ -828,6 +908,12 @@ final class SingleWristVbtProcessor {
                 minDispCm = min(minDispCm, displacementCm)
                 maxDispCm = max(maxDispCm, displacementCm)
                 repArcDeg += gyroMag * dt
+                let stepDispCm = abs(velocityMs) * dt * 100.0
+                if signedPhase == expectedFirst {
+                    firstHalfDispCm += stepDispCm
+                } else {
+                    secondHalfDispCm += stepDispCm
+                }
 
                 if signedPhase == .concentric {
                     conDurSec += dt
@@ -850,10 +936,12 @@ final class SingleWristVbtProcessor {
             if repStartTs != nil {
                 pauseDurSec += dt
                 // If user finished second half and rested cleanly for >= 0.30s, finalize last rep!
-                let hadSecondHalf = (expectedSecond == .concentric ? conDurSec >= 0.16 : eccDurSec >= 0.16)
+                let hadSecondHalf = (expectedSecond == .concentric ? conDurSec >= 0.20 : eccDurSec >= 0.20)
                 if hasSeenFirstHalf && hadSecondHalf && stillnessSec >= 0.30 {
                     if let ev = finalizeCurrentRep(at: s.timestampSec) {
                         completedRepEvent = ev
+                        lastRepFinalizedTs = s.timestampSec
+                        displacementCm *= 0.25
                     }
                     currentPhase = .rest
                 } else {
@@ -917,11 +1005,15 @@ final class SingleWristVbtProcessor {
         defer { resetRepAccumulators() }
         guard let rStart = repStartTs else { return nil }
         let totalDur = nowSec - rStart
-        let romCm = max(maxDispCm - minDispCm, 0.0)
-        // Reject micro-tremors & walking-gait noise while staying responsive to heavy slow lifts & light simulations:
-        guard totalDur >= 0.55 && totalDur <= 16.0 else { return nil }
-        guard conDurSec >= 0.18 && eccDurSec >= 0.18 else { return nil }
-        guard romCm >= 9.0 || repArcDeg >= 22.0 else { return nil }
+        let romCm = max(maxDispCm - minDispCm, max(firstHalfDispCm, secondHalfDispCm) * 0.85, 0.0)
+        // Bidirectional excursion validation: a real rep MUST go out AND come back (>= 45% return ratio),
+        // rejecting one-way machine-setup motions (grabbing handles, sitting down, putting phone on floor)!
+        let outExcursion = max(firstHalfDispCm, 1.0)
+        let returnRatio = secondHalfDispCm / outExcursion
+        guard totalDur >= 0.60 && totalDur <= 14.0 else { return nil }
+        guard conDurSec >= 0.20 && eccDurSec >= 0.20 else { return nil }
+        guard romCm >= 11.0 || repArcDeg >= 28.0 else { return nil }
+        guard secondHalfDispCm >= 6.0 && returnRatio >= 0.42 else { return nil }
         guard conVelCount > 0 else { return nil }
 
         let meanConVel = max(conVelSum / Double(conVelCount), 0.06)
