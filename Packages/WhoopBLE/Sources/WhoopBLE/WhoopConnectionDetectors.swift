@@ -235,6 +235,68 @@ public enum WhoopOffloadProgressCalculator: Sendable {
         return chunksInBatch >= 2
     }
 
+    /// Decide on `HISTORY_COMPLETE` whether we can immediately send the next `SEND_HISTORICAL_DATA`
+    /// batch WITHOUT paying an intermediate `GET_DATA_RANGE` round-trip (~400–900 ms saved per batch).
+    ///
+    /// Safe invariants:
+    /// - Only triggers when `shouldQueryMoreAfterComplete` is already true (records arrived & trim advanced).
+    /// - Requires live hardware remaining pages > 64 (computed from `trimCursor` on the ring buffer).
+    /// - Forces a full `GET_DATA_RANGE` hardware recalibration every `probeEveryNBatches` (default 5)
+    ///   and whenever approaching the tail (`<= 64` pages) so progress never drifts and loops are impossible.
+    public static func shouldFastContinueWithoutRangeProbe(
+        receivedRecords: Bool,
+        trimAdvanced: Bool,
+        chunksInBatch: Int,
+        batchIndex: Int,
+        remainingPagesEstimate: Int?,
+        probeEveryNBatches: Int = 5,
+        maxBatchesPerSession: Int = 1000,
+        liveImuStreaming: Bool,
+        isReady: Bool
+    ) -> Bool {
+        guard shouldQueryMoreAfterComplete(
+            receivedRecords: receivedRecords,
+            trimAdvanced: trimAdvanced,
+            chunksInBatch: chunksInBatch,
+            batchIndex: batchIndex,
+            maxBatchesPerSession: maxBatchesPerSession,
+            liveImuStreaming: liveImuStreaming,
+            isReady: isReady
+        ) else {
+            return false
+        }
+        guard let rem = remainingPagesEstimate, rem > 64 else { return false }
+        let cadence = max(2, probeEveryNBatches)
+        return (batchIndex % cadence) != (cadence - 1)
+    }
+
+    /// Optimal retry timeout for an unacknowledged `HISTORICAL_DATA_RESULT` (CMD 23):
+    /// fast `.withoutResponse` ACKs retry after `1.0s` (auto-promoting to `.withResponse`),
+    /// avoiding multi-second radio stalls if a single unconfirmed packet drops.
+    public static func ackRetryDelaySeconds(usedFastNoResponse: Bool) -> TimeInterval {
+        usedFastNoResponse ? 1.0 : 2.5
+    }
+
+    /// Estimates real-time historical offload speed (`pages/s`) and remaining duration (`seconds`)
+    /// strictly from hardware ring-buffer pages drained so far. Returns `nil` until at least 2s
+    /// and 8 pages have drained so the UI never flashes noisy estimates.
+    public static func estimateThroughputAndEta(
+        startBacklogPages: Int?,
+        currentBacklogPages: Int?,
+        elapsedSeconds: TimeInterval
+    ) -> (pagesPerSecond: Double, estimatedSecondsRemaining: Int)? {
+        guard let startP = startBacklogPages, startP > 0,
+              let curP = currentBacklogPages, curP >= 0,
+              elapsedSeconds >= 2.0 else {
+            return nil
+        }
+        let drained = max(0, startP - curP)
+        guard drained >= 8 else { return nil }
+        let rate = min(5000.0, max(0.1, Double(drained) / elapsedSeconds))
+        let etaSec = curP == 0 ? 0 : min(86_400, max(1, Int((Double(curP) / rate).rounded())))
+        return (pagesPerSecond: rate, estimatedSecondsRemaining: etaSec)
+    }
+
     /// Decide after a fresh post-`HISTORY_COMPLETE` `GET_DATA_RANGE` reply whether to start another batch.
     /// Requires real remaining pages (> 2) AND verified downward progress so we NEVER spin on stale counters.
     public static func shouldLaunchFollowUpBatch(

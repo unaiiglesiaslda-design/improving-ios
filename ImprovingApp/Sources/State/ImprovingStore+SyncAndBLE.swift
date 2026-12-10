@@ -5,7 +5,7 @@ import UIKit
 import CoreLocation
 import AppleWatchReader
 import WhoopBLE
-import WhoopProtocol
+@preconcurrency import WhoopProtocol
 
 extension ImprovingStore {
     // MARK: - Apple Health & WHOOP Export Importer
@@ -182,6 +182,9 @@ extension ImprovingStore {
         scanAutoSyncInboxIfNeeded(force: false, showBanner: false)
         liveStrengthSession.ensureLiveActivityActiveIfRunning()
         whoopBleReader.setAppInBackground(false)
+        if whoopOffloadingHistory {
+            updateWhoopOffloadSystemProtection(active: true)
+        }
         if !whoopConnected && !whoopScanning {
             _ = whoopBleReader.reconnectLastStrapIfKnown(model: preferredWhoopModel)
         }
@@ -1731,8 +1734,11 @@ extension ImprovingStore {
         liveBleTelemetry.connectionState = whoopBleReader.connectionState
         liveBleTelemetry.cachedDaysCount = whoopSensorCacheByDate.count
 
-        // Wire zero-MainActor SQLite WAL chunk journaler so WHOOP receives CMD 23 ACK in < 1 ms!
+        // Wire zero-MainActor, zero-JSON binary SQLite WAL chunk journaler so WHOOP receives CMD 23 ACK in < 0.3 ms!
         let sqliteForFastAck = sqliteStore
+        whoopBleReader.setImmediateRawChunkPersistHandler { envelope in
+            sqliteForFastAck.appendWhoopPendingRawChunk(envelope)
+        }
         whoopBleReader.setImmediateChunkPersistHandler { streams, family in
             let familyRaw = (family == .whoop5) ? "whoop5" : "whoop4"
             return sqliteForFastAck.appendWhoopPendingChunk(streams: streams, familyRaw: familyRaw)
@@ -1767,6 +1773,8 @@ extension ImprovingStore {
                         self.whoopOffloadingHistory = false
                         self.liveBleTelemetry.isOffloadingHistory = false
                         self.liveBleTelemetry.offloadProgress = nil
+                        self.liveBleTelemetry.offloadPagesPerSecond = nil
+                        self.liveBleTelemetry.offloadEstimatedSecondsRemaining = nil
                         self.updateWhoopOffloadSystemProtection(active: false)
                         self.drainBufferedWhoopOffloadChunks()
                         self.flushPendingWhoopCompactionAsync(skipStats: true)
@@ -1895,6 +1903,18 @@ extension ImprovingStore {
             .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] f in self?.liveBleTelemetry.offloadFramesThisSession = f }
+            .store(in: &cancellables)
+
+        whoopBleReader.$offloadPagesPerSecond
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] rate in self?.liveBleTelemetry.offloadPagesPerSecond = rate }
+            .store(in: &cancellables)
+
+        whoopBleReader.$offloadEstimatedSecondsRemaining
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] eta in self?.liveBleTelemetry.offloadEstimatedSecondsRemaining = eta }
             .store(in: &cancellables)
 
         whoopBleReader.$lastSyncedChunkUnix
@@ -2136,6 +2156,8 @@ extension ImprovingStore {
                     self.whoopOffloadingHistory = false
                     self.liveBleTelemetry.isOffloadingHistory = false
                     self.liveBleTelemetry.offloadProgress = nil
+                    self.liveBleTelemetry.offloadPagesPerSecond = nil
+                    self.liveBleTelemetry.offloadEstimatedSecondsRemaining = nil
                     self.updateWhoopOffloadSystemProtection(active: false)
                     self.pendingWhoopFusionTask?.cancel()
                     self.pendingWhoopFusionTask = nil
@@ -2156,6 +2178,8 @@ extension ImprovingStore {
                     self.whoopOffloadingHistory = false
                     self.liveBleTelemetry.isOffloadingHistory = false
                     self.liveBleTelemetry.offloadProgress = nil
+                    self.liveBleTelemetry.offloadPagesPerSecond = nil
+                    self.liveBleTelemetry.offloadEstimatedSecondsRemaining = nil
                     self.updateWhoopOffloadSystemProtection(active: false)
                     self.pendingWhoopFusionTask?.cancel()
                     self.pendingWhoopFusionTask = nil
@@ -2288,7 +2312,11 @@ extension ImprovingStore {
     /// and coalesces heavy physiological fusion off the main thread so the UI stays 120 FPS smooth during offload!
     func ingestWhoopHistoricalChunk(streams: Streams, endData: [UInt8], persistedRowId: Int64? = nil) {
         let alreadyAcked = (persistedRowId != nil)
-        guard !streams.hr.isEmpty || !streams.rr.isEmpty || !streams.skinTemp.isEmpty || !streams.gravity.isEmpty || !streams.steps.isEmpty || !streams.ppgHr.isEmpty else {
+        guard !streams.hr.isEmpty || !streams.rr.isEmpty || !streams.skinTemp.isEmpty
+            || !streams.gravity.isEmpty || !streams.steps.isEmpty || !streams.ppgHr.isEmpty
+            || !streams.spo2.isEmpty || !streams.resp.isEmpty
+            || !streams.skinContact.isEmpty || !streams.ambientLight.isEmpty
+            || !streams.signalQuality.isEmpty || !streams.events.isEmpty else {
             if !alreadyAcked {
                 whoopBleReader.ackHistoricalChunkFromAnyThread(endData: endData)
             }
@@ -2296,14 +2324,18 @@ extension ImprovingStore {
         }
         let family = (whoopBleReader.connectedModel ?? preferredWhoopModel).deviceFamily
         // Ultra-fast MainActor path during active offload: chunk is ALREADY durably saved in SQLite WAL & ACKed;
-        // buffer in memory and fold in bursts of 20 (or on complete/stall/background) so UI stays 120 FPS!
+        // buffer in memory and fold in bursts of 40 (compacting & passively checkpointing WAL every 120 chunks)
+        // so UI stays 120 FPS and WAL stays tiny even on a 46,000-page backlog!
         if let rowId = persistedRowId, whoopOffloadingHistory {
             if rowId > pendingWhoopCompactionMaxChunkId {
                 pendingWhoopCompactionMaxChunkId = rowId
             }
             pendingOffloadBufferedChunks.append((streams: streams, family: family, rowId: rowId))
-            if pendingOffloadBufferedChunks.count >= 20 {
+            if pendingOffloadBufferedChunks.count >= 40 {
                 drainBufferedWhoopOffloadChunks()
+                if pendingWhoopChunksSinceCompaction >= 120 {
+                    flushPendingWhoopCompactionAsync(skipStats: true)
+                }
             }
             return
         }

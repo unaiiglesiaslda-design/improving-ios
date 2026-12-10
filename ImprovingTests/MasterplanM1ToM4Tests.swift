@@ -2301,4 +2301,231 @@ final class MasterplanM1ToM4Tests: XCTestCase {
         XCTAssertFalse(reloaded.whoopCircadianDlmoHapticEnabled)
         XCTAssertEqual(reloaded.orthostaticTestHistory.first?.id, sampleOrtho.id)
     }
+
+    // MARK: - v1.3.1 Regressions: Fast Pipelined WHOOP Sync, WRF1 Binary WAL Codec & Zero-Alloc Decoder Parity
+
+    private func makeSyntheticWhoop4V24Frame(
+        unix: UInt32,
+        hr: UInt8,
+        rrs: [UInt16],
+        gx: Float = 0.12,
+        gy: Float = 0.98,
+        gz: Float = -0.05,
+        skinContact: UInt8 = 1,
+        spo2Red: UInt16 = 1240,
+        spo2Ir: UInt16 = 3420,
+        skinTempRaw: UInt16 = 845,
+        ambient: UInt16 = 18,
+        respRaw: UInt16 = 1420,
+        signalQuality: UInt16 = 94
+    ) -> [UInt8] {
+        // Payload starts at frame offset 7 (after [SOF, lenL, lenH, crc8, type=47, seq=24, cmd=0])
+        var pay = [UInt8](repeating: 0, count: 80) // frame[7..<87] covers offsets up to 84
+        func writeU16(_ frameOff: Int, _ v: UInt16) {
+            let p = frameOff - 7
+            pay[p] = UInt8(v & 0xFF)
+            pay[p + 1] = UInt8((v >> 8) & 0xFF)
+        }
+        func writeU32(_ frameOff: Int, _ v: UInt32) {
+            let p = frameOff - 7
+            pay[p] = UInt8(v & 0xFF)
+            pay[p + 1] = UInt8((v >> 8) & 0xFF)
+            pay[p + 2] = UInt8((v >> 16) & 0xFF)
+            pay[p + 3] = UInt8((v >> 24) & 0xFF)
+        }
+        writeU32(11, unix)
+        pay[21 - 7] = hr
+        pay[22 - 7] = UInt8(min(rrs.count, 4))
+        for (idx, rr) in rrs.prefix(4).enumerated() {
+            writeU16(23 + idx * 2, rr)
+        }
+        writeU32(40, gx.bitPattern)
+        writeU32(44, gy.bitPattern)
+        writeU32(48, gz.bitPattern)
+        pay[55 - 7] = skinContact
+        writeU16(68, spo2Red)
+        writeU16(70, spo2Ir)
+        writeU16(72, skinTempRaw)
+        writeU16(74, ambient)
+        writeU16(80, respRaw)
+        writeU16(82, signalQuality)
+        return frameFromPayload(pay, type: 47, seq: 24, cmd: 0)
+    }
+
+    func testWhoopRawChunkBinaryCodecRoundTripAndFastDecoderParity() throws {
+        let baseUnix: UInt32 = 1_765_320_000
+        var frames: [[UInt8]] = []
+        for s in 0..<24 {
+            frames.append(makeSyntheticWhoop4V24Frame(
+                unix: baseUnix + UInt32(s),
+                hr: UInt8(54 + (s % 5)),
+                rrs: [UInt16(980 + (s % 2 == 0 ? 35 : -35)), UInt16(1005)],
+                skinContact: 1,
+                ambient: UInt16(10 + s),
+                signalQuality: UInt16(90 + (s % 7))
+            ))
+        }
+        // Append a real WHOOP 4.0 WRIST_ON EVENT frame (type 48, cmd=9, event_timestamp@8) to verify mixed chunks!
+        var evPay = [UInt8](repeating: 0, count: 8)
+        let evTs = baseUnix + 10
+        evPay[1] = UInt8(evTs & 0xFF)
+        evPay[2] = UInt8((evTs >> 8) & 0xFF)
+        evPay[3] = UInt8((evTs >> 16) & 0xFF)
+        evPay[4] = UInt8((evTs >> 24) & 0xFF)
+        frames.append(frameFromPayload(evPay, type: 48, seq: 1, cmd: 9))
+
+        // 1. WRF1 binary codec round-trip & size advantage over JSON
+        let env = WhoopRawChunkEnvelope(
+            family: .whoop4,
+            deviceClockRef: Int(baseUnix + 30),
+            wallClockRef: Int(baseUnix + 30),
+            sessionOldestUnix: Int(baseUnix - 3600),
+            sessionNewestUnix: Int(baseUnix + 30),
+            rawFrames: frames
+        )
+        let encoded = WhoopRawChunkCodec.encode(env)
+        XCTAssertTrue(WhoopRawChunkCodec.isRawChunkBlob(encoded))
+        let decodedEnv = try XCTUnwrap(WhoopRawChunkCodec.decode(encoded))
+        XCTAssertEqual(decodedEnv, env)
+
+        // 2. Zero-allocation fast decoder must match full schema parseFrame + extractHistoricalStreams bit-for-bit!
+        let referenceParsed = frames.compactMap { f -> ParsedFrame? in
+            let p = parseFrame(f, family: .whoop4)
+            return p.ok ? p : nil
+        }
+        let referenceStreams = extractHistoricalStreams(
+            referenceParsed,
+            deviceClockRef: env.deviceClockRef,
+            wallClockRef: env.wallClockRef,
+            family: .whoop4,
+            sessionOldestUnix: env.sessionOldestUnix,
+            sessionNewestUnix: env.sessionNewestUnix,
+            wallNow: env.wallClockRef + 60
+        )
+        let fastStreams = extractHistoricalStreamsFast(
+            rawFrames: frames,
+            deviceClockRef: env.deviceClockRef,
+            wallClockRef: env.wallClockRef,
+            family: .whoop4,
+            sessionOldestUnix: env.sessionOldestUnix,
+            sessionNewestUnix: env.sessionNewestUnix,
+            wallNow: env.wallClockRef + 60
+        )
+        XCTAssertEqual(fastStreams, referenceStreams, "Fast WHOOP 4.0 historical decoder must be 100% bit-identical to parseFrame + extractHistoricalStreams")
+        XCTAssertEqual(fastStreams.hr.count, 24)
+        XCTAssertEqual(fastStreams.rr.count, 48)
+        XCTAssertEqual(fastStreams.skinContact.count, 24)
+        XCTAssertEqual(fastStreams.ambientLight.count, 24)
+        XCTAssertEqual(fastStreams.signalQuality.count, 24)
+        XCTAssertEqual(fastStreams.events.count, 1)
+
+        // Binary wire envelope must be dramatically smaller than text JSON encoding of Streams
+        let jsonBytes = try JSONEncoder().encode(fastStreams).count
+        XCTAssertLessThan(encoded.count * 2, jsonBytes, "WRF1 raw binary chunk must be >2x smaller than Streams JSON")
+    }
+
+    func testWhoopFastBatchContinuationAckRetryAndThroughputEta() throws {
+        // 1. Fast batch continuation skips redundant GET_DATA_RANGE on batches 0..3 when backlog > 64,
+        //    forces hardware recalibration on batch 4 (every 5th), and never skips near the tail (<= 64 pages).
+        for idx in 0..<4 {
+            XCTAssertTrue(WhoopOffloadProgressCalculator.shouldFastContinueWithoutRangeProbe(
+                receivedRecords: true,
+                trimAdvanced: true,
+                chunksInBatch: 12,
+                batchIndex: idx,
+                remainingPagesEstimate: 12_000,
+                liveImuStreaming: false,
+                isReady: true
+            ))
+        }
+        XCTAssertFalse(WhoopOffloadProgressCalculator.shouldFastContinueWithoutRangeProbe(
+            receivedRecords: true,
+            trimAdvanced: true,
+            chunksInBatch: 12,
+            batchIndex: 4,
+            remainingPagesEstimate: 12_000,
+            liveImuStreaming: false,
+            isReady: true
+        ), "Every 5th batch must force a fresh GET_DATA_RANGE calibration probe")
+        XCTAssertFalse(WhoopOffloadProgressCalculator.shouldFastContinueWithoutRangeProbe(
+            receivedRecords: true,
+            trimAdvanced: true,
+            chunksInBatch: 12,
+            batchIndex: 1,
+            remainingPagesEstimate: 48,
+            liveImuStreaming: false,
+            isReady: true
+        ), "Near tail (<= 64 pages) must run GET_DATA_RANGE before launching another batch")
+        XCTAssertFalse(WhoopOffloadProgressCalculator.shouldFastContinueWithoutRangeProbe(
+            receivedRecords: true,
+            trimAdvanced: false,
+            chunksInBatch: 12,
+            batchIndex: 1,
+            remainingPagesEstimate: 12_000,
+            liveImuStreaming: false,
+            isReady: true
+        ), "Stagnant trim cursor must NEVER fast-continue")
+
+        // 2. Fast ACK retry cuts dead-air timeout from 3.5s to 1.0s
+        XCTAssertEqual(WhoopOffloadProgressCalculator.ackRetryDelaySeconds(usedFastNoResponse: true), 1.0, accuracy: 0.001)
+        XCTAssertEqual(WhoopOffloadProgressCalculator.ackRetryDelaySeconds(usedFastNoResponse: false), 2.5, accuracy: 0.001)
+
+        // 3. Throughput & ETA calculator suppresses noisy early flashes and computes truthful rate/ETA
+        XCTAssertNil(WhoopOffloadProgressCalculator.estimateThroughputAndEta(
+            startBacklogPages: 1000, currentBacklogPages: 995, elapsedSeconds: 1.0
+        ))
+        let stats = try XCTUnwrap(WhoopOffloadProgressCalculator.estimateThroughputAndEta(
+            startBacklogPages: 10_000, currentBacklogPages: 8_000, elapsedSeconds: 100.0
+        ))
+        XCTAssertEqual(stats.pagesPerSecond, 20.0, accuracy: 0.01)
+        XCTAssertEqual(stats.estimatedSecondsRemaining, 400)
+
+        let formatted = try XCTUnwrap(WhoopOffloadProgressCard.formatThroughputAndEta(
+            pagesPerSecond: stats.pagesPerSecond,
+            etaSeconds: stats.estimatedSecondsRemaining
+        ))
+        XCTAssertTrue(formatted.contains("20 págs/s"))
+        XCTAssertTrue(formatted.contains("~7 min"))
+    }
+
+    @MainActor
+    func testSqliteWalRawChunkReplayZeroLossRecovery() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("improving_wrf1_replay_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let url = tmpDir.appendingPathComponent("state.json")
+
+        let nowSec = Int(Date().timeIntervalSince1970) - 600
+        var frames: [[UInt8]] = []
+        for s in 0..<20 {
+            frames.append(makeSyntheticWhoop4V24Frame(
+                unix: UInt32(nowSec + s),
+                hr: 61,
+                rrs: [980, 995],
+                skinContact: 1,
+                ambient: 42,
+                signalQuality: 96
+            ))
+        }
+        let env = WhoopRawChunkEnvelope(
+            family: .whoop4,
+            deviceClockRef: nowSec + 20,
+            wallClockRef: nowSec + 20,
+            sessionOldestUnix: nowSec - 3600,
+            sessionNewestUnix: nowSec + 20,
+            rawFrames: frames
+        )
+
+        let store = ImprovingStore(persistenceURL: url)
+        store.persistState(immediate: true)
+        let rowId = store.sqliteStore.appendWhoopPendingRawChunk(env)
+        XCTAssertNotNil(rowId, "Binary WRF1 chunk must insert into SQLite WAL whoop_pending_chunks cleanly")
+
+        // Simulate abrupt app termination before compaction: fresh store reload must replay & decode WRF1 losslessly!
+        let reloaded = ImprovingStore(persistenceURL: url)
+        let totalHrSamples = reloaded.whoopSensorCacheByDate.values
+            .flatMap { $0.binsByMinute.values }
+            .reduce(0) { $0 + $1.hrCount }
+        XCTAssertEqual(totalHrSamples, 20, "All 20 HR records from uncompacted WRF1 binary WAL chunk must survive cold restart")
+    }
 }

@@ -64,6 +64,8 @@ final class LiveBleTelemetryState {
     var offloadBatchIndex: Int = 1
     var offloadSessionStartBacklogPages: Int? = nil
     var offloadFramesThisSession: Int = 0
+    var offloadPagesPerSecond: Double? = nil
+    var offloadEstimatedSecondsRemaining: Int? = nil
     var lastSyncedChunkUnix: Int? = nil
     var lastDisconnectReason: String? = nil
     var pairingGuideHint: String? = nil

@@ -3107,10 +3107,34 @@ struct WhoopOffloadProgressCard: View {
         return "Por: \(Self.dayTimeFmt.string(from: dt))"
     }
 
+    static func formatThroughputAndEta(pagesPerSecond: Double?, etaSeconds: Int?) -> String? {
+        guard let rate = pagesPerSecond, rate >= 0.1 else { return nil }
+        let rateStr: String = rate >= 10.0
+            ? "\(Int(rate.rounded())) págs/s"
+            : String(format: "%.1f págs/s", locale: Locale(identifier: "es_ES"), rate)
+        guard let eta = etaSeconds, eta > 0 else { return rateStr }
+        let etaStr: String
+        if eta < 60 {
+            etaStr = "~\(eta) s"
+        } else if eta < 3600 {
+            let mins = max(1, Int((Double(eta) / 60.0).rounded()))
+            etaStr = "~\(mins) min"
+        } else {
+            let hrs = eta / 3600
+            let mins = (eta % 3600) / 60
+            etaStr = mins > 0 ? "~\(hrs) h \(mins) min" : "~\(hrs) h"
+        }
+        return "\(rateStr) · \(etaStr)"
+    }
+
     var body: some View {
         if telemetry.isOffloadingHistory {
             let pct = max(0.0, min(1.0, telemetry.offloadProgress ?? 0.0))
             let pctInt = Int((pct * 100.0).rounded())
+            let speedEtaLabel = Self.formatThroughputAndEta(
+                pagesPerSecond: telemetry.offloadPagesPerSecond,
+                etaSeconds: telemetry.offloadEstimatedSecondsRemaining
+            )
 
             let content = VStack(alignment: .leading, spacing: compact ? 6 : 8) {
                 HStack(spacing: 6) {
@@ -3176,12 +3200,37 @@ struct WhoopOffloadProgressCard: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.82)
                     Spacer(minLength: 4)
-                    if let cursor = formattedCursorLabel {
+                    if let speedEtaLabel {
+                        Text(speedEtaLabel)
+                            .font(ImprovingFont.caption(10.5))
+                            .fontWeight(.semibold)
+                            .monospacedDigit()
+                            .foregroundColor(BevelColors.emeraldEnd)
+                            .lineLimit(1)
+                    } else if let cursor = formattedCursorLabel {
                         Text(cursor)
                             .font(ImprovingFont.caption(10.5))
                             .monospacedDigit()
                             .foregroundColor(BevelColors.skyBlue)
                             .lineLimit(1)
+                    }
+                }
+
+                if !compact, speedEtaLabel != nil, let cursor = formattedCursorLabel {
+                    HStack(spacing: 6) {
+                        Text(cursor)
+                            .font(ImprovingFont.caption(10))
+                            .monospacedDigit()
+                            .foregroundColor(BevelColors.skyBlue)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if let rem = telemetry.backlogPagesBehind, rem > 2_000 {
+                            Text("Mantén la app abierta para velocidad BLE máxima")
+                                .font(ImprovingFont.caption(9.5))
+                                .foregroundColor(BevelColors.textMuted)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
                     }
                 }
             }
