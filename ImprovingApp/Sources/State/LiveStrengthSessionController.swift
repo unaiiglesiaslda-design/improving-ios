@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import WhoopProtocol
+import WhoopBLE
 
 /// Crash-safe persisted snapshot of live VBT exercises waiting to be linked to the final
 /// HealthKit / Apple Watch `EffortEventItem` (or saved directly as a standalone strength workout).
@@ -80,6 +81,8 @@ final class LiveStrengthSessionController {
     @ObservationIgnored private var lastCompletedSetExerciseId: String? = nil
     @ObservationIgnored private var lastCompletedSetId: String? = nil
     @ObservationIgnored private var didNotifyRestReadyForCurrentRest: Bool = false
+    @ObservationIgnored private var didNotifyVelocityLossHapticForCurrentSet: Bool = false
+    @ObservationIgnored private weak var activeStoreRef: ImprovingStore? = nil
     @ObservationIgnored private var lastCapturedRestBeforeSec: Int? = nil
     @ObservationIgnored private var hrSumBpm: Double = 0
     @ObservationIgnored private var hrSampleCount: Int = 0
@@ -150,6 +153,12 @@ final class LiveStrengthSessionController {
         self.lastCapturedRestBeforeSec = nil
         self.lastCompletedSetExerciseId = nil
         self.lastCompletedSetId = nil
+        self.didNotifyRestReadyForCurrentRest = false
+        self.didNotifyVelocityLossHapticForCurrentSet = false
+        self.activeStoreRef = store
+        if store.liveBleTelemetry.isLiveOpticalStreaming {
+            store.stopWhoopOpticalMonitor()
+        }
         self.whoopPacketsReceived = 0
         self.hrSumBpm = 0
         self.hrSampleCount = 0
@@ -461,10 +470,12 @@ final class LiveStrengthSessionController {
         lastSetPeakHrBpm = max(closed.telemetry.peakHrBpm ?? 0, liveHrBpm)
         lastSetVelocityLossPct = closed.telemetry.velocityLossPct
         didNotifyRestReadyForCurrentRest = false
+        didNotifyVelocityLossHapticForCurrentSet = false
         updateSmartRestState(now: now)
 
         persistLiveDraftArchive(store: store)
         AppHaptics.success()
+        store.triggerWhoopWorkoutHapticIfEnabled(.doubleTap)
         pushLiveActivityUpdate(force: true)
         return entry
     }
@@ -685,6 +696,10 @@ final class LiveStrengthSessionController {
             liveDepthPct = lastRep.depthPct
             liveVelocityLossPct = lastRep.velocityLossPct
             livePeakPowerW = max(livePeakPowerW, lastRep.peakPowerW)
+            if lastRep.velocityLossPct >= 20.0, currentSetReps.count >= 2, !didNotifyVelocityLossHapticForCurrentSet {
+                didNotifyVelocityLossHapticForCurrentSet = true
+                store.triggerWhoopWorkoutHapticIfEnabled(.velocityLossAlert)
+            }
             let cls = VbtSetInterpreter.classifyStimulus(velocityLossPct: lastRep.velocityLossPct, repCount: currentSetReps.count)
             liveEstimatedRir = cls.rir
             if let asym = lastRep.asymmetryPct {
@@ -776,6 +791,7 @@ final class LiveStrengthSessionController {
         if state.isReadyForNextSet && !didNotifyRestReadyForCurrentRest {
             didNotifyRestReadyForCurrentRest = true
             AppHaptics.success()
+            activeStoreRef?.triggerWhoopWorkoutHapticIfEnabled(.restReady)
             pushLiveActivityUpdate(force: true)
         }
     }

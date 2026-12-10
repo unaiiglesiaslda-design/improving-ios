@@ -80,6 +80,74 @@ enum DualSensorFusionEngine {
             return (iso, binMod, offset, dayStart + Int64(binMod * 60))
         }
 
+        // Build historical off-wrist mask from WHOOP 4.0 `skin_contact@55` (`0 = off-wrist`) AND
+        // `WRIST_OFF(10)` -> `WRIST_ON(9)` event intervals so off-wrist seconds NEVER inject bogus HR/HRV/temp or sleep!
+        var explicitOnWristSec = Set<Int>()
+        var explicitOffWristSec = Set<Int>()
+        var offWristByKey: [String: [Int: (count: Int, binEpoch: Int64)]] = [:]
+        for sc in streams.skinContact where isPlausibleTs(sc.ts) {
+            if sc.onWrist {
+                explicitOnWristSec.insert(sc.ts)
+            } else {
+                explicitOffWristSec.insert(sc.ts)
+                let info = dayAndBin(for: sc.ts)
+                var dayMap = offWristByKey[info.iso] ?? [:]
+                var entry = dayMap[info.minuteOfDay] ?? (0, info.binEpoch)
+                entry.count += 1
+                dayMap[info.minuteOfDay] = entry
+                offWristByKey[info.iso] = dayMap
+            }
+        }
+
+        let wristEvents = streams.events
+            .filter { ($0.kind.hasPrefix("WRIST_OFF") || $0.kind.hasPrefix("WRIST_ON")) && isPlausibleTs($0.ts) }
+            .sorted { $0.ts < $1.ts }
+        var offWristSpans: [(start: Int, end: Int)] = []
+        var openOffStart: Int? = nil
+        let maxChunkTs: Int = {
+            let candidates: [Int?] = [
+                streams.hr.map(\.ts).max(),
+                streams.rr.map(\.ts).max(),
+                streams.skinTemp.map(\.ts).max(),
+                streams.skinContact.map(\.ts).max(),
+                wristEvents.map(\.ts).max()
+            ]
+            return candidates.compactMap { $0 }.max() ?? Int(nowEpoch)
+        }()
+        for ev in wristEvents {
+            if ev.kind.hasPrefix("WRIST_OFF") {
+                if openOffStart == nil { openOffStart = ev.ts }
+            } else if ev.kind.hasPrefix("WRIST_ON") {
+                if let s = openOffStart, ev.ts >= s {
+                    offWristSpans.append((start: s, end: ev.ts))
+                }
+                openOffStart = nil
+            }
+        }
+        if let s = openOffStart {
+            let cappedEnd = min(max(s, maxChunkTs), s + 4 * 3600)
+            offWristSpans.append((start: s, end: cappedEnd))
+        }
+
+        func isOffWristTimestamp(_ ts: Int) -> Bool {
+            if explicitOffWristSec.contains(ts) { return true }
+            if explicitOnWristSec.contains(ts) { return false }
+            for sp in offWristSpans where ts >= sp.start && ts <= sp.end {
+                return true
+            }
+            return false
+        }
+
+        func recordEventOffWristSecond(_ ts: Int) {
+            guard !explicitOffWristSec.contains(ts) else { return }
+            let info = dayAndBin(for: ts)
+            var dayMap = offWristByKey[info.iso] ?? [:]
+            var entry = dayMap[info.minuteOfDay] ?? (0, info.binEpoch)
+            entry.count += 1
+            dayMap[info.minuteOfDay] = entry
+            offWristByKey[info.iso] = dayMap
+        }
+
         // Accumulate HR samples with 1 Hz duration histogram (5-bpm buckets) and 1-minute sub-buckets
         struct HrAccum {
             var sum: Double = 0
@@ -90,9 +158,16 @@ enum DualSensorFusionEngine {
             var hist5BpmSec: [Int: Int] = [:]
             var minuteSums: [Int: (sum: Double, count: Int)] = [:]
         }
-        let sortedHr = streams.hr
-            .filter { (28...235).contains($0.bpm) && isPlausibleTs($0.ts) }
-            .sorted { $0.ts < $1.ts }
+        var sortedHr: [HRSample] = []
+        sortedHr.reserveCapacity(streams.hr.count)
+        for sample in streams.hr where (28...235).contains(sample.bpm) && isPlausibleTs(sample.ts) {
+            if isOffWristTimestamp(sample.ts) {
+                recordEventOffWristSecond(sample.ts)
+                continue
+            }
+            sortedHr.append(sample)
+        }
+        sortedHr.sort { $0.ts < $1.ts }
 
         var hrByKey: [String: [Int: HrAccum]] = [:]
         for idx in 0..<sortedHr.count {
@@ -134,7 +209,7 @@ enum DualSensorFusionEngine {
         // for hardware over-count coverage gating (`rrCoverage <= 1.10`), Lomb-Scargle HF/LF, and Baevsky SI!
         let sortedRR = streams.rr.sortedByTsStable()
         var rrByKey: [String: [Int: (hist: [(ts: Int, rrMs: Int)], other: [(ts: Int, rrMs: Int)], binEpoch: Int64)]] = [:]
-        for r in sortedRR where (300...2000).contains(r.rrMs) && isPlausibleTs(r.ts) {
+        for r in sortedRR where (300...2000).contains(r.rrMs) && isPlausibleTs(r.ts) && !isOffWristTimestamp(r.ts) {
             let info = dayAndBin(for: r.ts)
             var dayMap = rrByKey[info.iso] ?? [:]
             var entry = dayMap[info.minuteOfDay] ?? (hist: [], other: [], binEpoch: info.binEpoch)
@@ -176,9 +251,9 @@ enum DualSensorFusionEngine {
             }
         }
 
-        // Accumulate in-band skin temperature raw ADC samples
+        // Accumulate in-band skin temperature raw ADC samples (strictly on-wrist)
         var tempByKey: [String: [Int: (raws: [Int], binEpoch: Int64)]] = [:]
-        for st in streams.skinTemp where isPlausibleTs(st.ts) {
+        for st in streams.skinTemp where isPlausibleTs(st.ts) && !isOffWristTimestamp(st.ts) {
             let validRaw: Bool
             switch family {
             case .whoop4:
@@ -211,6 +286,30 @@ enum DualSensorFusionEngine {
             }
         }
 
+        // Accumulate WHOOP 4.0 v24 optical signal quality (`signal_quality@82`) & ambient light (`ambient@74`)
+        var sigQualByKey: [String: [Int: (sum: Int, count: Int, binEpoch: Int64)]] = [:]
+        for sq in streams.signalQuality where isPlausibleTs(sq.ts) && !isOffWristTimestamp(sq.ts) {
+            let info = dayAndBin(for: sq.ts)
+            var dayMap = sigQualByKey[info.iso] ?? [:]
+            var entry = dayMap[info.minuteOfDay] ?? (0, 0, info.binEpoch)
+            entry.sum += max(0, sq.raw)
+            entry.count += 1
+            dayMap[info.minuteOfDay] = entry
+            sigQualByKey[info.iso] = dayMap
+        }
+
+        var ambientByKey: [String: [Int: (raws: [Int], maxRaw: Int, binEpoch: Int64)]] = [:]
+        for amb in streams.ambientLight where isPlausibleTs(amb.ts) {
+            let rawVal = max(0, amb.raw)
+            let info = dayAndBin(for: amb.ts)
+            var dayMap = ambientByKey[info.iso] ?? [:]
+            var entry = dayMap[info.minuteOfDay] ?? ([], 0, info.binEpoch)
+            entry.raws.append(rawVal)
+            if rawVal > entry.maxRaw { entry.maxRaw = rawVal }
+            dayMap[info.minuteOfDay] = entry
+            ambientByKey[info.iso] = dayMap
+        }
+
         // Union all affected dates and merge cleanly into persisted `cache`
         var allDates = Set<String>()
         allDates.formUnion(hrByKey.keys)
@@ -218,6 +317,9 @@ enum DualSensorFusionEngine {
         allDates.formUnion(gravByKey.keys)
         allDates.formUnion(tempByKey.keys)
         allDates.formUnion(stepsByKey.keys)
+        allDates.formUnion(offWristByKey.keys)
+        allDates.formUnion(sigQualByKey.keys)
+        allDates.formUnion(ambientByKey.keys)
 
         for iso in allDates {
             var dayCache = cache[iso] ?? WhoopBleDailySensorCache(
@@ -235,6 +337,9 @@ enum DualSensorFusionEngine {
             if let m = gravByKey[iso] { binMods.formUnion(m.keys) }
             if let m = tempByKey[iso] { binMods.formUnion(m.keys) }
             if let m = stepsByKey[iso] { binMods.formUnion(m.keys) }
+            if let m = offWristByKey[iso] { binMods.formUnion(m.keys) }
+            if let m = sigQualByKey[iso] { binMods.formUnion(m.keys) }
+            if let m = ambientByKey[iso] { binMods.formUnion(m.keys) }
 
             for mod in binMods {
                 let hrAcc = hrByKey[iso]?[mod]
@@ -242,6 +347,25 @@ enum DualSensorFusionEngine {
                 let gravEntry = gravByKey[iso]?[mod]
                 let tempEntry = tempByKey[iso]?[mod]
                 let stepEntry = stepsByKey[iso]?[mod]
+                let offWristEntry = offWristByKey[iso]?[mod]
+                let sigQualEntry = sigQualByKey[iso]?[mod]
+                let ambientEntry = ambientByKey[iso]?[mod]
+
+                let incomingOffWristSec: Int? = offWristEntry.map { min($0.count, 300) }
+                let incomingMeanSigQual: Int? = sigQualEntry.flatMap { e in
+                    e.count > 0 ? Int((Double(e.sum) / Double(e.count)).rounded()) : nil
+                }
+                let incomingAmbientMed: Int? = ambientEntry.flatMap { e in
+                    guard !e.raws.isEmpty else { return nil }
+                    let s = e.raws.sorted()
+                    return s[s.count / 2]
+                }
+                let incomingAmbientMax: Int? = ambientEntry?.maxRaw
+                let opticalQualityDropout: Bool = {
+                    if let ow = incomingOffWristSec, ow >= 180 { return true }
+                    if let sq = incomingMeanSigQual, sq <= 50 { return true }
+                    return false
+                }()
 
                 let chosenRRSamples: [(ts: Int, rrMs: Int)] = {
                     guard let rr = rrEntry else { return [] }
@@ -257,18 +381,18 @@ enum DualSensorFusionEngine {
                     ? (rrAudit?.rrMs ?? [])
                     : (isOverCountRejected ? [] : chosenRRSamples.map { Double($0.rrMs) })
 
-                let computedRmssd: Double? = isOverCountRejected
+                let computedRmssd: Double? = (isOverCountRejected || opticalQualityDropout)
                     ? nil
                     : (rrAudit?.rmssdMs ?? (chosenRR.count >= 10 ? WhoopPhysiologyEngine.computeRmssdFromRRSegments([chosenRR]) : nil))
                 let incomingRrSpanStart: Int? = computedRmssd != nil ? chosenRRSamples.first?.ts : nil
                 let incomingRrSpanEnd: Int? = computedRmssd != nil ? chosenRRSamples.last?.ts : nil
-                let computedRsa: Double? = (!isOverCountRejected && chosenRR.count >= 120)
+                let computedRsa: Double? = (!isOverCountRejected && !opticalQualityDropout && chosenRR.count >= 120)
                     ? estimateRsaRespiratoryRateRpm(rrMs: chosenRR)
                     : nil
-                let computedFreq: FrequencyDomainHrvResult? = (rrAudit?.verdict.isTrustworthy == true && (rrAudit?.rrMs.count ?? 0) >= 20)
+                let computedFreq: FrequencyDomainHrvResult? = (!opticalQualityDropout && rrAudit?.verdict.isTrustworthy == true && (rrAudit?.rrMs.count ?? 0) >= 20)
                     ? WhoopPhysiologyEngine.computeLombScargleHrv(timesSec: rrAudit!.timesSec, rrMs: rrAudit!.rrMs)
                     : nil
-                let computedBaevskySi: Double? = (rrAudit?.verdict.isTrustworthy == true && (rrAudit?.rrMs.count ?? 0) >= 20)
+                let computedBaevskySi: Double? = (!opticalQualityDropout && rrAudit?.verdict.isTrustworthy == true && (rrAudit?.rrMs.count ?? 0) >= 20)
                     ? WhoopPhysiologyEngine.computeBaevskyStressIndex(cleanRrMs: rrAudit!.rrMs)
                     : nil
                 let computedDynAccelG: Double? = gravEntry.flatMap { g in
@@ -297,7 +421,7 @@ enum DualSensorFusionEngine {
                     return map.isEmpty ? nil : map
                 }()
 
-                let binEpoch = hrAcc?.binEpoch ?? rrEntry?.binEpoch ?? gravEntry?.binEpoch ?? tempEntry?.binEpoch ?? stepEntry?.binEpoch ?? nowEpoch
+                let binEpoch = hrAcc?.binEpoch ?? rrEntry?.binEpoch ?? gravEntry?.binEpoch ?? tempEntry?.binEpoch ?? stepEntry?.binEpoch ?? offWristEntry?.binEpoch ?? sigQualEntry?.binEpoch ?? ambientEntry?.binEpoch ?? nowEpoch
 
                 var bin: WhoopBleFiveMinBin
                 if var existing = dayCache.binsByMinute[mod] {
@@ -343,7 +467,11 @@ enum DualSensorFusionEngine {
                             dynAccelG: computedDynAccelG ?? existing.dynAccelG,
                             rrOverCountRejected: isOverCountRejected ? true : (computedRmssd != nil ? nil : existing.rrOverCountRejected),
                             rrSpanStartSec: isOverCountRejected ? nil : (incomingRrSpanStart ?? existing.rrSpanStartSec),
-                            rrSpanEndSec: isOverCountRejected ? nil : (incomingRrSpanEnd ?? existing.rrSpanEndSec)
+                            rrSpanEndSec: isOverCountRejected ? nil : (incomingRrSpanEnd ?? existing.rrSpanEndSec),
+                            offWristSec: incomingOffWristSec ?? existing.offWristSec,
+                            meanSignalQuality: incomingMeanSigQual ?? existing.meanSignalQuality,
+                            ambientLightMedian: incomingAmbientMed ?? existing.ambientLightMedian,
+                            ambientLightMax: incomingAmbientMax ?? existing.ambientLightMax
                         )
                     } else {
                         // Same-authority merge (e.g. chunk-boundary split across two historical chunks OR two live packets!)
@@ -485,6 +613,26 @@ enum DualSensorFusionEngine {
                         if let st = stepEntry, st.delta > 0 {
                             existing.stepDelta = max(existing.stepDelta ?? 0, st.delta)
                         }
+                        if let ow = incomingOffWristSec {
+                            existing.offWristSec = min(300, max(existing.offWristSec ?? 0, ow))
+                        }
+                        if let sq = incomingMeanSigQual {
+                            if let oldSq = existing.meanSignalQuality {
+                                existing.meanSignalQuality = (oldSq + sq) / 2
+                            } else {
+                                existing.meanSignalQuality = sq
+                            }
+                        }
+                        if let ambMed = incomingAmbientMed {
+                            existing.ambientLightMedian = ambMed
+                        }
+                        if let ambMax = incomingAmbientMax {
+                            existing.ambientLightMax = max(existing.ambientLightMax ?? 0, ambMax)
+                        }
+                        if opticalQualityDropout {
+                            existing.rmssdMs = nil
+                            existing.rrBeatCount = 0
+                        }
                         if isHistoricalOffload { existing.isHistoricalAuthoritative = true }
                         bin = existing
                     }
@@ -505,7 +653,7 @@ enum DualSensorFusionEngine {
                         maxHrBpm: AppleHealthExportImporter.round1(maxHr),
                         hrSampleCount: hrAcc?.count ?? 0,
                         rmssdMs: computedRmssd.map(AppleHealthExportImporter.round1),
-                        rrBeatCount: chosenRR.count,
+                        rrBeatCount: computedRmssd != nil ? chosenRR.count : 0,
                         rsaRespRpm: computedRsa,
                         motionDeltaG: gravEntry.flatMap { $0.count > 0 ? (($0.sum / Double($0.count)) * 1000.0).rounded() / 1000.0 : nil },
                         stepDelta: stepEntry?.delta,
@@ -520,12 +668,16 @@ enum DualSensorFusionEngine {
                         dynAccelG: computedDynAccelG,
                         rrOverCountRejected: isOverCountRejected ? true : nil,
                         rrSpanStartSec: incomingRrSpanStart,
-                        rrSpanEndSec: incomingRrSpanEnd
+                        rrSpanEndSec: incomingRrSpanEnd,
+                        offWristSec: incomingOffWristSec,
+                        meanSignalQuality: incomingMeanSigQual,
+                        ambientLightMedian: incomingAmbientMed,
+                        ambientLightMax: incomingAmbientMax
                     )
                 }
 
-                // Store bin only if it carries real HR, RR, gravity, or temperature data
-                if bin.avgHrBpm >= 28.0 || bin.rmssdMs != nil || bin.motionDeltaG != nil || bin.skinTempRawMedian != nil {
+                // Store bin if it carries real HR, RR, gravity, temperature, off-wrist wear state, or ambient light data
+                if bin.avgHrBpm >= 28.0 || bin.rmssdMs != nil || bin.motionDeltaG != nil || bin.skinTempRawMedian != nil || bin.offWristSec != nil || bin.ambientLightMedian != nil {
                     dayCache.binsByMinute[mod] = bin
                 }
             }
@@ -755,6 +907,7 @@ enum DualSensorFusionEngine {
         }
 
         func isAsleepCandidate(_ bin: WhoopBleFiveMinBin) -> Bool {
+            guard (bin.offWristSec ?? 0) < 120 else { return false }
             guard !isWatchActiveAwakeOnWakeDay(bin) else { return false }
             guard bin.avgHrBpm <= sleepHrThreshold else { return false }
             if hasMotionSignal, let m = bin.motionDeltaG {
@@ -1675,6 +1828,33 @@ enum DualSensorFusionEngine {
         let chosenWatchSleep = hasWatchSleep && !useWhoopSleep
         if chosenWatchSleep {
             d.sleepSourceLabel = "Apple Watch"
+            // Upgrade sleep latency via WHOOP 4.0 ambient light sensor when no explicit manual lights-out exists,
+            // and count distinct nocturnal bright-light interruptions during sleep!
+            if var sess = d.sleepSession, let sEp = sess.startEpochSec {
+                let asleepStartDt = Date(timeIntervalSince1970: TimeInterval(sEp))
+                let ambLightsOutDate = detectAmbientLightsOutEpoch(sleepStartEpoch: sEp, nightBins: nightBins)
+                    .map { Date(timeIntervalSince1970: TimeInterval($0)) }
+                if let resolvedLat = SmartWakeEngine.resolveSleepLatency(
+                    explicitLightsOutDate: explicitLightsOutDate,
+                    asleepStartDate: asleepStartDt,
+                    healthKitInBedStartDate: nil,
+                    healthKitFallbackLatencyMinutes: sess.latencyMinutes,
+                    ambientLightsOutDate: ambLightsOutDate
+                ) {
+                    if resolvedLat.isExplicitLightsOut || sess.latencyMinutes == nil || resolvedLat.sourceLabel == "Luz ambiental WHOOP" {
+                        sess.latencyMinutes = resolvedLat.latencyMinutes
+                        sess.lightsOutEpochSec = Int64(resolvedLat.lightsOutDate.timeIntervalSince1970)
+                        sess.lightsOutTimeLabel = AppFormatters.hhmmString(from: resolvedLat.lightsOutDate, calendar: calendar)
+                        sess.latencySourceLabel = resolvedLat.sourceLabel
+                        if resolvedLat.sourceLabel == "Luz ambiental WHOOP" { usedWhoopData = true }
+                    }
+                }
+                if let eEp = sess.endEpochSec, eEp > sEp,
+                   let spikes = countNocturnalLightSpikes(sleepStartEpoch: sEp, sleepEndEpoch: eEp, nightBins: nightBins) {
+                    sess.nocturnalLightSpikesCount = spikes
+                }
+                d.sleepSession = sess
+            }
         } else if useWhoopSleep, let whoopSleep = detectedWhoopSleep {
             let startDt = Date(timeIntervalSince1970: TimeInterval(whoopSleep.startEpochSec))
             let endDt = Date(timeIntervalSince1970: TimeInterval(whoopSleep.endEpochSec))
@@ -1682,12 +1862,20 @@ enum DualSensorFusionEngine {
             fullFmt.locale = Locale(identifier: "es_ES")
             fullFmt.dateFormat = "dd/MM/yy 'a las' H:mm"
 
-            // Honor explicit «Apagar luces / Dormir» timestamp on WHOOP-owned nights too!
+            // Honor explicit «Apagar luces / Dormir» timestamp or WHOOP 4.0 ambient light drop on WHOOP-owned nights!
+            let ambLightsOutDate = detectAmbientLightsOutEpoch(sleepStartEpoch: whoopSleep.startEpochSec, nightBins: nightBins)
+                .map { Date(timeIntervalSince1970: TimeInterval($0)) }
             let resolvedLatency = SmartWakeEngine.resolveSleepLatency(
                 explicitLightsOutDate: explicitLightsOutDate,
                 asleepStartDate: startDt,
                 healthKitInBedStartDate: nil,
-                healthKitFallbackLatencyMinutes: nil
+                healthKitFallbackLatencyMinutes: nil,
+                ambientLightsOutDate: ambLightsOutDate
+            )
+            let nocturnalSpikes = countNocturnalLightSpikes(
+                sleepStartEpoch: whoopSleep.startEpochSec,
+                sleepEndEpoch: whoopSleep.endEpochSec,
+                nightBins: nightBins
             )
             let effectiveInBedMin: Int = {
                 if let lat = resolvedLatency, lat.isExplicitLightsOut {
@@ -1738,7 +1926,8 @@ enum DualSensorFusionEngine {
                 sleepHrSourceLabel: !whoopSleep.sleepHrSamples.isEmpty ? "\(deviceLabel) BLE" : nil,
                 sleepHrvSourceLabel: !whoopSleep.sleepHrvSamples.isEmpty ? "\(deviceLabel) BLE" : nil,
                 sleepRespSourceLabel: !rescuedWatchResp.isEmpty ? "Apple Watch" : nil,
-                sleepSpo2SourceLabel: !rescuedWatchSpo2.isEmpty ? "Apple Watch" : nil
+                sleepSpo2SourceLabel: !rescuedWatchSpo2.isEmpty ? "Apple Watch" : nil,
+                nocturnalLightSpikesCount: nocturnalSpikes
             )
             usedWhoopData = true
         }
@@ -1756,7 +1945,11 @@ enum DualSensorFusionEngine {
         if d.hasRecordedSleep, let sEp = sleepStartEp, let eEp = sleepEndEp, eEp > sEp {
             // Fixed deterministic ±3 min boundary tolerance (eliminates BLE connect/disconnect clockDriftSeconds jitter!)
             let boundaryTolSec: Int64 = 180
-            let inSleepWindowBins = nightBins.filter { $0.epochSec >= (sEp - boundaryTolSec) && $0.epochSec <= (eEp + boundaryTolSec) }
+            let inSleepWindowBins = nightBins.filter {
+                $0.epochSec >= (sEp - boundaryTolSec)
+                    && $0.epochSec <= (eEp + boundaryTolSec)
+                    && ($0.offWristSec ?? 0) < 180
+            }
             let expectedBins = max(Int(((eEp - sEp) / 300)), 1)
             let covPct = min(100, Int((Double(inSleepWindowBins.count) / Double(expectedBins) * 100.0).rounded()))
             if !inSleepWindowBins.isEmpty {
@@ -1799,7 +1992,11 @@ enum DualSensorFusionEngine {
             }()
 
             func validRmssd(_ bins: [WhoopBleFiveMinBin]) -> [Double] {
-                bins.compactMap(\.rmssdMs).filter { (5.0...250.0).contains($0) }
+                bins.compactMap { b -> Double? in
+                    if let sq = b.meanSignalQuality, sq <= 50 { return nil }
+                    guard let r = b.rmssdMs, (5.0...250.0).contains(r) else { return nil }
+                    return r
+                }
             }
 
             // 5-Level Anti-Fallback WHOOP RMSSD Engine (strictly scoped inside [sleepStart, sleepEnd] — ZERO daytime leakage!):
@@ -1815,7 +2012,8 @@ enum DualSensorFusionEngine {
 
             if hrvMethod == .whoop {
                 let asleepWithRmssd = asleepBins.filter { b in
-                    b.rmssdMs.map { (5.0...250.0).contains($0) } ?? false
+                    if let sq = b.meanSignalQuality, sq <= 50 { return false }
+                    return b.rmssdMs.map { (5.0...250.0).contains($0) } ?? false
                 }
                 // Exclude unstable first 15 min sleep-onset transition when a full night (>= 12 bins) is available
                 let onsetCutoff = sEp + 15 * 60
@@ -2569,7 +2767,7 @@ enum DualSensorFusionEngine {
             } else {
                 combinedHrTuples = healthKitIntradayHr
             }
-            for b in dayBins where b.avgHrBpm >= 35.0 {
+            for b in dayBins where b.avgHrBpm >= 35.0 && (b.offWristSec ?? 0) < 180 {
                 let binIdx = min(max(b.minuteOfDay / 5, 0), 287)
                 if fusionMode != .appleWatchPrimary || !hkBinsPresent.contains(binIdx) {
                     combinedHrTuples.append((b.epochSec, b.minuteOfDay, b.avgHrBpm))
@@ -2674,7 +2872,7 @@ enum DualSensorFusionEngine {
             }
         }
 
-        // ── F. STEPS FALLBACK (WHOOP 5 only; WHOOP 4.0 leaves Watch steps untouched!)
+        // ── F. STEPS & DAYLIGHT FALLBACKS (WHOOP 5 steps; WHOOP 4.0 ambient daylight fallback when Watch absent!)
         let whoopStepsTotal = dayBins.compactMap(\.stepDelta).reduce(0, +)
         if whoopStepsTotal > 0 {
             if let existingSteps = d.stepsCount {
@@ -2683,6 +2881,15 @@ enum DualSensorFusionEngine {
                 d.stepsCount = whoopStepsTotal
                 usedWhoopData = true
             }
+        }
+        if d.daylightMinutes == nil,
+           let whoopDaylight = estimateWhoopDaylightMinutes(
+               dayBins: dayBins,
+               sleepStartEpoch: sleepStartEp,
+               sleepEndEpoch: sleepEndEp
+           ) {
+            d.daylightMinutes = whoopDaylight
+            usedWhoopData = true
         }
 
         // ── G. PROVENANCE & CROSS-DEVICE CONCORDANCE DIAGNOSTICS
@@ -2767,6 +2974,121 @@ enum DualSensorFusionEngine {
         }
 
         return d
+    }
+
+    // MARK: - Ambient Light Intelligence (WHOOP 4.0 `ambient@74`)
+
+    /// Detects the bedroom «lights-out» transition before `sleepStartEpoch` from WHOOP 4.0's ambient light ADC.
+    /// Looks for a clear drop from lit room (`>= max(darkFloor * 3, darkFloor + 40, 60)`) down to sustained darkness
+    /// inside `[sleepStartEpoch - 60 min, sleepStartEpoch - 2 min]`. Returns `nil` when ambient data is missing
+    /// or the room was already uniformly dark/bright (zero fabrication).
+    static func detectAmbientLightsOutEpoch(
+        sleepStartEpoch: Int64,
+        nightBins: [WhoopBleFiveMinBin]
+    ) -> Int64? {
+        let withAmb = nightBins.filter { $0.ambientLightMedian != nil }.sorted { $0.epochSec < $1.epochSec }
+        guard withAmb.count >= 4 else { return nil }
+
+        let asleepAmb = withAmb
+            .filter { $0.epochSec >= sleepStartEpoch && $0.epochSec <= sleepStartEpoch + 120 * 60 }
+            .compactMap(\.ambientLightMedian)
+            .sorted()
+        let preWindow = withAmb.filter {
+            $0.epochSec >= sleepStartEpoch - 90 * 60 && $0.epochSec <= sleepStartEpoch + 5 * 60
+        }
+        guard preWindow.count >= 3 else { return nil }
+
+        let darkFloor: Int = {
+            if !asleepAmb.isEmpty {
+                return asleepAmb[asleepAmb.count / 2]
+            }
+            return preWindow.compactMap(\.ambientLightMedian).min() ?? 0
+        }()
+
+        let litThreshold = max(darkFloor * 3, darkFloor + 40, 60)
+        let darkCeiling = max(darkFloor * 2, darkFloor + 20, 35)
+
+        // Ensure it actually IS dark right at sleep onset
+        let nearOnset = preWindow.filter { $0.epochSec >= sleepStartEpoch - 10 * 60 && $0.epochSec <= sleepStartEpoch + 5 * 60 }
+        let onsetValues = nearOnset.compactMap(\.ambientLightMedian)
+        guard !onsetValues.isEmpty, onsetValues.allSatisfy({ $0 <= darkCeiling }) else { return nil }
+
+        // Scan backwards from sleepStart to find the LAST lit bin before sustained darkness
+        let candidates = preWindow.filter { $0.epochSec >= sleepStartEpoch - 60 * 60 && $0.epochSec < sleepStartEpoch }
+        var lastLitIdx: Int? = nil
+        for i in stride(from: candidates.count - 1, through: 0, by: -1) {
+            if let v = candidates[i].ambientLightMedian, v >= litThreshold {
+                lastLitIdx = i
+                break
+            }
+        }
+        guard let litIdx = lastLitIdx else { return nil }
+
+        // Lights-out occurs at the end of the last lit 5-min bin (start of the first dark bin)
+        let transitionEpoch: Int64 = {
+            if litIdx + 1 < candidates.count {
+                return candidates[litIdx + 1].epochSec
+            }
+            return candidates[litIdx].epochSec + 300
+        }()
+
+        let delta = sleepStartEpoch - transitionEpoch
+        guard delta >= 120 && delta <= 60 * 60 else { return nil }
+        return transitionEpoch
+    }
+
+    /// Counts distinct nocturnal bright-light interruptions during the core sleep span (excluding first/last 15 min)
+    /// using per-bin peak `ambientLightMax`. Returns `nil` when fewer than 6 nocturnal ambient bins exist.
+    static func countNocturnalLightSpikes(
+        sleepStartEpoch: Int64,
+        sleepEndEpoch: Int64,
+        nightBins: [WhoopBleFiveMinBin]
+    ) -> Int? {
+        guard sleepEndEpoch - sleepStartEpoch >= 60 * 60 else { return nil }
+        let coreStart = sleepStartEpoch + 15 * 60
+        let coreEnd = sleepEndEpoch - 15 * 60
+        let coreBins = nightBins.filter {
+            $0.epochSec >= coreStart && $0.epochSec <= coreEnd && $0.ambientLightMedian != nil
+        }.sorted { $0.epochSec < $1.epochSec }
+        guard coreBins.count >= 6 else { return nil }
+
+        let medians = coreBins.compactMap(\.ambientLightMedian).sorted()
+        let darkFloor = medians[medians.count / 2]
+        let spikeThreshold = max(darkFloor * 5, darkFloor + 120, 150)
+
+        var spikes = 0
+        var lastSpikeEpoch: Int64 = -1
+        for b in coreBins {
+            let peak = b.ambientLightMax ?? b.ambientLightMedian ?? 0
+            if peak >= spikeThreshold {
+                // Merge consecutive adjacent 5-min bins into one nocturnal light-interruption episode
+                if lastSpikeEpoch < 0 || (b.epochSec - lastSpikeEpoch) >= 10 * 60 {
+                    spikes += 1
+                }
+                lastSpikeEpoch = b.epochSec
+            }
+        }
+        return spikes
+    }
+
+    /// Estimates outdoor daylight minutes from WHOOP 4.0 daytime `ambient@74` ADC strictly as a fallback
+    /// when Apple Watch `daylightMinutes` is absent (`>= 2500` ADC distinguishes direct outdoor daylight from indoor light).
+    static func estimateWhoopDaylightMinutes(
+        dayBins: [WhoopBleFiveMinBin],
+        sleepStartEpoch: Int64?,
+        sleepEndEpoch: Int64?
+    ) -> Int? {
+        let daylightBins = dayBins.filter { b in
+            guard b.minuteOfDay >= 7 * 60 && b.minuteOfDay <= 20 * 60 + 30 else { return false }
+            guard (b.offWristSec ?? 0) < 120 else { return false }
+            if let s = sleepStartEpoch, let e = sleepEndEpoch, b.epochSec >= s && b.epochSec <= e {
+                return false
+            }
+            guard let amb = b.ambientLightMedian else { return false }
+            return amb >= 2500
+        }
+        let mins = daylightBins.count * 5
+        return mins >= 10 ? mins : nil
     }
 
     // MARK: - Private Signal & Zone Helpers

@@ -2362,6 +2362,7 @@ extension ImprovingStore {
                         self.restTimerRunning = false
                         self.restTimerEndDate = nil
                         UINotificationFeedbackGenerator().notificationOccurred(.success)
+                        self.triggerWhoopWorkoutHapticIfEnabled(.restReady)
                         break
                     }
                     try? await Task.sleep(nanoseconds: 500_000_000)

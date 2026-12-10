@@ -17,6 +17,11 @@ public enum WhoopReading: @unchecked Sendable {
     /// Live 100 Hz 6-axis raw IMU batch (accelerometer in g + gyroscope in deg/s + optional HR/RR)
     /// decoded from WHOOP 4.0 (`1917`) or WHOOP 5.0/MG (`1244`) during active Strength VBT sessions.
     case rawImu(batch: WhoopImuBatch, timestamp: Date)
+    /// Live ~437 Hz raw green-LED AC-coupled PPG optical batch decoded from WHOOP 4.0 (`1921`)
+    /// during an explicit user-opened Optical PPG Monitor session.
+    case rawOptical(batch: WhoopOpticalBatch, timestamp: Date)
+    /// Decoded response to read-only `GET_BODY_LOCATION_AND_STATUS` (cmd 84 / 0x54).
+    case bodyLocation(WhoopBodyLocationReading)
     /// One historical offload chunk collected between `HISTORY_START` and `HISTORY_END`.
     /// When `persistedRowId != nil`, the chunk has ALREADY been durably journaled to SQLite WAL off the main thread
     /// and ACKed (`HISTORICAL_DATA_RESULT`) immediately so the strap streams at maximum BLE speed.
@@ -84,6 +89,8 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
     @Published public private(set) var batteryPackPercent: Int? = nil
     @Published public private(set) var isOffloadingHistory: Bool = false
     @Published public private(set) var isLiveImuStreaming: Bool = false
+    @Published public private(set) var isLiveOpticalStreaming: Bool = false
+    @Published public private(set) var latestBodyLocation: WhoopBodyLocationReading? = nil
     @Published public private(set) var firmwareVersion: String?
     @Published public private(set) var strapClockDriftSeconds: Int?
     @Published public private(set) var backlogPagesBehind: Int?
@@ -271,6 +278,18 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         core.setLiveImuStream(enabled: false)
     }
 
+    /// Start live ~437 Hz green-LED raw optical PPG streaming (WHOOP 4.0 variant `1921`).
+    /// Safely refused during historical offload or live VBT 100 Hz IMU streaming, and auto-stopped on disconnect/background.
+    public func startLiveOpticalStream() {
+        core.setLiveOpticalStream(enabled: true)
+    }
+
+    /// Stop live ~437 Hz raw optical PPG streaming (`ENABLE_OPTICAL_DATA [0x00]` + `SEND_R10_R11_REALTIME [0x00]`)
+    /// so the strap immediately returns to low-power flash-safe telemetry.
+    public func stopLiveOpticalStream() {
+        core.setLiveOpticalStream(enabled: false)
+    }
+
     /// Ask the strap for its stored historical record range (`GET_DATA_RANGE`).
     public func requestDataRange() {
         core.sendCommand(.getDataRange, payload: [0x00], withResponse: true)
@@ -306,7 +325,34 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
 
     /// Trigger a short, reversible haptic vibration test on the connected strap.
     public func sendHapticTest() {
-        core.sendHapticTest()
+        core.sendHapticPattern(.restReady, loops: 3)
+    }
+
+    /// Trigger one of the 7 native WHOOP 4.0 preset haptic patterns (`RUN_HAPTICS_PATTERN` cmd 79),
+    /// with automatic Maverick notification-buzz fallback on WHOOP 5.0 / MG.
+    /// Silently suppressed while historical offload is active so ATT traffic is never contended.
+    public func sendHapticPattern(_ pattern: WhoopHapticPattern, loops: Int? = nil) {
+        core.sendHapticPattern(pattern, loops: loops)
+    }
+
+    /// Stop any currently playing haptic pattern on the strap (`STOP_HAPTICS` cmd 122).
+    public func stopHaptics() {
+        core.stopHaptics()
+    }
+
+    /// Send read-only `GET_BODY_LOCATION_AND_STATUS` (cmd 84 / 0x54) to inspect strap body-placement detection.
+    public func probeBodyLocationAndStatus() {
+        core.probeBodyLocationAndStatus()
+    }
+
+    /// Rename the BLE advertising name on WHOOP 4.0 (`SET_ADVERTISING_NAME_HARVARD`, cmd 77).
+    /// Name is clamped cleanly to ≤ 24 UTF-8 bytes; WHOOP 4.0 reboots to apply the new name.
+    @discardableResult
+    public func renameStrapHarvard(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, connectionState == .ready, !isOffloadingHistory else { return false }
+        core.renameStrapHarvard(trimmed)
+        return true
     }
 
     /// Enable or disable standard BLE 0x180D Heart Rate broadcast so the WHOOP strap can also stream HR
@@ -346,6 +392,8 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         if diff.updateBatteryPackPercent, diff.batteryPackPercent != batteryPackPercent { batteryPackPercent = diff.batteryPackPercent }
         if let v = diff.isOffloadingHistory, v != isOffloadingHistory { isOffloadingHistory = v }
         if let v = diff.isLiveImuStreaming, v != isLiveImuStreaming { isLiveImuStreaming = v }
+        if let v = diff.isLiveOpticalStreaming, v != isLiveOpticalStreaming { isLiveOpticalStreaming = v }
+        if diff.updateLatestBodyLocation, diff.latestBodyLocation != latestBodyLocation { latestBodyLocation = diff.latestBodyLocation }
         if diff.updateFirmwareVersion, diff.firmwareVersion != firmwareVersion { firmwareVersion = diff.firmwareVersion }
         if diff.updateStrapClockDriftSeconds, diff.strapClockDriftSeconds != strapClockDriftSeconds { strapClockDriftSeconds = diff.strapClockDriftSeconds }
         if diff.updateBacklogPagesBehind, diff.backlogPagesBehind != backlogPagesBehind { backlogPagesBehind = diff.backlogPagesBehind }
@@ -382,6 +430,9 @@ private struct BleStateDiff: Sendable {
     var batteryPackPercent: Int? = nil
     var isOffloadingHistory: Bool? = nil
     var isLiveImuStreaming: Bool? = nil
+    var isLiveOpticalStreaming: Bool? = nil
+    var updateLatestBodyLocation: Bool = false
+    var latestBodyLocation: WhoopBodyLocationReading? = nil
     var updateFirmwareVersion: Bool = false
     var firmwareVersion: String? = nil
     var updateStrapClockDriftSeconds: Bool = false
@@ -494,6 +545,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private var clockCorrectionAttemptedThisLink: Bool = false
     private var isOffloadingHistory: Bool = false
     private var liveImuStreamingEnabled: Bool = false
+    private var liveOpticalStreamingEnabled: Bool = false
+    private var lastBodyLocationPayloadHex: String? = nil
     /// Raw undecoded historical frame bytes buffered at ~1 µs/packet on `bleQueue` and decoded+persisted off `bleQueue` on `chunkPersistQueue`!
     private var pendingRawHistoryFrames: [[UInt8]] = []
     private var inFlightChunkPersistCount: Int = 0
@@ -730,6 +783,9 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             guard changed else { return }
 
             if inBackground {
+                if self.liveOpticalStreamingEnabled {
+                    self.stopLiveOpticalStreamOnQueue(restoreRealtimeHr: false)
+                }
                 // Pause noisy 1 Hz custom realtime HR notifications in background so iOS doesn't wake CPU
                 // 3,600x/hour and kill the process; the strap keeps banking 100% of samples in onboard flash
                 // and delivers them via EVENT prompts + periodic historical offload!
@@ -856,6 +912,9 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 return
             }
             if enabled {
+                if self.liveOpticalStreamingEnabled {
+                    self.stopLiveOpticalStreamOnQueue(restoreRealtimeHr: false)
+                }
                 if self.isOffloadingHistory {
                     self.isOffloadingHistory = false
                     self.pendingRawHistoryFrames.removeAll()
@@ -1012,26 +1071,133 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         }
     }
 
-    func sendHapticTest() {
+    func setLiveOpticalStream(enabled: Bool) {
+        bleQueue.async { [weak self] in
+            guard let self else { return }
+            if enabled {
+                guard self.peripheral != nil, self.commandCharacteristic != nil else {
+                    self.emit(.log("No se pudo abrir el monitor óptico PPG: WHOOP no conectada"))
+                    return
+                }
+                guard self.activeFamily == .whoop4 else {
+                    self.emit(.log("Monitor óptico PPG 437 Hz disponible actualmente solo en WHOOP 4.0"))
+                    return
+                }
+                guard !self.isOffloadingHistory else {
+                    self.emit(.log("Espera a que termine la descarga histórica antes de abrir el monitor óptico PPG"))
+                    return
+                }
+                guard !self.liveImuStreamingEnabled else {
+                    self.emit(.log("Monitor óptico PPG pausado durante sesión VBT IMU 100 Hz"))
+                    return
+                }
+                self.liveOpticalStreamingEnabled = true
+                var diff = BleStateDiff()
+                diff.isLiveOpticalStreaming = true
+                self.pushDiff(diff)
+                self.sendCommandOnQueue(.startRawData, payload: [0x01], withResponse: true)
+                self.sendCommandOnQueue(.enableOpticalData, payload: [0x01], withResponse: true)
+                self.sendCommandOnQueue(.sendR10R11Realtime, payload: [0x01], withResponse: true)
+                self.emit(.log("Monitor óptico PPG (~437 Hz) activado en WHOOP 4.0"))
+            } else {
+                self.stopLiveOpticalStreamOnQueue(restoreRealtimeHr: !self.isAppInBackground)
+            }
+        }
+    }
+
+    private func stopLiveOpticalStreamOnQueue(restoreRealtimeHr: Bool) {
+        let wasEnabled = self.liveOpticalStreamingEnabled
+        self.liveOpticalStreamingEnabled = false
+        var diff = BleStateDiff()
+        diff.isLiveOpticalStreaming = false
+        self.pushDiff(diff)
+        guard wasEnabled, self.peripheral != nil, self.commandCharacteristic != nil else { return }
+        if self.activeFamily == .whoop4 {
+            self.sendCommandOnQueue(.enableOpticalData, payload: [0x00], withResponse: true)
+            self.sendCommandOnQueue(.sendR10R11Realtime, payload: [0x00], withResponse: true)
+            self.sendCommandOnQueue(.stopRawData, payload: [0x00], withResponse: true)
+        }
+        if restoreRealtimeHr && !self.isOffloadingHistory && !self.liveImuStreamingEnabled {
+            self.sendCommandOnQueue(.toggleRealtimeHR, payload: [0x01], withResponse: true)
+        }
+        self.emit(.log("Monitor óptico PPG detenido (stream raw apagado)"))
+    }
+
+    func sendHapticPattern(_ pattern: WhoopHapticPattern, loops: Int?) {
         bleQueue.async { [weak self] in
             guard let self else { return }
             guard self.peripheral != nil, self.commandCharacteristic != nil else {
                 self.emit(.log("No se pudo vibrar: WHOOP no conectada"))
                 return
             }
+            guard !self.isOffloadingHistory else {
+                // Avoid competing with active CMD 23 historical ACK writes
+                return
+            }
             switch self.activeFamily {
             case .whoop4:
-                self.sendCommandOnQueue(.runHapticsPattern, payload: [0x02, 0x03, 0x00, 0x00, 0x00], withResponse: true)
-                self.emit(.log("Vibración de prueba enviada a WHOOP 4.0"))
+                self.sendCommandOnQueue(
+                    .runHapticsPattern,
+                    payload: pattern.whoop4Payload(loops: loops),
+                    withResponse: true
+                )
+                self.emit(.log("Vibración «\(pattern.spanishName)» enviada a WHOOP 4.0"))
             case .whoop5:
                 let bytes = puffinCommandFrame(
                     cmd: 19,
                     seq: self.nextSeq(),
-                    payload: MaverickHaptics.notificationBuzz(loops: 2)
+                    payload: MaverickHaptics.notificationBuzz(loops: pattern.maverickLoops(loops: loops))
                 )
-                self.enqueueWrite(bytes, withResponse: true, label: "Maverick Haptic Buzz")
-                self.emit(.log("Vibración de prueba enviada a WHOOP 5.0 / MG"))
+                self.enqueueWrite(bytes, withResponse: true, label: "Maverick Haptic \(pattern.spanishName)")
+                self.emit(.log("Vibración «\(pattern.spanishName)» enviada a WHOOP 5.0 / MG"))
             }
+        }
+    }
+
+    func stopHaptics() {
+        bleQueue.async { [weak self] in
+            guard let self, self.peripheral != nil, self.commandCharacteristic != nil, !self.isOffloadingHistory else { return }
+            self.sendCommandOnQueue(.stopHaptics, payload: [0x00], withResponse: true)
+        }
+    }
+
+    func probeBodyLocationAndStatus() {
+        bleQueue.async { [weak self] in
+            guard let self else { return }
+            guard self.peripheral != nil, self.commandCharacteristic != nil else {
+                self.emit(.log("No se pudo consultar ubicación corporal: WHOOP no conectada"))
+                return
+            }
+            guard !self.isOffloadingHistory else {
+                self.emit(.log("Consulta de ubicación pospuesta durante descarga histórica"))
+                return
+            }
+            self.sendCommandOnQueue(.getBodyLocationAndStatus, payload: [0x00], withResponse: true)
+            self.emit(.log("Consultando ubicación corporal (cmd 84)…"))
+        }
+    }
+
+    func renameStrapHarvard(_ name: String) {
+        bleQueue.async { [weak self] in
+            guard let self else { return }
+            guard self.peripheral != nil, self.commandCharacteristic != nil else {
+                self.emit(.log("No se pudo renombrar: WHOOP no conectada"))
+                return
+            }
+            guard self.activeFamily == .whoop4 else {
+                self.emit(.log("Renombrado BLE (cmd 77) disponible solo para WHOOP 4.0"))
+                return
+            }
+            guard !self.isOffloadingHistory else {
+                self.emit(.log("Espera a que finalice la sincronización para renombrar la pulsera"))
+                return
+            }
+            if self.liveOpticalStreamingEnabled {
+                self.stopLiveOpticalStreamOnQueue(restoreRealtimeHr: false)
+            }
+            let payload = WhoopCommand.advertisingNamePayload(name)
+            self.sendCommandOnQueue(.setAdvertisingNameHarvard, payload: payload, withResponse: true)
+            self.emit(.log("Nuevo nombre BLE «\(name)» enviado a WHOOP 4.0 (la pulsera se reiniciará para aplicarlo)"))
         }
     }
 
@@ -1554,7 +1720,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     }
 
     private func startHistoricalOffloadNow() {
-        guard peripheral != nil, commandCharacteristic != nil, !liveImuStreamingEnabled else { return }
+        guard peripheral != nil, commandCharacteristic != nil, !liveImuStreamingEnabled, !liveOpticalStreamingEnabled else { return }
         if isOffloadingHistory && !autoContinuePending { return }
         pendingRawHistoryFrames.removeAll(keepingCapacity: true)
         deferredCompletePending = false
@@ -1609,7 +1775,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     }
 
     private func probeFreshDataRangeAfterComplete() {
-        guard connectionState == .ready, connectHandshakeDone, commandCharacteristic != nil, !liveImuStreamingEnabled else {
+        guard connectionState == .ready, connectHandshakeDone, commandCharacteristic != nil, !liveImuStreamingEnabled, !liveOpticalStreamingEnabled else {
             finishHistoricalOffloadCleanly()
             return
         }
@@ -1783,8 +1949,10 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         pagesBeforeAutoContinueProbe = nil
         deferredInfoCommandsPending = false
         liveImuStreamingEnabled = false
+        liveOpticalStreamingEnabled = false
         var imuDiff = BleStateDiff()
         imuDiff.isLiveImuStreaming = false
+        imuDiff.isLiveOpticalStreaming = false
         pushDiff(imuDiff)
         pendingRawHistoryFrames.removeAll()
         disModel = nil
@@ -1897,6 +2065,10 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 publishThrottledHr(hr)
             }
             emit(.rawImu(batch: imuBatch, timestamp: Date()))
+            return
+        }
+        if liveOpticalStreamingEnabled, activeFamily == .whoop4, let opticalBatch = Whoop4RawOptical.decode(raw) {
+            emit(.rawOptical(batch: opticalBatch, timestamp: Date()))
             return
         }
 
@@ -2051,6 +2223,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                     )
                     let hasAnySamples = !streams.hr.isEmpty || !streams.rr.isEmpty || !streams.skinTemp.isEmpty
                         || !streams.gravity.isEmpty || !streams.steps.isEmpty || !streams.ppgHr.isEmpty
+                        || !streams.skinContact.isEmpty || !streams.ambientLight.isEmpty
+                        || !streams.signalQuality.isEmpty || !streams.events.isEmpty
                     guard let self else { return }
                     if !hasAnySamples {
                         self.bleQueue.async { [weak self] in
@@ -2141,6 +2315,24 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 hasDiff = true
             }
             let cmdOff = (activeFamily == .whoop5) ? 10 : 6
+            if raw.count > cmdOff, raw[cmdOff] == WhoopCommand.getBodyLocationAndStatus.rawValue {
+                let locReading = WhoopBodyLocationReading.decode(
+                    frame: raw,
+                    family: activeFamily,
+                    prevPayloadHex: lastBodyLocationPayloadHex,
+                    timestamp: Date()
+                )
+                if let hex = locReading.payloadHex {
+                    lastBodyLocationPayloadHex = hex
+                }
+                diff.updateLatestBodyLocation = true
+                diff.latestBodyLocation = locReading
+                hasDiff = true
+                emit(.bodyLocation(locReading))
+                emit(.log("Ubicación WHOOP (cmd 84): \(locReading.spanishLabel)\(locReading.confidenceRaw.map { " (conf \($0))" } ?? "")"))
+            } else if raw.count > cmdOff, raw[cmdOff] == WhoopCommand.setAdvertisingNameHarvard.rawValue {
+                emit(.log("✓ Nombre BLE aceptado por WHOOP 4.0 · reconectando tras reinicio"))
+            }
             if DataRange.acceptsReply(raw, cmdOff: cmdOff, opcode: WhoopCommand.getDataRange.rawValue, verdictOK: parsed.ok),
                !DataRange.isPendingResponse(raw, cmdOff: cmdOff) {
                 sessionOldestUnix = DataRange.oldestUnix(from: raw)

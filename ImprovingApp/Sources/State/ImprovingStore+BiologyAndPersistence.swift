@@ -1450,6 +1450,7 @@ extension ImprovingStore {
             preferredWhoopModelRaw: preferredWhoopModel.rawValue,
             whoopBroadcastHrEnabled: whoopBroadcastHrEnabled,
             whoopFirmwareAlarmSyncEnabled: whoopFirmwareAlarmSyncEnabled,
+            whoopWorkoutHapticsEnabled: whoopWorkoutHapticsEnabled,
             whoopSensorCacheByDate: includeWhoopCache ? whoopSensorCacheByDate : nil,
             coachAIEngine: coachAIEngine,
             watchRawByDate: includeBiometrics ? watchRawByDate : nil,
@@ -2206,6 +2207,7 @@ extension ImprovingStore {
         }
         if let bHr = snap.whoopBroadcastHrEnabled { whoopBroadcastHrEnabled = bHr }
         if let wAlarm = snap.whoopFirmwareAlarmSyncEnabled { whoopFirmwareAlarmSyncEnabled = wAlarm }
+        if let wHaptics = snap.whoopWorkoutHapticsEnabled { whoopWorkoutHapticsEnabled = wHaptics }
         if var wCache = snap.whoopSensorCacheByDate {
             _ = DualSensorFusionEngine.pruneOldCache(&wCache, keepDays: 90)
             whoopSensorCacheByDate = wCache

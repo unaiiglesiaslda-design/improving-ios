@@ -341,6 +341,15 @@ public func extractHistoricalStreams(_ parsed: [ParsedFrame],
             if let raw = p["resp_rate_raw"]?.intValue {
                 out.resp.append(RespSample(ts: ts, raw: raw))
             }
+            if let sc = p["skin_contact"]?.intValue {
+                out.skinContact.append(SkinContactSample(ts: ts, raw: sc))
+            }
+            if let amb = p["ambient"]?.intValue {
+                out.ambientLight.append(AmbientLightSample(ts: ts, raw: amb))
+            }
+            if let sq = p["signal_quality"]?.intValue {
+                out.signalQuality.append(SignalQualitySample(ts: ts, raw: sq))
+            }
             // `dynAccel` is the strap's OWN gravity-removed motion magnitude (`dynamic_acceleration@41`)
             // for this same second, riding the gravity row it belongs beside. It was decoded and dropped
             // here until now, so every second of it was lost once the offload was acked. nil for a WHOOP

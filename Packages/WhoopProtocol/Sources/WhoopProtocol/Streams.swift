@@ -608,6 +608,28 @@ public struct V18AuxSample: Equatable, Codable, Sendable {
     public var isEmpty: Bool { slotValues.allSatisfy { $0 == nil } }
 }
 
+/// Per-second optical skin-contact sensor reading from WHOOP 4.0 v24 (`skin_contact@55`, `0 = off-wrist`).
+public struct SkinContactSample: Equatable, Codable, Sendable {
+    public let ts: Int
+    public let raw: Int
+    public var onWrist: Bool { raw != 0 }
+    public init(ts: Int, raw: Int) { self.ts = ts; self.raw = raw }
+}
+
+/// Per-second ambient light ADC reading from WHOOP 4.0 v24 (`ambient@74`, `u16`).
+public struct AmbientLightSample: Equatable, Codable, Sendable {
+    public let ts: Int
+    public let raw: Int
+    public init(ts: Int, raw: Int) { self.ts = ts; self.raw = raw }
+}
+
+/// Per-second optical PPG signal quality reading from WHOOP 4.0 v24 (`signal_quality@82`, `u16`).
+public struct SignalQualitySample: Equatable, Codable, Sendable {
+    public let ts: Int
+    public let raw: Int
+    public init(ts: Int, raw: Int) { self.ts = ts; self.raw = raw }
+}
+
 public struct Streams: Equatable, Codable {
     public var hr: [HRSample]
     public var rr: [RRInterval]
@@ -632,6 +654,11 @@ public struct Streams: Equatable, Codable {
     public var v18Aux: [V18AuxSample]
     public var events: [WhoopEvent]
     public var battery: [BatterySample]
+    /// Per-second WHOOP 4.0 v24 skin-contact (`skin_contact@55`, 0 = off-wrist), ambient light (`ambient@74`),
+    /// and optical PPG signal quality (`signal_quality@82`). Omitted from JSON when empty so golden fixtures stay identical.
+    public var skinContact: [SkinContactSample] = []
+    public var ambientLight: [AmbientLightSample] = []
+    public var signalQuality: [SignalQualitySample] = []
     /// #547 diagnostic: how many historical records `extractHistoricalStreams` DROPPED this chunk for an
     /// implausible own-timestamp (a bad-clock strap: far-past / bogus-2027 / future-dated). NOT persisted
     /// and NOT round-tripped through Codable (excluded from `CodingKeys`) — it is a transient observability
@@ -753,13 +780,19 @@ public struct Streams: Equatable, Codable {
                 steps: [StepSample] = [], sleepState: [SleepStateSample] = [],
                 ppgHr: [PpgHrSample] = [], ppgWaveform: [PpgWaveformSample] = [],
                 v18Aux: [V18AuxSample] = [],
-                events: [WhoopEvent] = [], battery: [BatterySample] = []) {
+                events: [WhoopEvent] = [], battery: [BatterySample] = [],
+                skinContact: [SkinContactSample] = [],
+                ambientLight: [AmbientLightSample] = [],
+                signalQuality: [SignalQualitySample] = []) {
         self.hr = hr; self.rr = rr
         self.spo2 = spo2; self.skinTemp = skinTemp; self.resp = resp; self.gravity = gravity
         self.steps = steps; self.sleepState = sleepState; self.ppgHr = ppgHr
         self.ppgWaveform = ppgWaveform
         self.v18Aux = v18Aux
         self.events = events; self.battery = battery
+        self.skinContact = skinContact
+        self.ambientLight = ambientLight
+        self.signalQuality = signalQuality
     }
 
     /// True when no decoded rows landed in any stream — used to flag a historical chunk whose frames
@@ -778,6 +811,9 @@ public struct Streams: Equatable, Codable {
         case ppgWaveform = "ppg_waveform"
         case v18Aux = "v18_aux"
         case events, battery
+        case skinContact = "skin_contact"
+        case ambientLight = "ambient_light"
+        case signalQuality = "signal_quality"
     }
 
     // Custom decode so older fixtures (streams_golden.json / historical_golden.json) that
@@ -797,6 +833,29 @@ public struct Streams: Equatable, Codable {
         v18Aux = try c.decodeIfPresent([V18AuxSample].self, forKey: .v18Aux) ?? []
         events = try c.decodeIfPresent([WhoopEvent].self, forKey: .events) ?? []
         battery = try c.decodeIfPresent([BatterySample].self, forKey: .battery) ?? []
+        skinContact = try c.decodeIfPresent([SkinContactSample].self, forKey: .skinContact) ?? []
+        ambientLight = try c.decodeIfPresent([AmbientLightSample].self, forKey: .ambientLight) ?? []
+        signalQuality = try c.decodeIfPresent([SignalQualitySample].self, forKey: .signalQuality) ?? []
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(hr, forKey: .hr)
+        try c.encode(rr, forKey: .rr)
+        try c.encode(spo2, forKey: .spo2)
+        try c.encode(skinTemp, forKey: .skinTemp)
+        try c.encode(resp, forKey: .resp)
+        try c.encode(gravity, forKey: .gravity)
+        try c.encode(steps, forKey: .steps)
+        try c.encode(sleepState, forKey: .sleepState)
+        try c.encode(ppgHr, forKey: .ppgHr)
+        try c.encode(ppgWaveform, forKey: .ppgWaveform)
+        try c.encode(v18Aux, forKey: .v18Aux)
+        try c.encode(events, forKey: .events)
+        try c.encode(battery, forKey: .battery)
+        if !skinContact.isEmpty { try c.encode(skinContact, forKey: .skinContact) }
+        if !ambientLight.isEmpty { try c.encode(ambientLight, forKey: .ambientLight) }
+        if !signalQuality.isEmpty { try c.encode(signalQuality, forKey: .signalQuality) }
     }
 }
 

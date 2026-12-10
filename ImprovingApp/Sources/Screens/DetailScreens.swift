@@ -1337,6 +1337,21 @@ struct SleepSessionDetailScreen: View {
                                         .fontWeight(lat > 30 ? .bold : .regular)
                                         .foregroundColor(lat > 30 ? .white : BevelColors.textSecondary)
                                 }
+
+                                if let lightSpikes = sess?.nocturnalLightSpikesCount, lightSpikes > 0 {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "lightbulb.max.fill")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundColor(BevelColors.amberStart)
+                                        Text(lightSpikes == 1 ? "1 interrupción de luz nocturna detectada (WHOOP)" : "\(lightSpikes) interrupciones de luz nocturna detectadas (WHOOP)")
+                                            .font(ImprovingFont.caption(11))
+                                            .foregroundColor(BevelColors.amberStart)
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.amberStart.opacity(0.14)))
+                                }
                             }
                             .padding(16)
                             .background(RoundedRectangle(cornerRadius: 18).fill(cardNavy))

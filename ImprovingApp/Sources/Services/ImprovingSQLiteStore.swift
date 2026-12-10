@@ -125,6 +125,7 @@ struct SQLiteCoreStatePayload: Codable {
     var googleCalendarIcsUrl: String? = nil
     var calendarAllowCoachWrites: Bool? = nil
     var calendarContextSnapshot: CalendarContextSnapshot? = nil
+    var whoopWorkoutHapticsEnabled: Bool? = nil
 }
 
 /// Incremental write delta dispatched to `ImprovingSQLiteStore` on a serial background queue.
@@ -755,6 +756,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             preferredWhoopModelRaw: core.preferredWhoopModelRaw,
             whoopBroadcastHrEnabled: core.whoopBroadcastHrEnabled,
             whoopFirmwareAlarmSyncEnabled: core.whoopFirmwareAlarmSyncEnabled,
+            whoopWorkoutHapticsEnabled: core.whoopWorkoutHapticsEnabled,
             whoopSensorCacheByDate: whoopDays,
             coachAIEngine: core.coachAIEngine,
             watchRawByDate: watchRawDays.isEmpty ? nil : watchRawDays,
@@ -948,7 +950,8 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             selectedCalendarIds: snap.selectedCalendarIds,
             googleCalendarIcsUrl: snap.googleCalendarIcsUrl,
             calendarAllowCoachWrites: snap.calendarAllowCoachWrites,
-            calendarContextSnapshot: snap.calendarContextSnapshot
+            calendarContextSnapshot: snap.calendarContextSnapshot,
+            whoopWorkoutHapticsEnabled: snap.whoopWorkoutHapticsEnabled
         )
     }
 

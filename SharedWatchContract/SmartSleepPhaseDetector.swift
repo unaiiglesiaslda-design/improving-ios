@@ -199,7 +199,8 @@ enum SmartWakeEngine {
         explicitLightsOutDate: Date?,
         asleepStartDate: Date,
         healthKitInBedStartDate: Date? = nil,
-        healthKitFallbackLatencyMinutes: Int? = nil
+        healthKitFallbackLatencyMinutes: Int? = nil,
+        ambientLightsOutDate: Date? = nil
     ) -> ResolvedSleepLatency? {
         // 1. Prefer explicit "Lights Out / Bedtime" marker when physiologically coherent (0...150 min before asleepStart)
         if let lo = explicitLightsOutDate {
@@ -218,7 +219,22 @@ enum SmartWakeEngine {
             }
         }
 
-        // 2. Fallback to Apple Health native `inBed` start if available and coherent
+        // 2. WHOOP 4.0 ambient light sensor auto-detected lights-out transition (2...90 min before asleepStart)
+        if let ambLo = ambientLightsOutDate {
+            let deltaSec = asleepStartDate.timeIntervalSince(ambLo)
+            if deltaSec >= 120.0 && deltaSec <= 90.0 * 60.0 {
+                let latMin = min(max(Int((deltaSec / 60.0).rounded()), 2), 90)
+                return ResolvedSleepLatency(
+                    lightsOutDate: ambLo,
+                    asleepStartDate: asleepStartDate,
+                    latencyMinutes: latMin,
+                    isExplicitLightsOut: false,
+                    sourceLabel: "Luz ambiental WHOOP"
+                )
+            }
+        }
+
+        // 3. Fallback to Apple Health native `inBed` start if available and coherent
         if let ib = healthKitInBedStartDate {
             let deltaSec = asleepStartDate.timeIntervalSince(ib)
             if deltaSec >= 0.0 && deltaSec <= 120.0 * 60.0 {

@@ -2283,6 +2283,11 @@ private struct WhoopDualSensorHubCard: View {
     var store: ImprovingStore
     @State private var diagnosticCopied = false
     @State private var showFusionAudit = false
+    @State private var showOpticalPpgSheet = false
+    @State private var showHapticPatternsExpanded = false
+    @State private var showRenameSheet = false
+    @State private var renameDraft = ""
+    @State private var showRenameConfirmAlert = false
 
     private struct FusionMatrixRow: Identifiable {
         var id: String { title }
@@ -2405,6 +2410,21 @@ private struct WhoopDualSensorHubCard: View {
                 WhoopBleLogsIsolatedBox(telemetry: store.liveBleTelemetry)
             }
             .padding(16)
+        }
+        .sheet(isPresented: $showOpticalPpgSheet) {
+            WhoopOpticalPpgMonitorSheet(store: store, telemetry: store.liveBleTelemetry)
+        }
+        .sheet(isPresented: $showRenameSheet) {
+            WhoopRenameStrapSheet(
+                currentName: store.whoopDeviceName,
+                draft: $renameDraft,
+                showConfirmAlert: $showRenameConfirmAlert,
+                onConfirmRename: { newName in
+                    _ = store.renameWhoopStrap(newName)
+                    showRenameSheet = false
+                }
+            )
+            .presentationDetents([.medium])
         }
     }
 
@@ -2799,6 +2819,38 @@ private struct WhoopDualSensorHubCard: View {
                 }
             }
             .tint(BevelColors.skyBlue)
+
+            Toggle(isOn: Binding(
+                get: { store.whoopWorkoutHapticsEnabled },
+                set: { store.setWhoopWorkoutHaptics($0) }
+            )) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Hápticos en descansos y fuerza VBT")
+                        .font(ImprovingFont.caption(12))
+                        .fontWeight(.semibold)
+                        .foregroundColor(BevelColors.textPrimary)
+                    Text("Vibra en tu WHOOP al terminar el descanso, cerrar una serie o superar 20 % de pérdida de velocidad.")
+                        .font(ImprovingFont.caption(10.5))
+                        .foregroundColor(BevelColors.textMuted)
+                }
+            }
+            .tint(BevelColors.periwinkleStart)
+
+            // Advanced WHOOP 4.0 hardware tools: Live 437 Hz Optical PPG, 7 haptic patterns, Body Location (cmd 84), Rename (cmd 77)
+            WhoopHardwareToolsPanel(
+                store: store,
+                telemetry: store.liveBleTelemetry,
+                showHapticPatternsExpanded: $showHapticPatternsExpanded,
+                onOpenOpticalPpg: {
+                    AppHaptics.lightImpact()
+                    showOpticalPpgSheet = true
+                },
+                onOpenRename: {
+                    renameDraft = store.whoopDeviceName
+                    AppHaptics.lightImpact()
+                    showRenameSheet = true
+                }
+            )
 
             if store.whoopHasSavedStrap {
                 HStack {
@@ -3473,5 +3525,535 @@ private struct SQLiteAndICloudSyncCard: View {
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 9).fill(BevelColors.cardSubtle))
+    }
+}
+
+// MARK: - WHOOP 4.0 Hardware Tools (437 Hz PPG Monitor, 7 Haptic Patterns, Body Location & Rename)
+
+private struct WhoopHardwareToolsPanel: View {
+    var store: ImprovingStore
+    var telemetry: LiveBleTelemetryState
+    @Binding var showHapticPatternsExpanded: Bool
+    let onOpenOpticalPpg: () -> Void
+    let onOpenRename: () -> Void
+    @State private var showRawLocationReport = false
+
+    private var canRunBleCommand: Bool {
+        store.whoopConnected && !telemetry.isOffloadingHistory
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                Image(systemName: "waveform.path.ecg.rectangle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(BevelColors.emeraldEnd)
+                Text("HERRAMIENTAS AVANZADAS WHOOP 4.0")
+                    .font(ImprovingFont.microLabel(10))
+                    .foregroundColor(BevelColors.textMuted)
+                Spacer()
+                if telemetry.isLiveOpticalStreaming {
+                    Text("PPG 437 Hz")
+                        .font(ImprovingFont.microLabel(9))
+                        .foregroundColor(BevelColors.emeraldEnd)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(BevelColors.greenSoftBg))
+                }
+            }
+
+            // 1. Live Raw Optical PPG Waveform Monitor (437 Hz)
+            Button(action: onOpenOpticalPpg) {
+                HStack(spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(BevelColors.greenSoftBg)
+                            .frame(width: 32, height: 32)
+                        Image(systemName: "waveform.path.ecg")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(BevelColors.emeraldEnd)
+                    }
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        Text("Monitor óptico PPG en directo (437 Hz)")
+                            .font(ImprovingFont.caption(12))
+                            .fontWeight(.semibold)
+                            .foregroundColor(BevelColors.textPrimary)
+                        Text("Onda verde cruda, perfusión, calidad de contacto y modulación respiratoria.")
+                            .font(ImprovingFont.caption(10.5))
+                            .foregroundColor(BevelColors.textSecondary)
+                            .lineLimit(2)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(BevelColors.textMuted)
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.cardSubtle))
+                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.6))
+            }
+            .buttonStyle(.plain)
+            .disabled(!canRunBleCommand || store.preferredWhoopModel == .whoop5mg)
+            .opacity((canRunBleCommand && store.preferredWhoopModel != .whoop5mg) ? 1.0 : 0.52)
+
+            // 2. 7 Native WHOOP 4.0 Haptic Patterns Tester (cmd 79)
+            DisclosureGroup(isExpanded: $showHapticPatternsExpanded) {
+                VStack(alignment: .leading, spacing: 7) {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                        ForEach(WhoopHapticPattern.allCases) { pattern in
+                            Button {
+                                AppHaptics.selection()
+                                store.sendWhoopHapticPattern(pattern)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "iphone.radiowaves.left.and.right")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundColor(BevelColors.periwinkleStart)
+                                        Text(pattern.spanishName)
+                                            .font(ImprovingFont.caption(11))
+                                            .fontWeight(.semibold)
+                                            .foregroundColor(BevelColors.textPrimary)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.85)
+                                    }
+                                    Text(pattern.subtitle)
+                                        .font(ImprovingFont.caption(9.5))
+                                        .foregroundColor(BevelColors.textMuted)
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 7)
+                                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.card))
+                                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.6))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!canRunBleCommand)
+                        }
+                    }
+
+                    HStack {
+                        Text("Pulsa cualquier patrón para probar el motor háptico en tu muñeca.")
+                            .font(ImprovingFont.caption(10))
+                            .foregroundColor(BevelColors.textMuted)
+                        Spacer()
+                        Button {
+                            store.stopWhoopHaptics()
+                        } label: {
+                            Text("Detener")
+                                .font(ImprovingFont.caption(10.5))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.coralHigh)
+                        }
+                        .disabled(!canRunBleCommand)
+                    }
+                }
+                .padding(.top, 6)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "bell.and.waves.left.and.right.fill")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(BevelColors.periwinkleStart)
+                    Text("Probar 7 patrones hápticos WHOOP (cmd 79)")
+                        .font(ImprovingFont.caption(11.5))
+                        .fontWeight(.semibold)
+                        .foregroundColor(BevelColors.textPrimary)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.cardSubtle))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.6))
+
+            // 3. Body Location Probe (cmd 84) & BLE Strap Rename (cmd 77)
+            HStack(spacing: 8) {
+                Button {
+                    AppHaptics.lightImpact()
+                    store.probeWhoopBodyLocation()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "figure.stand")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Ubicación (cmd 84)")
+                            .font(ImprovingFont.caption(11.5))
+                            .fontWeight(.semibold)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .foregroundColor(BevelColors.skyBlue)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.skySoftBg))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canRunBleCommand)
+                .opacity(canRunBleCommand ? 1.0 : 0.5)
+
+                Button(action: onOpenRename) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "pencil.line")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Renombrar BLE")
+                            .font(ImprovingFont.caption(11.5))
+                            .fontWeight(.semibold)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .foregroundColor(BevelColors.textPrimary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.cardSubtle))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canRunBleCommand || store.preferredWhoopModel == .whoop5mg)
+                .opacity((canRunBleCommand && store.preferredWhoopModel != .whoop5mg) ? 1.0 : 0.5)
+            }
+
+            if let loc = telemetry.latestBodyLocation {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundColor(BevelColors.emeraldEnd)
+                        Text("Ubicación detectada: \(loc.spanishLabel)")
+                            .font(ImprovingFont.caption(11))
+                            .fontWeight(.semibold)
+                            .foregroundColor(BevelColors.textPrimary)
+                        if let conf = loc.confidenceRaw {
+                            Text("· conf \(conf)")
+                                .font(ImprovingFont.caption(10.5))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textSecondary)
+                        }
+                        Spacer()
+                        Button(showRawLocationReport ? "Ocultar" : "Detalle") {
+                            showRawLocationReport.toggle()
+                        }
+                        .font(ImprovingFont.caption(10))
+                        .foregroundColor(BevelColors.skyBlue)
+                    }
+                    if showRawLocationReport {
+                        Text(loc.rawReport)
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundColor(BevelColors.textSecondary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(9)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.cardSubtle))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.6))
+            }
+        }
+        .padding(.top, 4)
+    }
+}
+
+private struct WhoopOpticalPpgMonitorSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    var store: ImprovingStore
+    var telemetry: LiveBleTelemetryState
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    // Live oscilloscope card
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(telemetry.isLiveOpticalStreaming ? BevelColors.emeraldEnd : BevelColors.textMuted)
+                                    .frame(width: 8, height: 8)
+                                Text(telemetry.isLiveOpticalStreaming ? "FLUJO ÓPTICO PPG · ~437 Hz" : "MONITOR ÓPTICO DETENIDO")
+                                    .font(ImprovingFont.microLabel(10))
+                                    .foregroundColor(telemetry.isLiveOpticalStreaming ? BevelColors.emeraldEnd : BevelColors.textMuted)
+                            }
+                            Spacer()
+                            Text("\(telemetry.liveOpticalPacketsCount) paq.")
+                                .font(ImprovingFont.microLabel(10))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textMuted)
+                        }
+
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(Color.black.opacity(0.88))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .strokeBorder(BevelColors.emeraldEnd.opacity(0.28), lineWidth: 1)
+                                )
+
+                            Canvas { context, size in
+                                // Subtle diagnostic grid
+                                let rows = 4
+                                let cols = 6
+                                for r in 1..<rows {
+                                    let y = size.height * CGFloat(r) / CGFloat(rows)
+                                    var p = Path()
+                                    p.move(to: CGPoint(x: 0, y: y))
+                                    p.addLine(to: CGPoint(x: size.width, y: y))
+                                    context.stroke(p, with: .color(.white.opacity(0.06)), lineWidth: 0.8)
+                                }
+                                for c in 1..<cols {
+                                    let x = size.width * CGFloat(c) / CGFloat(cols)
+                                    var p = Path()
+                                    p.move(to: CGPoint(x: x, y: 0))
+                                    p.addLine(to: CGPoint(x: x, y: size.height))
+                                    context.stroke(p, with: .color(.white.opacity(0.06)), lineWidth: 0.8)
+                                }
+
+                                let pts = telemetry.liveOpticalWaveform
+                                guard pts.count >= 2 else { return }
+                                let midY = size.height * 0.5
+                                let amp = size.height * 0.40
+                                let stepX = size.width / CGFloat(max(pts.count - 1, 1))
+                                var path = Path()
+                                for (idx, v) in pts.enumerated() {
+                                    let x = CGFloat(idx) * stepX
+                                    let y = midY - CGFloat(v) * amp
+                                    if idx == 0 {
+                                        path.move(to: CGPoint(x: x, y: y))
+                                    } else {
+                                        path.addLine(to: CGPoint(x: x, y: y))
+                                    }
+                                }
+                                context.stroke(
+                                    path,
+                                    with: .color(BevelColors.emeraldEnd.opacity(0.28)),
+                                    style: StrokeStyle(lineWidth: 5.5, lineCap: .round, lineJoin: .round)
+                                )
+                                context.stroke(
+                                    path,
+                                    with: .color(BevelColors.greenPrimary),
+                                    style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round)
+                                )
+                            }
+                            .padding(.vertical, 10)
+                            .padding(.horizontal, 6)
+
+                            if telemetry.liveOpticalWaveform.count < 2 {
+                                VStack(spacing: 6) {
+                                    Image(systemName: "waveform.path.ecg")
+                                        .font(.system(size: 24))
+                                        .foregroundColor(BevelColors.emeraldEnd.opacity(0.7))
+                                    Text(telemetry.isLiveOpticalStreaming ? "Esperando paquetes PPG (variante 1921)…" : "Pulsa «Iniciar» para ver tu pulso óptico crudo")
+                                        .font(ImprovingFont.caption(11.5))
+                                        .foregroundColor(.white.opacity(0.72))
+                                        .multilineTextAlignment(.center)
+                                }
+                                .padding()
+                            }
+                        }
+                        .frame(height: 190)
+
+                        HStack(spacing: 8) {
+                            Image(systemName: telemetry.liveOpticalPulseDetected ? "checkmark.seal.fill" : "exclamationmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundColor(telemetry.liveOpticalPulseDetected ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                            Text(telemetry.liveOpticalPulseDetected ? "Contacto óptico válido · pulso arterial detectado" : "Sin pulso claro aún · ajusta la correa sobre la piel")
+                                .font(ImprovingFont.caption(11.5))
+                                .foregroundColor(BevelColors.textSecondary)
+                        }
+                    }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(BevelColors.card))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+
+                    // Live PPG metrics grid
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                        opticalMetricTile(
+                            title: "PULSO PPG",
+                            value: telemetry.liveOpticalEstimatedBpm.map { "\($0) ppm" } ?? (telemetry.liveHrBpm.map { "\($0) ppm" } ?? "--"),
+                            accent: BevelColors.coralHigh
+                        )
+                        opticalMetricTile(
+                            title: "PERFUSIÓN",
+                            value: "\(telemetry.liveOpticalPerfusionPct) %",
+                            accent: BevelColors.emeraldEnd
+                        )
+                        opticalMetricTile(
+                            title: "CALIDAD SEÑAL",
+                            value: "\(telemetry.liveOpticalQualityPct) %",
+                            accent: BevelColors.skyBlue
+                        )
+                        opticalMetricTile(
+                            title: "MODULACIÓN RESP.",
+                            value: telemetry.liveOpticalRespRpm.map { String(format: "%.1f rpm", locale: Locale(identifier: "es_ES"), $0) } ?? "--",
+                            accent: BevelColors.periwinkleStart
+                        )
+                    }
+
+                    // Start / Stop control
+                    Button {
+                        AppHaptics.lightImpact()
+                        if telemetry.isLiveOpticalStreaming {
+                            store.stopWhoopOpticalMonitor()
+                        } else {
+                            store.startWhoopOpticalMonitor()
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: telemetry.isLiveOpticalStreaming ? "stop.circle.fill" : "play.circle.fill")
+                            Text(telemetry.isLiveOpticalStreaming ? "Detener monitor óptico" : "Iniciar monitor óptico (437 Hz)")
+                        }
+                        .font(ImprovingFont.caption(13.5))
+                        .fontWeight(.bold)
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(
+                            Capsule().fill(telemetry.isLiveOpticalStreaming ? BevelColors.coralHigh : BevelColors.emeraldEnd)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!store.whoopConnected || telemetry.isOffloadingHistory)
+
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "battery.75percent")
+                            .font(.system(size: 12))
+                            .foregroundColor(BevelColors.amberStart)
+                            .padding(.top, 1)
+                        Text("El flujo óptico crudo (~437 Hz, 419 muestras/paq.) se desactiva automáticamente al cerrar esta pantalla, pasar a segundo plano o iniciar un entreno VBT para proteger la batería y la memoria flash de la WHOOP 4.0.")
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(BevelColors.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(11)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.amberSoftBg))
+                }
+                .padding(16)
+            }
+            .background(BevelColors.canvas.ignoresSafeArea())
+            .navigationTitle("Monitor Óptico PPG")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Cerrar") {
+                        store.stopWhoopOpticalMonitor()
+                        dismiss()
+                    }
+                }
+            }
+            .onAppear {
+                if store.whoopConnected && !telemetry.isOffloadingHistory && !telemetry.isLiveOpticalStreaming {
+                    store.startWhoopOpticalMonitor()
+                }
+            }
+            .onDisappear {
+                store.stopWhoopOpticalMonitor()
+            }
+        }
+    }
+
+    private func opticalMetricTile(title: String, value: String, accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(ImprovingFont.microLabel(9.5))
+                .foregroundColor(BevelColors.textMuted)
+            Text(value)
+                .font(ImprovingFont.metricTile(19))
+                .monospacedDigit()
+                .foregroundColor(accent)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.card))
+        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+    }
+}
+
+private struct WhoopRenameStrapSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let currentName: String
+    @Binding var draft: String
+    @Binding var showConfirmAlert: Bool
+    let onConfirmRename: (String) -> Void
+
+    private var trimmedDraft: String {
+        draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var utf8Bytes: Int {
+        trimmedDraft.utf8.count
+    }
+
+    private var isValidName: Bool {
+        !trimmedDraft.isEmpty && utf8Bytes <= WhoopCommand.maxAdvertisingNameBytes
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Nombre actual: \(currentName)")
+                    .font(ImprovingFont.caption(12))
+                    .foregroundColor(BevelColors.textSecondary)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    TextField("Ej. WHOOP Aitor", text: $draft)
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+
+                    HStack {
+                        Text("Máximo 24 bytes UTF-8 (límite BLE 4.0).")
+                            .font(ImprovingFont.caption(10.5))
+                            .foregroundColor(BevelColors.textMuted)
+                        Spacer()
+                        Text("\(utf8Bytes)/\(WhoopCommand.maxAdvertisingNameBytes) B")
+                            .font(ImprovingFont.microLabel(10))
+                            .monospacedDigit()
+                            .foregroundColor(utf8Bytes > WhoopCommand.maxAdvertisingNameBytes ? BevelColors.coralHigh : BevelColors.textSecondary)
+                    }
+                }
+
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12))
+                        .foregroundColor(BevelColors.amberStart)
+                        .padding(.top, 1)
+                    Text("WHOOP 4.0 se reiniciará unos segundos para aplicar el nuevo nombre de anuncio Bluetooth (cmd 77) y volverá a conectarse automáticamente.")
+                        .font(ImprovingFont.caption(11))
+                        .foregroundColor(BevelColors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.amberSoftBg))
+
+                Spacer()
+
+                Button {
+                    showConfirmAlert = true
+                } label: {
+                    Text("Aplicar nuevo nombre BLE")
+                        .font(ImprovingFont.caption(13.5))
+                        .fontWeight(.bold)
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Capsule().fill(isValidName ? BevelColors.emeraldEnd : BevelColors.textMuted))
+                }
+                .buttonStyle(.plain)
+                .disabled(!isValidName)
+            }
+            .padding(16)
+            .background(BevelColors.canvas.ignoresSafeArea())
+            .navigationTitle("Renombrar WHOOP 4.0")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Cancelar") { dismiss() }
+                }
+            }
+            .alert("¿Renombrar pulsera a «\(trimmedDraft)»?", isPresented: $showConfirmAlert) {
+                Button("Cancelar", role: .cancel) {}
+                Button("Renombrar y reiniciar") {
+                    onConfirmRename(trimmedDraft)
+                }
+            } message: {
+                Text("La WHOOP 4.0 aplicará el nombre mediante el comando 77, se reiniciará brevemente y reconectará sola.")
+            }
+        }
     }
 }

@@ -1558,8 +1558,74 @@ extension ImprovingStore {
         persistState()
     }
 
+    func setWhoopWorkoutHaptics(_ enabled: Bool) {
+        whoopWorkoutHapticsEnabled = enabled
+        persistState()
+    }
+
     func sendWhoopHapticTest() {
         whoopBleReader.sendHapticTest()
+    }
+
+    func sendWhoopHapticPattern(_ pattern: WhoopHapticPattern, loops: Int? = nil) {
+        whoopBleReader.sendHapticPattern(pattern, loops: loops)
+    }
+
+    func triggerWhoopWorkoutHapticIfEnabled(_ pattern: WhoopHapticPattern, loops: Int? = nil) {
+        guard whoopWorkoutHapticsEnabled, whoopConnected, !whoopOffloadingHistory else { return }
+        whoopBleReader.sendHapticPattern(pattern, loops: loops)
+    }
+
+    func stopWhoopHaptics() {
+        whoopBleReader.stopHaptics()
+    }
+
+    func startWhoopOpticalMonitor() {
+        guard whoopConnected else {
+            appendBleLog("Conecta tu WHOOP 4.0 antes de abrir el monitor óptico PPG")
+            return
+        }
+        guard !whoopOffloadingHistory else {
+            appendBleLog("Espera a que termine la sincronización antes de iniciar el monitor óptico PPG")
+            return
+        }
+        guard !liveStrengthSession.isSessionActive else {
+            appendBleLog("Monitor óptico PPG no disponible durante una sesión de fuerza VBT 100 Hz")
+            return
+        }
+        whoopOpticalAnalyzer.reset()
+        liveBleTelemetry.liveOpticalWaveform = []
+        liveBleTelemetry.liveOpticalEstimatedBpm = nil
+        liveBleTelemetry.liveOpticalRespRpm = nil
+        liveBleTelemetry.liveOpticalQualityPct = 0
+        liveBleTelemetry.liveOpticalPerfusionPct = 0
+        liveBleTelemetry.liveOpticalPulseDetected = false
+        liveBleTelemetry.liveOpticalPacketsCount = 0
+        whoopBleReader.startLiveOpticalStream()
+    }
+
+    func stopWhoopOpticalMonitor() {
+        whoopBleReader.stopLiveOpticalStream()
+        liveBleTelemetry.isLiveOpticalStreaming = false
+    }
+
+    func probeWhoopBodyLocation() {
+        guard whoopConnected else {
+            appendBleLog("Conecta tu WHOOP para consultar la ubicación corporal")
+            return
+        }
+        whoopBleReader.probeBodyLocationAndStatus()
+    }
+
+    @discardableResult
+    func renameWhoopStrap(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let ok = whoopBleReader.renameStrapHarvard(trimmed)
+        if ok {
+            presentSyncBanner(.notice("Renombrando WHOOP… se reiniciará"), autoDismissAfter: 3.0)
+        }
+        return ok
     }
 
     func abortWhoopSync() {
@@ -1683,6 +1749,9 @@ extension ImprovingStore {
                     self.whoopLiveHrBpm = nil
                     self.whoopIsCharging = false
                     self.whoopBatteryPackPct = nil
+                    self.liveBleTelemetry.isLiveOpticalStreaming = false
+                    self.liveBleTelemetry.liveOpticalPulseDetected = false
+                    self.whoopOpticalAnalyzer.reset()
                     self.whoopLastRealtimeRrEpoch = 0
                     self.whoopLiveRrActiveSource = nil
                     self.whoopLiveRrBinId = nil
@@ -1765,6 +1834,24 @@ extension ImprovingStore {
                 }
                 self.updateWhoopOffloadSystemProtection(active: active)
                 if !active { self.applyDeferredWhoopSetupIfIdle() }
+            }
+            .store(in: &cancellables)
+
+        whoopBleReader.$isLiveOpticalStreaming
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] streaming in
+                self?.liveBleTelemetry.isLiveOpticalStreaming = streaming
+            }
+            .store(in: &cancellables)
+
+        whoopBleReader.$latestBodyLocation
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] loc in
+                if let loc {
+                    self?.liveBleTelemetry.latestBodyLocation = loc
+                }
             }
             .store(in: &cancellables)
 
@@ -1969,6 +2056,26 @@ extension ImprovingStore {
                         if let transition = WhoopBLEReader.interpretChargingTransition(eventKind: ev.kind) {
                             self.whoopIsCharging = transition
                             if !transition { self.whoopBatteryPackPct = nil }
+                        } else if ev.kind.hasPrefix("WRIST_OFF") {
+                            let wasOn = (self.whoopSkinContactDetected != false)
+                            self.whoopSkinContactDetected = false
+                            self.whoopLiveHrBpm = nil
+                            if self.whoopOffWristSinceEpoch == nil {
+                                self.whoopOffWristSinceEpoch = Double(ev.ts > 1_700_000_000 ? ev.ts : Int(nowTs))
+                            }
+                            if wasOn {
+                                self.appendBleLog("WHOOP retirada de la muñeca (WRIST_OFF)")
+                                self.evaluateAutoSensorFusionModeIfNeeded(force: true)
+                            }
+                        } else if ev.kind.hasPrefix("WRIST_ON") {
+                            let wasOff = (self.whoopSkinContactDetected == false)
+                            self.whoopSkinContactDetected = true
+                            self.whoopOffWristSinceEpoch = nil
+                            self.whoopLastWornSignalEpoch = max(self.whoopLastWornSignalEpoch ?? 0, nowTs)
+                            if wasOff {
+                                self.appendBleLog("WHOOP colocada en la muñeca (WRIST_ON)")
+                                self.evaluateAutoSensorFusionModeIfNeeded(force: true)
+                            }
                         }
                     }
                     if let battCharging = streams.battery.last?.charging {
@@ -1997,6 +2104,17 @@ extension ImprovingStore {
                     }
                 case .rawImu(let batch, _):
                     self.liveStrengthSession.ingestWhoopImuBatch(batch, store: self)
+                case .rawOptical(let batch, _):
+                    let metrics = self.whoopOpticalAnalyzer.ingest(batch)
+                    self.liveBleTelemetry.liveOpticalWaveform = metrics.waveformTail
+                    self.liveBleTelemetry.liveOpticalEstimatedBpm = metrics.estimatedBpm
+                    self.liveBleTelemetry.liveOpticalRespRpm = metrics.estimatedRespRpm
+                    self.liveBleTelemetry.liveOpticalQualityPct = metrics.signalQualityPct
+                    self.liveBleTelemetry.liveOpticalPerfusionPct = metrics.perfusionPct
+                    self.liveBleTelemetry.liveOpticalPulseDetected = metrics.pulseDetected
+                    self.liveBleTelemetry.liveOpticalPacketsCount += 1
+                case .bodyLocation(let reading):
+                    self.liveBleTelemetry.latestBodyLocation = reading
                 case .historicalChunk(_, _, let endData, let streams, let persistedRowId):
                     self.ingestWhoopHistoricalChunk(streams: streams, endData: endData, persistedRowId: persistedRowId)
                 case .historicalComplete:

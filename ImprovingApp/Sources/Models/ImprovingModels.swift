@@ -1062,6 +1062,8 @@ struct SleepSessionDetail: Codable, Equatable {
     /// so the user can optionally toggle an overlay comparison in `SleepSessionDetailScreen`.
     var watchComparisonHrSamples: [TimedBiometricPoint]? = nil
     var watchComparisonHrvSamples: [TimedBiometricPoint]? = nil
+    /// Number of distinct nocturnal bright-light interruptions detected by WHOOP 4.0 ambient sensor during sleep.
+    var nocturnalLightSpikesCount: Int? = nil
 }
 
 enum JournalCheckState: String, Codable {
@@ -2747,6 +2749,14 @@ struct WhoopBleFiveMinBin: Codable, Equatable, Hashable {
     /// Exact Unix second span covered by `rmssdMs`/`rrBeatCount` inside this 5-min bin for idempotent chunk merging.
     var rrSpanStartSec: Int? = nil
     var rrSpanEndSec: Int? = nil
+    /// WHOOP 4.0 v24 optical wear & environmental fields (optional, backward-compatible):
+    /// `offWristSec` = seconds flagged off-wrist (`skin_contact == 0` or `WRIST_OFF -> WRIST_ON`),
+    /// `meanSignalQuality` = mean optical PPG `signal_quality@82` ADC score,
+    /// `ambientLightMedian`/`ambientLightMax` = median & peak bedroom/daytime `ambient@74` ADC reading.
+    var offWristSec: Int? = nil
+    var meanSignalQuality: Int? = nil
+    var ambientLightMedian: Int? = nil
+    var ambientLightMax: Int? = nil
 
     enum CodingKeys: String, CodingKey {
         case minuteOfDay, epochSec, avgHrBpm, minHrBpm, maxHrBpm, hrSampleCount
@@ -2754,6 +2764,7 @@ struct WhoopBleFiveMinBin: Codable, Equatable, Hashable {
         case hrSumBpm, isHistoricalAuthoritative, hrBpm5HistogramSec, minuteHrValues
         case hfPowerMs2, lfHfRatio, baevskySi, dynAccelG, rrOverCountRejected
         case rrSpanStartSec, rrSpanEndSec
+        case offWristSec, meanSignalQuality, ambientLightMedian, ambientLightMax
     }
 
     init(
@@ -2779,7 +2790,11 @@ struct WhoopBleFiveMinBin: Codable, Equatable, Hashable {
         dynAccelG: Double? = nil,
         rrOverCountRejected: Bool? = nil,
         rrSpanStartSec: Int? = nil,
-        rrSpanEndSec: Int? = nil
+        rrSpanEndSec: Int? = nil,
+        offWristSec: Int? = nil,
+        meanSignalQuality: Int? = nil,
+        ambientLightMedian: Int? = nil,
+        ambientLightMax: Int? = nil
     ) {
         self.minuteOfDay = minuteOfDay
         self.epochSec = epochSec
@@ -2804,6 +2819,10 @@ struct WhoopBleFiveMinBin: Codable, Equatable, Hashable {
         self.rrOverCountRejected = rrOverCountRejected
         self.rrSpanStartSec = rrSpanStartSec
         self.rrSpanEndSec = rrSpanEndSec
+        self.offWristSec = offWristSec
+        self.meanSignalQuality = meanSignalQuality
+        self.ambientLightMedian = ambientLightMedian
+        self.ambientLightMax = ambientLightMax
     }
 
     init(from decoder: Decoder) throws {
@@ -2831,6 +2850,10 @@ struct WhoopBleFiveMinBin: Codable, Equatable, Hashable {
         rrOverCountRejected = try c.decodeIfPresent(Bool.self, forKey: .rrOverCountRejected)
         rrSpanStartSec = try c.decodeIfPresent(Int.self, forKey: .rrSpanStartSec)
         rrSpanEndSec = try c.decodeIfPresent(Int.self, forKey: .rrSpanEndSec)
+        offWristSec = try c.decodeIfPresent(Int.self, forKey: .offWristSec)
+        meanSignalQuality = try c.decodeIfPresent(Int.self, forKey: .meanSignalQuality)
+        ambientLightMedian = try c.decodeIfPresent(Int.self, forKey: .ambientLightMedian)
+        ambientLightMax = try c.decodeIfPresent(Int.self, forKey: .ambientLightMax)
     }
 }
 

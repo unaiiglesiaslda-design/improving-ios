@@ -1802,4 +1802,246 @@ final class MasterplanM1ToM4Tests: XCTestCase {
         XCTAssertFalse(status.isProvisional)
         XCTAssertTrue(status.summary.hasPrefix("Sellada"))
     }
+
+    func testWhoop4RawOpticalDecoderAndWaveAnalyzer() throws {
+        // Build a synthetic WHOOP 4.0 type-43 optical packet (`data_len == 1921`, `declaredLen == 1928`)
+        func makeOpticalFrame(baseTs: UInt32, amplitude: Double, freqHz: Double, phaseOffset: Double = 0) -> [UInt8] {
+            let declaredLen = 1928
+            var f = [UInt8](repeating: 0, count: declaredLen + 4)
+            f[0] = 0xAA
+            f[1] = UInt8(declaredLen & 0xFF)
+            f[2] = UInt8((declaredLen >> 8) & 0xFF)
+            f[4] = Whoop4RawOptical.packetType // 43
+            f[11] = UInt8(baseTs & 0xFF)
+            f[12] = UInt8((baseTs >> 8) & 0xFF)
+            f[13] = UInt8((baseTs >> 16) & 0xFF)
+            f[14] = UInt8((baseTs >> 24) & 0xFF)
+            for i in 0..<Whoop4RawOptical.sampleCount {
+                let t = Double(i) / Double(Whoop4RawOptical.sampleRateHz)
+                let val = Int((amplitude * sin(2.0 * Double.pi * freqHz * t + phaseOffset)).rounded())
+                let raw24 = val < 0 ? (val + 0x1000000) : val
+                let off = 42 + i * 4
+                f[off] = UInt8(raw24 & 0xFF)
+                f[off + 1] = UInt8((raw24 >> 8) & 0xFF)
+                f[off + 2] = UInt8((raw24 >> 16) & 0xFF)
+                f[off + 3] = 0x01
+            }
+            return f
+        }
+
+        // 1. Pulsatile 60 BPM (1.0 Hz) green PPG waveform decodes 419 s24 samples and estimates ~60 bpm
+        var analyzer = WhoopOpticalWaveAnalyzer()
+        var lastMetrics: WhoopOpticalLiveMetrics = .empty
+        for sec in 0..<4 {
+            let phase = Double(sec) * Double(Whoop4RawOptical.sampleCount) / Double(Whoop4RawOptical.sampleRateHz) * 2.0 * Double.pi * 1.0
+            let raw = makeOpticalFrame(baseTs: 1_765_300_000 + UInt32(sec), amplitude: 4500.0, freqHz: 1.0, phaseOffset: phase)
+            let batch = try XCTUnwrap(Whoop4RawOptical.decode(raw))
+            XCTAssertEqual(batch.samples.count, 419)
+            XCTAssertTrue(batch.pulseDetected)
+            XCTAssertGreaterThanOrEqual(batch.perfusionPct, 40)
+            lastMetrics = analyzer.ingest(batch)
+        }
+        let estBpm = try XCTUnwrap(lastMetrics.estimatedBpm)
+        XCTAssertTrue((55...65).contains(estBpm), "1.0 Hz synthetic PPG must estimate ~60 bpm (got \(estBpm))")
+        XCTAssertGreaterThanOrEqual(lastMetrics.signalQualityPct, 50)
+
+        // 2. Air / off-wrist flatline must report pulseDetected = false and perfusion = 0
+        let airFrame = makeOpticalFrame(baseTs: 1_765_300_010, amplitude: 15.0, freqHz: 1.0)
+        let airBatch = try XCTUnwrap(Whoop4RawOptical.decode(airFrame))
+        XCTAssertFalse(airBatch.pulseDetected)
+        XCTAssertEqual(airBatch.perfusionPct, 0)
+    }
+
+    func testWhoop4HistoricalSkinContactWristEventsSignalQualityAndAmbientLight() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let wakeDate = cal.date(from: DateComponents(year: 2026, month: 12, day: 10, hour: 0, minute: 0))!
+        let dayStart = Int(wakeDate.timeIntervalSince1970)
+        let wakeIso = "2026-12-10"
+
+        // Bin A (01:00..01:05): On-wrist (`skinContact = 64`), high `signalQuality = 3000`, valid HR = 54 & clean RR -> KEPT!
+        let binAStart = dayStart + 60 * 60
+        var hrSamples: [HRSample] = []
+        var rrSamples: [RRInterval] = []
+        var scSamples: [SkinContactSample] = []
+        var sqSamples: [SignalQualitySample] = []
+        var ambSamples: [AmbientLightSample] = []
+        for s in 0..<45 {
+            let ts = binAStart + s
+            hrSamples.append(HRSample(ts: ts, bpm: 54))
+            rrSamples.append(RRInterval(ts: ts, rrMs: (s % 2 == 0) ? 1080 : 1140, srcChannel: .whoop4Historical))
+            scSamples.append(SkinContactSample(ts: ts, raw: 64))
+            sqSamples.append(SignalQualitySample(ts: ts, raw: 3000))
+            ambSamples.append(AmbientLightSample(ts: ts, raw: 8))
+        }
+
+        // Bin B (01:05..01:10): Off-wrist (`skinContact = 0`), bogus HR = 138 & bogus RR -> REJECTED!
+        let binBStart = dayStart + 65 * 60
+        for s in 0..<200 {
+            let ts = binBStart + s
+            hrSamples.append(HRSample(ts: ts, bpm: 138))
+            rrSamples.append(RRInterval(ts: ts, rrMs: 440, srcChannel: .whoop4Historical))
+            scSamples.append(SkinContactSample(ts: ts, raw: 0))
+        }
+
+        // Bin C (01:10..01:15): Inside WRIST_OFF(10) -> WRIST_ON(9) event span -> bogus HR REJECTED!
+        let binCStart = dayStart + 70 * 60
+        let events: [WhoopEvent] = [
+            WhoopEvent(ts: binCStart, kind: "WRIST_OFF(10)", payload: [:]),
+            WhoopEvent(ts: binCStart + 240, kind: "WRIST_ON(9)", payload: [:])
+        ]
+        for s in 10..<60 {
+            hrSamples.append(HRSample(ts: binCStart + s, bpm: 118))
+        }
+
+        // Bin D (01:15..01:20): On-wrist (`skinContact = 64`), optical dropout (`signalQuality = 10`) -> HR kept, RMSSD gated nil!
+        let binDStart = dayStart + 75 * 60
+        for s in 0..<45 {
+            let ts = binDStart + s
+            hrSamples.append(HRSample(ts: ts, bpm: 58))
+            rrSamples.append(RRInterval(ts: ts, rrMs: (s % 2 == 0) ? 980 : 1060, srcChannel: .whoop4Historical))
+            scSamples.append(SkinContactSample(ts: ts, raw: 64))
+            sqSamples.append(SignalQualitySample(ts: ts, raw: 10))
+        }
+
+        let streams = Streams(
+            hr: hrSamples,
+            rr: rrSamples,
+            events: events,
+            skinContact: scSamples,
+            ambientLight: ambSamples,
+            signalQuality: sqSamples
+        )
+
+        var cache: [String: WhoopBleDailySensorCache] = [:]
+        _ = DualSensorFusionEngine.ingestStreamsIntoCache(
+            streams,
+            family: .whoop4,
+            cache: &cache,
+            isHistoricalOffload: true,
+            calendar: cal,
+            nowEpoch: Int64(dayStart + 12 * 3600)
+        )
+
+        let bins = try XCTUnwrap(cache[wakeIso]?.binsByMinute)
+        let binA = try XCTUnwrap(bins[60])
+        XCTAssertEqual(binA.avgHrBpm, 54.0, accuracy: 0.2)
+        XCTAssertNotNil(binA.rmssdMs, "On-wrist high signal_quality bin must preserve RMSSD")
+        XCTAssertEqual(binA.meanSignalQuality, 3000)
+        XCTAssertEqual(binA.ambientLightMedian, 8)
+
+        let binB = try XCTUnwrap(bins[65])
+        XCTAssertEqual(binB.avgHrBpm, 0.0, "Off-wrist skin_contact==0 HR must be completely filtered out")
+        XCTAssertNil(binB.rmssdMs, "Off-wrist skin_contact==0 RR must not compute RMSSD")
+        XCTAssertEqual(binB.offWristSec, 200)
+
+        let binC = try XCTUnwrap(bins[70])
+        XCTAssertEqual(binC.avgHrBpm, 0.0, "WRIST_OFF -> WRIST_ON event span must filter bogus HR")
+        XCTAssertGreaterThanOrEqual(binC.offWristSec ?? 0, 40)
+
+        let binD = try XCTUnwrap(bins[75])
+        XCTAssertEqual(binD.avgHrBpm, 58.0, accuracy: 0.2)
+        XCTAssertNil(binD.rmssdMs, "Low optical signal_quality <= 50 must gate RMSSD out")
+
+        // Ambient light intelligence: lit room until 23:00 -> dark 23:05..07:00 with 1 spike at 02:30 -> sleepStart 23:20
+        let prevStart = Int64(dayStart - 24 * 3600)
+        let sleepStart = prevStart + 23 * 3600 + 20 * 60 // 23:20
+        let sleepEnd = Int64(dayStart) + 7 * 3600        // 07:00
+        var nightBins: [WhoopBleFiveMinBin] = []
+        // 22:30..23:00 lit bedroom (ambient ~320)
+        for m in stride(from: 22 * 60 + 30, to: 23 * 60 + 5, by: 5) {
+            nightBins.append(WhoopBleFiveMinBin(
+                minuteOfDay: m, epochSec: prevStart + Int64(m * 60),
+                avgHrBpm: 62, minHrBpm: 60, maxHrBpm: 65, hrSampleCount: 60,
+                ambientLightMedian: 320, ambientLightMax: 360
+            ))
+        }
+        // 23:05..07:00 dark bedroom (ambient ~8), with one bright phone/bathroom spike at 02:30 (max 450)
+        var ep = prevStart + 23 * 3600 + 5 * 60
+        while ep <= sleepEnd {
+            let isSpike = (ep == Int64(dayStart) + 2 * 3600 + 30 * 60)
+            let mod = Int(((ep - prevStart) / 60) % 1440)
+            nightBins.append(WhoopBleFiveMinBin(
+                minuteOfDay: mod, epochSec: ep,
+                avgHrBpm: 52, minHrBpm: 50, maxHrBpm: 55, hrSampleCount: 60,
+                ambientLightMedian: isSpike ? 180 : 8,
+                ambientLightMax: isSpike ? 450 : 12
+            ))
+            ep += 300
+        }
+
+        let detectedLightsOut = try XCTUnwrap(
+            DualSensorFusionEngine.detectAmbientLightsOutEpoch(sleepStartEpoch: sleepStart, nightBins: nightBins)
+        )
+        XCTAssertEqual(detectedLightsOut, prevStart + 23 * 3600 + 5 * 60, "Lights-out must lock onto the first dark 5-min bin (23:05)")
+
+        let resolvedAmb = try XCTUnwrap(SmartWakeEngine.resolveSleepLatency(
+            explicitLightsOutDate: nil,
+            asleepStartDate: Date(timeIntervalSince1970: TimeInterval(sleepStart)),
+            ambientLightsOutDate: Date(timeIntervalSince1970: TimeInterval(detectedLightsOut))
+        ))
+        XCTAssertEqual(resolvedAmb.latencyMinutes, 15)
+        XCTAssertEqual(resolvedAmb.sourceLabel, "Luz ambiental WHOOP")
+
+        // Explicit manual lights-out still takes priority over ambient sensor!
+        let resolvedManual = try XCTUnwrap(SmartWakeEngine.resolveSleepLatency(
+            explicitLightsOutDate: Date(timeIntervalSince1970: TimeInterval(sleepStart - 10 * 60)),
+            asleepStartDate: Date(timeIntervalSince1970: TimeInterval(sleepStart)),
+            ambientLightsOutDate: Date(timeIntervalSince1970: TimeInterval(detectedLightsOut))
+        ))
+        XCTAssertEqual(resolvedManual.latencyMinutes, 10)
+        XCTAssertEqual(resolvedManual.sourceLabel, "Luces apagadas")
+
+        let spikes = try XCTUnwrap(DualSensorFusionEngine.countNocturnalLightSpikes(
+            sleepStartEpoch: sleepStart, sleepEndEpoch: sleepEnd, nightBins: nightBins
+        ))
+        XCTAssertEqual(spikes, 1, "Single nocturnal bright-light interruption at 02:30 must count as 1 spike")
+
+        // Daytime outdoor daylight fallback (6 bright bins >= 2500 ADC = 30 min)
+        let brightDayBins = (0..<6).map { i in
+            WhoopBleFiveMinBin(
+                minuteOfDay: 12 * 60 + i * 5,
+                epochSec: Int64(dayStart + (12 * 60 + i * 5) * 60),
+                avgHrBpm: 72, minHrBpm: 68, maxHrBpm: 78, hrSampleCount: 60,
+                ambientLightMedian: 4200, ambientLightMax: 5000
+            )
+        }
+        XCTAssertEqual(
+            DualSensorFusionEngine.estimateWhoopDaylightMinutes(dayBins: brightDayBins, sleepStartEpoch: sleepStart, sleepEndEpoch: sleepEnd),
+            30
+        )
+    }
+
+    func testWhoop4HapticsBodyLocationAndAdvertisingRenamePayloads() {
+        // 1. All 7 native WHOOP 4.0 preset haptic patterns (`RUN_HAPTICS_PATTERN` cmd 79)
+        XCTAssertEqual(WhoopHapticPattern.allCases.count, 7)
+        XCTAssertEqual(WhoopHapticPattern.velocityLossAlert.whoop4Payload(), [0x03, 0x02, 0x00, 0x00, 0x00])
+        XCTAssertEqual(WhoopHapticPattern.restReady.whoop4Payload(loops: 3), [0x02, 0x03, 0x00, 0x00, 0x00])
+        XCTAssertEqual(WhoopHapticPattern.strongAlarm.whoop4Payload(loops: 9), [0x06, 0x05, 0x00, 0x00, 0x00], "Loops must clamp cleanly to 1...5")
+
+        // 2. Body Location Probe (`GET_BODY_LOCATION_AND_STATUS` cmd 84) WHOOP 4.0 decoding
+        let wristFrame: [UInt8] = [0xAA, 0x09, 0x00, 0x00, 0x24, 0x00, 0x54, 0x01, 0x01, 0x5A, 0x00, 0xDE, 0xAD, 0xBE, 0xEF]
+        let wristLoc = WhoopBodyLocationReading.decode(frame: wristFrame, family: .whoop4, prevPayloadHex: nil)
+        XCTAssertEqual(wristLoc.locationCode, 1)
+        XCTAssertEqual(wristLoc.locationRawLabel, "WRIST")
+        XCTAssertEqual(wristLoc.spanishLabel, "Muñeca")
+        XCTAssertEqual(wristLoc.confidenceRaw, 90)
+        XCTAssertTrue(wristLoc.rawReport.contains("location:   1  (WRIST)"))
+
+        var bicepFrame = wristFrame
+        bicepFrame[8] = 0x02 // BICEP
+        let bicepLoc = WhoopBodyLocationReading.decode(frame: bicepFrame, family: .whoop4, prevPayloadHex: wristLoc.payloadHex)
+        XCTAssertEqual(bicepLoc.spanishLabel, "Bíceps")
+        XCTAssertTrue(bicepLoc.rawReport.contains("@01:01→02"))
+
+        // 3. BLE Advertising Name (`SET_ADVERTISING_NAME_HARVARD` cmd 77) UTF-8 clamping
+        let shortPayload = WhoopCommand.advertisingNamePayload("WHOOP Aitor")
+        XCTAssertEqual(Array(shortPayload.prefix(2)), [0x00, 0x00])
+        XCTAssertEqual(shortPayload.last, 0x00)
+        XCTAssertEqual(shortPayload.count, 2 + "WHOOP Aitor".utf8.count + 1)
+
+        let longPayload = WhoopCommand.advertisingNamePayload("WHOOP Aitor Entrenamiento Fuerza 2026")
+        XCTAssertLessThanOrEqual(longPayload.count, 2 + WhoopCommand.maxAdvertisingNameBytes + 1)
+        XCTAssertEqual(longPayload.last, 0x00)
+    }
 }

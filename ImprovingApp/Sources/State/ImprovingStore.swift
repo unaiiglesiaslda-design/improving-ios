@@ -68,6 +68,17 @@ final class LiveBleTelemetryState {
     var lastDisconnectReason: String? = nil
     var pairingGuideHint: String? = nil
     var rapidReconnectPaused: Bool = false
+    /// Live ~437 Hz WHOOP 4.0 optical PPG oscilloscope telemetry (isolated here -> zero cross-tab redraws!).
+    var isLiveOpticalStreaming: Bool = false
+    var liveOpticalWaveform: [Float] = []
+    var liveOpticalEstimatedBpm: Int? = nil
+    var liveOpticalRespRpm: Double? = nil
+    var liveOpticalQualityPct: Int = 0
+    var liveOpticalPerfusionPct: Int = 0
+    var liveOpticalPulseDetected: Bool = false
+    var liveOpticalPacketsCount: Int = 0
+    /// Latest decoded response to `GET_BODY_LOCATION_AND_STATUS` (cmd 84).
+    var latestBodyLocation: WhoopBodyLocationReading? = nil
     var bleLogs: [String] = [
         "Conecta tu WHOOP por Bluetooth para fusionarla automáticamente con Apple Watch (sin suscripción)."
     ]
@@ -141,6 +152,7 @@ final class ImprovingStore {
         var preferredWhoopModelRaw: String?
         var whoopBroadcastHrEnabled: Bool?
         var whoopFirmwareAlarmSyncEnabled: Bool?
+        var whoopWorkoutHapticsEnabled: Bool? = nil
         var whoopSensorCacheByDate: [String: WhoopBleDailySensorCache]?
         var coachAIEngine: CoachAIEngine?
         var watchRawByDate: [String: WatchRawDaySnapshot]? = nil
@@ -506,6 +518,8 @@ final class ImprovingStore {
     @ObservationIgnored var lastWearEvaluationAtEpoch: Double = 0
     var whoopBroadcastHrEnabled: Bool = false
     var whoopFirmwareAlarmSyncEnabled: Bool = true
+    var whoopWorkoutHapticsEnabled: Bool = true
+    @ObservationIgnored var whoopOpticalAnalyzer = WhoopOpticalWaveAnalyzer()
     @ObservationIgnored var whoopPostOffloadSetupPending: Bool = false
     @ObservationIgnored var whoopAlarmDisarmPending: Bool = UserDefaults.standard.bool(forKey: "improving_whoop_alarm_disarm_pending_v1") {
         didSet {
