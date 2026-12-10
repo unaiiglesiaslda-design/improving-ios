@@ -31,6 +31,16 @@ on:
         required: false
         type: string
         default: ""
+      runner:
+        description: "Pool de máquina macOS (cambia si macos-latest tiene cola)"
+        required: false
+        type: choice
+        default: "macos-latest"
+        options:
+          - "macos-latest"
+          - "macos-15"
+          - "macos-26"
+          - "macos-15-intel"
 
 concurrency:
   group: ios-testflight
@@ -38,7 +48,7 @@ concurrency:
 
 jobs:
   release-testflight:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
 
     steps:
       - name: Checkout repository
