@@ -2284,6 +2284,9 @@ private struct WhoopDualSensorHubCard: View {
     @State private var diagnosticCopied = false
     @State private var showFusionAudit = false
     @State private var showOpticalPpgSheet = false
+    @State private var showVagalResonanceSheet = false
+    @State private var showOrthostaticSheet = false
+    @State private var showCardioCoachSheet = false
     @State private var showHapticPatternsExpanded = false
     @State private var showRenameSheet = false
     @State private var renameDraft = ""
@@ -2413,6 +2416,15 @@ private struct WhoopDualSensorHubCard: View {
         }
         .sheet(isPresented: $showOpticalPpgSheet) {
             WhoopOpticalPpgMonitorSheet(store: store, telemetry: store.liveBleTelemetry)
+        }
+        .sheet(isPresented: $showVagalResonanceSheet) {
+            VagalResonanceBiofeedbackSheet(store: store, bio: store.liveBiofeedback, telemetry: store.liveBleTelemetry)
+        }
+        .sheet(isPresented: $showOrthostaticSheet) {
+            OrthostaticTestSheet(store: store, bio: store.liveBiofeedback, telemetry: store.liveBleTelemetry)
+        }
+        .sheet(isPresented: $showCardioCoachSheet) {
+            CardioZoneHapticCoachSheet(store: store, bio: store.liveBiofeedback, telemetry: store.liveBleTelemetry)
         }
         .sheet(isPresented: $showRenameSheet) {
             WhoopRenameStrapSheet(
@@ -2844,6 +2856,18 @@ private struct WhoopDualSensorHubCard: View {
                 onOpenOpticalPpg: {
                     AppHaptics.lightImpact()
                     showOpticalPpgSheet = true
+                },
+                onOpenVagalResonance: {
+                    AppHaptics.lightImpact()
+                    showVagalResonanceSheet = true
+                },
+                onOpenCardioCoach: {
+                    AppHaptics.lightImpact()
+                    showCardioCoachSheet = true
+                },
+                onOpenOrthostatic: {
+                    AppHaptics.lightImpact()
+                    showOrthostaticSheet = true
                 },
                 onOpenRename: {
                     renameDraft = store.whoopDeviceName
@@ -3535,6 +3559,9 @@ private struct WhoopHardwareToolsPanel: View {
     var telemetry: LiveBleTelemetryState
     @Binding var showHapticPatternsExpanded: Bool
     let onOpenOpticalPpg: () -> Void
+    let onOpenVagalResonance: () -> Void
+    let onOpenCardioCoach: () -> Void
+    let onOpenOrthostatic: () -> Void
     let onOpenRename: () -> Void
     @State private var showRawLocationReport = false
 
@@ -3595,6 +3622,144 @@ private struct WhoopHardwareToolsPanel: View {
             .buttonStyle(.plain)
             .disabled(!canRunBleCommand || store.preferredWhoopModel == .whoop5mg)
             .opacity((canRunBleCommand && store.preferredWhoopModel != .whoop5mg) ? 1.0 : 0.52)
+
+            // 1b. Quick Launch Row: Resonancia Vagal 437 Hz, Coach Cardio Zonas, Test Ortostático SNC
+            HStack(spacing: 6) {
+                Button(action: onOpenVagalResonance) {
+                    VStack(spacing: 3) {
+                        Image(systemName: "wind")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(BevelColors.emeraldEnd)
+                        Text("Resonancia")
+                            .font(ImprovingFont.microLabel(9))
+                            .foregroundColor(BevelColors.textPrimary)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(BevelColors.cardBorder, lineWidth: 0.6))
+                }
+                .buttonStyle(.plain)
+
+                Button(action: onOpenCardioCoach) {
+                    VStack(spacing: 3) {
+                        Image(systemName: "figure.run")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(BevelColors.skyBlue)
+                        Text("Zonas FC")
+                            .font(ImprovingFont.microLabel(9))
+                            .foregroundColor(BevelColors.textPrimary)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(BevelColors.cardBorder, lineWidth: 0.6))
+                }
+                .buttonStyle(.plain)
+
+                Button(action: onOpenOrthostatic) {
+                    VStack(spacing: 3) {
+                        Image(systemName: "figure.stand")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(BevelColors.periwinkleStart)
+                        Text("Ortostático")
+                            .font(ImprovingFont.microLabel(9))
+                            .foregroundColor(BevelColors.textPrimary)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(BevelColors.cardBorder, lineWidth: 0.6))
+                }
+                .buttonStyle(.plain)
+            }
+
+            // 1c. Passive Optical Strap Fit Guard (`signal_quality@82`)
+            if let fit = store.whoopStrapFitReport() {
+                let fitAccent: Color = {
+                    switch fit.severity {
+                    case .optimal: return BevelColors.emeraldEnd
+                    case .attention: return BevelColors.amberStart
+                    case .poorFit: return BevelColors.coralHigh
+                    }
+                }()
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Image(systemName: fit.severity == .optimal ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(fitAccent)
+                        Text("Ajuste óptico: \(fit.severity.spanishLabel)")
+                            .font(ImprovingFont.caption(11))
+                            .fontWeight(.semibold)
+                            .foregroundColor(fitAccent)
+                        Spacer()
+                        Text("calidad \(fit.meanSignalQuality)")
+                            .font(ImprovingFont.microLabel(9.5))
+                            .monospacedDigit()
+                            .foregroundColor(BevelColors.textMuted)
+                    }
+                    Text(fit.advice)
+                        .font(ImprovingFont.caption(10))
+                        .foregroundColor(BevelColors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(9)
+                .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(fitAccent.opacity(0.32), lineWidth: 0.7))
+            }
+
+            // 1d. Placement Auto-Calibration (Wrist vs. Bicep via cmd 84) + DLMO Haptic Toggle
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Calibración de ubicación (sueño y VBT)")
+                        .font(ImprovingFont.caption(11.5))
+                        .fontWeight(.semibold)
+                        .foregroundColor(BevelColors.textPrimary)
+                    Spacer()
+                    Text(store.effectiveWhoopPlacement.spanishLabel)
+                        .font(ImprovingFont.microLabel(9.5))
+                        .foregroundColor(BevelColors.skyBlue)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(BevelColors.skySoftBg))
+                }
+                Picker("Ubicación", selection: Binding(
+                    get: { store.whoopWearPlacementMode },
+                    set: { store.setWhoopWearPlacementMode($0) }
+                )) {
+                    ForEach(WhoopWearPlacementMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Text(store.effectiveWhoopPlacement == .bicep
+                    ? "Modo Bíceps activo: umbral de quietud 0,020 g y compensación de brazo de palanca 1,18× en VBT."
+                    : "Modo Muñeca activo: calibración estándar de quietud (0,025 g) y cinemática VBT 1,00×.")
+                    .font(ImprovingFont.caption(10))
+                    .foregroundColor(BevelColors.textMuted)
+            }
+            .padding(9)
+            .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(BevelColors.cardBorder, lineWidth: 0.6))
+
+            Toggle(isOn: Binding(
+                get: { store.whoopCircadianDlmoHapticEnabled },
+                set: { store.setWhoopCircadianDlmoHaptic($0) }
+            )) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Aviso háptico de corte de luz (DLMO)")
+                        .font(ImprovingFont.caption(11.5))
+                        .fontWeight(.semibold)
+                        .foregroundColor(BevelColors.textPrimary)
+                    Text("Pulso suave en tu WHOOP si sigues con luz brillante al arrancar tu ventana de melatonina.")
+                        .font(ImprovingFont.caption(10))
+                        .foregroundColor(BevelColors.textMuted)
+                }
+            }
+            .tint(BevelColors.periwinkleStart)
 
             // 2. 7 Native WHOOP 4.0 Haptic Patterns Tester (cmd 79)
             DisclosureGroup(isExpanded: $showHapticPatternsExpanded) {

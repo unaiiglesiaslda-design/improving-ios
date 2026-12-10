@@ -875,7 +875,8 @@ enum DualSensorFusionEngine {
         calendar: Calendar = .current,
         nowEpoch: Double? = nil,
         watchStepBuckets5m: [Int: Int] = [:],
-        watchActiveKcalBuckets5m: [Int: Double] = [:]
+        watchActiveKcalBuckets5m: [Int: Double] = [:],
+        whoopPlacement: WhoopEffectivePlacement = .wrist
     ) -> StandaloneWhoopSleepResult? {
         let nightBins = overnightBins(forWakeDateIso: wakeDateIso, cache: cache, calendar: calendar)
             .filter { $0.avgHrBpm >= 28.0 && $0.avgHrBpm <= 160.0 }
@@ -911,7 +912,7 @@ enum DualSensorFusionEngine {
             guard !isWatchActiveAwakeOnWakeDay(bin) else { return false }
             guard bin.avgHrBpm <= sleepHrThreshold else { return false }
             if hasMotionSignal, let m = bin.motionDeltaG {
-                return m <= 0.025
+                return m <= whoopPlacement.sleepStillnessMotionThresholdG
             }
             return true
         }
@@ -1686,7 +1687,8 @@ enum DualSensorFusionEngine {
         isWhoopOffloadInFlight: Bool = false,
         bypassMorningLock: Bool = false,
         nowEpoch: Double = Date().timeIntervalSince1970,
-        hasRecentWatchSleepHistory: Bool = false
+        hasRecentWatchSleepHistory: Bool = false,
+        whoopPlacement: WhoopEffectivePlacement = .wrist
     ) -> RealBiometricDaySummary {
         let activeNightMode = nocturnalFusionMode ?? fusionMode
         let iso = inputDay.dateIso
@@ -1747,7 +1749,8 @@ enum DualSensorFusionEngine {
             calendar: calendar,
             nowEpoch: nowEpoch,
             watchStepBuckets5m: stepBuckets5m,
-            watchActiveKcalBuckets5m: activeKcalBuckets5m
+            watchActiveKcalBuckets5m: activeKcalBuckets5m,
+            whoopPlacement: whoopPlacement
         )
         let watchSleepMinutesForAudit: Int? = hasWatchSleep ? d.asleepMinutes : nil
         let whoopSleepMinutesForAudit: Int? = detectedWhoopSleep?.asleepMinutes

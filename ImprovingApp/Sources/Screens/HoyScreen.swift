@@ -16,6 +16,7 @@ struct HoyScreen: View {
     @State private var deepPullTriggered: Bool = false
     @State private var lastDeepPullAt: Date = .distantPast
     @State private var showAgendaSummaryExpanded: Bool = false
+    @State private var showCircadianTwinSheet: Bool = false
     private let deepPullThreshold: CGFloat = 135.0
 
     var body: some View {
@@ -454,6 +455,106 @@ struct HoyScreen: View {
                     )
                 }
 
+                // Passive Optical Strap Fit Guard Banner (shown ONLY when WHOOP signal_quality degraded!)
+                if store.shouldShowPoorStrapFitBanner, let fitReport = store.whoopStrapFitReport() {
+                    HStack(alignment: .top, spacing: 9) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(BevelColors.amberStart)
+                            .padding(.top, 2)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(fitReport.headline)
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.bold)
+                                .foregroundColor(BevelColors.textPrimary)
+                            Text(fitReport.advice)
+                                .font(ImprovingFont.caption(11))
+                                .foregroundColor(BevelColors.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 4)
+                        Button {
+                            AppHaptics.selection()
+                            store.dismissStrapFitBannerForToday()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(BevelColors.textMuted)
+                                .padding(5)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(11)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.amberSoftBg))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(BevelColors.amberStart.opacity(0.32), lineWidth: 0.8)
+                    )
+                }
+
+                // Forger-Kronauer Circadian Digital Twin Compact Card (DLMO, Peak Strength VBT & Light Hygiene)
+                if let circadian = store.circadianDigitalTwin() {
+                    Button {
+                        AppHaptics.lightImpact()
+                        showCircadianTwinSheet = true
+                    } label: {
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack(spacing: 6) {
+                                Image(systemName: circadian.prcZone == .delay ? "moon.stars.fill" : (circadian.prcZone == .advance ? "sun.max.fill" : "clock.badge.checkmark.fill"))
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(BevelColors.periwinkleStart)
+                                Text("RELOJ BIOLÓGICO · DLMO \(circadian.dlmoLabel)")
+                                    .font(ImprovingFont.microLabel(10))
+                                    .monospacedDigit()
+                                    .foregroundColor(BevelColors.periwinkleStart)
+                                Spacer()
+                                if let lh = circadian.lightHygieneScore {
+                                    Text("Luz \(lh)/100")
+                                        .font(ImprovingFont.microLabel(9.5))
+                                        .monospacedDigit()
+                                        .foregroundColor(lh >= 70 ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(BevelColors.cardSubtle))
+                                }
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(BevelColors.textMuted)
+                            }
+
+                            HStack(spacing: 12) {
+                                Label("Pico VBT \(circadian.peakStrengthLabel)", systemImage: "bolt.fill")
+                                    .font(ImprovingFont.caption(11.5))
+                                    .fontWeight(.semibold)
+                                    .monospacedDigit()
+                                    .foregroundColor(BevelColors.emeraldEnd)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                Spacer()
+                                Text(circadian.prcZone.spanishLabel)
+                                    .font(ImprovingFont.caption(10.5))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                    .lineLimit(1)
+                            }
+
+                            if let calAligned = circadian.calendarAlignedSummary {
+                                Text(calAligned)
+                                    .font(ImprovingFont.caption(10.5))
+                                    .foregroundColor(BevelColors.skyBlue)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.card))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .strokeBorder(BevelColors.periwinkleStart.opacity(0.28), lineWidth: 0.8)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 // Customizable Ordered Home Sections (N2!)
                 ForEach(store.homeLayout.normalizedOrder) { section in
                     if store.homeLayout.isSectionVisible(section) {
@@ -548,6 +649,11 @@ struct HoyScreen: View {
                 initialFocusHealthMonitor: editHomeFocusHealth,
                 onClose: { showEditHomeSheet = false }
             )
+        }
+        .sheet(isPresented: $showCircadianTwinSheet) {
+            if let snap = store.circadianDigitalTwin() {
+                CircadianDigitalTwinDetailSheet(store: store, snapshot: snap)
+            }
         }
     }
 

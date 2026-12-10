@@ -538,6 +538,54 @@ extension ImprovingStore {
             payload["agenda_y_calendario"] = calDict
         }
 
+        // Inject Circadian Digital Twin (Forger-Kronauer), Strap Fit Guard, Vagal Resonance & Orthostatic CNS Test
+        if let circ = circadianDigitalTwin(for: iso) {
+            var circDict: [String: Any] = [
+                "dlmo_melatonina_hhmm": circ.dlmoLabel,
+                "tmin_nadir_hhmm": circ.tMinLabel,
+                "zona_prohibida_sueno": circ.wakeMaintenanceLabel,
+                "pico_fuerza_vbt": circ.peakStrengthLabel,
+                "desfase_fase_min": circ.phaseShiftMinutes,
+                "zona_prc_actual": circ.prcZone.spanishLabel,
+                "accion_prc_actual": circ.prcActionTitle,
+                "luz_manana_min": circ.morningAnchorLightMinutes,
+                "luz_tarde_pre_sueno_min": circ.eveningBrightLightMinutes,
+                "picos_luz_nocturna": circ.nocturnalLightSpikes,
+                "modelo": circ.modelConfidenceLabel
+            ]
+            if let lh = circ.lightHygieneScore { circDict["higiene_luminica_0_100"] = lh }
+            if let sj = circ.socialJetlagMinutes { circDict["jetlag_social_min"] = sj }
+            if let calAligned = circ.calendarAlignedSummary { circDict["hueco_pico_vbt_calendario"] = calAligned }
+            payload["reloj_circadiano_hoy"] = circDict
+        }
+        if let fit = whoopStrapFitReport(for: iso) {
+            payload["ajuste_optico_whoop"] = [
+                "estado": fit.severity.spanishLabel,
+                "calidad_media": fit.meanSignalQuality,
+                "tramos_bajos_noche_pct": fit.nightLowQualityPct,
+                "tramos_bajos_entreno_pct": fit.workoutLowQualityPct,
+                "consejo": fit.advice
+            ]
+        }
+        if let vRpm = personalVagalResonanceRpm {
+            payload["resonancia_vagal_personal_rpm"] = vRpm
+        }
+        if let latestOrtho = orthostaticTestHistory.first {
+            var oDict: [String: Any] = [
+                "fecha": latestOrtho.dateIso,
+                "fc_tumbado": latestOrtho.supineHrBpm,
+                "fc_de_pie": latestOrtho.standingHrBpm,
+                "delta_fc_ortostatica": latestOrtho.deltaHrBpm,
+                "veredicto_snc": latestOrtho.verdict.rawValue,
+                "interpretacion": latestOrtho.interpretation
+            ]
+            if let r = latestOrtho.ewingRatio3015 { oDict["ratio_ewing_30_15"] = r }
+            if let aw = latestOrtho.arterialWaveform {
+                oDict["indice_reflexion_dicrotica_pct_experimental"] = aw.reflectionIndexPct
+            }
+            payload["ultimo_test_ortostatico"] = oDict
+        }
+
         // Compact JSON (no .prettyPrinted) cuts Gemini input tokens by ~25-35%!
         if let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
            let str = String(data: data, encoding: .utf8) {

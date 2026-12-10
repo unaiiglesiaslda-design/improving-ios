@@ -2044,4 +2044,261 @@ final class MasterplanM1ToM4Tests: XCTestCase {
         XCTAssertLessThanOrEqual(longPayload.count, 2 + WhoopCommand.maxAdvertisingNameBytes + 1)
         XCTAssertEqual(longPayload.last, 0x00)
     }
+
+    func testCircadianDigitalTwinForgerKronauerCalendarAndStrapFitGuard() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let targetDate = cal.date(from: DateComponents(year: 2026, month: 12, day: 10, hour: 0, minute: 0))!
+        let targetIso = "2026-12-10"
+        let targetDayStart = Int64(targetDate.timeIntervalSince1970)
+
+        // Build 3 days of real sleep (23:30 -> 07:00, HR nadir 04:30) + WHOOP ambient light (bright morning, dim evening)
+        var history: [String: RealBiometricDaySummary] = [:]
+        var cache: [String: WhoopBleDailySensorCache] = [:]
+        for offset in -2...0 {
+            let dt = cal.date(byAdding: .day, value: offset, to: targetDate)!
+            let iso = AppFormatters.isoDayString(from: dt, calendar: cal)
+            let dayStart = Int64(dt.timeIntervalSince1970)
+            let sleepStart = dayStart - 30 * 60      // 23:30 prev night
+            let sleepEnd = dayStart + 7 * 3600       // 07:00 wake
+            var d = RealBiometricDaySummary(dateIso: iso)
+            d.asleepMinutes = 430
+            d.sleepSession = SleepSessionDetail(
+                startEpochSec: sleepStart,
+                endEpochSec: sleepEnd,
+                nadirMinuteOfDay: 4 * 60 + 30
+            )
+            history[iso] = d
+
+            var bins: [Int: WhoopBleFiveMinBin] = [:]
+            for m in stride(from: 0, to: 1440, by: 5) {
+                let amb: Int
+                if m >= 7 * 60 + 15 && m <= 8 * 60 + 30 {
+                    amb = 4200 // Strong morning sunlight anchor
+                } else if m >= 9 * 60 && m <= 20 * 60 {
+                    amb = 350  // Normal indoor daylight
+                } else {
+                    amb = 6    // Dark evening & sleep
+                }
+                bins[m] = WhoopBleFiveMinBin(
+                    minuteOfDay: m,
+                    epochSec: dayStart + Int64(m * 60),
+                    avgHrBpm: (m < 7 * 60) ? 52.0 : 68.0,
+                    minHrBpm: 50.0,
+                    maxHrBpm: 74.0,
+                    hrSampleCount: 60,
+                    meanSignalQuality: 2850,
+                    ambientLightMedian: amb,
+                    ambientLightMax: amb + 10
+                )
+            }
+            cache[iso] = WhoopBleDailySensorCache(dateIso: iso, deviceFamilyRaw: "whoop4", binsByMinute: bins, lastUpdatedEpoch: dayStart + 86_000)
+        }
+
+        // Calendar day brief with a meeting 15:00-16:00 -> Peak Strength window (around 15:00-18:00) aligns cleanly with 16:00+!
+        let meeting = CalendarEventDigest(
+            id: "ev_1",
+            calendarId: "cal_work",
+            calendarName: "Trabajo",
+            startEpoch: TimeInterval(targetDayStart + 15 * 3600),
+            endEpoch: TimeInterval(targetDayStart + 16 * 3600),
+            isAllDay: false,
+            category: .work,
+            redactedTitle: "Reunión equipo",
+            hasLocation: false,
+            sourceTag: "Apple"
+        )
+        let nowAfternoon = Date(timeIntervalSince1970: TimeInterval(targetDayStart + 13 * 3600))
+        let calBrief = CalendarContextAnalyzer.buildDayBrief(
+            date: targetDate,
+            allEvents: [meeting],
+            now: nowAfternoon,
+            calendar: cal
+        )
+        let twin = try XCTUnwrap(CircadianDigitalTwinEngine.evaluate(
+            dateIso: targetIso,
+            history: history,
+            whoopCache: cache,
+            calendarBrief: calBrief,
+            now: nowAfternoon,
+            calendar: cal
+        ))
+
+        XCTAssertTrue(twin.hasAmbientLightData)
+        XCTAssertGreaterThanOrEqual(twin.lightHygieneScore ?? 0, 75, "Morning sun + dim evening + 0 night spikes must score >= 75")
+        XCTAssertGreaterThanOrEqual(twin.morningAnchorLightMinutes, 25)
+        XCTAssertEqual(twin.eveningBrightLightMinutes, 0)
+        XCTAssertNotNil(twin.calendarAlignedSummary, "Peak Strength window must intersect with free calendar slot")
+        XCTAssertFalse(twin.shouldTriggerDlmoHapticNow, "Afternoon must not trigger evening DLMO haptic")
+
+        // Verify DLMO evening haptic fires when within DLMO window AND room is still bright
+        var brightEveningCache = cache
+        let dlmoMod = twin.dlmoMinuteOfDay
+        let dlmoBinMod = (dlmoMod / 5) * 5
+        brightEveningCache[targetIso]?.binsByMinute[dlmoBinMod]?.ambientLightMedian = 180
+        let nowAtDlmo = Date(timeIntervalSince1970: TimeInterval(targetDayStart + Int64(dlmoMod) * 60))
+        let twinAtDlmo = try XCTUnwrap(CircadianDigitalTwinEngine.evaluate(
+            dateIso: targetIso,
+            history: history,
+            whoopCache: brightEveningCache,
+            calendarBrief: calBrief,
+            now: nowAtDlmo,
+            calendar: cal
+        ))
+        XCTAssertTrue(twinAtDlmo.shouldTriggerDlmoHapticNow, "Bright ambient light inside DLMO window must arm the evening haptic cue")
+
+        // Verify Strap Fit Guard: healthy 2850 quality -> .optimal; 2 consecutive low-quality nights -> .poorFit
+        let optFit = try XCTUnwrap(WhoopStrapFitEvaluator.evaluate(dateIso: targetIso, history: history, whoopCache: cache, calendar: cal))
+        XCTAssertEqual(optFit.severity, .optimal)
+
+        var poorCache = cache
+        for iso in ["2026-12-09", "2026-12-10"] {
+            if var dayC = poorCache[iso] {
+                for m in stride(from: 0, to: 7 * 60, by: 5) {
+                    dayC.binsByMinute[m]?.meanSignalQuality = 110
+                }
+                poorCache[iso] = dayC
+            }
+        }
+        let poorFit = try XCTUnwrap(WhoopStrapFitEvaluator.evaluate(dateIso: targetIso, history: history, whoopCache: poorCache, calendar: cal))
+        XCTAssertEqual(poorFit.severity, .poorFit)
+        XCTAssertGreaterThanOrEqual(poorFit.consecutiveDegradedNights, 2)
+    }
+
+    func testPpg437SystolicPeaksVagalResonanceCardioCoachAndOrthostaticMorphology() throws {
+        // 1. Generate 32 seconds of synthetic 437 Hz PPG with heart rate modulated sinusoidally at 5.5 rpm (62 ± 10 bpm)
+        let fs = Double(Whoop4RawOptical.sampleRateHz)
+        let totalSamples = Int(fs * 32.0)
+        var phase = 0.0
+        var allSamples: [Int32] = []
+        allSamples.reserveCapacity(totalSamples)
+        for i in 0..<totalSamples {
+            let t = Double(i) / fs
+            let hrInst = 62.0 + 10.0 * sin(2.0 * Double.pi * (5.5 / 60.0) * t)
+            phase += 2.0 * Double.pi * (hrInst / 60.0) / fs
+            // Sharp systolic peak + smaller secondary dicrotic harmonic
+            let pMod = phase.truncatingRemainder(dividingBy: 2.0 * Double.pi)
+            let sys = 4500.0 * exp(-pow((pMod - 1.0) / 0.28, 2.0))
+            let dic = 1800.0 * exp(-pow((pMod - 2.6) / 0.42, 2.0))
+            allSamples.append(Int32((sys + dic - 1200.0).rounded()))
+        }
+
+        var extractor = Ppg437SystolicPeakExtractor(sampleRateHz: fs)
+        var beats: [PpgDetectedBeat] = []
+        var offset = 0
+        while offset + 419 <= allSamples.count {
+            let slice = Array(allSamples[offset..<(offset + 419)])
+            let sum = Whoop4RawOptical.summarizeBatch(slice)
+            let batch = WhoopOpticalBatch(
+                baseTs: 1_765_300_000 + offset / 419,
+                sampleRateHz: 437,
+                samples: slice,
+                normalizedWave: sum.normalizedWave,
+                peakToPeakRaw: sum.peakToPeakRaw,
+                perfusionPct: sum.perfusionPct,
+                pulseDetected: sum.pulseDetected
+            )
+            beats.append(contentsOf: extractor.ingest(batch))
+            offset += 419
+        }
+        XCTAssertGreaterThanOrEqual(beats.count, 24, "437 Hz systolic peak extractor must detect ~30 beats across 32 s")
+
+        let metricsAt55 = VagalResonanceAnalyzer.evaluateCoherence(beats: beats, targetRpm: 5.5, elapsedSec: 32.0)
+        let metricsAt75 = VagalResonanceAnalyzer.evaluateCoherence(beats: beats, targetRpm: 7.5, elapsedSec: 32.0)
+        XCTAssertGreaterThanOrEqual(metricsAt55.coherencePct, 70, "Coherence at true 5.5 rpm modulation must be high (got \(metricsAt55.coherencePct))")
+        XCTAssertGreaterThan(metricsAt55.coherencePct, metricsAt75.coherencePct + 20, "Matched 5.5 rpm must beat off-resonance 7.5 rpm")
+        XCTAssertGreaterThanOrEqual(metricsAt55.rsaSwingBpm, 12.0)
+
+        let sweepBest = try XCTUnwrap(VagalResonanceAnalyzer.pickBestResonanceStage([
+            VagalResonanceAnalyzer.makeStageResult(rpm: 6.5, metrics: metricsAt75),
+            VagalResonanceAnalyzer.makeStageResult(rpm: 5.5, metrics: metricsAt55)
+        ]))
+        XCTAssertEqual(sweepBest.rpm, 5.5)
+
+        // 2. Arterial Dicrotic Reflection Index on ensemble-averaged clean cardiac cycles
+        let cleanCycle: [Double] = (0..<100).map { idx in
+            let x = Double(idx)
+            let sys = exp(-pow((x - 20.0) / 8.0, 2.0))
+            let dic = 0.44 * exp(-pow((x - 52.0) / 11.0, 2.0))
+            return min(1.0, sys + dic)
+        }
+        let morphology = try XCTUnwrap(ArterialWaveformAnalyzer.analyze(
+            cycles: Array(repeating: cleanCycle, count: 25),
+            cycleDurationsMs: Array(repeating: 960.0, count: 25)
+        ))
+        XCTAssertGreaterThanOrEqual(morphology.waveformConsistency, 0.95)
+        XCTAssertTrue((35.0...55.0).contains(morphology.reflectionIndexPct), "Dicrotic RI should match synthetic ~44% (got \(morphology.reflectionIndexPct))")
+
+        // 3. Morning Orthostatic Test Evaluator (optimal vs sympathetic overload)
+        let supineHealthy = (0..<40).map { i in (i % 2 == 0) ? 1060.0 : 1120.0 } // ~55 bpm
+        let standingHealthy: [Double] = (0..<40).map { i in
+            if (9..<21).contains(i) { return 780.0 }   // Shortest RR around beat 15
+            if (24..<36).contains(i) { return 930.0 }  // Longest rebound RR around beat 30 -> Ewing 30:15 = 1.19
+            return 880.0                               // ~68 bpm (+13 bpm delta)
+        }
+        let orthoOpt = try XCTUnwrap(OrthostaticTestEvaluator.evaluate(
+            dateIso: "2026-12-10",
+            supineIbIs: supineHealthy,
+            standingIbIs: standingHealthy,
+            arterialWaveform: morphology
+        ))
+        XCTAssertEqual(orthoOpt.verdict, .optimal)
+        XCTAssertGreaterThanOrEqual(orthoOpt.ewingRatio3015 ?? 0, 1.10)
+
+        let standingOverload = Array(repeating: 680.0, count: 40) // ~88 bpm (+33 bpm jump!)
+        let orthoOver = try XCTUnwrap(OrthostaticTestEvaluator.evaluate(
+            dateIso: "2026-12-10",
+            supineIbIs: supineHealthy,
+            standingIbIs: standingOverload,
+            arterialWaveform: nil
+        ))
+        XCTAssertEqual(orthoOver.verdict, .sympatheticOverload)
+
+        // 4. Silent Haptic Cardio Zone Coach state machine (hysteresis, 12s persistence, 35s cooldown)
+        var cardio = CardioZoneHapticStateMachine(minBpm: 130, maxBpm: 145, hysteresisBpm: 2, persistenceSec: 12.0, cooldownSec: 35.0)
+        XCTAssertNil(cardio.ingest(hrBpm: 138, timestampEpoch: 0))
+        XCTAssertNil(cardio.ingest(hrBpm: 129, timestampEpoch: 15), "1 bpm inside hysteresis margin must NOT buzz")
+        XCTAssertNil(cardio.ingest(hrBpm: 150, timestampEpoch: 20))
+        XCTAssertNil(cardio.ingest(hrBpm: 150, timestampEpoch: 28), "8 s excursion (< 12 s) must NOT buzz yet")
+        XCTAssertEqual(cardio.ingest(hrBpm: 150, timestampEpoch: 33), .easeOff, "Sustained > 12 s above zone must emit .easeOff")
+        XCTAssertNil(cardio.ingest(hrBpm: 151, timestampEpoch: 45), "Inside 35 s cooldown must NOT spam")
+        XCTAssertEqual(cardio.ingest(hrBpm: 138, timestampEpoch: 50), .backInZone, "Returning to target zone emits .backInZone")
+        XCTAssertNil(cardio.ingest(hrBpm: 122, timestampEpoch: 70))
+        XCTAssertEqual(cardio.ingest(hrBpm: 122, timestampEpoch: 84), .pushFaster, "Sustained below zone after cooldown emits .pushFaster")
+    }
+
+    @MainActor
+    func testWhoopBicepPlacementCalibrationAndBioLabPersistence() throws {
+        XCTAssertEqual(WhoopEffectivePlacement.wrist.sleepStillnessMotionThresholdG, 0.025, accuracy: 0.0001)
+        XCTAssertEqual(WhoopEffectivePlacement.bicep.sleepStillnessMotionThresholdG, 0.020, accuracy: 0.0001)
+        XCTAssertEqual(WhoopEffectivePlacement.bicep.vbtVelocityScale, 1.18, accuracy: 0.001)
+
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("improving_biolab_persist_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let url = tmpDir.appendingPathComponent("state.json")
+
+        let store = ImprovingStore(persistenceURL: url)
+        let bicepFrame: [UInt8] = [0xAA, 0x09, 0x00, 0x00, 0x24, 0x00, 0x54, 0x01, 0x02, 0x5A, 0x00, 0xDE, 0xAD, 0xBE, 0xEF]
+        let loc = WhoopBodyLocationReading.decode(frame: bicepFrame, family: .whoop4, prevPayloadHex: nil)
+        store.handleBodyLocationCalibration(loc)
+        XCTAssertEqual(store.effectiveWhoopPlacement, .bicep)
+
+        store.personalVagalResonanceRpm = 5.5
+        store.whoopCircadianDlmoHapticEnabled = false
+        let sampleOrtho = try XCTUnwrap(OrthostaticTestEvaluator.evaluate(
+            dateIso: "2026-12-10",
+            supineIbIs: Array(repeating: 1050.0, count: 25),
+            standingIbIs: Array(repeating: 880.0, count: 25),
+            arterialWaveform: nil
+        ))
+        store.orthostaticTestHistory = [sampleOrtho]
+        store.persistState(immediate: true)
+
+        let reloaded = ImprovingStore(persistenceURL: url)
+        XCTAssertEqual(reloaded.effectiveWhoopPlacement, .bicep)
+        XCTAssertEqual(reloaded.personalVagalResonanceRpm, 5.5)
+        XCTAssertFalse(reloaded.whoopCircadianDlmoHapticEnabled)
+        XCTAssertEqual(reloaded.orthostaticTestHistory.first?.id, sampleOrtho.id)
+    }
 }

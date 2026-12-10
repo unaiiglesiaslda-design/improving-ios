@@ -1,0 +1,988 @@
+import SwiftUI
+import WhoopBLE
+import WhoopProtocol
+
+// MARK: - 1. Gemelo Digital Circadiano (Forger-Jewett-Kronauer ODE + Higiene Lumínica + Calendario)
+
+struct CircadianDigitalTwinDetailSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    var store: ImprovingStore
+    let snapshot: CircadianDigitalTwinSnapshot
+
+    private var prcAccent: Color {
+        switch snapshot.prcZone {
+        case .advance: return BevelColors.skyBlue
+        case .deadZone: return BevelColors.emeraldEnd
+        case .delay: return BevelColors.amberStart
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    // Header / PRC Live Action Card
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: snapshot.prcZone == .delay ? "moon.stars.fill" : (snapshot.prcZone == .advance ? "sun.max.fill" : "bolt.fill"))
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundColor(prcAccent)
+                            Text(snapshot.prcZone.spanishLabel.uppercased())
+                                .font(ImprovingFont.microLabel(10))
+                                .foregroundColor(prcAccent)
+                            Spacer()
+                            if let lh = snapshot.lightHygieneScore {
+                                Text("Luz \(lh)/100")
+                                    .font(ImprovingFont.microLabel(10))
+                                    .monospacedDigit()
+                                    .foregroundColor(lh >= 70 ? BevelColors.emeraldEnd : (lh >= 45 ? BevelColors.amberStart : BevelColors.coralHigh))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Capsule().fill(BevelColors.cardSubtle))
+                            }
+                        }
+
+                        Text(snapshot.prcActionTitle)
+                            .font(ImprovingFont.cardTitle(16))
+                            .foregroundColor(BevelColors.textPrimary)
+
+                        Text(snapshot.prcActionDetail)
+                            .font(ImprovingFont.body(13))
+                            .foregroundColor(BevelColors.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        if let calSummary = snapshot.calendarAlignedSummary {
+                            HStack(spacing: 7) {
+                                Image(systemName: "calendar.badge.clock")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(BevelColors.emeraldEnd)
+                                Text(calSummary)
+                                    .font(ImprovingFont.caption(12))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(BevelColors.emeraldEnd)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.greenSoftBg))
+                        }
+                    }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(BevelColors.card))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(prcAccent.opacity(0.32), lineWidth: 1))
+
+                    // 24h Biological Phase Timeline Bar
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("FASE BIOLÓGICA DE HOY (24 H)")
+                            .font(ImprovingFont.microLabel(10))
+                            .foregroundColor(BevelColors.textMuted)
+
+                        Circadian24hTimelineBar(snapshot: snapshot)
+                            .frame(height: 52)
+
+                        HStack {
+                            Text("00:00")
+                            Spacer()
+                            Text("06:00")
+                            Spacer()
+                            Text("12:00")
+                            Spacer()
+                            Text("18:00")
+                            Spacer()
+                            Text("24:00")
+                        }
+                        .font(ImprovingFont.microLabel(9))
+                        .monospacedDigit()
+                        .foregroundColor(BevelColors.textMuted)
+                    }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(BevelColors.card))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+
+                    // Key Circadian Landmarks Grid
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                        landmarkTile(title: "MELATONINA (DLMO)", value: snapshot.dlmoLabel, subtitle: "Inicio subida melatonina", accent: BevelColors.periwinkleStart)
+                        landmarkTile(title: "PICO FUERZA / VBT", value: snapshot.peakStrengthLabel, subtitle: "Máxima velocidad y potencia", accent: BevelColors.emeraldEnd)
+                        landmarkTile(title: "ZONA PROHIBIDA SUEÑO", value: snapshot.wakeMaintenanceLabel, subtitle: "Pico de alerta antes de DLMO", accent: BevelColors.amberStart)
+                        landmarkTile(title: "MÍNIMO BIOLÓGICO (Tmin)", value: snapshot.tMinLabel, subtitle: "Nadir térmico y cardíaco", accent: BevelColors.skyBlue)
+                    }
+
+                    // Light Hygiene & Phase Drift Card
+                    VStack(alignment: .leading, spacing: 9) {
+                        Text("HIGIENE LUMÍNICA Y DESFASE")
+                            .font(ImprovingFont.microLabel(10))
+                            .foregroundColor(BevelColors.textMuted)
+
+                        metricRow("Luz matutina (ancla circadiana)", value: "\(snapshot.morningAnchorLightMinutes) min")
+                        metricRow("Luz brillante 2 h pre-sueño", value: "\(snapshot.eveningBrightLightMinutes) min")
+                        metricRow("Interrupciones de luz nocturna", value: "\(snapshot.nocturnalLightSpikes)")
+                        metricRow("Desfase respecto a tu base 7d", value: snapshot.phaseShiftMinutes == 0 ? "0 min (en fase)" : (snapshot.phaseShiftMinutes > 0 ? "+\(snapshot.phaseShiftMinutes) min (retrasado)" : "\(snapshot.phaseShiftMinutes) min (adelantado)"))
+                        if let sj = snapshot.socialJetlagMinutes {
+                            metricRow("Jetlag social (fin de semana)", value: "\(sj) min")
+                        }
+                    }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(BevelColors.card))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+
+                    // DLMO Haptic Cue Toggle
+                    Toggle(isOn: Binding(
+                        get: { store.whoopCircadianDlmoHapticEnabled },
+                        set: { store.setWhoopCircadianDlmoHaptic($0) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Aviso háptico de «Corte de luz» (DLMO)")
+                                .font(ImprovingFont.caption(12.5))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.textPrimary)
+                            Text("Pulso suave en tu WHOOP si detecta luz fuerte al arrancar tu ventana de melatonina.")
+                                .font(ImprovingFont.caption(10.5))
+                                .foregroundColor(BevelColors.textSecondary)
+                        }
+                    }
+                    .tint(BevelColors.periwinkleStart)
+                    .padding(12)
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(BevelColors.card))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+
+                    Text("Motor: \(snapshot.modelConfidenceLabel)")
+                        .font(ImprovingFont.caption(10.5))
+                        .foregroundColor(BevelColors.textMuted)
+                }
+                .padding(16)
+            }
+            .background(BevelColors.canvas.ignoresSafeArea())
+            .navigationTitle("Reloj Biológico")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Cerrar") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func landmarkTile(title: String, value: String, subtitle: String, accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(ImprovingFont.microLabel(8.5))
+                .foregroundColor(BevelColors.textMuted)
+            Text(value)
+                .font(ImprovingFont.metricTile(16))
+                .monospacedDigit()
+                .foregroundColor(accent)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Text(subtitle)
+                .font(ImprovingFont.caption(10))
+                .foregroundColor(BevelColors.textSecondary)
+                .lineLimit(2)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(11)
+        .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.card))
+        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.6))
+    }
+
+    private func metricRow(_ label: String, value: String) -> some View {
+        HStack {
+            Text(label)
+                .font(ImprovingFont.caption(12))
+                .foregroundColor(BevelColors.textSecondary)
+            Spacer()
+            Text(value)
+                .font(ImprovingFont.caption(12))
+                .fontWeight(.semibold)
+                .monospacedDigit()
+                .foregroundColor(BevelColors.textPrimary)
+        }
+    }
+}
+
+private struct Circadian24hTimelineBar: View {
+    let snapshot: CircadianDigitalTwinSnapshot
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let nowComps = Calendar.current.dateComponents([.hour, .minute], from: Date())
+            let nowFrac = CGFloat((nowComps.hour ?? 12) * 60 + (nowComps.minute ?? 0)) / 1440.0
+
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(BevelColors.cardSubtle)
+                    .frame(height: 22)
+
+                // Peak Strength Window (Emerald)
+                spanBand(startMin: snapshot.peakStrengthStartMin, endMin: snapshot.peakStrengthEndMin, width: w, color: BevelColors.emeraldEnd.opacity(0.65))
+                // Wake Maintenance Zone (Amber)
+                spanBand(startMin: snapshot.wakeMaintenanceStartMin, endMin: snapshot.wakeMaintenanceEndMin, width: w, color: BevelColors.amberStart.opacity(0.55))
+
+                // T_min marker
+                Circle()
+                    .fill(BevelColors.skyBlue)
+                    .frame(width: 10, height: 10)
+                    .offset(x: max(0, min(w - 10, w * CGFloat(snapshot.tMinMinuteOfDay) / 1440.0 - 5)))
+
+                // DLMO marker
+                Circle()
+                    .fill(BevelColors.periwinkleStart)
+                    .frame(width: 10, height: 10)
+                    .offset(x: max(0, min(w - 10, w * CGFloat(snapshot.dlmoMinuteOfDay) / 1440.0 - 5)))
+
+                // Current time vertical cursor
+                Capsule()
+                    .fill(BevelColors.textPrimary)
+                    .frame(width: 2.5, height: 34)
+                    .offset(x: max(0, min(w - 2.5, w * nowFrac - 1.25)))
+            }
+            .frame(maxHeight: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private func spanBand(startMin: Int, endMin: Int, width: CGFloat, color: Color) -> some View {
+        let s = CGFloat(((startMin % 1440) + 1440) % 1440) / 1440.0
+        let e = CGFloat(((endMin % 1440) + 1440) % 1440) / 1440.0
+        if e > s {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(color)
+                .frame(width: max(8, (e - s) * width), height: 22)
+                .offset(x: s * width)
+        } else {
+            // Wraps across midnight
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(color)
+                    .frame(width: max(6, (1.0 - s) * width), height: 22)
+                    .offset(x: s * width)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(color)
+                    .frame(width: max(6, e * width), height: 22)
+                    .offset(x: 0)
+            }
+        }
+    }
+}
+
+// MARK: - 2. Biofeedback de Resonancia Vagal en Lazo Cerrado (PPG 437 Hz + Hápticos)
+
+struct VagalResonanceBiofeedbackSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    var store: ImprovingStore
+    var bio: LiveBiofeedbackState
+    var telemetry: LiveBleTelemetryState
+
+    @State private var selectedSweepMode: Bool = false
+    @State private var manualTargetRpm: Double = 5.5
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    // Mode Picker (Guided vs Discovery Sweep)
+                    Picker("Modo", selection: $selectedSweepMode) {
+                        Text("Coherencia guiada").tag(false)
+                        Text("Descubrir frecuencia").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(bio.vagalActive)
+
+                    if let savedRpm = store.personalVagalResonanceRpm {
+                        HStack(spacing: 6) {
+                            Image(systemName: "waveform.path.ecg.rectangle.fill")
+                                .font(.system(size: 12))
+                                .foregroundColor(BevelColors.emeraldEnd)
+                            Text(String(format: "Tu frecuencia de resonancia calibrada: %.1f rpm", locale: Locale(identifier: "es_ES"), savedRpm))
+                                .font(ImprovingFont.caption(11.5))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.emeraldEnd)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.greenSoftBg))
+                    }
+
+                    // Breathing Orb + Live Phase Readout
+                    VStack(spacing: 12) {
+                        let scale: CGFloat = {
+                            guard bio.vagalActive else { return 0.65 }
+                            let p = CGFloat(bio.vagalMetrics.phaseProgress)
+                            return bio.vagalMetrics.breathPhase == .inhale ? (0.55 + 0.45 * p) : (1.0 - 0.45 * p)
+                        }()
+
+                        ZStack {
+                            Circle()
+                                .fill(BevelColors.emeraldEnd.opacity(0.14))
+                                .frame(width: 170, height: 170)
+                            Circle()
+                                .fill(
+                                    RadialGradient(
+                                        colors: [BevelColors.emeraldEnd.opacity(0.85), BevelColors.skyBlue.opacity(0.55)],
+                                        center: .center,
+                                        startRadius: 8,
+                                        endRadius: 85
+                                    )
+                                )
+                                .frame(width: 150, height: 150)
+                                .scaleEffect(scale)
+                                .animation(.linear(duration: 0.14), value: scale)
+
+                            VStack(spacing: 3) {
+                                Text(bio.vagalActive ? bio.vagalMetrics.breathPhase.spanishLabel : "Listo")
+                                    .font(ImprovingFont.cardTitle(16))
+                                    .foregroundColor(.white)
+                                Text(String(format: "%.1f rpm", locale: Locale(identifier: "es_ES"), bio.vagalActive ? bio.vagalTargetRpm : manualTargetRpm))
+                                    .font(ImprovingFont.caption(12))
+                                    .monospacedDigit()
+                                    .foregroundColor(.white.opacity(0.88))
+                                if bio.vagalActive {
+                                    Text(formatClock(bio.vagalElapsedSec))
+                                        .font(ImprovingFont.microLabel(10))
+                                        .monospacedDigit()
+                                        .foregroundColor(.white.opacity(0.75))
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+
+                        if bio.vagalActive && bio.vagalIsSweepMode {
+                            Text("Etapa \(bio.vagalStageIndex + 1)/\(VagalResonanceAnalyzer.sweepFrequenciesRpm.count) · probando \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), bio.vagalTargetRpm)) rpm (45 s por nivel)")
+                                .font(ImprovingFont.caption(11))
+                                .foregroundColor(BevelColors.skyBlue)
+                        }
+
+                        // Live Beat-to-Beat RSA Heart Rate Oscillation Curve
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("OSCILACIÓN CARDÍACA RSA EN DIRECTO (PPG 437 Hz)")
+                                    .font(ImprovingFont.microLabel(9))
+                                    .foregroundColor(BevelColors.textMuted)
+                                Spacer()
+                                Text(telemetry.isLiveOpticalStreaming ? "437 Hz activo" : "BLE R-R")
+                                    .font(ImprovingFont.microLabel(9))
+                                    .foregroundColor(telemetry.isLiveOpticalStreaming ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                            }
+                            Canvas { ctx, size in
+                                let pts = bio.vagalBeatHrTrace
+                                guard pts.count >= 2 else { return }
+                                let lo = (pts.min() ?? 50) - 2
+                                let hi = max((pts.max() ?? 80) + 2, lo + 6)
+                                let stepX = size.width / CGFloat(max(pts.count - 1, 1))
+                                var path = Path()
+                                for (i, hr) in pts.enumerated() {
+                                    let x = CGFloat(i) * stepX
+                                    let y = size.height * (1.0 - CGFloat((hr - lo) / (hi - lo)))
+                                    if i == 0 { path.move(to: CGPoint(x: x, y: y)) } else { path.addLine(to: CGPoint(x: x, y: y)) }
+                                }
+                                ctx.stroke(path, with: .color(BevelColors.emeraldEnd), style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+                            }
+                            .frame(height: 64)
+                            .padding(8)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                        }
+                    }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(BevelColors.card))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+
+                    // Live 4-Metric Coherence Readout
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                        statTile(title: "COHERENCIA", value: "\(bio.vagalMetrics.coherencePct) %", accent: BevelColors.emeraldEnd)
+                        statTile(title: "SWING RSA", value: String(format: "+%.1f ppm", locale: Locale(identifier: "es_ES"), bio.vagalMetrics.rsaSwingBpm), accent: BevelColors.skyBlue)
+                        statTile(title: "VFC EN VIVO", value: bio.vagalMetrics.liveRmssdMs.map { "\(Int($0.rounded())) ms" } ?? "--", accent: BevelColors.periwinkleStart)
+                        statTile(title: "PULSO", value: bio.vagalMetrics.liveBeatHrBpm.map { "\($0) ppm" } ?? "--", accent: BevelColors.coralHigh)
+                    }
+
+                    if !selectedSweepMode && !bio.vagalActive {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("Ritmo respiratorio objetivo")
+                                    .font(ImprovingFont.caption(12))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                Spacer()
+                                Text(String(format: "%.1f resp/min", locale: Locale(identifier: "es_ES"), manualTargetRpm))
+                                    .font(ImprovingFont.caption(12))
+                                    .fontWeight(.bold)
+                                    .monospacedDigit()
+                                    .foregroundColor(BevelColors.textPrimary)
+                            }
+                            Slider(value: $manualTargetRpm, in: 4.5...6.5, step: 0.5)
+                                .tint(BevelColors.emeraldEnd)
+                        }
+                        .padding(12)
+                        .background(RoundedRectangle(cornerRadius: 13).fill(BevelColors.card))
+                    }
+
+                    Toggle(isOn: Binding(
+                        get: { bio.vagalHapticPacingEnabled },
+                        set: { bio.vagalHapticPacingEnabled = $0 }
+                    )) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Guía háptica en muñeca (ojos cerrados)")
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.textPrimary)
+                            Text("Pulso suave al inhalar y doble toque al exhalar directamente en tu WHOOP.")
+                                .font(ImprovingFont.caption(10.5))
+                                .foregroundColor(BevelColors.textSecondary)
+                        }
+                    }
+                    .tint(BevelColors.emeraldEnd)
+                    .padding(12)
+                    .background(RoundedRectangle(cornerRadius: 13).fill(BevelColors.card))
+
+                    if !bio.vagalSweepResults.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("RESULTADOS DEL BARRIDO")
+                                .font(ImprovingFont.microLabel(9.5))
+                                .foregroundColor(BevelColors.textMuted)
+                            ForEach(bio.vagalSweepResults) { st in
+                                HStack {
+                                    Text(String(format: "%.1f rpm", locale: Locale(identifier: "es_ES"), st.rpm))
+                                        .font(ImprovingFont.caption(12))
+                                        .fontWeight(.bold)
+                                        .monospacedDigit()
+                                    Spacer()
+                                    Text("Coherencia \(st.coherencePct)% · RSA \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), st.rsaSwingBpm)) ppm")
+                                        .font(ImprovingFont.caption(11.5))
+                                        .monospacedDigit()
+                                        .foregroundColor(BevelColors.textSecondary)
+                                }
+                            }
+                        }
+                        .padding(12)
+                        .background(RoundedRectangle(cornerRadius: 13).fill(BevelColors.card))
+                    }
+
+                    Button {
+                        AppHaptics.lightImpact()
+                        if bio.vagalActive {
+                            store.stopVagalResonanceSession()
+                        } else {
+                            store.startVagalResonanceSession(
+                                sweepMode: selectedSweepMode,
+                                targetRpm: selectedSweepMode ? nil : manualTargetRpm
+                            )
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: bio.vagalActive ? "stop.circle.fill" : "play.circle.fill")
+                            Text(bio.vagalActive ? "Finalizar sesión" : (selectedSweepMode ? "Iniciar barrido (3 min 45 s)" : "Iniciar biofeedback vagal"))
+                        }
+                        .font(ImprovingFont.caption(13.5))
+                        .fontWeight(.bold)
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Capsule().fill(bio.vagalActive ? BevelColors.coralHigh : BevelColors.emeraldEnd))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!store.whoopConnected || telemetry.isOffloadingHistory)
+                }
+                .padding(16)
+            }
+            .background(BevelColors.canvas.ignoresSafeArea())
+            .navigationTitle("Resonancia Vagal 437 Hz")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Cerrar") {
+                        store.stopVagalResonanceSession()
+                        dismiss()
+                    }
+                }
+            }
+            .onAppear {
+                if let saved = store.personalVagalResonanceRpm {
+                    manualTargetRpm = saved
+                }
+            }
+            .onDisappear {
+                store.stopVagalResonanceSession()
+            }
+        }
+    }
+
+    private func formatClock(_ sec: Int) -> String {
+        String(format: "%02d:%02d", sec / 60, sec % 60)
+    }
+
+    private func statTile(title: String, value: String, accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(ImprovingFont.microLabel(9))
+                .foregroundColor(BevelColors.textMuted)
+            Text(value)
+                .font(ImprovingFont.metricTile(18))
+                .monospacedDigit()
+                .foregroundColor(accent)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(11)
+        .background(RoundedRectangle(cornerRadius: 13).fill(BevelColors.card))
+        .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(BevelColors.cardBorder, lineWidth: 0.6))
+    }
+}
+
+// MARK: - 3. Coach Silencioso de Zonas FC en Cardio (7 Patrones Hápticos)
+
+struct CardioZoneHapticCoachSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    var store: ImprovingStore
+    var bio: LiveBiofeedbackState
+    var telemetry: LiveBleTelemetryState
+
+    @State private var selectedPreset: CardioZoneTargetPreset = .zone2
+
+    private var currentStatusColor: Color {
+        switch bio.cardioStatus {
+        case .inZone: return BevelColors.emeraldEnd
+        case .below: return BevelColors.amberStart
+        case .above: return BevelColors.coralHigh
+        }
+    }
+
+    var body: some View {
+        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: store.userProfile, observedPeakHrBpm: store.observedPeakHrBpm90d)
+        let rhr = store.restingHrBpm > 30 ? store.restingHrBpm : norms.restingHrExpected
+        let previewRange = selectedPreset.bpmRange(restingHr: rhr, maxHr: Double(max(norms.maxHrBpm, 150)))
+
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    // Live BPM Status Card
+                    VStack(spacing: 8) {
+                        Text(bio.cardioActive ? bio.cardioStatus.spanishLabel.uppercased() : "COACH SILENCIOSO DE CARDIO")
+                            .font(ImprovingFont.microLabel(10))
+                            .foregroundColor(bio.cardioActive ? currentStatusColor : BevelColors.textMuted)
+
+                        Text(telemetry.liveHrBpm.map { "\($0)" } ?? "--")
+                            .font(.system(size: 52, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(bio.cardioActive ? currentStatusColor : BevelColors.textPrimary)
+
+                        Text(bio.cardioActive ? "Objetivo \(bio.cardioPreset.shortLabel): \(bio.cardioMinBpm)–\(bio.cardioMaxBpm) ppm" : "Rango \(selectedPreset.title): \(previewRange.minBpm)–\(previewRange.maxBpm) ppm")
+                            .font(ImprovingFont.caption(12.5))
+                            .fontWeight(.semibold)
+                            .monospacedDigit()
+                            .foregroundColor(BevelColors.textSecondary)
+
+                        if bio.cardioActive {
+                            HStack(spacing: 16) {
+                                Label("\(bio.cardioInZonePct)% en zona", systemImage: "checkmark.circle.fill")
+                                    .foregroundColor(BevelColors.emeraldEnd)
+                                Label(String(format: "%02d:%02d", bio.cardioElapsedSec / 60, bio.cardioElapsedSec % 60), systemImage: "timer")
+                                    .foregroundColor(BevelColors.skyBlue)
+                                Label("\(bio.cardioCuesSent) avisos", systemImage: "iphone.radiowaves.left.and.right")
+                                    .foregroundColor(BevelColors.periwinkleStart)
+                            }
+                            .font(ImprovingFont.caption(11.5))
+                            .monospacedDigit()
+                            .padding(.top, 4)
+
+                            if let cueText = bio.cardioLastCueText {
+                                Text(cueText)
+                                    .font(ImprovingFont.caption(11))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(BevelColors.cardSubtle))
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(18)
+                    .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(BevelColors.card))
+                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder((bio.cardioActive ? currentStatusColor : BevelColors.cardBorder).opacity(0.55), lineWidth: 1))
+
+                    // Zone Selector
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("ELIGE TU ZONA OBJETIVO (KARVONEN)")
+                            .font(ImprovingFont.microLabel(10))
+                            .foregroundColor(BevelColors.textMuted)
+
+                        ForEach(CardioZoneTargetPreset.allCases) { preset in
+                            let rng = preset.bpmRange(restingHr: rhr, maxHr: Double(max(norms.maxHrBpm, 150)))
+                            let active = (bio.cardioActive ? bio.cardioPreset : selectedPreset) == preset
+                            Button {
+                                AppHaptics.selection()
+                                selectedPreset = preset
+                            } label: {
+                                HStack {
+                                    Text(preset.title)
+                                        .font(ImprovingFont.caption(12.5))
+                                        .fontWeight(.semibold)
+                                        .foregroundColor(active ? .white : BevelColors.textPrimary)
+                                    Spacer()
+                                    Text("\(rng.minBpm)–\(rng.maxBpm) ppm")
+                                        .font(ImprovingFont.caption(12))
+                                        .monospacedDigit()
+                                        .foregroundColor(active ? .white.opacity(0.9) : BevelColors.textSecondary)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(RoundedRectangle(cornerRadius: 11).fill(active ? BevelColors.emeraldEnd : BevelColors.cardSubtle))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(bio.cardioActive)
+                        }
+                    }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 16).fill(BevelColors.card))
+
+                    // Tactile Language Legend
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("CÓDIGO TÁCTIL EN TU MUÑECA (SIN MIRAR PANTALLA)")
+                            .font(ImprovingFont.microLabel(9.5))
+                            .foregroundColor(BevelColors.textMuted)
+                        Text("• 2 toques suaves → estás por debajo de zona, sube un poco el ritmo.")
+                        Text("• 3 toques firmes → estás por encima de zona, afloja el paso.")
+                        Text("• 1 doble toque → volviste a la zona objetivo (enfriamiento 35 s anti-spam).")
+                    }
+                    .font(ImprovingFont.caption(11))
+                    .foregroundColor(BevelColors.textSecondary)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 13).fill(BevelColors.cardSubtle))
+
+                    Button {
+                        AppHaptics.lightImpact()
+                        if bio.cardioActive {
+                            store.stopCardioZoneCoach()
+                        } else {
+                            store.startCardioZoneCoach(preset: selectedPreset)
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: bio.cardioActive ? "stop.circle.fill" : "figure.run.circle.fill")
+                            Text(bio.cardioActive ? "Detener Coach de Zonas" : "Activar Coach en \(selectedPreset.shortLabel)")
+                        }
+                        .font(ImprovingFont.caption(13.5))
+                        .fontWeight(.bold)
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Capsule().fill(bio.cardioActive ? BevelColors.coralHigh : BevelColors.emeraldEnd))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!store.whoopConnected)
+                }
+                .padding(16)
+            }
+            .background(BevelColors.canvas.ignoresSafeArea())
+            .navigationTitle("Coach Cardio Háptico")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Listo") { dismiss() }
+                }
+            }
+            .onAppear {
+                selectedPreset = bio.cardioPreset
+            }
+        }
+    }
+}
+
+// MARK: - 4. Test Matutino Ortostático + Morfología Arterial (437 Hz)
+
+struct OrthostaticTestSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    var store: ImprovingStore
+    var bio: LiveBiofeedbackState
+    var telemetry: LiveBleTelemetryState
+
+    private var phaseTitle: String {
+        switch bio.orthoPhase {
+        case .idle: return "Protocolo de 2 minutos (SNC + Onda 437 Hz)"
+        case .supine: return "Fase 1 · Quédate tumbado y relajado"
+        case .transition: return "¡Ponte de pie suavemente ahora!"
+        case .standing: return "Fase 2 · De pie, quieto y respirando normal"
+        case .completed: return "Test ortostático completado"
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    // Active Protocol Card
+                    VStack(spacing: 10) {
+                        Image(systemName: bio.orthoPhase == .standing ? "figure.stand" : (bio.orthoPhase == .supine ? "bed.double.fill" : "waveform.path.ecg"))
+                            .font(.system(size: 32, weight: .semibold))
+                            .foregroundColor(bio.orthoActive ? BevelColors.emeraldEnd : BevelColors.skyBlue)
+
+                        Text(phaseTitle)
+                            .font(ImprovingFont.cardTitle(15.5))
+                            .foregroundColor(BevelColors.textPrimary)
+                            .multilineTextAlignment(.center)
+
+                        if bio.orthoActive {
+                            Text("\(bio.orthoPhaseRemainingSec) s")
+                                .font(.system(size: 46, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(bio.orthoPhase == .transition ? BevelColors.amberStart : BevelColors.emeraldEnd)
+
+                            HStack(spacing: 14) {
+                                Text("Tumbado: \(bio.orthoSupineBeatsCount) lat.")
+                                Text("De pie: \(bio.orthoStandingBeatsCount) lat.")
+                            }
+                            .font(ImprovingFont.caption(11.5))
+                            .monospacedDigit()
+                            .foregroundColor(BevelColors.textSecondary)
+                        } else {
+                            Text("60 s tumbado en reposo → vibración en muñeca para incorporarte → 60 s de pie quieto. Mide fatiga real del SNC (ΔFC + Ratio 30:15) y onda dicrótica a 437 Hz.")
+                                .font(ImprovingFont.caption(12))
+                                .foregroundColor(BevelColors.textSecondary)
+                                .multilineTextAlignment(.center)
+                        }
+
+                        if let err = bio.orthoErrorText {
+                            Text(err)
+                                .font(ImprovingFont.caption(11.5))
+                                .foregroundColor(BevelColors.coralHigh)
+                                .multilineTextAlignment(.center)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(16)
+                    .background(RoundedRectangle(cornerRadius: 16).fill(BevelColors.card))
+                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+
+                    Button {
+                        AppHaptics.lightImpact()
+                        if bio.orthoActive {
+                            store.cancelOrthostaticTest()
+                        } else {
+                            store.startOrthostaticTest()
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: bio.orthoActive ? "xmark.circle.fill" : "play.circle.fill")
+                            Text(bio.orthoActive ? "Cancelar test" : "Iniciar test ortostático (2 min)")
+                        }
+                        .font(ImprovingFont.caption(13.5))
+                        .fontWeight(.bold)
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Capsule().fill(bio.orthoActive ? BevelColors.coralHigh : BevelColors.skyBlue))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!store.whoopConnected || telemetry.isOffloadingHistory)
+
+                    // Latest Result (or most recent persisted record)
+                    if let res = bio.orthoLatestResult ?? store.orthostaticTestHistory.first {
+                        orthostaticResultCard(res)
+                    }
+
+                    if store.orthostaticTestHistory.count > 1 {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text("HISTORIAL RECIENTE")
+                                .font(ImprovingFont.microLabel(9.5))
+                                .foregroundColor(BevelColors.textMuted)
+                            ForEach(store.orthostaticTestHistory.prefix(5)) { rec in
+                                HStack {
+                                    Text(rec.dateIso)
+                                        .font(ImprovingFont.caption(11.5))
+                                        .monospacedDigit()
+                                        .foregroundColor(BevelColors.textSecondary)
+                                    Spacer()
+                                    Text("\(Int(rec.supineHrBpm.rounded())) → \(Int(rec.standingHrBpm.rounded())) ppm (+\(Int(rec.deltaHrBpm.rounded()))) · \(rec.verdict.rawValue)")
+                                        .font(ImprovingFont.caption(11.5))
+                                        .fontWeight(.semibold)
+                                        .monospacedDigit()
+                                        .foregroundColor(BevelColors.textPrimary)
+                                }
+                            }
+                        }
+                        .padding(13)
+                        .background(RoundedRectangle(cornerRadius: 14).fill(BevelColors.card))
+                    }
+                }
+                .padding(16)
+            }
+            .background(BevelColors.canvas.ignoresSafeArea())
+            .navigationTitle("Test Ortostático SNC")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Cerrar") {
+                        if bio.orthoActive { store.cancelOrthostaticTest() }
+                        dismiss()
+                    }
+                }
+            }
+            .onDisappear {
+                if bio.orthoActive { store.cancelOrthostaticTest() }
+            }
+        }
+    }
+
+    private func orthostaticResultCard(_ rec: OrthostaticTestRecord) -> some View {
+        let accent: Color = {
+            switch rec.verdict {
+            case .optimal: return BevelColors.emeraldEnd
+            case .moderateFatigue: return BevelColors.amberStart
+            case .sympatheticOverload, .parasympatheticFatigue: return BevelColors.coralHigh
+            }
+        }()
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(rec.verdict.rawValue.uppercased())
+                    .font(ImprovingFont.microLabel(10))
+                    .foregroundColor(accent)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(accent.opacity(0.15)))
+                Spacer()
+                Text(rec.dateIso)
+                    .font(ImprovingFont.caption(11))
+                    .monospacedDigit()
+                    .foregroundColor(BevelColors.textMuted)
+            }
+
+            HStack(spacing: 10) {
+                miniVal("Tumbado", "\(Int(rec.supineHrBpm.rounded())) ppm")
+                miniVal("De pie", "\(Int(rec.standingHrBpm.rounded())) ppm")
+                miniVal("Δ Ortost.", "+\(Int(rec.deltaHrBpm.rounded())) ppm")
+                if let r = rec.ewingRatio3015 {
+                    miniVal("Ratio 30:15", String(format: "%.2f", locale: Locale(identifier: "es_ES"), r))
+                }
+            }
+
+            Text(rec.interpretation)
+                .font(ImprovingFont.caption(12))
+                .foregroundColor(BevelColors.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let aw = rec.arterialWaveform {
+                Divider().background(BevelColors.divider)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("ONDA ARTERIAL PPG 437 Hz (EXPERIMENTAL)")
+                        .font(ImprovingFont.microLabel(9))
+                        .foregroundColor(BevelColors.periwinkleStart)
+                    HStack {
+                        Text("Índice reflexión dicrótica: \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), aw.reflectionIndexPct))%")
+                        Spacer()
+                        Text("Δt \(aw.peakToDicroticMs) ms · \(aw.averagedCyclesCount) ciclos")
+                    }
+                    .font(ImprovingFont.caption(11.5))
+                    .monospacedDigit()
+                    .foregroundColor(BevelColors.textPrimary)
+                    Text("\(aw.trendLabel) · indicador de tendencia en muñeca, no diagnóstico médico.")
+                        .font(ImprovingFont.caption(10))
+                        .foregroundColor(BevelColors.textMuted)
+                }
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 15).fill(BevelColors.card))
+        .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(accent.opacity(0.35), lineWidth: 1))
+    }
+
+    private func miniVal(_ title: String, _ val: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(ImprovingFont.microLabel(8.5))
+                .foregroundColor(BevelColors.textMuted)
+            Text(val)
+                .font(ImprovingFont.caption(13))
+                .fontWeight(.bold)
+                .monospacedDigit()
+                .foregroundColor(BevelColors.textPrimary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - 5. Compact Fitness BioLab Quick Launch Bar (Isolated Observation on LiveBiofeedbackState!)
+
+struct FitnessWhoopBioLabBar: View {
+    var bio: LiveBiofeedbackState
+    let onOpenCardioCoach: () -> Void
+    let onOpenVagal: () -> Void
+    let onOpenOrthostatic: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: onOpenCardioCoach) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(bio.cardioActive ? BevelColors.emeraldEnd : BevelColors.skyBlue.opacity(0.25))
+                        .frame(width: 7, height: 7)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(bio.cardioActive ? "Cardio \(bio.cardioPreset.shortLabel)" : "Zonas FC")
+                            .font(ImprovingFont.caption(11.5))
+                            .fontWeight(.bold)
+                            .foregroundColor(BevelColors.textPrimary)
+                            .lineLimit(1)
+                        Text(bio.cardioActive ? "\(bio.cardioInZonePct)% en zona" : "Háptico cardio")
+                            .font(ImprovingFont.caption(9.5))
+                            .foregroundColor(bio.cardioActive ? BevelColors.emeraldEnd : BevelColors.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.card))
+                .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(bio.cardioActive ? BevelColors.emeraldEnd.opacity(0.5) : BevelColors.cardBorder, lineWidth: 0.8))
+            }
+            .buttonStyle(.plain)
+
+            Button(action: onOpenVagal) {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "wind")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundColor(BevelColors.emeraldEnd)
+                        Text("Vagal")
+                            .font(ImprovingFont.caption(11.5))
+                            .fontWeight(.bold)
+                            .foregroundColor(BevelColors.textPrimary)
+                            .lineLimit(1)
+                    }
+                    Text("PPG 437 Hz")
+                        .font(ImprovingFont.caption(9.5))
+                        .foregroundColor(BevelColors.textSecondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.card))
+                .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+            }
+            .buttonStyle(.plain)
+
+            Button(action: onOpenOrthostatic) {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "figure.stand")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundColor(BevelColors.periwinkleStart)
+                        Text("SNC")
+                            .font(ImprovingFont.caption(11.5))
+                            .fontWeight(.bold)
+                            .foregroundColor(BevelColors.textPrimary)
+                            .lineLimit(1)
+                    }
+                    Text("Ortostático")
+                        .font(ImprovingFont.caption(9.5))
+                        .foregroundColor(BevelColors.textSecondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.card))
+                .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}

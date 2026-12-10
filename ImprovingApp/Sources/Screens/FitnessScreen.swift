@@ -12,6 +12,9 @@ struct FitnessScreen: View {
     @State private var showRoutinesLibrarySheet: Bool = false
     @State private var showPinEditorSheet: Bool = false
     @State private var activeRoutineToRun: WorkoutRoutineTemplate? = nil
+    @State private var showCardioZoneCoachSheet: Bool = false
+    @State private var showVagalResonanceSheet: Bool = false
+    @State private var showOrthostaticTestSheet: Bool = false
 
     private func formatHMS(_ totalMinutes: Int) -> String {
         let h = totalMinutes / 60
@@ -237,6 +240,23 @@ struct FitnessScreen: View {
                     LiveWorkoutFloatingBanner(store: store) {
                         store.openLiveWorkout()
                     }
+
+                    // WHOOP 4.0 Live BioLab Quick Bar (Cardio Haptic Zones, Vagal Resonance 437 Hz, Orthostatic SNC)
+                    FitnessWhoopBioLabBar(
+                        bio: store.liveBiofeedback,
+                        onOpenCardioCoach: {
+                            AppHaptics.lightImpact()
+                            showCardioZoneCoachSheet = true
+                        },
+                        onOpenVagal: {
+                            AppHaptics.lightImpact()
+                            showVagalResonanceSheet = true
+                        },
+                        onOpenOrthostatic: {
+                            AppHaptics.lightImpact()
+                            showOrthostaticTestSheet = true
+                        }
+                    )
 
                     // 2. 4-Hour Time-Aware Fitness-Focused Live AI Coaching Card
                     LiveAiCoachingCard(
@@ -738,6 +758,15 @@ struct FitnessScreen: View {
         }
         .sheet(isPresented: $showPinEditorSheet) {
             RoutinePinsEditorSheet(store: store) { showPinEditorSheet = false }
+        }
+        .sheet(isPresented: $showCardioZoneCoachSheet) {
+            CardioZoneHapticCoachSheet(store: store, bio: store.liveBiofeedback, telemetry: store.liveBleTelemetry)
+        }
+        .sheet(isPresented: $showVagalResonanceSheet) {
+            VagalResonanceBiofeedbackSheet(store: store, bio: store.liveBiofeedback, telemetry: store.liveBleTelemetry)
+        }
+        .sheet(isPresented: $showOrthostaticTestSheet) {
+            OrthostaticTestSheet(store: store, bio: store.liveBiofeedback, telemetry: store.liveBleTelemetry)
         }
     }
 

@@ -2857,6 +2857,43 @@ struct WhoopBleFiveMinBin: Codable, Equatable, Hashable {
     }
 }
 
+/// User placement preference for WHOOP 4.0 (automatically updated when `cmd 84` reports WRIST or BICEP in `.auto` mode).
+enum WhoopWearPlacementMode: String, CaseIterable, Identifiable, Codable, Equatable, Sendable {
+    case auto = "auto"
+    case wrist = "wrist"
+    case bicep = "bicep"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .auto: return "Auto (cmd 84)"
+        case .wrist: return "Muñeca"
+        case .bicep: return "Bíceps"
+        }
+    }
+}
+
+/// Effective physical wear placement driving sleep-stillness thresholds & VBT lever-arm scaling.
+enum WhoopEffectivePlacement: String, Codable, Equatable, Sendable {
+    case wrist = "wrist"
+    case bicep = "bicep"
+
+    var spanishLabel: String {
+        self == .bicep ? "Bíceps" : "Muñeca"
+    }
+
+    /// Upper-arm bicep sleeve produces smaller stillness deltas than wrist during hand gestures.
+    var sleepStillnessMotionThresholdG: Double {
+        self == .bicep ? 0.020 : 0.025
+    }
+
+    /// Compensates shorter lever-arm path on upper arm compared to wrist during presses, rows, and curls.
+    var vbtVelocityScale: Double {
+        self == .bicep ? 1.18 : 1.0
+    }
+}
+
 /// Durable per-day WHOOP BLE sensor cache stored alongside `realHistory` in its own partitioned JSON file.
 struct WhoopBleDailySensorCache: Codable, Equatable {
     var dateIso: String

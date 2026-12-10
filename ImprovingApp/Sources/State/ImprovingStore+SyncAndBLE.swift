@@ -971,7 +971,8 @@ extension ImprovingStore {
             autoSensorModeSwitchingEnabled: autoSensorModeSwitchingEnabled,
             isManualFusionModeOverride: isManualOverride,
             isWhoopOffloadInFlight: whoopOffloadingHistory,
-            bypassMorningLock: bypassMorningLock
+            bypassMorningLock: bypassMorningLock,
+            whoopPlacement: effectiveWhoopPlacement
         )
     }
 
@@ -1692,6 +1693,9 @@ extension ImprovingStore {
             whoopBleReader.setBroadcastHR(enabled: true)
         }
         syncWhoopFirmwareAlarmIfConnected()
+        if whoopWearPlacementMode == .auto {
+            whoopBleReader.probeBodyLocationAndStatus()
+        }
     }
 
     func retryWhoopConnectionAfterPairingIssue() {
@@ -1752,6 +1756,8 @@ extension ImprovingStore {
                     self.liveBleTelemetry.isLiveOpticalStreaming = false
                     self.liveBleTelemetry.liveOpticalPulseDetected = false
                     self.whoopOpticalAnalyzer.reset()
+                    if self.liveBiofeedback.vagalActive { self.stopVagalResonanceSession() }
+                    if self.liveBiofeedback.orthoActive { self.cancelOrthostaticTest() }
                     self.whoopLastRealtimeRrEpoch = 0
                     self.whoopLiveRrActiveSource = nil
                     self.whoopLiveRrBinId = nil
@@ -1987,11 +1993,14 @@ extension ImprovingStore {
                     if self.liveStrengthSession.isSessionActive {
                         self.liveStrengthSession.ingestExternalLiveHr(bpm)
                     }
+                    self.ingestLiveHrIntoCardioCoach(bpm, now: ts)
+                    self.evaluateCircadianDlmoHapticIfNeeded(now: ts)
                     // Buffer clean RR intervals (300..2000 ms) into rolling 5-min accumulator so live BLE overnight
                     // stretches preserve continuous 5-min RMSSD bins (never throwing away single-beat ticks!).
                     let validRrInt = rrMs.filter { (300...2000).contains($0) }
                     let validRr = validRrInt.map(Double.init)
                     if !validRr.isEmpty {
+                        self.ingestLiveRrIntoBiofeedback(validRrInt, timestamp: ts)
                         self.whoopPendingRrBuffer.append(contentsOf: validRr)
                         if self.whoopPendingRrBuffer.count > 120 {
                             self.whoopPendingRrBuffer.removeFirst(self.whoopPendingRrBuffer.count - 120)
@@ -2113,8 +2122,10 @@ extension ImprovingStore {
                     self.liveBleTelemetry.liveOpticalPerfusionPct = metrics.perfusionPct
                     self.liveBleTelemetry.liveOpticalPulseDetected = metrics.pulseDetected
                     self.liveBleTelemetry.liveOpticalPacketsCount += 1
+                    self.ingestOpticalBatchIntoBiofeedback(batch)
                 case .bodyLocation(let reading):
                     self.liveBleTelemetry.latestBodyLocation = reading
+                    self.handleBodyLocationCalibration(reading)
                 case .historicalChunk(_, _, let endData, let streams, let persistedRowId):
                     self.ingestWhoopHistoricalChunk(streams: streams, endData: endData, persistedRowId: persistedRowId)
                 case .historicalComplete:

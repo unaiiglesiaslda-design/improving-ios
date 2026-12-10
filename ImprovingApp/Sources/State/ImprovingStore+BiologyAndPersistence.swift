@@ -1451,6 +1451,11 @@ extension ImprovingStore {
             whoopBroadcastHrEnabled: whoopBroadcastHrEnabled,
             whoopFirmwareAlarmSyncEnabled: whoopFirmwareAlarmSyncEnabled,
             whoopWorkoutHapticsEnabled: whoopWorkoutHapticsEnabled,
+            whoopCircadianDlmoHapticEnabled: whoopCircadianDlmoHapticEnabled,
+            whoopWearPlacementMode: whoopWearPlacementMode,
+            whoopAutoDetectedPlacement: whoopAutoDetectedPlacement,
+            personalVagalResonanceRpm: personalVagalResonanceRpm,
+            orthostaticTestHistory: orthostaticTestHistory.isEmpty ? nil : Array(orthostaticTestHistory.prefix(30)),
             whoopSensorCacheByDate: includeWhoopCache ? whoopSensorCacheByDate : nil,
             coachAIEngine: coachAIEngine,
             watchRawByDate: includeBiometrics ? watchRawByDate : nil,
@@ -2208,6 +2213,11 @@ extension ImprovingStore {
         if let bHr = snap.whoopBroadcastHrEnabled { whoopBroadcastHrEnabled = bHr }
         if let wAlarm = snap.whoopFirmwareAlarmSyncEnabled { whoopFirmwareAlarmSyncEnabled = wAlarm }
         if let wHaptics = snap.whoopWorkoutHapticsEnabled { whoopWorkoutHapticsEnabled = wHaptics }
+        if let dlmoH = snap.whoopCircadianDlmoHapticEnabled { whoopCircadianDlmoHapticEnabled = dlmoH }
+        if let placeMode = snap.whoopWearPlacementMode { whoopWearPlacementMode = placeMode }
+        if let autoPlace = snap.whoopAutoDetectedPlacement { whoopAutoDetectedPlacement = autoPlace }
+        if let vagalRpm = snap.personalVagalResonanceRpm { personalVagalResonanceRpm = vagalRpm }
+        if let orthoHist = snap.orthostaticTestHistory { orthostaticTestHistory = Array(orthoHist.prefix(30)) }
         if var wCache = snap.whoopSensorCacheByDate {
             _ = DualSensorFusionEngine.pruneOldCache(&wCache, keepDays: 90)
             whoopSensorCacheByDate = wCache

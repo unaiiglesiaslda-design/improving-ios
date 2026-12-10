@@ -84,6 +84,54 @@ final class LiveBleTelemetryState {
     ]
 }
 
+/// High-frequency live biofeedback, silent cardio zone pacer & orthostatic test state isolated from `ImprovingStore`
+/// so 8 Hz breathing ticks and live 437 Hz PPG beats NEVER redraw unrelated app tabs!
+@MainActor
+@Observable
+final class LiveBiofeedbackState {
+    enum OrthostaticPhase: String, Equatable, Sendable {
+        case idle
+        case supine
+        case transition
+        case standing
+        case completed
+    }
+
+    // Closed-Loop Vagal Resonance (437 Hz PPG + Haptics)
+    var vagalActive: Bool = false
+    var vagalIsSweepMode: Bool = false
+    var vagalTargetRpm: Double = 5.5
+    var vagalElapsedSec: Int = 0
+    var vagalStageIndex: Int = 0
+    var vagalMetrics: VagalCoherenceLiveMetrics = .empty
+    var vagalSweepResults: [VagalSweepStageResult] = []
+    var vagalHapticPacingEnabled: Bool = true
+    var vagalBeatHrTrace: [Double] = []
+
+    // Silent Haptic Cardio HR-Zone Coach
+    var cardioActive: Bool = false
+    var cardioPreset: CardioZoneTargetPreset = .zone2
+    var cardioMinBpm: Int = 125
+    var cardioMaxBpm: Int = 142
+    var cardioStatus: CardioZoneCurrentStatus = .inZone
+    var cardioInZonePct: Int = 0
+    var cardioElapsedSec: Int = 0
+    var cardioCuesSent: Int = 0
+    var cardioLastCueText: String? = nil
+
+    // Morning Orthostatic Test + 437 Hz Arterial Morphology
+    var orthoPhase: OrthostaticPhase = .idle
+    var orthoPhaseRemainingSec: Int = 0
+    var orthoSupineBeatsCount: Int = 0
+    var orthoStandingBeatsCount: Int = 0
+    var orthoLatestResult: OrthostaticTestRecord? = nil
+    var orthoErrorText: String? = nil
+
+    var orthoActive: Bool {
+        orthoPhase == .supine || orthoPhase == .transition || orthoPhase == .standing
+    }
+}
+
 @MainActor
 @Observable
 final class ImprovingStore {
@@ -153,6 +201,11 @@ final class ImprovingStore {
         var whoopBroadcastHrEnabled: Bool?
         var whoopFirmwareAlarmSyncEnabled: Bool?
         var whoopWorkoutHapticsEnabled: Bool? = nil
+        var whoopCircadianDlmoHapticEnabled: Bool? = nil
+        var whoopWearPlacementMode: WhoopWearPlacementMode? = nil
+        var whoopAutoDetectedPlacement: WhoopEffectivePlacement? = nil
+        var personalVagalResonanceRpm: Double? = nil
+        var orthostaticTestHistory: [OrthostaticTestRecord]? = nil
         var whoopSensorCacheByDate: [String: WhoopBleDailySensorCache]?
         var coachAIEngine: CoachAIEngine?
         var watchRawByDate: [String: WatchRawDaySnapshot]? = nil
@@ -198,10 +251,11 @@ final class ImprovingStore {
     @ObservationIgnored var _dayOffsetMirror: Int = 0
     @ObservationIgnored var _dataRevMirror: Int = 0
 
-    // Isolated high-frequency observables (1 Hz timer / BLE stream / 20 Hz VBT motion) — never trigger unrelated view redraws!
+    // Isolated high-frequency observables (1 Hz timer / BLE stream / 20 Hz VBT motion / 8 Hz biofeedback)
     let restTimer = RestTimerState()
     let liveBleTelemetry = LiveBleTelemetryState()
     let liveStrengthSession = LiveStrengthSessionController()
+    let liveBiofeedback = LiveBiofeedbackState()
     var showLiveWorkoutModal: Bool = false
 
     func openLiveWorkout(attachTo workout: EffortEventItem? = nil) {
@@ -519,7 +573,40 @@ final class ImprovingStore {
     var whoopBroadcastHrEnabled: Bool = false
     var whoopFirmwareAlarmSyncEnabled: Bool = true
     var whoopWorkoutHapticsEnabled: Bool = true
+    var whoopCircadianDlmoHapticEnabled: Bool = true
+    var whoopWearPlacementMode: WhoopWearPlacementMode = .auto
+    var whoopAutoDetectedPlacement: WhoopEffectivePlacement = .wrist
+    var personalVagalResonanceRpm: Double? = nil
+    var orthostaticTestHistory: [OrthostaticTestRecord] = []
+    var dismissedStrapFitBannerDateIso: String? = nil
+
+    var effectiveWhoopPlacement: WhoopEffectivePlacement {
+        switch whoopWearPlacementMode {
+        case .auto: return whoopAutoDetectedPlacement
+        case .wrist: return .wrist
+        case .bicep: return .bicep
+        }
+    }
+
     @ObservationIgnored var whoopOpticalAnalyzer = WhoopOpticalWaveAnalyzer()
+    @ObservationIgnored var lastDlmoHapticFiredDateIso: String? = nil
+    @ObservationIgnored var lastDlmoCheckEpoch: Double = 0
+    @ObservationIgnored var biofeedbackPpgExtractor = Ppg437SystolicPeakExtractor()
+    @ObservationIgnored var vagalBeatsBuffer: [PpgDetectedBeat] = []
+    @ObservationIgnored var vagalLastHapticPhaseKey: String? = nil
+    @ObservationIgnored var vagalLastHapticEpoch: Double = 0
+    @ObservationIgnored var vagalSessionStartedAt: Date? = nil
+    @ObservationIgnored var vagalStageStartedAt: Date? = nil
+    @ObservationIgnored var vagalTickTask: Task<Void, Never>? = nil
+    @ObservationIgnored var cardioStateMachine: CardioZoneHapticStateMachine? = nil
+    @ObservationIgnored var cardioStartedAt: Date? = nil
+    @ObservationIgnored var cardioTickTask: Task<Void, Never>? = nil
+    @ObservationIgnored var orthoSupineIbIs: [Double] = []
+    @ObservationIgnored var orthoStandingIbIs: [Double] = []
+    @ObservationIgnored var orthoSupineCycles: [[Double]] = []
+    @ObservationIgnored var orthoSupineCycleDurs: [Double] = []
+    @ObservationIgnored var orthoUsed437HzOptical: Bool = false
+    @ObservationIgnored var orthoTickTask: Task<Void, Never>? = nil
     @ObservationIgnored var whoopPostOffloadSetupPending: Bool = false
     @ObservationIgnored var whoopAlarmDisarmPending: Bool = UserDefaults.standard.bool(forKey: "improving_whoop_alarm_disarm_pending_v1") {
         didSet {

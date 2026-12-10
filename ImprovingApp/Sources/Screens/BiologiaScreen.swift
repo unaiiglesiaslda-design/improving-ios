@@ -12,6 +12,8 @@ struct BiologiaScreen: View {
     @State private var showShareBioSheet: Bool = false
     @State private var showScaleSheet: Bool = false
     @State private var showLabScannerSheet: Bool = false
+    @State private var showOrthostaticSheet: Bool = false
+    @State private var showVagalSheet: Bool = false
     @State private var pendingDeleteLabReport: LabReportRecord? = nil
 
     var body: some View {
@@ -163,6 +165,63 @@ struct BiologiaScreen: View {
                             .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(BevelColors.card))
                             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(BevelColors.bioTeal.opacity(0.35), lineWidth: 0.8))
                         }
+                    }
+
+                    // WHOOP 4.0 437 Hz Autonomic & Vascular Lab Quick Actions
+                    HStack(spacing: 10) {
+                        Button {
+                            AppHaptics.lightImpact()
+                            showOrthostaticSheet = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "figure.stand")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(BevelColors.skyBlue)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("Test Ortostático")
+                                        .font(ImprovingFont.caption(12))
+                                        .fontWeight(.bold)
+                                        .foregroundColor(BevelColors.textPrimary)
+                                    Text(store.orthostaticTestHistory.first?.verdict.rawValue ?? "SNC + Onda 437 Hz")
+                                        .font(ImprovingFont.caption(10))
+                                        .foregroundColor(BevelColors.textSecondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 10)
+                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(BevelColors.card))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            AppHaptics.lightImpact()
+                            showVagalSheet = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "wind")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(BevelColors.emeraldEnd)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("Resonancia Vagal")
+                                        .font(ImprovingFont.caption(12))
+                                        .fontWeight(.bold)
+                                        .foregroundColor(BevelColors.textPrimary)
+                                    Text(store.personalVagalResonanceRpm.map { String(format: "%.1f rpm calibrado", locale: Locale(identifier: "es_ES"), $0) } ?? "Biofeedback 437 Hz")
+                                        .font(ImprovingFont.caption(10))
+                                        .foregroundColor(BevelColors.textSecondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 10)
+                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(BevelColors.card))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+                        }
+                        .buttonStyle(.plain)
                     }
 
                     HStack(alignment: .firstTextBaseline) {
@@ -600,6 +659,12 @@ struct BiologiaScreen: View {
         }
         .sheet(isPresented: $showLabScannerSheet) {
             LabReportScannerSheet(store: store, onClose: { showLabScannerSheet = false })
+        }
+        .sheet(isPresented: $showOrthostaticSheet) {
+            OrthostaticTestSheet(store: store, bio: store.liveBiofeedback, telemetry: store.liveBleTelemetry)
+        }
+        .sheet(isPresented: $showVagalSheet) {
+            VagalResonanceBiofeedbackSheet(store: store, bio: store.liveBiofeedback, telemetry: store.liveBleTelemetry)
         }
         .confirmationDialog(
             "¿Eliminar informe de analítica?",

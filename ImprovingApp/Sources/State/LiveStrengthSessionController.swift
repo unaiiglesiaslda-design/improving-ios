@@ -159,6 +159,9 @@ final class LiveStrengthSessionController {
         if store.liveBleTelemetry.isLiveOpticalStreaming {
             store.stopWhoopOpticalMonitor()
         }
+        if store.liveBiofeedback.vagalActive { store.stopVagalResonanceSession() }
+        if store.liveBiofeedback.orthoActive { store.cancelOrthostaticTest() }
+        if store.liveBiofeedback.cardioActive { store.stopCardioZoneCoach() }
         self.whoopPacketsReceived = 0
         self.hrSumBpm = 0
         self.hrSampleCount = 0
@@ -174,7 +177,8 @@ final class LiveStrengthSessionController {
         coordinator.configure(
             exerciseName: selectedExerciseName,
             weightKg: selectedWeightKg,
-            userBodyMassKg: store.userProfile.weightKg
+            userBodyMassKg: store.userProfile.weightKg,
+            whoopPlacement: store.effectiveWhoopPlacement
         )
 
         self.isSessionActive = true
@@ -410,7 +414,8 @@ final class LiveStrengthSessionController {
         coordinator.configure(
             exerciseName: selectedExerciseName,
             weightKg: selectedWeightKg,
-            userBodyMassKg: store.userProfile.weightKg
+            userBodyMassKg: store.userProfile.weightKg,
+            whoopPlacement: store.effectiveWhoopPlacement
         )
         pushLiveActivityUpdate(force: true)
     }

@@ -243,6 +243,8 @@ final class SingleWristVbtProcessor {
     /// Arming toggle so the user can pause rep detection while walking between machines or loading plates
     /// while keeping 6-axis gravity estimation continuously aligned.
     var isCountingArmed: Bool = true
+    /// Lever-arm kinematic scale (`1.0` wrist, `1.18` bicep sleeve via `cmd 84` auto-calibration).
+    var placementVelocityScale: Double = 1.0
 
     // Filtered kinematics
     private var lastSampleTs: Double? = nil
@@ -291,11 +293,12 @@ final class SingleWristVbtProcessor {
 
     static let autoCloseStillnessSec: Double = 3.2
 
-    func configure(exerciseName: String, weightKg: Double, userBodyMassKg: Double = 75.0) {
+    func configure(exerciseName: String, weightKg: Double, userBodyMassKg: Double = 75.0, placementScale: Double = 1.0) {
         self.exerciseName = exerciseName
         self.weightKg = max(weightKg, 0.0)
         self.userBodyMassKg = max(userBodyMassKg, 40.0)
         self.pattern = VbtExercisePattern.infer(from: exerciseName)
+        self.placementVelocityScale = min(max(placementScale, 0.8), 1.4)
     }
 
     func updateLiveHr(_ bpm: Int) {
@@ -433,7 +436,7 @@ final class SingleWristVbtProcessor {
 
         let horizG = hx * horizAxisX + hy * horizAxisY + hz * horizAxisZ
         let useHorizontalDominant = horizEnergyEma > vertEnergyEma * 1.45 && horizEnergyEma > 0.12
-        let activeAccelMs2 = (useHorizontalDominant ? horizG : vertG) * 9.80665
+        let activeAccelMs2 = (useHorizontalDominant ? horizG : vertG) * 9.80665 * placementVelocityScale
 
         // Low-pass filter (~5.5 Hz)
         let lpfAlpha = min(max(dt / (dt + 0.028), 0.08), 0.65)
@@ -857,16 +860,30 @@ final class DualWristVbtCoordinator {
         return watchProcessor
     }
 
+    var whoopPlacement: WhoopEffectivePlacement = .wrist
+
     var activeSensorsLabel: String {
-        if isDualWristActive { return "WHOOP + Apple Watch (12 ejes)" }
-        if isWhoopActive { return "WHOOP 100 Hz (6 ejes)" }
+        let whoopTag = (whoopPlacement == .bicep) ? "WHOOP Bíceps" : "WHOOP"
+        if isDualWristActive { return "\(whoopTag) + Apple Watch (12 ejes)" }
+        if isWhoopActive { return "\(whoopTag) 100 Hz (6 ejes)" }
         if isWatchActive { return "Apple Watch 50 Hz (6 ejes)" }
         return "Sensor en espera"
     }
 
-    func configure(exerciseName: String, weightKg: Double, userBodyMassKg: Double = 75.0) {
-        whoopProcessor.configure(exerciseName: exerciseName, weightKg: weightKg, userBodyMassKg: userBodyMassKg)
-        watchProcessor.configure(exerciseName: exerciseName, weightKg: weightKg, userBodyMassKg: userBodyMassKg)
+    func configure(exerciseName: String, weightKg: Double, userBodyMassKg: Double = 75.0, whoopPlacement: WhoopEffectivePlacement = .wrist) {
+        self.whoopPlacement = whoopPlacement
+        whoopProcessor.configure(
+            exerciseName: exerciseName,
+            weightKg: weightKg,
+            userBodyMassKg: userBodyMassKg,
+            placementScale: whoopPlacement.vbtVelocityScale
+        )
+        watchProcessor.configure(
+            exerciseName: exerciseName,
+            weightKg: weightKg,
+            userBodyMassKg: userBodyMassKg,
+            placementScale: 1.0
+        )
     }
 
     func setCountingArmed(_ armed: Bool) {

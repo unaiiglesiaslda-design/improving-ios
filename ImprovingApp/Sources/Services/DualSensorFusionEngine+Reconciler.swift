@@ -24,6 +24,7 @@ extension DualSensorFusionEngine {
         let isWhoopOffloadInFlight: Bool
         let bypassMorningLock: Bool
         let nowEpoch: Double
+        let whoopPlacement: WhoopEffectivePlacement
 
         init(
             profile: UserPhysiologyProfile,
@@ -42,7 +43,8 @@ extension DualSensorFusionEngine {
             isManualFusionModeOverride: Bool = true,
             isWhoopOffloadInFlight: Bool = false,
             bypassMorningLock: Bool = false,
-            nowEpoch: Double = Date().timeIntervalSince1970
+            nowEpoch: Double = Date().timeIntervalSince1970,
+            whoopPlacement: WhoopEffectivePlacement = .wrist
         ) {
             self.profile = profile
             self.fusionMode = fusionMode
@@ -61,6 +63,7 @@ extension DualSensorFusionEngine {
             self.isWhoopOffloadInFlight = isWhoopOffloadInFlight
             self.bypassMorningLock = bypassMorningLock
             self.nowEpoch = nowEpoch
+            self.whoopPlacement = whoopPlacement
         }
     }
 
@@ -438,7 +441,8 @@ extension DualSensorFusionEngine {
                     isWhoopOffloadInFlight: config.isWhoopOffloadInFlight && (iso == todayIso),
                     bypassMorningLock: config.bypassMorningLock,
                     nowEpoch: config.nowEpoch,
-                    hasRecentWatchSleepHistory: hasRecentWatchSleepHistory
+                    hasRecentWatchSleepHistory: hasRecentWatchSleepHistory,
+                    whoopPlacement: config.whoopPlacement
                 )
             } else {
                 // Watch-only day: annotate Apple Watch per-vital labels, honor Morning Lock (still upgradable if WHOOP arrives later!),
