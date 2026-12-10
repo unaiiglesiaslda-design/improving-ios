@@ -642,7 +642,18 @@ struct HealthMetricDetailScreen: View {
                                         }
                                     }
 
-                                    OvernightVitalChart(tab: .vfc, samples: pts)
+                                    let swsSpans: [ClosedRange<Int64>] = store.hrvCalculationMethod == .whoop
+                                        ? sess.stages.filter { $0.stage == .deep && $0.endEpochSec > $0.startEpochSec }.map { $0.startEpochSec...$0.endEpochSec }
+                                        : []
+                                    let refHrvVal: Double? = store.dataAvailability.hasHrvData ? store.hrvMs : nil
+                                    OvernightVitalChart(
+                                        tab: .vfc,
+                                        samples: pts,
+                                        referenceLineValue: refHrvVal,
+                                        referenceLineLabel: refHrvVal.map { String(format: "VFC %@ (%.1f ms)", locale: Locale(identifier: "es_ES"), store.hrvCalculationMethod.displayName, $0) },
+                                        highlightSpans: swsSpans,
+                                        highlightLegendLabel: swsSpans.isEmpty ? nil : "SWS (Profundo)"
+                                    )
 
                                     HStack(spacing: 10) {
                                         VStack(alignment: .leading, spacing: 1) {
@@ -653,7 +664,7 @@ struct HealthMetricDetailScreen: View {
                                         }
                                         Spacer()
                                         VStack(alignment: .center, spacing: 1) {
-                                            Text("MEDIANA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
+                                            Text("MEDIANA CURVA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
                                             Text(String(format: "%.1f ms", locale: Locale(identifier: "es_ES"), medV))
                                                 .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
                                                 .foregroundColor(BevelColors.emeraldEnd)

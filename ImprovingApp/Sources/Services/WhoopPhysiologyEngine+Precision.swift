@@ -178,17 +178,24 @@ extension WhoopPhysiologyEngine {
         var working = valid
         var verdict: RRIntegrityVerdict
 
-        // Only evaluate hardware over-count on segments spanning >= 20 s (short chunk-boundary slivers naturally cluster beats).
-        if spanSec >= 20 && rawCoverage > 1.15 {
-            // Preserve physiological 2-beat/second pairs (>60 bpm); only collapse true hardware duplicates:
-            // (a) 3+ beats stamped in the exact same Unix second, OR (b) near-identical intra-second echoes (|Δrr| <= 8 ms).
+        // Evaluate hardware / dual-channel over-count:
+        // - Normal segments (>= 15s): collapse intra-second echoes (|Δrr| <= 12 ms or 3+ beats/sec) whenever rawCoverage > 1.15,
+        //   rejecting persistent cross-second duplication (postCov > 1.15).
+        // - Short boundary bursts (< 15s): tolerate natural chunk-boundary clustering (up to 1.35x) while still collapsing
+        //   obvious 2x dual-channel echoes (> 1.35x) and rejecting uncollapsed 2x cross-second bursts (postCov > 1.45).
+        let isShortSegment = spanSec < 15
+        let overCountTrigger = isShortSegment ? 1.35 : 1.15
+        let postCollapseCeiling = isShortSegment ? 1.45 : 1.15
+        if rawCoverage > overCountTrigger {
+            // Preserve physiological 2-beat/second pairs (>60 bpm); only collapse true hardware/dual-transport duplicates:
+            // (a) 3+ beats stamped in the exact same Unix second, OR (b) near-identical intra-second echoes (|Δrr| <= 12 ms).
             var collapsed: [(ts: Int, rrMs: Int)] = []
             collapsed.reserveCapacity(valid.count)
             var sameSecondCount = 0
             for item in valid {
                 if let last = collapsed.last, last.ts == item.ts {
                     sameSecondCount += 1
-                    if abs(last.rrMs - item.rrMs) <= 8 || sameSecondCount >= 2 {
+                    if abs(last.rrMs - item.rrMs) <= 12 || sameSecondCount >= 2 {
                         continue
                     }
                 } else {
@@ -197,8 +204,8 @@ extension WhoopPhysiologyEngine {
                 collapsed.append(item)
             }
             let postCov = computeCoverage(collapsed)
-            if postCov > 1.15 || collapsed.count < 10 {
-                // Cross-second hardware over-count (e.g. 2.1x firmware bug) -> refuse to fabricate/poison RMSSD!
+            if postCov > postCollapseCeiling || collapsed.count < 10 {
+                // Cross-second hardware / dual-channel over-count (e.g. 2.0x stream) -> refuse to fabricate/poison RMSSD!
                 return CleanRRTachogram(
                     timesSec: [], rrMs: [], contiguous: [],
                     rmssdMs: nil, sdnnMs: nil, pnn50Pct: nil,
@@ -253,6 +260,14 @@ extension WhoopPhysiologyEngine {
         let qdDrr = 0.5 * (quantile(sDiffs, 0.75) - quantile(sDiffs, 0.25))
         let th1 = min(min(max(5.2 * qdDrr, 150.0), globalMed * 0.40), 480.0)
 
+        let absGlobalDevs = rawVals.map { abs($0 - globalMed) }.sorted()
+        let madRR = absGlobalDevs.isEmpty ? 0.0 : (absGlobalDevs.count % 2 == 1
+            ? absGlobalDevs[absGlobalDevs.count / 2]
+            : (absGlobalDevs[absGlobalDevs.count / 2 - 1] + absGlobalDevs[absGlobalDevs.count / 2]) / 2.0)
+        // Adaptive local tolerance (32%..38%) preserves high-RSA deep-sleep vagal swings at low RHR (42-55 bpm)
+        // while still strictly rejecting true ectopic / double-beat artifacts (> 38-45%).
+        let adaptiveLocalFrac = min(max(0.32, (4.5 * madRR) / max(globalMed, 300.0)), 0.38)
+
         var cleanTimes: [Double] = []
         var cleanVals: [Double] = []
         var cleanOrigIdx: [Int] = []
@@ -265,13 +280,15 @@ extension WhoopPhysiologyEngine {
             let rr = rawVals[i]
             if i > 0 { cumTime += rr / 1000.0 }
 
-            // Centered 4-neighbor local median EXCLUDING `i` itself (Task Force ectopic rule)
+            // Centered 10-neighbor local median EXCLUDING `i` itself (Lipponen & Tarvainen 2019 / Kubios 11-beat window)
+            // so slow deep-sleep respiratory cycles (~4-5 beats/breath) never bias localMed toward the peak!
             var neighbors: [Double] = []
-            for j in max(0, i - 2)...min(rawVals.count - 1, i + 2) where j != i {
+            neighbors.reserveCapacity(10)
+            for j in max(0, i - 5)...min(rawVals.count - 1, i + 5) where j != i {
                 neighbors.append(rawVals[j])
             }
             let localMed: Double
-            if neighbors.count >= 2 {
+            if neighbors.count >= 4 {
                 let ns = neighbors.sorted()
                 localMed = ns.count % 2 == 1 ? ns[ns.count / 2] : (ns[ns.count / 2 - 1] + ns[ns.count / 2]) / 2.0
             } else {
@@ -280,8 +297,7 @@ extension WhoopPhysiologyEngine {
 
             let localDevFrac = abs(rr - localMed) / max(localMed, 300.0)
             let globalDevFrac = abs(rr - globalMed) / max(globalMed, 300.0)
-            // 28% local tolerance preserves genuine high-RSA vagal breathing peaks (80-130 ms RMSSD) while still rejecting ectopics (>= 40%)
-            guard localDevFrac <= 0.28 && globalDevFrac <= 0.45 else { continue }
+            guard localDevFrac <= adaptiveLocalFrac && globalDevFrac <= 0.45 else { continue }
 
             cleanTimes.append(cumTime)
             cleanVals.append(rr)

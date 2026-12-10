@@ -1235,7 +1235,7 @@ extension ImprovingStore {
         let lastHrVal: Int? = targetDay?.liveHrBpm
             ?? targetDay?.workouts.last?.hrSamples?.last.map { Int($0.value.rounded()) }
             ?? targetDay?.restingHrBpm.map { Int($0.rounded()) }
-        let lastHrvVal: Double? = targetDay?.sleepSession?.sleepHrvSamples.last?.value ?? targetDay?.hrvMs
+        let lastHrvVal: Double? = targetDay?.hrvMs ?? targetDay?.sleepSession?.sleepHrvSamples.last?.value
         let resolvedStressScore: Int? = stressPtsRaw.last.map { min(max(Int($0.value.rounded()), 1), 100) }
             ?? targetDay?.stressScore
         let resolvedEnergyPct: Int? = targetDay?.energyBankPercent

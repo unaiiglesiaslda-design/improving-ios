@@ -1531,7 +1531,9 @@ public final class HealthKitReader: ObservableObject {
             }
 
         case .whoop:
-            // WHOOP protocol: RMSSD weighted toward last Slow-Wave (Deep) Sleep block (70% last SWS / 30% earlier SWS when last SWS has only 1 sample)
+            // WHOOP protocol: dynamic log-normal weighted average over the consolidated sleeping night,
+            // weighted toward the last Slow-Wave (Deep) Sleep block (4.0x) and earlier SWS blocks (2.5x),
+            // plus final-third sleep (1.5x) and earlier asleep samples (1.0x) with MAD outlier protection.
             if let sl = sleepSession {
                 let winStart = sl.startDate.addingTimeInterval(-120)
                 let winEnd = sl.endDate.addingTimeInterval(120)
@@ -1539,47 +1541,60 @@ public final class HealthKitReader: ObservableObject {
                     .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) && !isDuringBedMindfulness($0.date) }
                 if !allRmssd.isEmpty {
                     sleepChartSamples = allRmssd
-                    let anySws = sl.deepIntervals.isEmpty
-                        ? []
-                        : allRmssd.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 90) }
-                    if let lastDeep = sl.lastDeepSleepInterval {
-                        let lastSws = allRmssd.filter {
-                            $0.date >= lastDeep.0.addingTimeInterval(-90) && $0.date <= lastDeep.1.addingTimeInterval(90)
-                        }
-                        if lastSws.count >= 2 {
-                            anchorSamples = lastSws
-                            methodLabel = "RMSSD · WHOOP (Último sueño profundo)"
-                        } else if lastSws.count == 1 {
-                            let earlierSws = anySws.filter { s in !lastSws.contains(where: { $0.date == s.date }) }
-                            if !earlierSws.isEmpty {
-                                // WHOOP temporal SWS weighting: 70% last SWS + 30% earlier SWS in log-space (eliminates 1-sample Apple Watch noise!)
-                                let lastLn = log(max(lastSws[0].value, 3.0))
-                                let earlierGeom = Self.aggregateWeightedHrv(earlierSws)
-                                let earlierLn = log(max(earlierGeom, 3.0))
-                                weightedOverrideMs = exp(0.70 * lastLn + 0.30 * earlierLn)
-                                anchorSamples = anySws
-                                methodLabel = "RMSSD · WHOOP (SWS ponderado)"
-                            } else {
-                                anchorSamples = lastSws
-                                methodLabel = "RMSSD · WHOOP (Último sueño profundo)"
-                            }
-                        }
-                    }
-                    if anchorSamples.isEmpty && !anySws.isEmpty {
-                        anchorSamples = anySws
-                        methodLabel = "RMSSD · WHOOP (Sueño profundo)"
-                    }
-                    if anchorSamples.isEmpty {
+                    let onsetCutoff = sl.startDate.addingTimeInterval(15 * 60)
+                    let onsetTrimmed = allRmssd.filter { $0.date >= onsetCutoff }
+                    let pool = onsetTrimmed.count >= 6 ? onsetTrimmed : allRmssd
+
+                    if pool.count >= 3 {
                         let span = sl.endDate.timeIntervalSince(sl.startDate)
                         let finalThirdStart = sl.startDate.addingTimeInterval(span * 0.65)
-                        let finalThird = allRmssd.filter { $0.date >= finalThirdStart }
-                        if !finalThird.isEmpty {
-                            anchorSamples = finalThird
-                            methodLabel = "RMSSD · WHOOP (Último tercio)"
-                        } else {
-                            anchorSamples = allRmssd
-                            methodLabel = "RMSSD · WHOOP (Sueño)"
+                        let lastDeep = sl.lastDeepSleepInterval
+                        var hasLastSws = false
+                        var hasAnySws = false
+                        var entries: [(ln: Double, weight: Double)] = []
+                        entries.reserveCapacity(pool.count)
+
+                        for s in pool where (3.0...350.0).contains(s.value) && s.value.isFinite {
+                            let inLastDeep: Bool = lastDeep.map {
+                                s.date >= $0.0.addingTimeInterval(-30) && s.date <= $0.1.addingTimeInterval(30)
+                            } ?? false
+                            let inAnyDeep = !inLastDeep && !sl.deepIntervals.isEmpty && sl.isDuringDeepSleep(s.date, toleranceSec: 30)
+                            if inLastDeep { hasLastSws = true }
+                            if inLastDeep || inAnyDeep { hasAnySws = true }
+
+                            let stageW: Double = inLastDeep ? 4.0 : (inAnyDeep ? 2.5 : (s.date >= finalThirdStart ? 1.5 : 1.0))
+                            let beatW = Double(min(max(s.cleanPairCount ?? 30, 8), 75))
+                            entries.append((ln: log(s.value), weight: stageW * beatW))
                         }
+
+                        if !entries.isEmpty {
+                            let activeEntries: [(ln: Double, weight: Double)] = {
+                                guard entries.count >= 5 else { return entries }
+                                let sortedLn = entries.map(\.ln).sorted()
+                                let med = sortedLn.count % 2 == 1 ? sortedLn[sortedLn.count / 2] : (sortedLn[sortedLn.count / 2 - 1] + sortedLn[sortedLn.count / 2]) / 2.0
+                                let devs = sortedLn.map { abs($0 - med) }.sorted()
+                                let mad = devs.count % 2 == 1 ? devs[devs.count / 2] : (devs[devs.count / 2 - 1] + devs[devs.count / 2]) / 2.0
+                                let sigma = max(1.4826 * mad, 0.18)
+                                let cleaned = entries.filter { abs($0.ln - med) <= 2.8 * sigma }
+                                return cleaned.count >= max(3, (entries.count * 3) / 5) ? cleaned : entries
+                            }()
+                            let wSum = activeEntries.reduce(0.0) { $0 + $1.weight }
+                            if wSum > 0 {
+                                let lnMean = activeEntries.reduce(0.0) { $0 + $1.ln * $1.weight } / wSum
+                                weightedOverrideMs = exp(lnMean)
+                            }
+                            anchorSamples = pool
+                            if hasLastSws {
+                                methodLabel = "RMSSD · WHOOP (SWS ponderado)"
+                            } else if hasAnySws {
+                                methodLabel = "RMSSD · WHOOP (Sueño profundo)"
+                            } else {
+                                methodLabel = "RMSSD · WHOOP (Último tercio)"
+                            }
+                        }
+                    } else {
+                        anchorSamples = pool
+                        methodLabel = "RMSSD · WHOOP (Sueño)"
                     }
                 } else {
                     // Fallback strictly to real SDNN in Deep Sleep -> Asleep only if Watch didn't store heartbeat series
@@ -1587,9 +1602,9 @@ public final class HealthKitReader: ObservableObject {
                         .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) && !isDuringBedMindfulness($0.date) }
                     if !allSdnn.isEmpty {
                         sleepChartSamples = allSdnn
-                        let deepSdnn = allSdnn.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 90) }
-                        anchorSamples = deepSdnn.isEmpty ? allSdnn : deepSdnn
-                        methodLabel = deepSdnn.isEmpty ? "SDNN · WHOOP (Sueño)" : "SDNN · WHOOP (Sueño profundo)"
+                        let deepSdnn = allSdnn.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 30) }
+                        anchorSamples = deepSdnn.count >= 2 ? deepSdnn : allSdnn
+                        methodLabel = deepSdnn.count >= 2 ? "SDNN · WHOOP (Sueño profundo)" : "SDNN · WHOOP (Sueño)"
                     }
                 }
             }

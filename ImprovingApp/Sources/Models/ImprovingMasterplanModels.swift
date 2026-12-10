@@ -585,8 +585,8 @@ struct DayFusionProvenance: Codable, Equatable, Hashable, Sendable {
 
     var hrvCascadeDescription: String? {
         switch hrvCascadeLevel {
-        case 1: return "Nivel 1 · Último SWS consolidado (≥3 ventanas R-R)"
-        case 2: return "Nivel 2 · Todos los bloques SWS (≥3 ventanas R-R)"
+        case 1: return "Nivel 1 · Ponderada WHOOP (Último SWS + noche)"
+        case 2: return "Nivel 2 · Ponderada WHOOP (Bloques SWS + noche)"
         case 3: return "Nivel 3 · Sueño dormido completo WHOOP"
         case 4: return "Nivel 4 · Ventana nocturna WHOOP"
         case 5: return "Nivel 5 · Respaldo Apple Watch (sin WHOOP)"

@@ -315,6 +315,10 @@ struct OvernightVitalChart: View {
     var comparisonSamples: [TimedBiometricPoint] = []
     var primaryLegendLabel: String? = nil
     var comparisonLegendLabel: String? = nil
+    var referenceLineValue: Double? = nil
+    var referenceLineLabel: String? = nil
+    var highlightSpans: [ClosedRange<Int64>] = []
+    var highlightLegendLabel: String? = nil
 
     @State private var selectedIdx: Int? = nil
 
@@ -356,7 +360,8 @@ struct OvernightVitalChart: View {
         } else {
             let vals = samples.map(\.value)
             let compVals = comparisonSamples.map(\.value)
-            let allVals = vals + compVals
+            let refVals = referenceLineValue.map { [$0] } ?? []
+            let allVals = vals + compVals + refVals
             let rawMin = allVals.min() ?? 0
             let rawMax = allVals.max() ?? 100
             let span = max(rawMax - rawMin, tab == .spo2 ? 3.0 : (tab == .fr ? 3.0 : 12.0))
@@ -401,6 +406,37 @@ struct OvernightVitalChart: View {
                                     gp.move(to: CGPoint(x: 0, y: y))
                                     gp.addLine(to: CGPoint(x: size.width, y: y))
                                     ctx.stroke(gp, with: .color(BevelColors.chartGridLine), style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
+                                }
+
+                                // Optional SWS (Deep sleep) vertical highlight bands behind the overnight HRV curve
+                                if hasEpochs && !highlightSpans.isEmpty {
+                                    let bandFill = Color(hex: 0x4E5CC8, alpha: 0.22)
+                                    let bandTop = Color(hex: 0x7A90EE, alpha: 0.75)
+                                    for sp in highlightSpans {
+                                        let lo = max(sp.lowerBound, startEp)
+                                        let hi = min(sp.upperBound, endEp)
+                                        guard hi > lo else { continue }
+                                        let x1 = CGFloat(Double(lo - startEp) / Double(endEp - startEp)) * size.width
+                                        let x2 = max(CGFloat(Double(hi - startEp) / Double(endEp - startEp)) * size.width, x1 + 3.0)
+                                        ctx.fill(Path(CGRect(x: x1, y: 0, width: x2 - x1, height: size.height)), with: .color(bandFill))
+                                        var topBar = Path()
+                                        topBar.move(to: CGPoint(x: x1, y: 1.5))
+                                        topBar.addLine(to: CGPoint(x: x2, y: 1.5))
+                                        ctx.stroke(topBar, with: .color(bandTop), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                                    }
+                                }
+
+                                // Optional horizontal dashed protocol reference line (e.g. final WHOOP weighted HRV)
+                                if let refVal = referenceLineValue, refVal.isFinite {
+                                    let ry = yFor(refVal)
+                                    var refPath = Path()
+                                    refPath.move(to: CGPoint(x: 0, y: ry))
+                                    refPath.addLine(to: CGPoint(x: size.width, y: ry))
+                                    ctx.stroke(
+                                        refPath,
+                                        with: .color(BevelColors.emeraldEnd.opacity(0.85)),
+                                        style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [5, 4])
+                                    )
                                 }
 
                                 // Optional secondary sensor comparison overlay (e.g. Apple Watch dashed reference behind WHOOP)
@@ -536,19 +572,41 @@ struct OvernightVitalChart: View {
                     .frame(height: 172)
                 }
 
-                if !comparisonSamples.isEmpty {
+                if !comparisonSamples.isEmpty || referenceLineLabel != nil || (highlightLegendLabel != nil && !highlightSpans.isEmpty) {
                     HStack(spacing: 12) {
-                        HStack(spacing: 5) {
-                            Capsule().fill(accent).frame(width: 12, height: 3)
-                            Text(primaryLegendLabel ?? "WHOOP")
-                                .font(ImprovingFont.microLabel(9.5))
-                                .foregroundColor(BevelColors.textSecondary)
+                        if !comparisonSamples.isEmpty {
+                            HStack(spacing: 5) {
+                                Capsule().fill(accent).frame(width: 12, height: 3)
+                                Text(primaryLegendLabel ?? "WHOOP")
+                                    .font(ImprovingFont.microLabel(9.5))
+                                    .foregroundColor(BevelColors.textSecondary)
+                            }
+                            HStack(spacing: 5) {
+                                Capsule().fill(compAccent).frame(width: 12, height: 2.5)
+                                Text(comparisonLegendLabel ?? "Apple Watch")
+                                    .font(ImprovingFont.microLabel(9.5))
+                                    .foregroundColor(BevelColors.textSecondary)
+                            }
                         }
-                        HStack(spacing: 5) {
-                            Capsule().fill(compAccent).frame(width: 12, height: 2.5)
-                            Text(comparisonLegendLabel ?? "Apple Watch")
-                                .font(ImprovingFont.microLabel(9.5))
-                                .foregroundColor(BevelColors.textSecondary)
+                        if let refLbl = referenceLineLabel, referenceLineValue != nil {
+                            HStack(spacing: 5) {
+                                Rectangle()
+                                    .fill(BevelColors.emeraldEnd.opacity(0.9))
+                                    .frame(width: 12, height: 2)
+                                Text(refLbl)
+                                    .font(ImprovingFont.microLabel(9.5))
+                                    .foregroundColor(BevelColors.emeraldEnd)
+                            }
+                        }
+                        if let hlLbl = highlightLegendLabel, !highlightSpans.isEmpty {
+                            HStack(spacing: 5) {
+                                RoundedRectangle(cornerRadius: 2)
+                                    .fill(Color(hex: 0x4E5CC8, alpha: 0.55))
+                                    .frame(width: 9, height: 9)
+                                Text(hlLbl)
+                                    .font(ImprovingFont.microLabel(9.5))
+                                    .foregroundColor(BevelColors.textSecondary)
+                            }
                         }
                         Spacer()
                     }

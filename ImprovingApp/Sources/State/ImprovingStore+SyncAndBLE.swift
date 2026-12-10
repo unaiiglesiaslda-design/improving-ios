@@ -1683,6 +1683,11 @@ extension ImprovingStore {
                     self.whoopLiveHrBpm = nil
                     self.whoopIsCharging = false
                     self.whoopBatteryPackPct = nil
+                    self.whoopLastRealtimeRrEpoch = 0
+                    self.whoopLiveRrActiveSource = nil
+                    self.whoopLiveRrBinId = nil
+                    self.whoopLiveRrBinSamples.removeAll(keepingCapacity: true)
+                    self.whoopLiveRrLastFlushCount = 0
                     if self.whoopOffloadingHistory {
                         self.whoopOffloadingHistory = false
                         self.liveBleTelemetry.isOffloadingHistory = false
@@ -1906,7 +1911,13 @@ extension ImprovingStore {
                         }
                         let family = (self.whoopBleReader.connectedModel ?? self.preferredWhoopModel).deviceFamily
                         let tsSec = Int(ts.timeIntervalSince1970)
-                        self.appendLiveWhoopRrSamples(validRrInt.map { (ts: tsSec, rrMs: $0) }, family: family)
+                        let stdSrc: RRSourceChannel = (family == .whoop5) ? .whoop5Standard : .whoop4Standard
+                        self.appendLiveWhoopRrSamples(
+                            validRrInt.map { (ts: tsSec, rrMs: $0) },
+                            family: family,
+                            sourceChannel: stdSrc,
+                            nowEpoch: nowTs
+                        )
                     }
                     // Fold HR into NON-@Published WHOOP sensor cache at most every 10s (ZERO SwiftUI redraws!)
                     let now = Date()
@@ -1967,7 +1978,13 @@ extension ImprovingStore {
                         // @ObservationIgnored cache update -> ZERO main-thread SwiftUI redraws!
                         let family = (self.whoopBleReader.connectedModel ?? self.preferredWhoopModel).deviceFamily
                         if !streams.rr.isEmpty {
-                            self.appendLiveWhoopRrSamples(streams.rr.map { (ts: $0.ts, rrMs: $0.rrMs) }, family: family)
+                            let rtSrc: RRSourceChannel = (family == .whoop5) ? .whoop5Realtime : .whoop4Realtime
+                            self.appendLiveWhoopRrSamples(
+                                streams.rr.map { (ts: $0.ts, rrMs: $0.rrMs) },
+                                family: family,
+                                sourceChannel: rtSrc,
+                                nowEpoch: nowTs
+                            )
                         }
                         if !streams.hr.isEmpty || !streams.skinTemp.isEmpty || !streams.gravity.isEmpty || !streams.steps.isEmpty {
                             _ = DualSensorFusionEngine.ingestStreamsIntoCache(
@@ -2241,11 +2258,43 @@ extension ImprovingStore {
     /// Accumulates live WHOOP R-R beats per 5-minute bin (`ts / 300`) and flushes complete multi-beat
     /// batches (`>= 25` beats or on bin rollover with `>= 10` beats) into `whoopSensorCacheByDate`
     /// so live overnight BLE connections never discard beat-to-beat RMSSD!
-    func appendLiveWhoopRrSamples(_ samples: [(ts: Int, rrMs: Int)], family: DeviceFamily, calendar: Calendar = .current) {
-        let src: RRSourceChannel = (family == .whoop5) ? .whoop5Standard : .whoop4Standard
+    /// Strictly arbitrates between proprietary `REALTIME_DATA` (type 40) and standard BLE `0x2A37` so
+    /// the two simultaneous live transports NEVER interleave duplicate heartbeats into the same bin!
+    func appendLiveWhoopRrSamples(
+        _ samples: [(ts: Int, rrMs: Int)],
+        family: DeviceFamily,
+        sourceChannel: RRSourceChannel? = nil,
+        nowEpoch: Double = Date().timeIntervalSince1970,
+        calendar: Calendar = .current
+    ) {
+        let resolvedSrc = sourceChannel ?? ((family == .whoop5) ? .whoop5Standard : .whoop4Standard)
+        let isRealtimeChannel = (resolvedSrc == .whoop4Realtime || resolvedSrc == .whoop5Realtime)
+
+        if isRealtimeChannel {
+            whoopLastRealtimeRrEpoch = nowEpoch
+            if whoopLiveRrActiveSource != resolvedSrc {
+                whoopLiveRrBinSamples.removeAll(keepingCapacity: true)
+                whoopLiveRrLastFlushCount = 0
+                whoopLiveRrBinId = nil
+                whoopLiveRrActiveSource = resolvedSrc
+            }
+        } else {
+            // While proprietary REALTIME_DATA delivered RR beats within the last 5 s, ignore 0x2A37 RR
+            // to guarantee zero interleaved duplicate beats (which would slash RMSSD by ~30% or trigger overCountRejected!).
+            if whoopLastRealtimeRrEpoch > 0 && (nowEpoch - whoopLastRealtimeRrEpoch) <= 5.0 {
+                return
+            }
+            if whoopLiveRrActiveSource != resolvedSrc {
+                whoopLiveRrBinSamples.removeAll(keepingCapacity: true)
+                whoopLiveRrLastFlushCount = 0
+                whoopLiveRrBinId = nil
+                whoopLiveRrActiveSource = resolvedSrc
+            }
+        }
+
         func flushCurrentBuffer() {
             guard whoopLiveRrBinSamples.count >= 10 else { return }
-            let rrRows = whoopLiveRrBinSamples.map { RRInterval(ts: $0.ts, rrMs: $0.rrMs, srcChannel: src) }
+            let rrRows = whoopLiveRrBinSamples.map { RRInterval(ts: $0.ts, rrMs: $0.rrMs, srcChannel: resolvedSrc) }
             _ = DualSensorFusionEngine.ingestStreamsIntoCache(
                 Streams(rr: rrRows),
                 family: family,

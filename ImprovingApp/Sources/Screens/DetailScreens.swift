@@ -950,19 +950,26 @@ struct SleepSessionDetailScreen: View {
         }
         let activeSourceIsWhoop = activeSourceLabel.uppercased().contains("WHOOP")
         let activeCurveAvg: Double? = activeSamples.isEmpty ? nil : (activeSamples.map(\.value).reduce(0, +) / Double(activeSamples.count))
+        let activeCurveMedian: Double? = WhoopPhysiologyEngine.robustMedian(activeSamples.map(\.value))
         let activePrimaryValue: Double? = switch selectedVital {
         case .fc: (activeSourceIsWhoop ? d?.restingHrBpm : nil) ?? activeCurveAvg ?? d?.restingHrBpm
-        case .vfc: (activeSourceIsWhoop ? d?.hrvMs : nil) ?? activeCurveAvg ?? d?.hrvMs
+        case .vfc: (activeSourceIsWhoop ? d?.hrvMs : nil) ?? activeCurveMedian ?? d?.hrvMs
         case .fr: activeCurveAvg ?? d?.respRateRpm
         case .spo2: activeCurveAvg ?? d?.spo2Percent
         }
         let activeSecondaryDetail: String? = {
-            guard let avg = activeCurveAvg, let primary = activePrimaryValue, abs(avg - primary) >= 0.4 else { return nil }
-            let fmt = String(format: "%.1f", locale: Locale(identifier: "es_ES"), avg)
+            guard let primary = activePrimaryValue else { return nil }
             switch selectedVital {
-            case .fc: return "Media durmiendo: \(fmt) ppm"
-            case .vfc: return "Media curva: \(fmt) ms"
-            case .fr, .spo2: return nil
+            case .fc:
+                guard let avg = activeCurveAvg, abs(avg - primary) >= 0.4 else { return nil }
+                let fmt = String(format: "%.1f", locale: Locale(identifier: "es_ES"), avg)
+                return "Media durmiendo: \(fmt) ppm"
+            case .vfc:
+                guard let med = activeCurveMedian, abs(med - primary) >= 0.4 else { return nil }
+                let fmt = String(format: "%.1f", locale: Locale(identifier: "es_ES"), med)
+                return "Mediana curva: \(fmt) ms"
+            case .fr, .spo2:
+                return nil
             }
         }()
 
@@ -1459,12 +1466,21 @@ struct SleepSessionDetailScreen: View {
                                 }
                             }
 
+                            let vitalSwsSpans: [ClosedRange<Int64>] = (selectedVital == .vfc && store.hrvCalculationMethod == .whoop)
+                                ? (sess?.stages ?? []).filter { $0.stage == .deep && $0.endEpochSec > $0.startEpochSec }.map { $0.startEpochSec...$0.endEpochSec }
+                                : []
                             OvernightVitalChart(
                                 tab: selectedVital,
                                 samples: activeSamples,
                                 comparisonSamples: (canCompareWatch && showWatchComparisonOverlay) ? activeComparisonSamples : [],
                                 primaryLegendLabel: activeSourceLabel,
-                                comparisonLegendLabel: "Apple Watch"
+                                comparisonLegendLabel: "Apple Watch",
+                                referenceLineValue: selectedVital == .vfc ? activePrimaryValue : nil,
+                                referenceLineLabel: (selectedVital == .vfc && activePrimaryValue != nil)
+                                    ? "VFC \(store.hrvCalculationMethod.displayName)"
+                                    : nil,
+                                highlightSpans: vitalSwsSpans,
+                                highlightLegendLabel: vitalSwsSpans.isEmpty ? nil : "SWS (Profundo)"
                             )
 
                             // 4 Selector Buttons: [ FC | VFC | FR | SpO₂ ] with per-vital sensor micro-badges!

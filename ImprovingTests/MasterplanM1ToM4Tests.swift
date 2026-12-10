@@ -1397,7 +1397,8 @@ final class MasterplanM1ToM4Tests: XCTestCase {
             config: cfg0850
         )
         let d0850 = try XCTUnwrap(at0850[wakeIso])
-        XCTAssertEqual(d0850.hrvMs ?? 0, 92.0, accuracy: 0.5, "Extended morning sleep (+2h) must legitimately reopen Final Morning Lock to capture final SWS HRV")
+        XCTAssertGreaterThan(d0850.hrvMs ?? 0, (d0650.hrvMs ?? 999) + 2.5, "Extended morning sleep (+2h) must legitimately reopen Final Morning Lock and pull weighted WHOOP HRV toward the 92 ms final SWS")
+        XCTAssertLessThanOrEqual(d0850.hrvMs ?? 999, 92.5)
         XCTAssertEqual(d0850.fusionProvenance?.whoopHrvMs ?? 0, d0850.hrvMs ?? -1, accuracy: 0.1, "Provenance whoopHrvMs must stay 100% aligned with locked HRV")
         XCTAssertTrue(d0850.hrvAuditEvents?.contains(where: { $0.reason.contains("Sueño extendido") }) == true, "Extended sleep reopen must be logged in hrvAuditEvents")
     }
@@ -1551,5 +1552,254 @@ final class MasterplanM1ToM4Tests: XCTestCase {
         // Compile-time Sendable check for WhoopModel (clears Swift 6 warning in WhoopBLE)
         let sendableCheck: @Sendable () -> WhoopModel = { .whoop4 }
         XCTAssertEqual(sendableCheck(), .whoop4)
+    }
+
+    // MARK: - v1.1.5 Regressions: Provisional Lock Finalization, Dual-Channel Live RR Dedup & WHOOP Weighted SWS HRV
+
+    @MainActor
+    func testLiveRrDualChannelDeduplicationDeepSleepRsaAndSliverAuthority() throws {
+        let cal = utcCalendar
+        let wakeIso = "2026-12-10"
+        let wakeDt = try XCTUnwrap(AppFormatters.parseIsoDay(wakeIso, calendar: cal))
+        let wakeStart = Int64(cal.startOfDay(for: wakeDt).timeIntervalSince1970)
+        let baseTs = Int(wakeStart + 2 * 3600) // 02:00 UTC (bin 120)
+
+        // 1. Simultaneous REALTIME_DATA + 0x2A37 live beats must NOT interleave duplicates or slash RMSSD by ~30%!
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("improving_rr_dedup_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("rr_dedup.json"))
+
+        for s in 0..<120 {
+            let rr = (s % 2 == 0) ? 1050 : 950 // True RMSSD = 100.0 ms
+            let nowEp = Double(baseTs + s)
+            store.appendLiveWhoopRrSamples([(ts: baseTs + s, rrMs: rr)], family: .whoop4, sourceChannel: .whoop4Realtime, nowEpoch: nowEp, calendar: cal)
+            // Duplicate 0x2A37 echo arriving 0.1s later with 2ms 1/1024s rounding offset
+            store.appendLiveWhoopRrSamples([(ts: baseTs + s, rrMs: rr + 2)], family: .whoop4, sourceChannel: .whoop4Standard, nowEpoch: nowEp + 0.1, calendar: cal)
+        }
+        let liveBin = try XCTUnwrap(store.whoopSensorCacheByDate[wakeIso]?.binsByMinute[120])
+        XCTAssertNotNil(liveBin.rmssdMs, "Deduplicated dual-channel live RR must never trigger false overCountRejected")
+        XCTAssertEqual(liveBin.rmssdMs ?? 0, 100.0, accuracy: 6.0, "Deduplicated live RMSSD must stay near true 100 ms (not ~70 ms from duplicate interleaving)")
+
+        // 2. Short (<15s) 2x cross-second duplicated burst must still be rejected by cleanAndAuditRRTachogram
+        var dupBurst: [(ts: Int, rrMs: Int)] = []
+        for i in 0..<12 {
+            dupBurst.append((ts: baseTs + i, rrMs: i % 2 == 0 ? 1040 : 960))
+            dupBurst.append((ts: baseTs + i, rrMs: i % 2 == 0 ? 1010 : 930)) // >12ms delta so not collapsed -> 2x over-count!
+        }
+        let dupAudit = WhoopPhysiologyEngine.cleanAndAuditRRTachogram(samples: dupBurst)
+        XCTAssertEqual(dupAudit.verdict, .overCountRejected, "Uncollapsed 2x burst (<15s) must be rejected instead of saving corrupted low RMSSD")
+        XCTAssertNil(dupAudit.rmssdMs)
+
+        // 3. Deep-sleep low-RHR (48 bpm) strong respiratory sinus arrhythmia (RSA ~110-130 ms) is preserved without clipping!
+        var rsaSamples: [(ts: Int, rrMs: Int)] = []
+        var tAccum = 0.0
+        for i in 0..<120 {
+            // Smooth 5-beat breathing wave around 1250 ms (±260 ms -> 990..1510 ms)
+            let phase = Double(i) * (2.0 * Double.pi / 5.0)
+            let rr = Int((1250.0 + 240.0 * sin(phase)).rounded())
+            rsaSamples.append((ts: baseTs + Int(tAccum), rrMs: rr))
+            tAccum += Double(rr) / 1000.0
+        }
+        let rsaAudit = WhoopPhysiologyEngine.cleanAndAuditRRTachogram(samples: rsaSamples)
+        XCTAssertEqual(rsaAudit.verdict, .plausible)
+        XCTAssertGreaterThan(rsaAudit.rmssdMs ?? 0, 140.0, "10-neighbor Lipponen filter must preserve deep-sleep high-RSA swings without clipping")
+        XCTAssertLessThan(rsaAudit.rejectedFraction, 0.05, "Genuine high-RSA breathing wave must have near-zero false rejections")
+
+        // 4. Historical boundary sliver (< 10 beats) must NOT mark inherited live RMSSD as historical authoritative!
+        var sliverCache: [String: WhoopBleDailySensorCache] = [:]
+        var liveBeats: [RRInterval] = []
+        for s in 0..<60 {
+            liveBeats.append(RRInterval(ts: baseTs + s, rrMs: s % 2 == 0 ? 980 : 920, srcChannel: .whoop4Standard)) // ~60 ms live
+        }
+        _ = DualSensorFusionEngine.ingestStreamsIntoCache(Streams(rr: liveBeats), family: .whoop4, cache: &sliverCache, isHistoricalOffload: false, calendar: cal)
+        XCTAssertEqual(sliverCache[wakeIso]?.binsByMinute[120]?.isHistoricalAuthoritative, false)
+
+        // Historical boundary sliver (only 4 beats -> computedRmssd == nil)
+        let sliverBeats = (0..<4).map { RRInterval(ts: baseTs + $0, rrMs: 1000, srcChannel: .whoop4Historical) }
+        _ = DualSensorFusionEngine.ingestStreamsIntoCache(Streams(rr: sliverBeats), family: .whoop4, cache: &sliverCache, isHistoricalOffload: true, calendar: cal)
+        XCTAssertEqual(sliverCache[wakeIso]?.binsByMinute[120]?.isHistoricalAuthoritative, false, "Boundary sliver with <10 beats must NOT promote live RMSSD to authoritative")
+
+        // Subsequent full historical chunk cleanly supersedes live RMSSD (~100 ms) without blending with live (~60 ms)
+        let fullHistBeats = (10..<190).map { RRInterval(ts: baseTs + $0, rrMs: $0 % 2 == 0 ? 1050 : 950, srcChannel: .whoop4Historical) }
+        _ = DualSensorFusionEngine.ingestStreamsIntoCache(Streams(rr: fullHistBeats), family: .whoop4, cache: &sliverCache, isHistoricalOffload: true, calendar: cal)
+        let finalBin = try XCTUnwrap(sliverCache[wakeIso]?.binsByMinute[120])
+        XCTAssertEqual(finalBin.isHistoricalAuthoritative, true)
+        XCTAssertEqual(finalBin.rmssdMs ?? 0, 100.0, accuracy: 3.0, "Full historical chunk must cleanly replace prior live RMSSD")
+    }
+
+    @MainActor
+    func testWhoopDynamicSwsWeightedHrvAndProvisionalLockFinalization() throws {
+        let cal = utcCalendar
+        let profile = UserPhysiologyProfile(ageYears: 29, sex: .male, weightKg: 75, heightCm: 178)
+        let prevIso = "2026-12-09"
+        let wakeIso = "2026-12-10"
+        let prevDt = try XCTUnwrap(AppFormatters.parseIsoDay(prevIso, calendar: cal))
+        let wakeDt = try XCTUnwrap(AppFormatters.parseIsoDay(wakeIso, calendar: cal))
+        let prevStart = Int64(cal.startOfDay(for: prevDt).timeIntervalSince1970)
+        let wakeStart = Int64(cal.startOfDay(for: wakeDt).timeIntervalSince1970)
+        let sleepStart = prevStart + Int64((23 * 60 + 30) * 60) // 23:30
+        let sleepEnd = wakeStart + Int64((7 * 60) * 60)         // 07:00
+
+        // A. Short late Watch Deep block (05:10-05:20, RMSSD 60 ms) followed immediately by post-SWS arousal (05:20, RMSSD 32 ms, HR 72 bpm)
+        //    while the rest of the night sits solidly around 84 ms -> weighted WHOOP HRV MUST stay coherent with chart (~77-85 ms), NOT crash to 45-58 ms!
+        var prevBins: [Int: WhoopBleFiveMinBin] = [:]
+        var wakeBins: [Int: WhoopBleFiveMinBin] = [:]
+        for m in stride(from: 23 * 60 + 30, to: 24 * 60, by: 5) {
+            prevBins[m] = makeWhoopBin(dayStartEp: prevStart, minute: m, bpm: 50, rmssd: 82, rrBeats: 240, motion: 0.008)
+        }
+        for m in stride(from: 0, to: 7 * 60, by: 5) {
+            let isShortLateDeep = (m == 5 * 60 + 10 || m == 5 * 60 + 15)
+            let isPostDeepArousal = (m == 5 * 60 + 20)
+            let bpm: Double = isPostDeepArousal ? 72.0 : (isShortLateDeep ? 51.0 : 49.0)
+            let rmssd: Double = isPostDeepArousal ? 32.0 : (isShortLateDeep ? 60.0 : 84.0)
+            wakeBins[m] = makeWhoopBin(dayStartEp: wakeStart, minute: m, bpm: bpm, rmssd: rmssd, rrBeats: 240, motion: isPostDeepArousal ? 0.08 : 0.008)
+        }
+        let whoopCache: [String: WhoopBleDailySensorCache] = [
+            prevIso: WhoopBleDailySensorCache(dateIso: prevIso, deviceFamilyRaw: "whoop4", binsByMinute: prevBins, lastUpdatedEpoch: sleepEnd),
+            wakeIso: WhoopBleDailySensorCache(dateIso: wakeIso, deviceFamilyRaw: "whoop4", binsByMinute: wakeBins, lastUpdatedEpoch: sleepEnd)
+        ]
+        let watchStages: [SleepStageBlock] = [
+            SleepStageBlock(id: "d1", stage: .core, startEpochSec: sleepStart, endEpochSec: wakeStart + 3600),
+            SleepStageBlock(id: "d2", stage: .deep, startEpochSec: wakeStart + 3600, endEpochSec: wakeStart + 2 * 3600),
+            SleepStageBlock(id: "d3", stage: .rem, startEpochSec: wakeStart + 2 * 3600, endEpochSec: wakeStart + 5 * 3600 + 10 * 60),
+            SleepStageBlock(id: "d4", stage: .deep, startEpochSec: wakeStart + 5 * 3600 + 10 * 60, endEpochSec: wakeStart + 5 * 3600 + 20 * 60),
+            SleepStageBlock(id: "d5", stage: .awake, startEpochSec: wakeStart + 5 * 3600 + 20 * 60, endEpochSec: wakeStart + 5 * 3600 + 25 * 60),
+            SleepStageBlock(id: "d6", stage: .core, startEpochSec: wakeStart + 5 * 3600 + 25 * 60, endEpochSec: sleepEnd)
+        ]
+        let watchRaw = WatchRawDaySnapshot(
+            dateIso: wakeIso,
+            capturedAtEpoch: Double(sleepEnd + 900),
+            asleepMinutes: 445,
+            inBedMinutes: 450,
+            deepMinutes: 70,
+            remMinutes: 190,
+            coreMinutes: 185,
+            awakeMinutes: 5,
+            sleepSession: SleepSessionDetail(
+                startEpochSec: sleepStart,
+                endEpochSec: sleepEnd,
+                startTimeLabel: "23:30",
+                endTimeLabel: "07:00",
+                sourceName: "Apple Watch",
+                stages: watchStages
+            ),
+            hrvMs: 65.0,
+            restingHrBpm: 54.0
+        )
+
+        let resA = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: [wakeIso: watchRaw],
+            whoopCacheByDate: whoopCache,
+            existingHistory: [:],
+            config: DualSensorFusionEngine.ReconcileConfig(
+                profile: profile, fusionMode: .autoBestOfBoth, hrvMethod: .whoop, calendar: cal,
+                nowEpoch: Double(sleepEnd + 20 * 60)
+            )
+        )
+        let dayA = try XCTUnwrap(resA[wakeIso])
+        XCTAssertGreaterThan(dayA.hrvMs ?? 0, 76.0, "Weighted WHOOP HRV must stay coherent with the 84 ms overnight curve instead of crashing to 45-60 ms on 2 late Deep bins + post-SWS arousal")
+        XCTAssertLessThan(dayA.hrvMs ?? 999, 85.0)
+        XCTAssertEqual(dayA.fusionProvenance?.hrvCascadeLevel, 1)
+        XCTAssertEqual(dayA.morningLock?.isFinal, true)
+
+        // B. Watch-only night on a day with daytime WHOOP wear (10:00-18:00) MUST finalize cleanly (never stuck Provisional!)
+        var daytimeOnlyWhoop: [Int: WhoopBleFiveMinBin] = [:]
+        for m in stride(from: 10 * 60, to: 18 * 60, by: 5) {
+            daytimeOnlyWhoop[m] = makeWhoopBin(dayStartEp: wakeStart, minute: m, bpm: 74, rmssd: 42, rrBeats: 240, motion: 0.08)
+        }
+        let resWatchNight = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: [wakeIso: watchRaw],
+            whoopCacheByDate: [wakeIso: WhoopBleDailySensorCache(dateIso: wakeIso, deviceFamilyRaw: "whoop4", binsByMinute: daytimeOnlyWhoop, lastUpdatedEpoch: wakeStart + 18 * 3600)],
+            existingHistory: [:],
+            config: DualSensorFusionEngine.ReconcileConfig(
+                profile: profile, fusionMode: .autoBestOfBoth, hrvMethod: .whoop, calendar: cal,
+                nowEpoch: Double(sleepEnd + 130 * 60) // 2h10m post-wake
+            )
+        )
+        let dayWatchNight = try XCTUnwrap(resWatchNight[wakeIso])
+        XCTAssertEqual(dayWatchNight.hrvSourceDeviceLabel, "Apple Watch")
+        XCTAssertEqual(dayWatchNight.morningLock?.isFinal, true, "Watch-only night with daytime WHOOP wear must seal as Final after 2h instead of staying Provisional forever")
+
+        // C. Live-only WHOOP overnight (isHistoricalAuthoritative = false) seals after 90 min, then upgrades ONCE when flash history arrives!
+        var livePrevBins: [Int: WhoopBleFiveMinBin] = [:]
+        var liveWakeBins: [Int: WhoopBleFiveMinBin] = [:]
+        for (k, orig) in prevBins {
+            var b = orig
+            b.isHistoricalAuthoritative = false
+            b.rmssdMs = 74.0
+            livePrevBins[k] = b
+        }
+        for (k, orig) in wakeBins {
+            var b = orig
+            b.isHistoricalAuthoritative = false
+            b.rmssdMs = 74.0
+            liveWakeBins[k] = b
+        }
+        let liveCache: [String: WhoopBleDailySensorCache] = [
+            prevIso: WhoopBleDailySensorCache(dateIso: prevIso, deviceFamilyRaw: "whoop4", binsByMinute: livePrevBins, lastUpdatedEpoch: sleepEnd),
+            wakeIso: WhoopBleDailySensorCache(dateIso: wakeIso, deviceFamilyRaw: "whoop4", binsByMinute: liveWakeBins, lastUpdatedEpoch: sleepEnd)
+        ]
+        let resLiveSealed = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: [wakeIso: watchRaw],
+            whoopCacheByDate: liveCache,
+            existingHistory: [:],
+            config: DualSensorFusionEngine.ReconcileConfig(
+                profile: profile, fusionMode: .autoBestOfBoth, hrvMethod: .whoop, calendar: cal,
+                nowEpoch: Double(sleepEnd + 100 * 60) // 100 min post-wake
+            )
+        )
+        let dayLiveSealed = try XCTUnwrap(resLiveSealed[wakeIso])
+        XCTAssertEqual(dayLiveSealed.morningLock?.isFinal, true, "Complete live BLE WHOOP night must finalize after 90 min settle")
+        XCTAssertEqual(dayLiveSealed.morningLock?.hasAuthoritativeWhoopHistory, false)
+
+        // Later, authoritative historical offload catches up -> clean single-shot upgrade to historical HRV!
+        let resAuthUpgrade = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: [wakeIso: watchRaw],
+            whoopCacheByDate: whoopCache,
+            existingHistory: resLiveSealed,
+            config: DualSensorFusionEngine.ReconcileConfig(
+                profile: profile, fusionMode: .autoBestOfBoth, hrvMethod: .whoop, calendar: cal,
+                nowEpoch: Double(sleepEnd + 180 * 60)
+            )
+        )
+        let dayAuthUpgraded = try XCTUnwrap(resAuthUpgrade[wakeIso])
+        XCTAssertEqual(dayAuthUpgraded.morningLock?.isFinal, true)
+        XCTAssertEqual(dayAuthUpgraded.morningLock?.hasAuthoritativeWhoopHistory, true)
+        XCTAssertGreaterThan(dayAuthUpgraded.hrvMs ?? 0, (dayLiveSealed.hrvMs ?? 999) + 3.0, "First-time authoritative historical flash arrival must upgrade a live-sealed lock once")
+
+        // D. Past day with partial 55% coverage MUST finalize even while TODAY has an active WHOOP offload in flight!
+        let partialWakeBins = wakeBins.filter { $0.key < 4 * 60 } // ~53% coverage
+        let nextDayNow = Double(wakeStart + 36 * 3600) // Next day noon -> wakeIso is yesterday!
+        let resPastDuringOffload = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: [wakeIso: watchRaw],
+            whoopCacheByDate: [
+                prevIso: WhoopBleDailySensorCache(dateIso: prevIso, deviceFamilyRaw: "whoop4", binsByMinute: prevBins, lastUpdatedEpoch: sleepEnd),
+                wakeIso: WhoopBleDailySensorCache(dateIso: wakeIso, deviceFamilyRaw: "whoop4", binsByMinute: partialWakeBins, lastUpdatedEpoch: sleepEnd)
+            ],
+            existingHistory: [:],
+            config: DualSensorFusionEngine.ReconcileConfig(
+                profile: profile, fusionMode: .autoBestOfBoth, hrvMethod: .whoop, calendar: cal,
+                isWhoopOffloadInFlight: true, // Today is offloading!
+                nowEpoch: nextDayNow
+            )
+        )
+        XCTAssertEqual(resPastDuringOffload[wakeIso]?.morningLock?.isFinal, true, "Past days must seal even with partial coverage and even while today has an active offload")
+
+        // E. UI morningLockDisplayStatus NEVER degrades an already-final today lock back to Provisional during daytime offload!
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("improving_lock_ui_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("lock_ui.json"))
+        let todayIso = store.isoFormatter.string(from: Date())
+        var sealedToday = dayA
+        sealedToday.dateIso = todayIso
+        store.realHistory[todayIso] = sealedToday
+        store.dayOffset = 0
+        store.whoopOffloadingHistory = true
+        let status = try XCTUnwrap(store.morningLockDisplayStatus)
+        XCTAssertTrue(status.isFinal, "An already-sealed morning lock MUST remain Final even while daytime WHOOP offload runs")
+        XCTAssertFalse(status.isProvisional)
+        XCTAssertTrue(status.summary.hasPrefix("Sellada"))
     }
 }

@@ -86,6 +86,7 @@ extension DualSensorFusionEngine {
         allDates.formUnion(whoopCacheByDate.keys)
         allDates.formUnion(existingHistory.keys)
         let todayStartDate = cal.startOfDay(for: Date(timeIntervalSince1970: config.nowEpoch))
+        let todayIso = AppFormatters.isoDayString(from: todayStartDate, calendar: cal)
         for iso in whoopCacheByDate.keys {
             if let dt = AppFormatters.parseIsoDay(iso, calendar: cal),
                let nextDt = cal.date(byAdding: .day, value: 1, to: dt),
@@ -434,7 +435,7 @@ extension DualSensorFusionEngine {
                     nocturnalFusionMode: effectiveNocturnalMode,
                     existingMorningLock: existing?.morningLock,
                     existingAuditEvents: existing?.hrvAuditEvents,
-                    isWhoopOffloadInFlight: config.isWhoopOffloadInFlight,
+                    isWhoopOffloadInFlight: config.isWhoopOffloadInFlight && (iso == todayIso),
                     bypassMorningLock: config.bypassMorningLock,
                     nowEpoch: config.nowEpoch,
                     hasRecentWatchSleepHistory: hasRecentWatchSleepHistory

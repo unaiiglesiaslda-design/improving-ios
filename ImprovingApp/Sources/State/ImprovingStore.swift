@@ -432,7 +432,7 @@ final class ImprovingStore {
     var coachAutoMemoryMode: CoachAutoMemoryMode = .automatic
     var dismissedCoachingSlotKeys: Set<String> = []
     var physiologyCalibrationVersion: Int = 0
-    nonisolated static let currentPhysiologyCalibrationVersion: Int = 5
+    nonisolated static let currentPhysiologyCalibrationVersion: Int = 6
     var globalGoalMode: GlobalGoalMode = .longevidad {
         didSet {
             _fitnessGen &+= 1
@@ -560,6 +560,8 @@ final class ImprovingStore {
     @ObservationIgnored var whoopLiveRrBinId: Int? = nil
     @ObservationIgnored var whoopLiveRrBinSamples: [(ts: Int, rrMs: Int)] = []
     @ObservationIgnored var whoopLiveRrLastFlushCount: Int = 0
+    @ObservationIgnored var whoopLiveRrActiveSource: RRSourceChannel? = nil
+    @ObservationIgnored var whoopLastRealtimeRrEpoch: Double = 0
     @ObservationIgnored var pendingWhoopFusionDates: Set<String> = []
     @ObservationIgnored var pendingWhoopFusionTask: Task<Void, Never>? = nil
     @ObservationIgnored var pendingWhoopCompactionDates: Set<String> = []
@@ -921,18 +923,21 @@ final class ImprovingStore {
         guard let day = currentDaySummary, let lock = day.morningLock else { return nil }
         let rawSrc = lock.hrvSourceDeviceLabel ?? day.hrvSourceDeviceLabel ?? day.fusionProvenance?.hrvSource ?? "Apple Watch"
         let cleanSrc = rawSrc.replacingOccurrences(of: " BLE", with: "")
-        let offloadingToday = (dayOffset == 0 && whoopOffloadingHistory)
-        let isProvisional = !lock.isFinal || offloadingToday
+        // Once a morning lock is sealed (isFinal == true), daytime WHOOP offloads NEVER revert it to Provisional!
+        let offloadingProvisionalToday = (dayOffset == 0 && whoopOffloadingHistory && !lock.isFinal)
+        let isProvisional = !lock.isFinal
         let hhmm = AppFormatters.hhmmString(from: Date(timeIntervalSince1970: lock.lockedAtEpoch))
         let summary: String
-        if offloadingToday {
-            summary = "Sincronizando noche \(cleanSrc)…"
-        } else if lock.isFinal {
+        if lock.isFinal {
             summary = "Sellada \(hhmm) · \(cleanSrc)"
+        } else if offloadingProvisionalToday {
+            summary = "Sincronizando noche \(cleanSrc)…"
+        } else if let cov = lock.whoopNightCoveragePct, cov > 0 {
+            summary = "Provisional · Consolidando \(cleanSrc) (\(cov)%)"
         } else {
-            summary = "Provisional · Esperando cierre \(cleanSrc)"
+            summary = "Provisional · Consolidando mañana (\(cleanSrc))"
         }
-        return (isProvisional: isProvisional, isFinal: lock.isFinal && !offloadingToday, summary: summary, sourceShort: cleanSrc)
+        return (isProvisional: isProvisional, isFinal: lock.isFinal, summary: summary, sourceShort: cleanSrc)
     }
 
     var latestAvailableDay: RealBiometricDaySummary? {

@@ -308,6 +308,8 @@ enum DualSensorFusionEngine {
                         bin = existing
                     } else if isHistoricalOffload && !existingAuth {
                         // Historical offload cleanly supersedes prior live-only ticks for this 5-min bin!
+                        // Never stamp `isHistoricalAuthoritative = true` on an inherited live RMSSD if this
+                        // chunk-boundary sliver carried < 10 historical beats (`computedRmssd == nil`).
                         let avgHr = hrAcc.map { $0.sum / Double($0.count) } ?? inferredHrFromRR ?? existing.avgHrBpm
                         let minHr = hrAcc?.minV ?? avgHr
                         let maxHr = hrAcc?.maxV ?? avgHr
@@ -316,6 +318,8 @@ enum DualSensorFusionEngine {
                             let s = e.raws.sorted()
                             return s[s.count / 2]
                         }
+                        let historicalResolvedRmssd = (computedRmssd != nil) || isOverCountRejected
+                        let markAuthoritative = historicalResolvedRmssd || (existing.rmssdMs == nil)
                         bin = WhoopBleFiveMinBin(
                             minuteOfDay: mod,
                             epochSec: binEpoch,
@@ -323,14 +327,14 @@ enum DualSensorFusionEngine {
                             minHrBpm: AppleHealthExportImporter.round1(minHr),
                             maxHrBpm: AppleHealthExportImporter.round1(maxHr),
                             hrSampleCount: hrAcc?.count ?? 0,
-                            rmssdMs: computedRmssd.map(AppleHealthExportImporter.round1) ?? existing.rmssdMs,
-                            rrBeatCount: computedRmssd != nil ? chosenRR.count : existing.rrBeatCount,
+                            rmssdMs: isOverCountRejected ? nil : (computedRmssd.map(AppleHealthExportImporter.round1) ?? existing.rmssdMs),
+                            rrBeatCount: isOverCountRejected ? 0 : (computedRmssd != nil ? chosenRR.count : existing.rrBeatCount),
                             rsaRespRpm: computedRsa ?? existing.rsaRespRpm,
                             motionDeltaG: gravEntry.flatMap { $0.count > 0 ? (($0.sum / Double($0.count)) * 1000.0).rounded() / 1000.0 : nil } ?? existing.motionDeltaG,
                             stepDelta: stepEntry?.delta ?? existing.stepDelta,
                             skinTempRawMedian: tempMed ?? existing.skinTempRawMedian,
                             hrSumBpm: hrAcc?.sum,
-                            isHistoricalAuthoritative: true,
+                            isHistoricalAuthoritative: markAuthoritative,
                             hrBpm5HistogramSec: incomingHist,
                             minuteHrValues: incomingMinutes,
                             hfPowerMs2: computedFreq?.hfMs2 ?? existing.hfPowerMs2,
@@ -338,8 +342,8 @@ enum DualSensorFusionEngine {
                             baevskySi: computedBaevskySi ?? existing.baevskySi,
                             dynAccelG: computedDynAccelG ?? existing.dynAccelG,
                             rrOverCountRejected: isOverCountRejected ? true : (computedRmssd != nil ? nil : existing.rrOverCountRejected),
-                            rrSpanStartSec: incomingRrSpanStart ?? existing.rrSpanStartSec,
-                            rrSpanEndSec: incomingRrSpanEnd ?? existing.rrSpanEndSec
+                            rrSpanStartSec: isOverCountRejected ? nil : (incomingRrSpanStart ?? existing.rrSpanStartSec),
+                            rrSpanEndSec: isOverCountRejected ? nil : (incomingRrSpanEnd ?? existing.rrSpanEndSec)
                         )
                     } else {
                         // Same-authority merge (e.g. chunk-boundary split across two historical chunks OR two live packets!)
@@ -1763,78 +1767,171 @@ enum DualSensorFusionEngine {
             let swsBlocksChrono = stages
                 .filter { $0.stage == .deep && $0.endEpochSec > $0.startEpochSec }
                 .sorted { $0.startEpochSec < $1.startEpochSec }
-            let asleepSpans: [ClosedRange<Int64>] = stages
+            let asleepSpans: [(start: Int64, end: Int64)] = stages
                 .filter { $0.stage != .awake && $0.endEpochSec > $0.startEpochSec }
-                .map { $0.startEpochSec...$0.endEpochSec }
+                .map { ($0.startEpochSec, $0.endEpochSec) }
+            let awakeSpans: [(start: Int64, end: Int64)] = stages
+                .filter { $0.stage == .awake && $0.endEpochSec > $0.startEpochSec }
+                .map { ($0.startEpochSec, $0.endEpochSec) }
 
-            let asleepBins: [WhoopBleFiveMinBin] = asleepSpans.isEmpty
-                ? inSleepWindowBins
-                : inSleepWindowBins.filter { b in asleepSpans.contains(where: { $0.contains(b.epochSec) }) }
+            // Exact overlap (seconds) between a 5-min bin `[epochSec, epochSec + 300]` and any stage span `[start, end]`.
+            // Eliminates the old ±180s post-SWS arousal/wake bleed caused by testing only `bin.epochSec`!
+            func binOverlapSeconds(_ bin: WhoopBleFiveMinBin, start: Int64, end: Int64) -> Int64 {
+                let lo = max(bin.epochSec, start)
+                let hi = min(bin.epochSec + 300, end)
+                return max(0, hi - lo)
+            }
+            func isPredominantlyAwake(_ bin: WhoopBleFiveMinBin) -> Bool {
+                guard !awakeSpans.isEmpty else { return false }
+                let awakeOv = awakeSpans.reduce(Int64(0)) { $0 + binOverlapSeconds(bin, start: $1.start, end: $1.end) }
+                return awakeOv >= 150
+            }
+
+            let asleepBins: [WhoopBleFiveMinBin] = {
+                guard !stages.isEmpty else { return inSleepWindowBins }
+                let nonAwake = inSleepWindowBins.filter { !isPredominantlyAwake($0) }
+                if asleepSpans.isEmpty { return nonAwake }
+                let strictAsleep = nonAwake.filter { b in
+                    let asleepOv = asleepSpans.reduce(Int64(0)) { $0 + binOverlapSeconds(b, start: $1.start, end: $1.end) }
+                    return asleepOv >= 150
+                }
+                return strictAsleep.count >= 2 ? strictAsleep : nonAwake
+            }()
 
             func validRmssd(_ bins: [WhoopBleFiveMinBin]) -> [Double] {
                 bins.compactMap(\.rmssdMs).filter { (5.0...250.0).contains($0) }
             }
 
-            // 5-Level Anti-Fallback WHOOP RMSSD Cascade (strictly scoped inside [sleepStart, sleepEnd] — ZERO daytime leakage!):
-            // L1: Last consolidated SWS block (>= 3 clean RR bins, or >= 2 if no SWS block reached 3)
-            // L2: All SWS blocks combined (>= 2 clean RR bins)
-            // L3: All WHOOP asleep bins (`asleepBins`, >= 3 clean RR bins)
-            // L4: Full WHOOP sleep window (`inSleepWindowBins`, >= 2 clean RR bins — NEVER unfiltered awake `nightBins`!)
-            // L5: Apple Watch fallback ONLY if WHOOP wasn't worn (< 2 clean nocturnal RR bins)
-            var chosenHrvVals: [Double] = []
+            // 5-Level Anti-Fallback WHOOP RMSSD Engine (strictly scoped inside [sleepStart, sleepEnd] — ZERO daytime leakage!):
+            // - Protocolo WHOOP: dynamic log-normal weighted average over the consolidated sleeping night,
+            //   weighted toward the last consolidated SWS block (4.0x) and earlier SWS blocks (2.5x), plus
+            //   final-third sleep (1.5x) and earlier asleep bins (1.0x), with HR micro-arousal down-weighting & MAD outlier guard!
+            //   Matches real WHOOP physiology without crashing 25-40 ms on 2 noisy/post-SWS bins from a short Watch Deep block.
+            // - Protocolo Bevel / Apple Salud: robust median across all WHOOP asleep bins (L3) -> full sleep window (L4).
+            // - L5: Apple Watch fallback ONLY if WHOOP wasn't worn (< 2 clean nocturnal RR bins).
+            var chosenHrvSampleCount = 0
             var usedLastSwsBlock = false
             var usedAllSwsBlocks = false
 
-            if hrvMethod == .whoop && !swsBlocksChrono.isEmpty {
-                // Level 1a: Prefer last SWS block with >= 3 clean RR bins (15+ min)
-                for block in swsBlocksChrono.reversed() {
-                    let span = (block.startEpochSec - 180)...(block.endEpochSec + 180)
-                    let vals = validRmssd(inSleepWindowBins.filter { span.contains($0.epochSec) })
-                    if vals.count >= 3 {
-                        chosenHrvVals = vals
-                        usedLastSwsBlock = true
-                        hrvCascadeLevel = 1
-                        break
-                    }
+            if hrvMethod == .whoop {
+                let asleepWithRmssd = asleepBins.filter { b in
+                    b.rmssdMs.map { (5.0...250.0).contains($0) } ?? false
                 }
-                // Level 1b: Accept last SWS block with >= 2 clean RR bins if no Deep block reached 3
-                if chosenHrvVals.isEmpty {
-                    for block in swsBlocksChrono.reversed() {
-                        let span = (block.startEpochSec - 180)...(block.endEpochSec + 180)
-                        let vals = validRmssd(inSleepWindowBins.filter { span.contains($0.epochSec) })
-                        if vals.count >= 2 {
-                            chosenHrvVals = vals
-                            usedLastSwsBlock = true
-                            hrvCascadeLevel = 1
-                            break
+                // Exclude unstable first 15 min sleep-onset transition when a full night (>= 12 bins) is available
+                let onsetCutoff = sEp + 15 * 60
+                let onsetTrimmed = asleepWithRmssd.filter { $0.epochSec >= onsetCutoff }
+                let poolBins = onsetTrimmed.count >= 12 ? onsetTrimmed : asleepWithRmssd
+
+                if poolBins.count >= 2 {
+                    // Identify HR micro-arousal spikes inside nominal asleep/Deep bins so brief Watch mis-staging never gets 4x weight
+                    let asleepHrs = asleepBins.map(\.avgHrBpm).filter { (30.0...120.0).contains($0) }.sorted()
+                    let arousalHrCutoff: Double = {
+                        guard asleepHrs.count >= 6 else { return 0.0 }
+                        let med = asleepHrs[asleepHrs.count / 2]
+                        let p75 = asleepHrs[min(Int(Double(asleepHrs.count - 1) * 0.75), asleepHrs.count - 1)]
+                        return max(p75 + 4.0, med + 8.0)
+                    }()
+
+                    // Last consolidated SWS block (>= 10 min duration & >= 2 clean overlapping bins with >= 50% bin overlap)
+                    let lastConsolidatedSws: SleepStageBlock? = swsBlocksChrono.reversed().first { blk in
+                        guard (blk.endEpochSec - blk.startEpochSec) >= 600 else { return false }
+                        let cnt = poolBins.filter { binOverlapSeconds($0, start: blk.startEpochSec, end: blk.endEpochSec) >= 150 }.count
+                        return cnt >= 2
+                    }
+                    let earlierSwsBlocks: [SleepStageBlock] = swsBlocksChrono.filter { $0.id != lastConsolidatedSws?.id }
+                    let finalThirdStart = sEp + Int64(Double(eEp - sEp) * 0.65)
+
+                    var matchedAnyEarlierSws = false
+                    var weightedEntries: [(ln: Double, weight: Double)] = []
+                    weightedEntries.reserveCapacity(poolBins.count)
+
+                    for b in poolBins {
+                        guard let rm = b.rmssdMs, (5.0...250.0).contains(rm) else { continue }
+                        let inLastSws = lastConsolidatedSws.map {
+                            binOverlapSeconds(b, start: $0.startEpochSec, end: $0.endEpochSec) >= 150
+                        } ?? false
+                        let inEarlierSws = !inLastSws && earlierSwsBlocks.contains {
+                            binOverlapSeconds(b, start: $0.startEpochSec, end: $0.endEpochSec) >= 150
+                        }
+                        if inEarlierSws { matchedAnyEarlierSws = true }
+
+                        var stageWeight: Double
+                        if inLastSws {
+                            stageWeight = 4.0
+                        } else if inEarlierSws {
+                            stageWeight = 2.5
+                        } else if b.epochSec >= finalThirdStart {
+                            stageWeight = 1.5
+                        } else {
+                            stageWeight = 1.0
+                        }
+                        if arousalHrCutoff > 0 && b.avgHrBpm > arousalHrCutoff {
+                            stageWeight *= 0.5
+                        }
+                        let beatQuality: Double = b.rrBeatCount > 0
+                            ? (min(max(Double(b.rrBeatCount), 30.0), 300.0) / 150.0)
+                            : 1.0
+                        weightedEntries.append((ln: log(rm), weight: stageWeight * beatQuality))
+                    }
+
+                    // MAD outlier guard in log-space (protects against isolated motion/optical artifact bins)
+                    let activeEntries: [(ln: Double, weight: Double)] = {
+                        guard weightedEntries.count >= 6 else { return weightedEntries }
+                        let sortedLn = weightedEntries.map(\.ln).sorted()
+                        let medLn = sortedLn.count % 2 == 1
+                            ? sortedLn[sortedLn.count / 2]
+                            : (sortedLn[sortedLn.count / 2 - 1] + sortedLn[sortedLn.count / 2]) / 2.0
+                        let devs = sortedLn.map { abs($0 - medLn) }.sorted()
+                        let madLn = devs.count % 2 == 1
+                            ? devs[devs.count / 2]
+                            : (devs[devs.count / 2 - 1] + devs[devs.count / 2]) / 2.0
+                        let sigma = max(1.4826 * madLn, 0.18)
+                        let cleaned = weightedEntries.filter { abs($0.ln - medLn) <= 2.8 * sigma }
+                        return cleaned.count >= max(3, (weightedEntries.count * 3) / 5) ? cleaned : weightedEntries
+                    }()
+
+                    let wSum = activeEntries.reduce(0.0) { $0 + $1.weight }
+                    if wSum > 0 {
+                        let lnMean = activeEntries.reduce(0.0) { $0 + $1.ln * $1.weight } / wSum
+                        let hrvVal = exp(lnMean)
+                        if (5.0...250.0).contains(hrvVal) {
+                            whoopMeasuredOvernightHrv = AppleHealthExportImporter.round1(hrvVal)
+                            chosenHrvSampleCount = activeEntries.count
+                            if lastConsolidatedSws != nil {
+                                usedLastSwsBlock = true
+                                hrvCascadeLevel = 1
+                            } else if matchedAnyEarlierSws {
+                                usedAllSwsBlocks = true
+                                hrvCascadeLevel = 2
+                            } else {
+                                hrvCascadeLevel = 3
+                            }
                         }
                     }
                 }
-                // Level 2: Combine all SWS blocks across the night
-                if chosenHrvVals.isEmpty {
-                    let allSwsSpans = swsBlocksChrono.map { ($0.startEpochSec - 180)...($0.endEpochSec + 180) }
-                    let vals = validRmssd(inSleepWindowBins.filter { b in allSwsSpans.contains(where: { $0.contains(b.epochSec) }) })
-                    if vals.count >= 2 {
-                        chosenHrvVals = vals
-                        usedAllSwsBlocks = true
-                        hrvCascadeLevel = 2
+                // Level 4 fallback: full nocturnal sleep window (NEVER awake daytime bins!)
+                if whoopMeasuredOvernightHrv == nil {
+                    let winVals = validRmssd(inSleepWindowBins)
+                    if winVals.count >= 2, let medHrv = WhoopPhysiologyEngine.robustMedian(winVals) {
+                        whoopMeasuredOvernightHrv = AppleHealthExportImporter.round1(medHrv)
+                        chosenHrvSampleCount = winVals.count
+                        hrvCascadeLevel = 4
                     }
                 }
-            }
-            // Level 3: All WHOOP asleep bins
-            if chosenHrvVals.isEmpty {
-                let vals = validRmssd(asleepBins)
-                if vals.count >= 3 {
-                    chosenHrvVals = vals
+            } else {
+                // Bevel / Apple Salud: robust median over all WHOOP asleep bins (L3) -> full sleep window (L4)
+                let asleepVals = validRmssd(asleepBins)
+                if asleepVals.count >= 3, let medHrv = WhoopPhysiologyEngine.robustMedian(asleepVals) {
+                    whoopMeasuredOvernightHrv = AppleHealthExportImporter.round1(medHrv)
+                    chosenHrvSampleCount = asleepVals.count
                     hrvCascadeLevel = 3
-                }
-            }
-            // Level 4: Full nocturnal sleep window (`inSleepWindowBins` strictly — NEVER awake daytime bins!)
-            if chosenHrvVals.isEmpty {
-                let winVals = validRmssd(inSleepWindowBins)
-                if winVals.count >= 2 {
-                    chosenHrvVals = winVals
-                    hrvCascadeLevel = 4
+                } else {
+                    let winVals = validRmssd(inSleepWindowBins)
+                    if winVals.count >= 2, let medHrv = WhoopPhysiologyEngine.robustMedian(winVals) {
+                        whoopMeasuredOvernightHrv = AppleHealthExportImporter.round1(medHrv)
+                        chosenHrvSampleCount = winVals.count
+                        hrvCascadeLevel = 4
+                    }
                 }
             }
 
@@ -1842,18 +1939,16 @@ enum DualSensorFusionEngine {
             let authoritativeRrBinsCount = inSleepWindowBins.filter { ($0.isHistoricalAuthoritative == true) && ($0.rmssdMs != nil) }.count
             let hasAuthWhoopOvernight = authoritativeRrBinsCount >= max(min(whoopOvernightRrBinsCount / 2, 12), 2)
                 || (!inSleepWindowBins.isEmpty && inSleepWindowBins.allSatisfy { $0.isHistoricalAuthoritative != false } && whoopOvernightRrBinsCount >= 12)
-            if chosenHrvVals.count >= 2, let medHrv = WhoopPhysiologyEngine.robustMedian(chosenHrvVals) {
-                whoopMeasuredOvernightHrv = AppleHealthExportImporter.round1(medHrv)
-            }
 
-            // Decoupled WHOOP Nocturnal RHR (fixes the 2-bin SWS starvation bug permanently!):
+            // Decoupled WHOOP Nocturnal RHR (uses exact >= 50% bin overlap with SWS blocks — zero post-SWS bleed!):
             // Only scopes RHR to SWS when SWS contains >= 4 valid HR bins (>= 20 min); otherwise takes
             // the stable lower-half (P20–P50) of WHOOP `asleepBins` / `inSleepWindowBins` (>= 3 bins)!
             let swsHrVals: [Double] = {
                 guard hrvMethod == .whoop, !swsBlocksChrono.isEmpty else { return [] }
-                let allSwsSpans = swsBlocksChrono.map { $0.startEpochSec...$0.endEpochSec }
-                return inSleepWindowBins
-                    .filter { b in allSwsSpans.contains(where: { $0.contains(b.epochSec) }) }
+                return asleepBins
+                    .filter { b in
+                        swsBlocksChrono.contains(where: { binOverlapSeconds(b, start: $0.startEpochSec, end: $0.endEpochSec) >= 150 })
+                    }
                     .map(\.avgHrBpm)
                     .filter { (30.0...120.0).contains($0) }
             }()
@@ -1883,18 +1978,18 @@ enum DualSensorFusionEngine {
 
             if preferWhoopOvernight, let fusedHrv = whoopMeasuredOvernightHrv {
                 d.hrvMs = fusedHrv
-                d.hrvSampleCount = chosenHrvVals.count
+                d.hrvSampleCount = chosenHrvSampleCount
                 d.hrvSourceDeviceLabel = "\(deviceLabel) BLE"
                 if chosenWatchSleep {
                     if usedLastSwsBlock {
-                        d.hrvMethodLabel = "RMSSD · \(deviceLabel) + Watch (Último SWS)"
+                        d.hrvMethodLabel = "RMSSD · \(deviceLabel) + Watch (WHOOP SWS)"
                     } else if usedAllSwsBlocks {
-                        d.hrvMethodLabel = "RMSSD · \(deviceLabel) + Watch (SWS)"
+                        d.hrvMethodLabel = "RMSSD · \(deviceLabel) + Watch (SWS ponderado)"
                     } else {
                         d.hrvMethodLabel = "RMSSD · \(deviceLabel) + Watch (Sueño)"
                     }
                 } else {
-                    d.hrvMethodLabel = "RMSSD · \(deviceLabel) BLE"
+                    d.hrvMethodLabel = usedLastSwsBlock ? "RMSSD · \(deviceLabel) (WHOOP SWS)" : "RMSSD · \(deviceLabel) BLE"
                 }
                 usedWhoopData = true
             } else if let wHrv = d.watchBaselineHrvMs {
@@ -2112,23 +2207,38 @@ enum DualSensorFusionEngine {
                 resolvedMorningLock = lock
             }
 
+            let offloadBlockingThisNight = isWhoopOffloadInFlight && isEvaluatingToday
             let wakeSettled = nowEpoch >= Double(eEp) + 15.0 * 60.0
+            let liveWhoopSettled = nowEpoch >= Double(eEp) + 90.0 * 60.0
             let watchOffSettled = nowEpoch >= Double(eEp) + 120.0 * 60.0
-            let whoopNightComplete = hasAuthWhoopOvernight && covPct >= 75 && whoopOvernightRrBinsCount >= 24 && !isWhoopOffloadInFlight
+            let morningDeadlineSettled = !isEvaluatingToday || nowEpoch >= Double(eEp) + 180.0 * 60.0
+
+            let minRequiredRrBins = max(12, min(20, expectedBins / 3))
+            let whoopAuthComplete = hasAuthWhoopOvernight && covPct >= 65 && whoopOvernightRrBinsCount >= minRequiredRrBins && !offloadBlockingThisNight
+            let whoopLiveComplete = !hasAuthWhoopOvernight && covPct >= 75 && whoopOvernightRrBinsCount >= minRequiredRrBins && liveWhoopSettled && !offloadBlockingThisNight
+            let whoopNightComplete = whoopAuthComplete || whoopLiveComplete
+            let usedWhoopForHrv = (whoopMeasuredOvernightHrv != nil) && preferWhoopOvernight
+
             let candidateCanFinalize: Bool = {
                 guard d.hrvMs != nil else { return false }
-                if preferWhoopOvernight {
+                guard !offloadBlockingThisNight else { return false }
+                if usedWhoopForHrv {
                     if activeNightMode == .whoopPrimary {
-                        return whoopNightComplete && wakeSettled
+                        return (whoopNightComplete && wakeSettled) || morningDeadlineSettled
                     }
                     // `.autoBestOfBoth`: finalize once Watch sleep + complete WHOOP overnight are both present,
-                    // OR after 2h post-wake on a genuine Watch-off night with complete WHOOP overnight.
+                    // after 2h on a Watch-off night with complete WHOOP, or at the 3h morning settle deadline / past days.
                     if chosenWatchSleep {
-                        return whoopNightComplete && wakeSettled
+                        return (whoopNightComplete && wakeSettled) || morningDeadlineSettled
                     }
-                    return whoopNightComplete && watchOffSettled
+                    return (whoopNightComplete && watchOffSettled) || morningDeadlineSettled
+                } else if preferWhoopOvernight && chosenWatchSleep {
+                    // Watch-only night on a day where WHOOP was worn only during daytime (L5 fallback):
+                    // finalize after 2h post-wake or on past days so Watch-only nights NEVER stay stuck in Provisional!
+                    // (`upgradeWhoopFirstArrival` still allows a clean single upgrade if WHOOP overnight arrives later.)
+                    return watchOffSettled || !isEvaluatingToday
                 } else {
-                    return chosenWatchSleep && wakeSettled
+                    return (chosenWatchSleep && wakeSettled) || morningDeadlineSettled
                 }
             }()
 
@@ -2143,6 +2253,14 @@ enum DualSensorFusionEngine {
                     && preferWhoopOvernight
                     && whoopMeasuredOvernightHrv != nil
                     && whoopOvernightRrBinsCount >= 2
+                // Single-shot authoritative upgrade if a night sealed via live BLE / deadline later receives full flash history!
+                let upgradeAuthoritativeWhoopFirstArrival = !prevLock.hasAuthoritativeWhoopHistory
+                    && hasAuthWhoopOvernight
+                    && preferWhoopOvernight
+                    && whoopMeasuredOvernightHrv != nil
+                    && whoopOvernightRrBinsCount >= minRequiredRrBins
+                    && covPct >= max(prevLock.whoopNightCoveragePct ?? 0, 65)
+                    && !offloadBlockingThisNight
                 let upgradeWatchSleepFirstArrival = !prevLock.hasPrimaryWatchSleep
                     && chosenWatchSleep
                     && activeNightMode == .autoBestOfBoth
@@ -2157,7 +2275,7 @@ enum DualSensorFusionEngine {
                     && (chosenWatchSleep || !prevLock.hasPrimaryWatchSleep)
 
                 if prevLock.isFinal {
-                    if upgradeWhoopFirstArrival || upgradeWatchSleepFirstArrival || upgradeExtendedSleep {
+                    if upgradeWhoopFirstArrival || upgradeAuthoritativeWhoopFirstArrival || upgradeWatchSleepFirstArrival || upgradeExtendedSleep {
                         let reason: String = {
                             if upgradeExtendedSleep {
                                 let hhmm = AppFormatters.hhmmString(from: Date(timeIntervalSince1970: Double(eEp)), calendar: calendar)
@@ -2165,6 +2283,9 @@ enum DualSensorFusionEngine {
                             }
                             if upgradeWhoopFirstArrival {
                                 return "Llegaron datos R-R nocturnos \(deviceLabel)"
+                            }
+                            if upgradeAuthoritativeWhoopFirstArrival {
+                                return "Llegó historial definitivo \(deviceLabel) (\(covPct)%)"
                             }
                             return "Llegó sueño completo de Apple Watch"
                         }()
@@ -2177,13 +2298,13 @@ enum DualSensorFusionEngine {
                         restoreFromLock(prevLock)
                     }
                 } else {
-                    // PROVISIONAL LOCK: hold steady while WHOOP offload is still streaming; otherwise allow ONLY strict quality upgrades!
-                    let upgradeWhoopOffload = !isWhoopOffloadInFlight && (
-                        whoopOvernightRrBinsCount >= max(prevLock.whoopOvernightRrBins + 6, 12)
+                    // PROVISIONAL LOCK: hold steady while WHOOP offload is still streaming for today; otherwise allow ONLY strict quality upgrades!
+                    let upgradeWhoopOffload = !offloadBlockingThisNight && (
+                        whoopOvernightRrBinsCount >= max(prevLock.whoopOvernightRrBins + 6, minRequiredRrBins)
                         || (covPct >= (prevLock.whoopNightCoveragePct ?? 0) + 15 && whoopOvernightRrBinsCount > prevLock.whoopOvernightRrBins)
-                        || (!prevLock.hasAuthoritativeWhoopHistory && hasAuthWhoopOvernight && whoopOvernightRrBinsCount >= 12)
+                        || (!prevLock.hasAuthoritativeWhoopHistory && hasAuthWhoopOvernight && whoopOvernightRrBinsCount >= minRequiredRrBins)
                     )
-                    if !isWhoopOffloadInFlight && (upgradeWhoopFirstArrival || upgradeWatchSleepFirstArrival || upgradeExtendedSleep || upgradeWhoopOffload) {
+                    if !offloadBlockingThisNight && (upgradeWhoopFirstArrival || upgradeWatchSleepFirstArrival || upgradeExtendedSleep || upgradeWhoopOffload) {
                         let reason: String = {
                             if upgradeExtendedSleep {
                                 let hhmm = AppFormatters.hhmmString(from: Date(timeIntervalSince1970: Double(eEp)), calendar: calendar)
@@ -2608,7 +2729,10 @@ enum DualSensorFusionEngine {
                 let covPart = lock.whoopNightCoveragePct.map { " · \($0)% noche" } ?? ""
                 return "Sellada \(timeStr) · Definitiva\(covPart)"
             }
-            return "Provisional \(timeStr) · Esperando cierre nocturno"
+            if let cov = lock.whoopNightCoveragePct, cov > 0 {
+                return "Provisional \(timeStr) · Consolidando noche (\(cov)%)"
+            }
+            return "Provisional \(timeStr) · Consolidando mañana"
         }
         d.fusionProvenance = DayFusionProvenance(
             fusionModeRaw: activeNightMode.rawValue,
