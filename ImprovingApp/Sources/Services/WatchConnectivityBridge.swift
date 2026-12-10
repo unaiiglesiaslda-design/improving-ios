@@ -294,6 +294,15 @@ extension WatchConnectivityBridge: WCSessionDelegate {
         }
     }
 
+    /// Handles high-frequency fire-and-forget `sendMessage(..., replyHandler: nil)` packets from Apple Watch
+    /// (live 100 Hz IMU telemetry + live HR/kcal during active Strength sessions).
+    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        guard let event = WatchInboundEvent.decode(from: message) else { return }
+        Task { @MainActor in
+            _ = self.handleInboundEvent(event)
+        }
+    }
+
     nonisolated func session(
         _ session: WCSession,
         didReceiveMessage message: [String: Any],

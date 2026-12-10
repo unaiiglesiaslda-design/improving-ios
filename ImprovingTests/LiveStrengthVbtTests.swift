@@ -79,14 +79,14 @@ final class LiveStrengthVbtTests: XCTestCase {
         }
 
         // Sinusoidal displacement z(u) = (A/2)*(1 - cos(2*pi*u/T)) -> a_up(u) = (A/2)*(2*pi/T)^2 * cos(2*pi*u/T)
-        // Since vertical upward is -dot(a_lin, g_hat) with g_hat = (0,0,+1), upward accel is NEGATIVE in az!
+        // Standard MEMS specific force (`f = a_linear + up_1g` with g_hat = (0,0,+1)): upward accel is POSITIVE in az!
         for (dur, ampM) in zip(repDurations, amplitudesM) {
             let steps = Int(dur * sampleRateHz)
             let omega = 2.0 * Double.pi / dur
             for k in 0..<steps {
                 let u = Double(k) * dt
                 let aUpMs2 = (ampM * 0.5) * omega * omega * cos(omega * u)
-                let azG = 1.0 - (aUpMs2 / 9.80665)
+                let azG = 1.0 + (aUpMs2 / 9.80665)
                 let gyroDegS = 35.0 * sin(omega * u)
                 out.append(.init(timestampSec: t, ax: 0, ay: 0, az: azG, gx: gyroDegS, gy: 0, gz: 0))
                 t += dt

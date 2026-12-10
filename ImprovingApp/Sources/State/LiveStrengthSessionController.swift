@@ -61,9 +61,11 @@ final class LiveStrengthSessionController {
     var whoopImuStreaming: Bool = false
     var whoopPacketsReceived: Int = 0
     var watchMotionActive: Bool = false
+    var watchPacketsReceived: Int = 0
     var watchSampleRateHz: Int = 100
     var dualWristFusionActive: Bool = false
     var activeSensorsBadge: String = "Esperando sensor"
+    var liveMotionSignalG: Double = 0.0
 
     // Real-time VBT waveform & rep telemetry
     var currentPhase: StrengthRepPhase = .rest
@@ -200,6 +202,8 @@ final class LiveStrengthSessionController {
         if store.liveBiofeedback.orthoActive { store.cancelOrthostaticTest() }
         if store.liveBiofeedback.cardioActive { store.stopCardioZoneCoach() }
         self.whoopPacketsReceived = 0
+        self.watchPacketsReceived = 0
+        self.liveMotionSignalG = 0.0
         self.hrSumBpm = 0
         self.hrSampleCount = 0
         self.liveActiveKcal = 0
@@ -283,6 +287,7 @@ final class LiveStrengthSessionController {
 
         let decodedBatch = payload.decodedMotionSamples()
         if !decodedBatch.isEmpty {
+            watchPacketsReceived += 1
             let sr = payload.effectiveMotionSampleRateHz
             if sr > 0 { watchSampleRateHz = sr }
             let samples = decodedBatch.map {
@@ -1089,6 +1094,7 @@ final class LiveStrengthSessionController {
         currentSetReps = primary.currentSetReps
         liveLeftVelMs = coordinator.liveLeftVelMs
         liveRightVelMs = coordinator.liveRightVelMs
+        liveMotionSignalG = (primary.liveLinearAccelG * 100.0).rounded() / 100.0
 
         // If user just started lifting again after resting, lock in restBeforeSec & record HRR drop on previous set!
         if lastSetEndedAt != nil && (newReps > 0 || (prevPhase == .rest && (currentPhase == .concentric || currentPhase == .eccentric))) {
@@ -1198,8 +1204,13 @@ final class LiveStrengthSessionController {
                 if !self.isPaused {
                     self.elapsedSeconds = max(Int(Date().timeIntervalSince(self.startedAt)), self.elapsedSeconds + 1)
                 }
-                if let store, let liveHr = store.whoopLiveHrBpm, liveHr > 30, self.liveHrBpm != liveHr {
-                    self.updateLiveHeartRate(liveHr, zoneOverride: nil)
+                if let store {
+                    if store.whoopConnected && !store.whoopBleReader.isLiveImuStreaming {
+                        self.ensureWhoopImuStreamingIfConnected(store: store)
+                    }
+                    if let liveHr = store.whoopLiveHrBpm, liveHr > 30, self.liveHrBpm != liveHr {
+                        self.updateLiveHeartRate(liveHr, zoneOverride: nil)
+                    }
                 }
                 if self.lastSetEndedAt != nil {
                     self.updateSmartRestState(now: Date())

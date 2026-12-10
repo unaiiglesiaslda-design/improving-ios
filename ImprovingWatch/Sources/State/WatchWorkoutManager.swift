@@ -29,11 +29,13 @@ private final class WatchMotionRingBuffer: @unchecked Sendable {
         }
 
         let radToDeg = 180.0 / Double.pi
+        // Standard MEMS specific force convention (`f = a_user - g_down`), matching WHOOP 4.0/5.0 accelerometers:
+        // at rest face-up, `dm.gravity = (0, 0, -1)` so `-dm.gravity = (0, 0, +1 g)`; accelerating upward adds `+userAcceleration`.
         let sample = WatchLiveMotionSample(
             t: sampleTime,
-            ax: dm.gravity.x + dm.userAcceleration.x,
-            ay: dm.gravity.y + dm.userAcceleration.y,
-            az: dm.gravity.z + dm.userAcceleration.z,
+            ax: -dm.gravity.x + dm.userAcceleration.x,
+            ay: -dm.gravity.y + dm.userAcceleration.y,
+            az: -dm.gravity.z + dm.userAcceleration.z,
             gx: dm.rotationRate.x * radToDeg,
             gy: dm.rotationRate.y * radToDeg,
             gz: dm.rotationRate.z * radToDeg

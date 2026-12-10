@@ -306,7 +306,7 @@ struct LiveStrengthVbtScreen: View {
                     )
                     sensorStatusPill(
                         icon: "applewatch",
-                        label: live.watchMotionActive ? "Watch \(max(live.watchSampleRateHz, 50)) Hz" : (live.startedFromWatch ? "Watch en vivo" : "Watch en espera"),
+                        label: live.watchMotionActive ? "Watch \(max(live.watchSampleRateHz, 50)) Hz (\(live.watchPacketsReceived))" : (live.startedFromWatch ? "Watch en vivo" : "Watch en espera"),
                         active: live.watchMotionActive || live.startedFromWatch
                     )
                     if live.dualWristFusionActive {
@@ -584,9 +584,13 @@ struct LiveStrengthVbtScreen: View {
 
                     Spacer()
 
-                    Text(live.isRepDetectionArmed ? "● Sensor armado" : "○ En pausa")
+                    let hasLiveSignal = live.whoopPacketsReceived > 0 || live.watchPacketsReceived > 0
+                    Text(live.isRepDetectionArmed
+                         ? (hasLiveSignal ? String(format: "● Señal %.2f g", live.liveMotionSignalG) : "● Esperando señal IMU")
+                         : "○ En pausa")
                         .font(ImprovingFont.microLabel(9.5))
-                        .foregroundColor(live.isRepDetectionArmed ? BevelColors.emeraldEnd : BevelColors.textMuted)
+                        .monospacedDigit()
+                        .foregroundColor(live.isRepDetectionArmed ? (hasLiveSignal ? BevelColors.emeraldEnd : BevelColors.amberStart) : BevelColors.textMuted)
                 }
 
                 // Configurable Mid-Set WHOOP Haptic RIR / Velocity-Loss Target

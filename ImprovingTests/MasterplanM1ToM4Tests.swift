@@ -2717,15 +2717,16 @@ final class MasterplanM1ToM4Tests: XCTestCase {
             }
         }
         func feedPushRep(conAccelG: Double) {
-            // Lowering (eccentric: negative vertG = az > 1.0 -> vertG = -dotG < 0)
+            // Standard MEMS specific force (`f = a_linear + up_1g`):
+            // Lowering (eccentric: downward accel -> az < 1.0 -> dotG < 0 -> negative velocity)
             for i in 0..<80 {
-                let az = 1.0 + sin(Double(i) / 80.0 * Double.pi) * 0.35
+                let az = 1.0 - sin(Double(i) / 80.0 * Double.pi) * 0.35
                 _ = proc.process(.init(timestampSec: t, ax: 0, ay: 0, az: az, gx: 15, gy: 0, gz: 0))
                 t += 0.01
             }
-            // Pushing up (concentric: positive vertG = az < 1.0 -> vertG = -dotG > 0)
+            // Pushing up (concentric: upward accel -> az > 1.0 -> dotG > 0 -> positive velocity)
             for i in 0..<70 {
-                let az = 1.0 - sin(Double(i) / 70.0 * Double.pi) * conAccelG
+                let az = 1.0 + sin(Double(i) / 70.0 * Double.pi) * conAccelG
                 _ = proc.process(.init(timestampSec: t, ax: 0, ay: 0, az: az, gx: 15, gy: 0, gz: 0))
                 t += 0.01
             }
@@ -2817,5 +2818,41 @@ final class MasterplanM1ToM4Tests: XCTestCase {
         ))
         XCTAssertLessThan(fatiguedEst.suggestedLoadKg, greenEst.suggestedLoadKg, "Red CNS fatigue must pull back suggested working weight")
         XCTAssertLessThan(fatiguedEst.cnsAdjustmentPct, 0.0)
+    }
+
+    func testStandingHorizontalMachineSimulationAutoAdaptsAxisAndStartPhase() throws {
+        // Simulates a seated chest-press machine or standing dry-run bench press:
+        // exercise profile says `.pushFromTop` + `.vertical`, yet athlete pushes HORIZONTALLY first!
+        let proc = SingleWristVbtProcessor()
+        proc.configure(
+            exerciseName: "Press pecho en máquina",
+            weightKg: 50.0,
+            userBodyMassKg: 75.0,
+            patternOverride: .pushFromTop,
+            dominantAxis: .vertical
+        )
+        var t = 1_765_402_000.0
+        for _ in 0..<40 {
+            _ = proc.process(.init(timestampSec: t, ax: 0, ay: 0, az: 1.0, gx: 0, gy: 0, gz: 0))
+            t += 0.01
+        }
+        // 3 horizontal push-and-return reps (pure X axis, gravity constant on Z = +1g)
+        for _ in 0..<3 {
+            for i in 0..<60 {
+                let ax = sin(Double(i) / 60.0 * Double.pi) * 0.38
+                _ = proc.process(.init(timestampSec: t, ax: ax, ay: 0, az: 1.0, gx: 0, gy: 12, gz: 0))
+                t += 0.01
+            }
+            for i in 0..<65 {
+                let ax = -sin(Double(i) / 65.0 * Double.pi) * 0.34
+                _ = proc.process(.init(timestampSec: t, ax: ax, ay: 0, az: 1.0, gx: 0, gy: 12, gz: 0))
+                t += 0.01
+            }
+            for _ in 0..<40 {
+                _ = proc.process(.init(timestampSec: t, ax: 0, ay: 0, az: 1.0, gx: 0, gy: 0, gz: 0))
+                t += 0.01
+            }
+        }
+        XCTAssertGreaterThanOrEqual(proc.currentSetReps.count, 3, "Seated horizontal machine / standing simulation must auto-adapt axis & start phase and count all 3 reps")
     }
 }

@@ -960,8 +960,14 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 self.pushDiff(diff)
                 switch self.activeFamily {
                 case .whoop4:
+                    // WHOOP 4.0 requires enabling the master type-43 R10/R11 realtime raw stream (cmd 63)
+                    // alongside START_RAW_DATA (81) + TOGGLE_IMU_MODE (106), because cmd 63=[0x00] is
+                    // persisted across reconnects during normal connect quiesce!
+                    self.sendCommandOnQueue(.toggleRealtimeHR, payload: [0x00], withResponse: true)
+                    self.sendCommandOnQueue(.enableOpticalData, payload: [0x00], withResponse: true)
                     self.sendCommandOnQueue(.startRawData, payload: [0x01], withResponse: true)
                     self.sendCommandOnQueue(.toggleIMUMode, payload: [0x01], withResponse: true)
+                    self.sendCommandOnQueue(.sendR10R11Realtime, payload: [0x01], withResponse: true)
                 case .whoop5:
                     self.sendCommandOnQueue(.startRawData, payload: [0x01], withResponse: true)
                     self.sendCommandOnQueue(.toggleIMUMode, payload: [0x01, 0x01], withResponse: true)
@@ -976,6 +982,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 guard wasEnabled else { return }
                 switch self.activeFamily {
                 case .whoop4:
+                    self.sendCommandOnQueue(.sendR10R11Realtime, payload: [0x00], withResponse: true)
                     self.sendCommandOnQueue(.toggleIMUMode, payload: [0x00], withResponse: true)
                     self.sendCommandOnQueue(.stopRawData, payload: [0x00], withResponse: true)
                 case .whoop5:
@@ -2240,12 +2247,18 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     }
 
     private func handleCompleteFrame(_ raw: [UInt8]) {
-        if liveImuStreamingEnabled, let imuBatch = WhoopRawImuDecoder.decode(rawFrame: raw, family: activeFamily) {
-            if let hr = imuBatch.hrBpm {
-                publishThrottledHr(hr)
+        if liveImuStreamingEnabled {
+            if let imuBatch = WhoopRawImuDecoder.decode(rawFrame: raw, family: activeFamily) {
+                if let hr = imuBatch.hrBpm {
+                    publishThrottledHr(hr)
+                }
+                emit(.rawImu(batch: imuBatch, timestamp: Date()))
+                return
             }
-            emit(.rawImu(batch: imuBatch, timestamp: Date()))
-            return
+            if activeFamily == .whoop4, raw.count >= 6, raw[4] == 43 || raw[4] == 51 {
+                let declLen = Int(raw[1]) | (Int(raw[2]) << 8)
+                emit(.log("IMU raw type=\(raw[4]) bytes=\(raw.count) dataLen=\(declLen - 7) (esperado 1917)"))
+            }
         }
         if liveOpticalStreamingEnabled, activeFamily == .whoop4, let opticalBatch = Whoop4RawOptical.decode(raw) {
             emit(.rawOptical(batch: opticalBatch, timestamp: Date()))
