@@ -1432,8 +1432,9 @@ enum DualSensorFusionEngine {
             return copy
         }
 
-        // Pause-aware partial optical dropout gap-healing (> 90s missing inside Watch workout timeline).
-        // Never splices resting/recovery WHOOP HR from intentional Apple Watch pauses back into active HR!
+        // Pause-aware severe optical dropout gap-healing:
+        // Only heal genuine prolonged Watch sensor dropouts (>= 180 s gap AND >= 25% of active workout duration missing!)
+        // so normal Apple Watch strength/cardio workouts preserve 1:1 Apple Fitness avg/max HR & zones untouched.
         guard let existingSamples = workout.hrSamples, existingSamples.count >= 3, !whoop1mPoints.isEmpty else {
             attachPostWorkoutPrecisionMetrics(&copy)
             return copy
@@ -1447,25 +1448,29 @@ enum DualSensorFusionEngine {
         }
 
         var gapSpans: [ClosedRange<Int64>] = []
-        if let firstEp = sortedWatch.first?.epochSec, firstEp - startEp > 90 {
+        var totalGapSeconds: Int64 = 0
+        if let firstEp = sortedWatch.first?.epochSec, firstEp - startEp >= 180 {
             gapSpans.append(startEp...(firstEp - 30))
+            totalGapSeconds += (firstEp - startEp)
         }
         for i in 1..<sortedWatch.count {
             let prevEp = sortedWatch[i - 1].epochSec!
             let nextEp = sortedWatch[i].epochSec!
-            if nextEp - prevEp > 90 {
+            if nextEp - prevEp >= 180 {
                 gapSpans.append((prevEp + 30)...(nextEp - 30))
+                totalGapSeconds += (nextEp - prevEp)
             }
         }
-        if let lastEp = sortedWatch.last?.epochSec, endEp - lastEp > 90 {
+        if let lastEp = sortedWatch.last?.epochSec, endEp - lastEp >= 180 {
             gapSpans.append((lastEp + 30)...endEp)
+            totalGapSeconds += (endEp - lastEp)
         }
-        guard !gapSpans.isEmpty else {
+        let activeDur = max(workout.activeDurationSec ?? (workout.durationMin * 60), 60)
+        guard !gapSpans.isEmpty, Double(totalGapSeconds) >= Double(activeDur) * 0.25 else {
             attachPostWorkoutPrecisionMetrics(&copy)
             return copy
         }
 
-        let activeDur = workout.activeDurationSec ?? (workout.durationMin * 60)
         let pausedSeconds = max((workout.totalDurationSec ?? activeDur) - activeDur, 0)
         let hasRecordedPauses = pausedSeconds >= 45
         let hrr = max(maxHr - rhrRef, 45.0)
@@ -1498,7 +1503,25 @@ enum DualSensorFusionEngine {
 
         let healedSamples = (sortedWatch + splicePoints).sorted { ($0.epochSec ?? 0) < ($1.epochSec ?? 0) }
         let healedZones6 = integrateKarvonenZoneSecondsFromPoints(healedSamples, rhrRef: rhrRef, maxHr: maxHr)
-        let healedAvg = Int((healedSamples.map(\.value).reduce(0.0, +) / Double(healedSamples.count)).rounded())
+        // Time-weighted (dt) average so dense Watch intervals and 1-min WHOOP dropout fills are weighted accurately!
+        let healedAvg: Int = {
+            var wSum = 0.0
+            var dtSum = 0.0
+            for idx in 0..<healedSamples.count {
+                let cur = healedSamples[idx]
+                let dt: Double = {
+                    if idx + 1 < healedSamples.count, let a = cur.epochSec, let b = healedSamples[idx + 1].epochSec {
+                        return min(max(Double(b - a), 1.0), 120.0)
+                    }
+                    return 30.0
+                }()
+                wSum += cur.value * dt
+                dtSum += dt
+            }
+            return dtSum > 0
+                ? Int((wSum / dtSum).rounded())
+                : Int((healedSamples.map(\.value).reduce(0.0, +) / Double(healedSamples.count)).rounded())
+        }()
         let healedMax = Int((max(Double(workout.maxHrBpm ?? 0), healedSamples.map(\.value).max() ?? 0.0)).rounded())
 
         copy.hrSamples = healedSamples

@@ -144,6 +144,14 @@ final class WatchConnectivityBridge: NSObject {
                 notifyIfFresh: true
             )
             activeStore.pushWatchSnapshotNow(force: true)
+            #if os(iOS)
+            if activeStore.healthKitAuthorized {
+                Task { @MainActor [weak activeStore] in
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    await activeStore?.syncRecentAppleHealth(days: 1, showBanner: false)
+                }
+            }
+            #endif
             return true
 
         case .logCardioWorkout:
@@ -181,6 +189,14 @@ final class WatchConnectivityBridge: NSObject {
                 activeStore.notifySingleFinishedWorkoutIfEligible(wk, dateIso: iso)
             }
             activeStore.pushWatchSnapshotNow(force: true)
+            #if os(iOS)
+            if activeStore.healthKitAuthorized {
+                Task { @MainActor [weak activeStore] in
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    await activeStore?.syncRecentAppleHealth(days: 1, showBanner: false)
+                }
+            }
+            #endif
             return true
 
         case .smartAlarmArmed:

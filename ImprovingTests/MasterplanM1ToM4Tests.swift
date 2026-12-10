@@ -2892,4 +2892,120 @@ final class MasterplanM1ToM4Tests: XCTestCase {
         }
         XCTAssertEqual(proc.currentSetReps.count, 0, "One-way setup motion (grabbing handles without return phase) must NEVER count as a rep")
     }
+
+    @MainActor
+    func testWhoopLiveHrSanitizerWatchWorkoutParityAndInstantLoadUpdates() throws {
+        // 1. WhoopLiveHrSanitizer corrects optical cadence-lock (155 bpm scalar vs ~665 ms RR = 90 bpm),
+        //    rejects transient spikes until 3 consecutive beats confirm, and clears on skin-contact loss!
+        var sanitizer = WhoopLiveHrSanitizer()
+        var t = 1_765_410_000.0
+        // Establish real post-workout 90 bpm with consistent ~665 ms R-R intervals
+        XCTAssertEqual(sanitizer.ingest(rawBpm: 90, rrMs: [662, 668], now: t), 90)
+        t += 1.0
+        // WHOOP scalar HR jumps to 155 bpm (cadence lock walking out of gym) while R-R stays ~665 ms (~90 bpm) -> corrected!
+        XCTAssertEqual(sanitizer.ingest(rawBpm: 155, rrMs: [665, 670], now: t), 90, "RR cross-check must correct 155 bpm cadence lock back to ~90 bpm")
+        t += 1.0
+        // Single-packet 155 bpm spike without R-R must be rejected (holds 90 bpm until 3 consistent beats confirm)
+        XCTAssertEqual(sanitizer.ingest(rawBpm: 155, rrMs: [], now: t), 90)
+        t += 1.0
+        XCTAssertEqual(sanitizer.ingest(rawBpm: 154, rrMs: [], now: t), 90)
+        // Loss of skin contact immediately clears HR to nil
+        t += 1.0
+        XCTAssertNil(sanitizer.ingest(rawBpm: 155, rrMs: [], skinContactLost: true, now: t))
+
+        // 2. Normal Apple Watch gym workout (110s rest gap between sets, < 25% missing) must NEVER be altered by WHOOP!
+        let cal = utcCalendar
+        let dayDt = try XCTUnwrap(AppFormatters.parseIsoDay("2026-12-10", calendar: cal))
+        let dayStart = Int64(cal.startOfDay(for: dayDt).timeIntervalSince1970)
+        let wkStart = dayStart + 18 * 3600
+        var watchPts: [TimedBiometricPoint] = []
+        for m in 0...40 {
+            if m == 15 { continue } // ~120s gap while resting at a machine (< 180s & < 25%)
+            watchPts.append(TimedBiometricPoint(minuteOfDay: 18 * 60 + m, value: 118, epochSec: wkStart + Int64(m * 60)))
+        }
+        let watchWorkout = EffortEventItem(
+            id: UUID().uuidString,
+            title: "Fuerza funcional",
+            timeRange: "18:00 - 18:40",
+            durationMin: 40,
+            avgHrBpm: 118,
+            strainScore: 8.4,
+            strainPct: 38,
+            categoryLabel: "Fuerza",
+            kcal: 280,
+            dateIso: "2026-12-10",
+            startEpochSec: wkStart,
+            activeDurationSec: 40 * 60,
+            totalDurationSec: 40 * 60,
+            maxHrBpm: 142,
+            sourceName: "Apple Watch",
+            hrZoneSeconds6: [600, 1200, 600, 0, 0, 0],
+            hrSamples: watchPts
+        )
+        var whoopSpikedHrs: [HRSample] = []
+        for s in stride(from: 0, to: 40 * 60, by: 5) {
+            whoopSpikedHrs.append(HRSample(ts: Int(wkStart) + s, bpm: 155))
+        }
+        var cache: [String: WhoopBleDailySensorCache] = [:]
+        DualSensorFusionEngine.ingestStreamsIntoCache(Streams(hr: whoopSpikedHrs), family: .whoop4, cache: &cache, isHistoricalOffload: true, calendar: cal)
+        let afterEnrich = DualSensorFusionEngine.enrichWorkoutWithWhoop(
+            workout: watchWorkout,
+            bins: cache["2026-12-10"]?.sortedBins ?? [],
+            rhrRef: 54.0,
+            maxHr: 192.0,
+            profile: UserPhysiologyProfile()
+        )
+        XCTAssertEqual(afterEnrich.avgHrBpm, 118, "Official Apple Watch avgHrBpm must stay 1:1 with Apple Fitness")
+        XCTAssertEqual(afterEnrich.maxHrBpm, 142, "WHOOP optical spike must NEVER overwrite Apple Watch maxHrBpm")
+        XCTAssertEqual(afterEnrich.hrSamples?.count, watchPts.count)
+
+        // 3. Instant Strain, Cardio Load & Muscular Load updates on strength workouts & saveWorkoutExercises
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("instant_load_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("state.json"))
+        let todayIso = store.isoFormatter.string(from: Date())
+        store.hasImportedOrPairedRealData = true
+        store.dayOffset = 0
+        var seedDay = RealBiometricDaySummary(dateIso: todayIso)
+        seedDay.restingHrBpm = 54.0
+        seedDay.activeKcal = 120
+        store.realHistory[todayIso] = seedDay
+
+        let beforeStrain = store.strainPercent
+        let beforeCardio = store.trainingLoadAnalysis(tab: .cardio, spanDays: 14).currentLoad
+        let beforeMusc = store.trainingLoadAnalysis(tab: .muscular, spanDays: 14).currentLoad
+
+        var todayWatchWk = watchWorkout
+        todayWatchWk.dateIso = todayIso
+        store.updateWorkout(todayWatchWk, originalDateIso: todayIso)
+
+        let afterWorkoutStrain = store.strainPercent
+        let afterWorkoutCardio = store.trainingLoadAnalysis(tab: .cardio, spanDays: 14).currentLoad
+        let afterWorkoutMusc = store.trainingLoadAnalysis(tab: .muscular, spanDays: 14).currentLoad
+        XCTAssertGreaterThan(afterWorkoutStrain, beforeStrain, "Esfuerzo must sum immediately after workout")
+        XCTAssertGreaterThan(afterWorkoutCardio, beforeCardio, "Carga cardiovascular must sum immediately after workout")
+        XCTAssertGreaterThan(afterWorkoutMusc, beforeMusc, "Carga muscular must sum immediately after Watch strength workout")
+
+        let rawPhys = store.workoutPhysiologyDetail(for: store.realHistory[todayIso]!.workouts[0])
+        XCTAssertGreaterThan(rawPhys.muscularLoadDelta, 0, "Apple Watch strength workout must show non-zero muscular delta before logging exercises")
+        XCTAssertTrue(rawPhys.muscleShares.isEmpty, "Per-muscle breakdown remains empty until exercises are logged")
+
+        // Logging exercises immediately boosts workout strain, daily strain & biomechanical muscular load!
+        let benchSets = (0..<4).map { _ in WorkoutExerciseSetEntry(weightKg: 85.0, reps: 8, completed: true) }
+        let bench = WorkoutExerciseEntry(
+            name: "Press banca",
+            sets: benchSets,
+            muscleBreakdown: [
+                MuscleShareEntry(muscle: .pectorales, sharePct: 65, isPrimary: true),
+                MuscleShareEntry(muscle: .triceps, sharePct: 20, isPrimary: false),
+                MuscleShareEntry(muscle: .hombros, sharePct: 15, isPrimary: false)
+            ]
+        )
+        store.saveWorkoutExercises(workoutId: todayWatchWk.id, dateIso: todayIso, exercises: [bench])
+        let updatedWk = try XCTUnwrap(store.realHistory[todayIso]?.workouts.first(where: { $0.id == todayWatchWk.id }))
+        XCTAssertGreaterThan(updatedWk.strainPct, 0)
+        XCTAssertGreaterThanOrEqual(store.strainPercent, afterWorkoutStrain, "saveWorkoutExercises must recompute daily Strain immediately")
+        XCTAssertFalse(store.workoutPhysiologyDetail(for: updatedWk).muscleShares.isEmpty)
+    }
 }

@@ -1432,8 +1432,11 @@ final class ImprovingStore {
         if !hasImportedOrPairedRealData {
             simulatedHistory[selectedDateIso] = realHistory[selectedDateIso] ?? d
         }
+        invalidateSectionCoachingCache(sections: [.hoy, .esfuerzo, .fitness, .energia])
         dataRevision += 1
         persistState()
+        publishWidgetSnapshot(triggerReload: true, forceReload: false)
+        pushWatchSnapshotNow(force: true)
         if notifyIfFresh {
             notifySingleFinishedWorkoutIfEligible(ev, dateIso: selectedDateIso)
         }

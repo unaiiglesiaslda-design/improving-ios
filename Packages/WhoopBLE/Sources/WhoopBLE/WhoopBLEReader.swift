@@ -594,6 +594,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private var rapidReconnectWorkItem: DispatchWorkItem?
     private var stableLinkWorkItem: DispatchWorkItem?
     private var autoContinueWorkItem: DispatchWorkItem?
+    private var liveHrStaleWorkItem: DispatchWorkItem?
     private var periodicBackfillTimer: DispatchSourceTimer?
 
     // Strap metadata, disconnect-loop detectors & backfill pacing
@@ -624,6 +625,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private var autoContinueCountThisLink: Int = 0
     private var lastPublishedHrBpm: Int?
     private var lastPublishedHrAt: TimeInterval = 0
+    private var liveHrSanitizer = WhoopLiveHrSanitizer()
     private var linkUpSince: TimeInterval? = nil
     private var bondedAt: TimeInterval? = nil
     private var realtimeArmedAt: TimeInterval? = nil
@@ -816,6 +818,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 if self.liveOpticalStreamingEnabled {
                     self.stopLiveOpticalStreamOnQueue(restoreRealtimeHr: false)
                 }
+                // Clear displayed live HR while backgrounded so unlocking after a workout NEVER shows a frozen stale value!
+                self.clearPublishedHrOnQueue(resetSanitizer: true)
                 // Pause noisy 1 Hz custom realtime HR notifications in background so iOS doesn't wake CPU
                 // 3,600x/hour and kill the process; the strap keeps banking 100% of samples in onboard flash
                 // and delivers them via EVENT prompts + periodic historical offload!
@@ -823,11 +827,11 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                     self.sendCommandOnQueue(.toggleRealtimeHR, payload: [0x00], withResponse: false)
                 }
             } else {
-                // Returning to foreground: catch up any background minutes first; only arm proprietary realtime HR
-                // outside offload on healthy radios (0x2A37 standard HR stays active meanwhile without saturating BLE!).
+                // Returning to foreground: catch up any background minutes first; arm proprietary realtime HR
+                // immediately whenever idle (even if backfill just refreshed GET_CLOCK/GET_DATA_RANGE or was throttled!).
                 if self.connectionState == .ready, self.commandCharacteristic != nil {
                     self.triggerBackfillOnQueue(trigger: .foreground)
-                    if !self.isOffloadingHistory && self.autoOffloadDispatchedThisLink && !self.standardHRFallback {
+                    if !self.isOffloadingHistory && !self.liveImuStreamingEnabled && !self.standardHRFallback {
                         self.realtimeArmedAt = Date().timeIntervalSince1970
                         self.sendCommandOnQueue(.toggleRealtimeHR, payload: [0x01], withResponse: true)
                     }
@@ -1151,6 +1155,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             diff.offloadEstimatedSecondsRemaining = nil
             self.pushDiff(diff)
             self.sendCommandOnQueue(.abortHistoricalTransmits, payload: [0x00], withResponse: false)
+            self.armRealtimeHrIfIdle()
         }
     }
 
@@ -2046,6 +2051,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             if self.peripheral != nil, self.commandCharacteristic != nil {
                 self.sendCommandOnQueue(.abortHistoricalTransmits, payload: [0x00], withResponse: false)
             }
+            // Re-arm realtime HR immediately so live HR never stays permanently dead after a stalled offload!
+            self.armRealtimeHrIfIdle()
             self.emit(.log("Descarga histórica en pausa (sin respuesta de la pulsera tras 14s)"))
             self.emit(.historicalStalled)
         }
@@ -2083,6 +2090,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         stableLinkWorkItem = nil
         autoContinueWorkItem?.cancel()
         autoContinueWorkItem = nil
+        liveHrStaleWorkItem?.cancel()
+        liveHrStaleWorkItem = nil
         periodicBackfillTimer?.cancel()
         periodicBackfillTimer = nil
     }
@@ -2137,6 +2146,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         liveImuStreamingEnabled = false
         liveOpticalStreamingEnabled = false
         cancelPendingHapticSequenceOnQueue()
+        clearPublishedHrOnQueue(resetSanitizer: true)
         var imuDiff = BleStateDiff()
         imuDiff.isLiveImuStreaming = false
         imuDiff.isLiveOpticalStreaming = false
@@ -2301,7 +2311,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         if liveImuStreamingEnabled {
             if let imuBatch = WhoopRawImuDecoder.decode(rawFrame: raw, family: activeFamily) {
                 if let hr = imuBatch.hrBpm {
-                    publishThrottledHr(hr)
+                    publishThrottledHr(hr, rrMs: imuBatch.rrMs)
                 }
                 emit(.rawImu(batch: imuBatch, timestamp: Date()))
                 return
@@ -2711,16 +2721,23 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             triggerBackfillOnQueue(trigger: .strap)
         }
 
-        let streams = extractStreams(
+        var sanitizedStreams = extractStreams(
             [parsed],
             deviceClockRef: sessionDeviceClockRef ?? nowUnix,
             wallClockRef: sessionWallClockRef ?? nowUnix,
             family: activeFamily
         )
-        if let lastHR = streams.hr.last {
-            publishThrottledHr(lastHR.bpm)
+        if let lastHR = sanitizedStreams.hr.last {
+            if let cleanBpm = publishThrottledHr(lastHR.bpm, rrMs: sanitizedStreams.rr.map(\.rrMs)) {
+                sanitizedStreams.hr = [HRSample(ts: lastHR.ts, bpm: cleanBpm)]
+            } else {
+                sanitizedStreams.hr = []
+            }
         }
-        if let batt = streams.battery.last, let soc = batt.soc {
+        if sanitizedStreams.events.contains(where: { $0.kind.hasPrefix("WRIST_OFF") }) {
+            clearPublishedHrOnQueue(resetSanitizer: true)
+        }
+        if let batt = sanitizedStreams.battery.last, let soc = batt.soc {
             let pct = Int(soc.rounded())
             var diff = BleStateDiff()
             diff.updateLatestBatteryPercent = true
@@ -2735,20 +2752,50 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             pushDiff(diff)
             emit(.battery(percent: pct, millivolts: batt.mv, charging: batt.charging, timestamp: Date()))
         }
-        if !streams.hr.isEmpty || !streams.rr.isEmpty || !streams.skinTemp.isEmpty || !streams.battery.isEmpty || !streams.events.isEmpty {
-            emit(.liveFrame(frame: parsed, streams: streams))
+        if !sanitizedStreams.hr.isEmpty || !sanitizedStreams.rr.isEmpty || !sanitizedStreams.skinTemp.isEmpty || !sanitizedStreams.battery.isEmpty || !sanitizedStreams.events.isEmpty {
+            emit(.liveFrame(frame: parsed, streams: sanitizedStreams))
         }
     }
 
-    private func publishThrottledHr(_ bpm: Int) {
+    private func clearPublishedHrOnQueue(resetSanitizer: Bool) {
+        liveHrStaleWorkItem?.cancel()
+        liveHrStaleWorkItem = nil
+        if resetSanitizer {
+            liveHrSanitizer.reset()
+        }
+        guard lastPublishedHrBpm != nil else { return }
+        lastPublishedHrBpm = nil
+        lastPublishedHrAt = 0
+        var diff = BleStateDiff()
+        diff.updateLatestHeartRate = true
+        diff.latestHeartRate = nil
+        pushDiff(diff)
+    }
+
+    @discardableResult
+    private func publishThrottledHr(_ rawBpm: Int, rrMs: [Int] = [], skinContactLost: Bool = false) -> Int? {
         let now = Date().timeIntervalSince1970
-        guard bpm != lastPublishedHrBpm || (now - lastPublishedHrAt) >= 1.5 else { return }
+        guard let bpm = liveHrSanitizer.ingest(rawBpm: rawBpm, rrMs: rrMs, skinContactLost: skinContactLost, now: now) else {
+            clearPublishedHrOnQueue(resetSanitizer: skinContactLost)
+            return nil
+        }
+
+        // Arm/reset 20s staleness watchdog so displayed HR NEVER freezes on an old workout value!
+        liveHrStaleWorkItem?.cancel()
+        let staleWork = DispatchWorkItem { [weak self] in
+            self?.clearPublishedHrOnQueue(resetSanitizer: true)
+        }
+        liveHrStaleWorkItem = staleWork
+        bleQueue.asyncAfter(deadline: .now() + WhoopLiveHrSanitizer.staleTimeoutSeconds, execute: staleWork)
+
+        guard bpm != lastPublishedHrBpm || (now - lastPublishedHrAt) >= 1.5 else { return bpm }
         lastPublishedHrBpm = bpm
         lastPublishedHrAt = now
         var diff = BleStateDiff()
         diff.updateLatestHeartRate = true
         diff.latestHeartRate = bpm
         pushDiff(diff)
+        return bpm
     }
 
     // MARK: - CBCentralManagerDelegate (Synchronous on `bleQueue`!)
@@ -3146,11 +3193,21 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         let uuid = characteristic.uuid
 
         if uuid == WhoopBLEReader.heartRateMeasurementUUID {
-            if isOffloadingHistory { return }
             if let parsed = StandardHeartRate.parse(bytes) {
                 let rrMs = (activeFamily == .whoop5) ? parsed.rrRawTicks : parsed.rr
-                publishThrottledHr(parsed.hr)
-                emit(.standardHeartRate(bpm: parsed.hr, rrMs: rrMs, contact: parsed.contact, timestamp: Date()))
+                let contactLost = (parsed.contact == .supportedNotDetected)
+                if contactLost {
+                    clearPublishedHrOnQueue(resetSanitizer: true)
+                    emit(.standardHeartRate(bpm: 0, rrMs: [], contact: parsed.contact, timestamp: Date()))
+                    return
+                }
+                if let cleanBpm = publishThrottledHr(parsed.hr, rrMs: rrMs, skinContactLost: false) {
+                    // During historical offload still refresh live UI HR (packet already arrived over BLE!)
+                    // while skipping heavy downstream RR/cache ingestion until offload drains.
+                    if !isOffloadingHistory {
+                        emit(.standardHeartRate(bpm: cleanBpm, rrMs: rrMs, contact: parsed.contact, timestamp: Date()))
+                    }
+                }
             }
             return
         }

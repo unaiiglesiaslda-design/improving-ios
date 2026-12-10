@@ -486,6 +486,8 @@ public final class HealthKitReader: ObservableObject {
     private var lastObserverSyncAt: Date = .distantPast
     private var observerDebounceTask: Task<Void, Never>? = nil
     private var pendingObserverIncludesSleep: Bool = false
+    private var pendingObserverIncludesWorkout: Bool = false
+    private var pendingObserverResyncNeeded: Bool = false
 
     public init() {}
 
@@ -594,6 +596,7 @@ public final class HealthKitReader: ObservableObject {
 
         for sampleType in observedTypes {
             let isSleepTrigger = (sampleType.identifier == HKCategoryTypeIdentifier.sleepAnalysis.rawValue)
+            let isWorkoutTrigger = (sampleType == HKObjectType.workoutType())
             let query = HKObserverQuery(sampleType: sampleType, predicate: nil) { [weak self] _, completionHandler, error in
                 guard error == nil else {
                     completionHandler()
@@ -604,10 +607,13 @@ public final class HealthKitReader: ObservableObject {
                         completionHandler()
                         return
                     }
-                    // M2: Trailing 3.0s debounce coalesces multi-type watchOS flushes (e.g. opening Apple Health)
-                    // instead of dropping late types like `heartbeatSeries` or `sleepAnalysis`!
+                    // M2: Trailing debounce coalesces multi-type watchOS flushes (fast 0.45s for finished workouts,
+                    // 2.5s for general vitals) without ever dropping updates while a sync is in flight!
                     if isSleepTrigger {
                         self.pendingObserverIncludesSleep = true
+                    }
+                    if isWorkoutTrigger {
+                        self.pendingObserverIncludesWorkout = true
                     }
                     self.scheduleTrailingObserverSync()
                     completionHandler()
@@ -619,18 +625,24 @@ public final class HealthKitReader: ObservableObject {
     }
 
     private func scheduleTrailingObserverSync() {
+        if isSyncing {
+            pendingObserverResyncNeeded = true
+            return
+        }
+        let fastWorkout = pendingObserverIncludesWorkout
         observerDebounceTask?.cancel()
         observerDebounceTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            let delayNs: UInt64 = fastWorkout ? 450_000_000 : 2_500_000_000
+            try? await Task.sleep(nanoseconds: delayNs)
             guard !Task.isCancelled, let self else { return }
             if self.isSyncing {
-                // Retry once current sync finishes so the trailing HealthKit flush is never lost
-                try? await Task.sleep(nanoseconds: 2_500_000_000)
-                guard !Task.isCancelled else { return }
+                self.pendingObserverResyncNeeded = true
+                return
             }
-            guard !self.isSyncing else { return }
             let needsTwoDays = self.pendingObserverIncludesSleep
             self.pendingObserverIncludesSleep = false
+            self.pendingObserverIncludesWorkout = false
+            self.pendingObserverResyncNeeded = false
             self.lastObserverSyncAt = Date()
             if needsTwoDays {
                 let batch = await self.syncRecentDays(days: 2)
@@ -646,13 +658,22 @@ public final class HealthKitReader: ObservableObject {
         }
     }
 
+    private func flushPendingObserverResyncIfNeeded() {
+        guard pendingObserverResyncNeeded else { return }
+        pendingObserverResyncNeeded = false
+        scheduleTrailingObserverSync()
+    }
+
     // MARK: - 3. Single-Day, Incremental & Multi-Day History Sync (Zero Fabricated Defaults!)
 
     @discardableResult
     public func syncLatestMetrics() async -> DailyHealthSnapshot? {
         guard isAuthorized else { return nil }
         self.isSyncing = true
-        defer { self.isSyncing = false }
+        defer {
+            self.isSyncing = false
+            self.flushPendingObserverResyncIfNeeded()
+        }
 
         let startOfToday = Calendar.current.startOfDay(for: Date())
         let snapshot = await fetchDailySnapshot(for: startOfToday)
@@ -669,7 +690,10 @@ public final class HealthKitReader: ObservableObject {
     public func syncHistoryDays(days: Int = 60) async -> [DailyHealthSnapshot] {
         guard isAuthorized else { return [] }
         self.isSyncing = true
-        defer { self.isSyncing = false }
+        defer {
+            self.isSyncing = false
+            self.flushPendingObserverResyncIfNeeded()
+        }
 
         let cal = Calendar.current
         let todayStart = cal.startOfDay(for: Date())
@@ -2029,10 +2053,12 @@ public final class HealthKitReader: ObservableObject {
            basSum > 0 {
             basalKcalDouble = basSum
         } else {
-            // Query basal energy burned during the exact workout span if Apple Watch logged it separately
+            // Query basal energy burned during the exact workout span if Apple Watch logged it separately,
+            // scaling to active duration so paused stretches don't inflate total workout calories vs Apple Fitness.
             if let basSum = await querySumQuantity(.basalEnergyBurned, unit: .kilocalorie(), start: w.startDate, end: w.endDate),
                basSum > 0 {
-                basalKcalDouble = basSum
+                let activeRatio = min(max(Double(activeSec) / Double(max(totalSec, activeSec)), 0.1), 1.0)
+                basalKcalDouble = basSum * activeRatio
             }
         }
         let activeKcal = Int(activeKcalDouble.rounded())
@@ -2477,13 +2503,47 @@ public final class HealthKitReader: ObservableObject {
         let pred = HKQuery.predicateForSamples(withStart: workout.startDate, end: workout.endDate, options: [])
         let sortAsc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
         let bpmUnit = HKUnit.count().unitDivided(by: .minute())
+
+        // Authoritative Apple Fitness / HKWorkout summary statistics (exact match to Apple Fitness app!).
+        let officialHrStats = workout.statistics(for: hrType)
+        let officialAvgHr: Double? = {
+            guard let v = officialHrStats?.averageQuantity()?.doubleValue(for: bpmUnit), (28.0...235.0).contains(v) else { return nil }
+            return v
+        }()
+        let officialMinHr: Double? = {
+            guard let v = officialHrStats?.minimumQuantity()?.doubleValue(for: bpmUnit), (28.0...235.0).contains(v) else { return nil }
+            return v
+        }()
+        let officialMaxHr: Double? = {
+            guard let v = officialHrStats?.maximumQuantity()?.doubleValue(for: bpmUnit), (28.0...235.0).contains(v) else { return nil }
+            return v
+        }()
+
         let rawSamples: [HKQuantitySample] = await withCheckedContinuation { continuation in
             let q = HKSampleQuery(sampleType: hrType, predicate: pred, limit: HKObjectQueryNoLimit, sortDescriptors: [sortAsc]) { _, res, _ in
                 continuation.resume(returning: (res as? [HKQuantitySample]) ?? [])
             }
             healthStore.execute(q)
         }
-        let timedSamples: [TimedHealthSample] = rawSamples.compactMap { s in
+
+        // Prevent third-party / external HR writers (e.g. WHOOP or chest straps writing duplicate HealthKit rows)
+        // from contaminating an Apple Watch workout's HR curve and Karvonen zones!
+        let workoutIsWatch = (workout.sourceRevision.productType?.hasPrefix("Watch") == true)
+            || (workout.device?.model?.localizedCaseInsensitiveContains("Watch") == true)
+        let filteredRawSamples: [HKQuantitySample] = {
+            guard workoutIsWatch, !rawSamples.isEmpty else { return rawSamples }
+            if let dev = workout.device {
+                let sameDevice = rawSamples.filter { $0.device == dev }
+                if sameDevice.count >= 3 { return sameDevice }
+            }
+            let watchOnly = rawSamples.filter {
+                ($0.sourceRevision.productType?.hasPrefix("Watch") == true)
+                    || ($0.device?.model?.localizedCaseInsensitiveContains("Watch") == true)
+            }
+            return watchOnly.count >= 3 ? watchOnly : rawSamples
+        }()
+
+        let timedSamples: [TimedHealthSample] = filteredRawSamples.compactMap { s in
             let bpm = s.quantity.doubleValue(for: bpmUnit)
             return (28...235).contains(bpm) ? TimedHealthSample(date: s.startDate, value: bpm) : nil
         }
@@ -2499,7 +2559,11 @@ public final class HealthKitReader: ObservableObject {
                 workoutId: workout.uuid, activityType: workout.workoutActivityType, durationMinutes: workout.duration / 60.0,
                 activeCalories: fallbackAct,
                 z0Seconds: 0, z1Seconds: 0, z2Seconds: 0, z3Seconds: 0, z4Seconds: 0, z5Seconds: 0,
-                avgHeartRate: 0, minHeartRate: 0, maxHeartRate: 0, samples: [], reachedZone4: false
+                avgHeartRate: officialAvgHr ?? 0,
+                minHeartRate: officialMinHr ?? 0,
+                maxHeartRate: officialMaxHr ?? 0,
+                samples: [],
+                reachedZone4: false
             )
         }
 
@@ -2550,9 +2614,9 @@ public final class HealthKitReader: ObservableObject {
             z3Seconds: integrated.z3,
             z4Seconds: integrated.z4,
             z5Seconds: integrated.z5,
-            avgHeartRate: integrated.avgHr,
-            minHeartRate: integrated.minHr,
-            maxHeartRate: integrated.maxHr,
+            avgHeartRate: officialAvgHr ?? integrated.avgHr,
+            minHeartRate: officialMinHr ?? integrated.minHr,
+            maxHeartRate: officialMaxHr ?? integrated.maxHr,
             samples: activeSamples.isEmpty ? timedSamples : activeSamples,
             reachedZone4: integrated.reachedZone4
         )

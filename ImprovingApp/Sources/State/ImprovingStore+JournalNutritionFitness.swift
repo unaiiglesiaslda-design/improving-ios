@@ -1833,51 +1833,116 @@ extension ImprovingStore {
         selectedWorkoutItem = enriched
     }
 
+    /// Authoritative instant recomputation of workout strain (HR TRIMP + biomechanical muscular load),
+    /// daily Strain (`strain21` / `strainPct`), strength minutes, Body Battery energy, derived training-load
+    /// caches, Widgets & Watch snapshots whenever any workout, exercise set, RPE, or telemetry changes.
+    func recomputeWorkoutAndDayStrain(
+        dateIso: String,
+        mutatedWorkoutId: String? = nil,
+        persist: Bool = true
+    ) {
+        guard var d = activeHistory[dateIso] else { return }
+        let obsPeak = observedPeakHrBpm90d
+        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile, observedPeakHrBpm: obsPeak)
+        let rhrRef = d.restingHrBpm ?? norms.restingHrExpected
+        let maxHr = Double(norms.maxHrBpm)
+
+        var histBest1RM: [String: Double] = [:]
+        for s in strengthLogs where s.completed && s.weightKg > 0 && s.reps > 0 {
+            let k = s.exercise.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let e1rm = s.weightKg * (1.0 + Double(s.reps) / 30.0)
+            if e1rm > (histBest1RM[k] ?? 0) { histBest1RM[k] = e1rm }
+        }
+
+        if !d.workouts.isEmpty {
+            d.workouts = d.workouts.map { w in
+                if let onlyId = mutatedWorkoutId, w.id != onlyId, w.strainPct > 0 {
+                    return w
+                }
+                let bioMuscular = WhoopPhysiologyEngine.computeBiomechanicalMuscularLoad(
+                    for: w,
+                    userWeightKg: userProfile.weightKg,
+                    historicalBest1RMByExercise: histBest1RM
+                )
+                let ws = WhoopPhysiologyEngine.computeWorkoutStrain(
+                    durationMin: max(w.durationMin, 1),
+                    kcal: max(w.kcal, 0),
+                    avgHrBpm: max(w.avgHrBpm, 0),
+                    rhrBpm: rhrRef,
+                    maxHrBpm: maxHr,
+                    banisterB: userProfile.sex.banisterB,
+                    totalSets: w.totalSets ?? 0,
+                    totalVolumeKg: w.totalVolumeKg ?? 0,
+                    rpe: w.rpe,
+                    hrSamples: w.hrSamples,
+                    hrZoneSeconds6: w.hrZoneSeconds6,
+                    muscularLoadOverride: bioMuscular > 0 ? bioMuscular : nil
+                )
+                var copy = w
+                copy.strainScore = ws.strain21
+                copy.strainPct = ws.strainPct
+                return copy
+            }
+        }
+
+        d.strengthMinutes = d.workouts
+            .filter { $0.categoryLabel == "Fuerza" || !($0.loggedExercises?.isEmpty ?? true) }
+            .reduce(0) { $0 + $1.durationMin }
+
+        if let st = WhoopPhysiologyEngine.computeBevelStrain(
+            profile: userProfile,
+            rhrBpm: rhrRef,
+            hrZoneMinutes: d.hrZoneMinutes,
+            workouts: d.workouts,
+            activeKcal: d.activeKcal.map(Double.init),
+            historicalBest1RMByExercise: histBest1RM,
+            observedPeakHrBpm: obsPeak
+        ) {
+            d.strain21 = st.strain21
+            d.strainPct = st.strainPct
+        } else if d.workouts.isEmpty && (d.activeKcal ?? 0) == 0 {
+            d.strain21 = nil
+            d.strainPct = nil
+        }
+
+        realHistory[dateIso] = d
+        recomputeContinuousEnergy(in: &realHistory)
+        let refreshedDay = realHistory[dateIso] ?? d
+        if !hasImportedOrPairedRealData {
+            simulatedHistory[dateIso] = refreshedDay
+        }
+        if let targetId = mutatedWorkoutId ?? selectedWorkoutItem?.id {
+            if let freshW = refreshedDay.workouts.first(where: { $0.id == targetId }) {
+                if selectedWorkoutItem?.id == targetId {
+                    selectedWorkoutItem = freshW
+                }
+            } else if selectedWorkoutItem?.id == targetId {
+                selectedWorkoutItem = nil
+            }
+        }
+        invalidateSectionCoachingCache(sections: [.hoy, .esfuerzo, .fitness, .energia])
+        dataRevision += 1
+        if persist {
+            persistState()
+        }
+        publishWidgetSnapshot(triggerReload: true, forceReload: false)
+        pushWatchSnapshotNow(force: true)
+    }
+
     func updateWorkout(_ updated: EffortEventItem, originalDateIso: String? = nil) {
         let targetIso = updated.dateIso ?? originalDateIso ?? selectedDateIso
         var d = activeHistory[targetIso] ?? RealBiometricDaySummary(dateIso: targetIso)
-        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile)
-        let rhrRef = d.restingHrBpm ?? norms.restingHrExpected
-        let ws = WhoopPhysiologyEngine.computeWorkoutStrain(
-            durationMin: max(updated.durationMin, 1),
-            kcal: max(updated.kcal, 0),
-            avgHrBpm: max(updated.avgHrBpm, 0),
-            rhrBpm: rhrRef,
-            maxHrBpm: Double(norms.maxHrBpm),
-            banisterB: userProfile.sex.banisterB
-        )
-
         var recalc = updated
         recalc.dateIso = targetIso
-        recalc.strainScore = ws.strain21
-        recalc.strainPct = ws.strainPct
 
         if let idx = d.workouts.firstIndex(where: { $0.id == recalc.id }) {
             d.workouts[idx] = recalc
         } else {
             d.workouts.insert(recalc, at: 0)
         }
-        d.strengthMinutes = d.workouts.filter { $0.categoryLabel == "Fuerza" }.reduce(0) { $0 + $1.durationMin }
-        if let st = WhoopPhysiologyEngine.computeBevelStrain(
-            profile: userProfile,
-            rhrBpm: rhrRef,
-            hrZoneMinutes: d.hrZoneMinutes,
-            workouts: d.workouts,
-            activeKcal: d.activeKcal.map { Double($0) }
-        ) {
-            d.strain21 = st.strain21
-            d.strainPct = st.strainPct
-        }
-
         realHistory[targetIso] = d
         _ = liveStrengthSession.attachPendingLiveExercisesIfMatched(into: &realHistory)
-        if !hasImportedOrPairedRealData {
-            simulatedHistory[targetIso] = d
-        }
-        selectedWorkoutItem = recalc
-        invalidateSectionCoachingCache(sections: [.hoy, .esfuerzo, .fitness, .energia])
-        dataRevision += 1
-        persistState()
+        recomputeWorkoutAndDayStrain(dateIso: targetIso, mutatedWorkoutId: recalc.id)
     }
 
     func updateWorkoutReflection(workoutId: String, dateIso: String?, note: String) {
@@ -1903,16 +1968,8 @@ extension ImprovingStore {
         guard var d = activeHistory[targetIso],
               let idx = d.workouts.firstIndex(where: { $0.id == workoutId }) else { return }
         d.workouts[idx].rpe = rpe.map { min(max($0, 1), 10) }
-        let updated = d.workouts[idx]
         realHistory[targetIso] = d
-        if !hasImportedOrPairedRealData {
-            simulatedHistory[targetIso] = d
-        }
-        if selectedWorkoutItem?.id == workoutId {
-            selectedWorkoutItem = updated
-        }
-        dataRevision += 1
-        persistState()
+        recomputeWorkoutAndDayStrain(dateIso: targetIso, mutatedWorkoutId: workoutId)
     }
 
     func saveWorkoutExercises(workoutId: String, dateIso: String?, exercises: [WorkoutExerciseEntry]) {
@@ -1979,18 +2036,8 @@ extension ImprovingStore {
         }
 
         d.workouts[idx] = w
-        d.strengthMinutes = d.workouts.filter { $0.categoryLabel == "Fuerza" || !($0.loggedExercises?.isEmpty ?? true) }.reduce(0) { $0 + $1.durationMin }
-
         realHistory[targetIso] = d
-        if !hasImportedOrPairedRealData {
-            simulatedHistory[targetIso] = d
-        }
-        if selectedWorkoutItem?.id == workoutId {
-            selectedWorkoutItem = w
-        }
-        invalidateSectionCoachingCache(sections: [.hoy, .esfuerzo, .fitness])
-        dataRevision += 1
-        persistState()
+        recomputeWorkoutAndDayStrain(dateIso: targetIso, mutatedWorkoutId: workoutId)
     }
 
     /// Computes strictly zero-fabrication HR zone thresholds (Karvonen HRR + observed 90-day FCmax) for this user profile.
@@ -2074,14 +2121,26 @@ extension ImprovingStore {
         let highPts = Int(((Double(zSec[3]) * 1.45 + Double(zSec[4]) * 0.65 * 2.1) / 60.0).rounded())
         let anaeroPts = Int(((Double(zSec[5]) * 3.0 + Double(zSec[4]) * 0.35 * 2.3) / 60.0).rounded())
 
-        // 2. Real Cardiac Load Delta & Trailing EWMA context
+        // 2. Real Cardiac Load Delta & Trailing EWMA context anchored on the workout's own date
+        let workoutAnchorDate = AppFormatters.parseIsoDay(iso) ?? selectedDate
+        let isSelectedDate = (iso == selectedDateIso)
         let rawCardioPts = lowPts + highPts + anaeroPts
         let cardiacDelta: Int = {
             if rawCardioPts > 0 { return max(1, Int((Double(rawCardioPts) * 0.50).rounded())) }
             if w.strainPct > 0 { return max(1, Int((Double(w.strainPct) * 0.25).rounded())) }
             return 0
         }()
-        let cardioAnalysis = trainingLoadAnalysis(tab: .cardio, spanDays: 14, windowPageOffset: 0)
+        let cardioAnalysis: TrainingLoadAnalysis = isSelectedDate
+            ? trainingLoadAnalysis(tab: .cardio, spanDays: 14, windowPageOffset: 0)
+            : WhoopPhysiologyEngine.computeTrainingLoadAnalysis(
+                tab: .cardio,
+                history: activeHistory,
+                strengthLogs: strengthLogs,
+                anchorDate: workoutAnchorDate,
+                spanDays: 14,
+                windowPageOffset: 0,
+                profile: userProfile
+            )
         let cardioAfter = max(cardioAnalysis.currentLoad, cardiacDelta)
         let cardioBefore = max(cardioAfter - cardiacDelta, 0)
         let cardioStatus = cardioAnalysis.hasAnyData ? cardioAnalysis.currentState.rawValue : "Calibrando"
@@ -2127,11 +2186,20 @@ extension ImprovingStore {
             muscularPct = min(max(Int((Double(muscularDelta) / denom * 100.0).rounded()), 15), 92)
             cardioPct = 100 - muscularPct
         } else if isStrength {
-            // Exact match to Bevel screenshot: strength session WITHOUT logged exercises has 0% muscular, +0 load, no data!
+            // Keep per-muscle breakdown empty (zero fabrication until exercises are logged), while
+            // reflecting real session muscular load consistent with `computeTrainingLoadAnalysis(.muscular)`!
             shares = []
-            muscularDelta = 0
-            muscularPct = 0
-            cardioPct = 100
+            if w.durationMin >= 5 && (w.avgHrBpm > 0 || w.kcal > 0 || w.strainPct > 0) {
+                let rawMuscStim = max(Double(w.strainPct) * 1.45, Double(w.durationMin) * 0.88)
+                muscularDelta = max(1, min(65, Int((rawMuscStim * 0.28).rounded())))
+                let denom = Double(muscularDelta) + Double(max(cardiacDelta, 4))
+                muscularPct = min(max(Int((Double(muscularDelta) / denom * 100.0).rounded()), 28), 68)
+                cardioPct = 100 - muscularPct
+            } else {
+                muscularDelta = 0
+                muscularPct = 0
+                cardioPct = 100
+            }
         } else if w.durationMin > 0 && (w.avgHrBpm > 0 || (w.distanceKm ?? 0) > 0 || w.kcal > 0) {
             // Biomechanical muscle distribution ONLY for recorded endurance sports with real telemetry
             if isCycling {
@@ -2172,7 +2240,17 @@ extension ImprovingStore {
             }
         }
 
-        let muscAnalysis = trainingLoadAnalysis(tab: .muscular, spanDays: 14, windowPageOffset: 0)
+        let muscAnalysis: TrainingLoadAnalysis = isSelectedDate
+            ? trainingLoadAnalysis(tab: .muscular, spanDays: 14, windowPageOffset: 0)
+            : WhoopPhysiologyEngine.computeTrainingLoadAnalysis(
+                tab: .muscular,
+                history: activeHistory,
+                strengthLogs: strengthLogs,
+                anchorDate: workoutAnchorDate,
+                spanDays: 14,
+                windowPageOffset: 0,
+                profile: userProfile
+            )
         let muscAfter = max(muscAnalysis.currentLoad, muscularDelta)
         let muscBefore = max(muscAfter - muscularDelta, 0)
         let muscStatus = muscAnalysis.hasAnyData ? muscAnalysis.currentState.rawValue : "Calibrando"
@@ -2227,35 +2305,12 @@ extension ImprovingStore {
         let targetIso = dateIso ?? selectedWorkoutItem?.dateIso ?? selectedDateIso
         guard var d = activeHistory[targetIso] else { return }
         d.workouts.removeAll { $0.id == id }
-        d.strengthMinutes = d.workouts.filter { $0.categoryLabel == "Fuerza" }.reduce(0) { $0 + $1.durationMin }
-
-        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile)
-        let rhrRef = d.restingHrBpm ?? norms.restingHrExpected
-        if let st = WhoopPhysiologyEngine.computeBevelStrain(
-            profile: userProfile,
-            rhrBpm: rhrRef,
-            hrZoneMinutes: d.hrZoneMinutes,
-            workouts: d.workouts,
-            activeKcal: d.activeKcal.map { Double($0) }
-        ) {
-            d.strain21 = st.strain21
-            d.strainPct = st.strainPct
-        } else if d.workouts.isEmpty && (d.activeKcal ?? 0) == 0 {
-            d.strain21 = nil
-            d.strainPct = nil
-        }
-
         realHistory[targetIso] = d
         _ = liveStrengthSession.attachPendingLiveExercisesIfMatched(into: &realHistory)
-        if !hasImportedOrPairedRealData {
-            simulatedHistory[targetIso] = d
-        }
         if selectedWorkoutItem?.id == id {
             selectedWorkoutItem = nil
         }
-        invalidateSectionCoachingCache(sections: [.hoy, .esfuerzo, .fitness, .energia])
-        dataRevision += 1
-        persistState()
+        recomputeWorkoutAndDayStrain(dateIso: targetIso, mutatedWorkoutId: nil)
     }
 
     func workoutIntradaySamples(for workout: EffortEventItem) -> [TimedBiometricPoint] {

@@ -153,6 +153,8 @@ extension ImprovingStore {
             UIApplication.shared.isIdleTimerDisabled = false
         }
         #endif
+        // Clear displayed live HR immediately on background so unlocking post-workout NEVER shows a frozen peak HR!
+        whoopLiveHrBpm = nil
         whoopBleReader.setAppInBackground(true)
         drainBufferedWhoopOffloadChunks()
         if !pendingWhoopFusionDates.isEmpty {
@@ -193,7 +195,9 @@ extension ImprovingStore {
         var launchedHealthKitRefresh = false
         if healthKitAuthorized && !healthKitSyncing {
             let now = Date()
-            if dayChanged || now.timeIntervalSince(lastForegroundHealthKitSyncAt) >= 20 * 60 {
+            // Fast today-delta refresh (45s cooldown instead of 20 min) so newly finished Apple Watch
+            // workouts, HR, Strain, Cardio Load & Muscular Load sum immediately on opening the app!
+            if dayChanged || now.timeIntervalSince(lastForegroundHealthKitSyncAt) >= 45.0 {
                 lastForegroundHealthKitSyncAt = now
                 launchedHealthKitRefresh = true
                 let deltaDays = Self.computeIncrementalHealthKitDays(
@@ -899,11 +903,12 @@ extension ImprovingStore {
                 day.workouts[idx] = current
                 realHistory[targetIso] = day
             }
-            if selectedWorkoutItem?.id == current.id {
-                selectedWorkoutItem = current
+            // Mirror hydrated HealthKit HR/zones/route into watchRawByDate so future reconciles never regress it!
+            if var rawDay = watchRawByDate[targetIso], let rawIdx = rawDay.workouts.firstIndex(where: { $0.id == current.id }) {
+                rawDay.workouts[rawIdx] = Self.mergeWorkoutPreservingUserAnnotations(fresh: current, existing: rawDay.workouts[rawIdx])
+                watchRawByDate[targetIso] = rawDay
             }
-            dataRevision += 1
-            persistState()
+            recomputeWorkoutAndDayStrain(dateIso: targetIso, mutatedWorkoutId: current.id)
         }
         #endif
     }
@@ -1813,6 +1818,16 @@ extension ImprovingStore {
             }
             .store(in: &cancellables)
 
+        whoopBleReader.$latestHeartRate
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] hr in
+                guard let self else { return }
+                // Authoritative sanitized live HR from WhoopBLEReader (RR cross-checked, spike-filtered, 20s stale expiry)
+                self.whoopLiveHrBpm = hr
+            }
+            .store(in: &cancellables)
+
         whoopBleReader.$latestBatteryPercent
             .removeDuplicates()
             .receive(on: RunLoop.main)
@@ -2025,12 +2040,14 @@ extension ImprovingStore {
                     if transitionedToWorn {
                         self.evaluateAutoSensorFusionModeIfNeeded(now: ts, force: true)
                     }
-                    self.whoopLiveHrBpm = bpm
-                    if self.liveStrengthSession.isSessionActive {
-                        self.liveStrengthSession.ingestExternalLiveHr(bpm)
+                    if (28...235).contains(bpm) {
+                        self.whoopLiveHrBpm = bpm
+                        if self.liveStrengthSession.isSessionActive {
+                            self.liveStrengthSession.ingestExternalLiveHr(bpm)
+                        }
+                        self.ingestLiveHrIntoCardioCoach(bpm, now: ts)
+                        self.evaluateCircadianDlmoHapticIfNeeded(now: ts)
                     }
-                    self.ingestLiveHrIntoCardioCoach(bpm, now: ts)
-                    self.evaluateCircadianDlmoHapticIfNeeded(now: ts)
                     // Buffer clean RR intervals (300..2000 ms) into rolling 5-min accumulator so live BLE overnight
                     // stretches preserve continuous 5-min RMSSD bins (never throwing away single-beat ticks!).
                     let validRrInt = rrMs.filter { (300...2000).contains($0) }
@@ -2088,11 +2105,18 @@ extension ImprovingStore {
                     }
                 case .liveFrame(_, let streams):
                     if let lastHr = streams.hr.last, (28...235).contains(lastHr.bpm) {
-                        self.whoopLiveHrBpm = lastHr.bpm
+                        let sanitizedHr = lastHr.bpm
+                        self.whoopLiveHrBpm = sanitizedHr
                         let wasOff = (self.whoopSkinContactDetected == false)
                         self.whoopSkinContactDetected = true
                         self.whoopOffWristSinceEpoch = nil
                         self.whoopLastWornSignalEpoch = max(self.whoopLastWornSignalEpoch ?? 0, Double(lastHr.ts))
+                        if self.liveStrengthSession.isSessionActive {
+                            self.liveStrengthSession.ingestExternalLiveHr(sanitizedHr)
+                        }
+                        let frameDate = Date(timeIntervalSince1970: nowTs)
+                        self.ingestLiveHrIntoCardioCoach(sanitizedHr, now: frameDate)
+                        self.evaluateCircadianDlmoHapticIfNeeded(now: frameDate)
                         if wasOff {
                             self.evaluateAutoSensorFusionModeIfNeeded(force: true)
                         }

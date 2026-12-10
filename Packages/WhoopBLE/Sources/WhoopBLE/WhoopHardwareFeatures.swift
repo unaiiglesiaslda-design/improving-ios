@@ -226,3 +226,113 @@ public struct WhoopBodyLocationReading: Equatable, Sendable {
         )
     }
 }
+
+/// Real-time WHOOP live HR sanitizer eliminating three real-world wrist-optical failure modes:
+/// 1. Off-wrist / zero / physiologically impossible readings (`< 28` or `> 235` bpm).
+/// 2. Firmware cadence-lock / harmonic-lock divergence where scalar `heart_rate` reports a ~2x spike
+///    (e.g. 155 bpm walking post-workout) while beat-to-beat R-R intervals clearly measure ~90 bpm (~665 ms).
+/// 3. Single-packet / transient motion spikes (`>= 32 bpm` jump in `< 5 s`) until 3 consecutive beats confirm.
+public struct WhoopLiveHrSanitizer: Sendable {
+    public static let staleTimeoutSeconds: TimeInterval = 20.0
+
+    private var lastAcceptedBpm: Int? = nil
+    private var lastAcceptedAt: TimeInterval = 0
+    private var recentRrBuffer: [(ts: TimeInterval, rrMs: Int)] = []
+    private var pendingJumpSamples: [(ts: TimeInterval, bpm: Int)] = []
+
+    public init() {}
+
+    public mutating func reset() {
+        lastAcceptedBpm = nil
+        lastAcceptedAt = 0
+        recentRrBuffer.removeAll(keepingCapacity: true)
+        pendingJumpSamples.removeAll(keepingCapacity: true)
+    }
+
+    /// Returns the sanitized live HR (or `nil` when off-wrist / invalid / unconfirmed initial glitch).
+    public mutating func ingest(
+        rawBpm: Int,
+        rrMs: [Int] = [],
+        skinContactLost: Bool = false,
+        now: TimeInterval
+    ) -> Int? {
+        if skinContactLost {
+            reset()
+            return nil
+        }
+
+        // Maintain rolling 4-second beat-to-beat R-R buffer for cadence-lock cross-verification
+        recentRrBuffer.removeAll { now - $0.ts > 4.0 }
+        for rr in rrMs where (300...2000).contains(rr) {
+            recentRrBuffer.append((ts: now, rrMs: rr))
+        }
+        if recentRrBuffer.count > 12 {
+            recentRrBuffer.removeFirst(recentRrBuffer.count - 12)
+        }
+
+        let rrDerivedBpm: Int? = {
+            guard recentRrBuffer.count >= 2 else { return nil }
+            let sorted = recentRrBuffer.map(\.rrMs).sorted()
+            let med = Double(sorted[sorted.count / 2])
+            guard med >= 280.0 && med <= 2100.0 else { return nil }
+            let spread = Double(sorted.last! - sorted.first!) / med
+            // Require tight beat-to-beat consistency (<= 22% spread) so ectopic noise never overrides real HR
+            guard spread <= 0.22 else { return nil }
+            let derived = Int((60_000.0 / med).rounded())
+            return (28...235).contains(derived) ? derived : nil
+        }()
+
+        guard (28...235).contains(rawBpm) else {
+            if let fallback = rrDerivedBpm {
+                return acceptOrConfirm(candidate: fallback, now: now)
+            }
+            return lastAcceptedBpm.flatMap { (now - lastAcceptedAt) <= Self.staleTimeoutSeconds ? $0 : nil }
+        }
+
+        // Cross-check scalar HR against clean beat-to-beat R-R intervals:
+        // catches 2x optical cadence-lock / lagged post-workout scalar HR (e.g. 155 bpm vs 665 ms = 90 bpm).
+        let candidate: Int
+        if let rrBpm = rrDerivedBpm, abs(rawBpm - rrBpm) >= 22 {
+            candidate = rrBpm
+        } else {
+            candidate = rawBpm
+        }
+
+        return acceptOrConfirm(candidate: candidate, now: now)
+    }
+
+    private mutating func acceptOrConfirm(candidate: Int, now: TimeInterval) -> Int? {
+        guard let prev = lastAcceptedBpm, (now - lastAcceptedAt) <= 8.0 else {
+            lastAcceptedBpm = candidate
+            lastAcceptedAt = now
+            pendingJumpSamples.removeAll(keepingCapacity: true)
+            return candidate
+        }
+
+        let delta = abs(candidate - prev)
+        if delta < 32 {
+            lastAcceptedBpm = candidate
+            lastAcceptedAt = now
+            pendingJumpSamples.removeAll(keepingCapacity: true)
+            return candidate
+        }
+
+        // Abrupt >= 32 bpm jump within <= 8 s: require 3 consistent consecutive samples within 5 s before switching!
+        pendingJumpSamples.removeAll { now - $0.ts > 5.0 }
+        pendingJumpSamples.append((ts: now, bpm: candidate))
+        if pendingJumpSamples.count >= 3 {
+            let vals = pendingJumpSamples.map(\.bpm).sorted()
+            if (vals.last! - vals.first!) <= 14 {
+                let confirmed = vals[vals.count / 2]
+                lastAcceptedBpm = confirmed
+                lastAcceptedAt = now
+                pendingJumpSamples.removeAll(keepingCapacity: true)
+                return confirmed
+            }
+            if pendingJumpSamples.count > 4 {
+                pendingJumpSamples.removeFirst(pendingJumpSamples.count - 3)
+            }
+        }
+        return prev
+    }
+}
