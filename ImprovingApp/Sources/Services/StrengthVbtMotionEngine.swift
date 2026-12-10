@@ -1,24 +1,247 @@
 import Foundation
 
-// MARK: - Exercise Motion Pattern & Profile
+// MARK: - Load-Velocity Profile (LVP) & Automatic Daily 1RM Engine (Zero Max Testing!)
 
-enum VbtExercisePattern: String, Equatable, Sendable {
-    /// Starts with controlled lowering (eccentric) then pushes up (concentric): bench press, OHP, squat, dips.
-    case pushFromTop
-    /// Starts with pulling/lifting (concentric) then returns (eccentric): rows, pull-ups, deadlift, curls, lateral raises.
-    case pullFromBottom
+/// Pure sports-science Load-Velocity Profile engine (González-Badillo / Banyard / Jovanović):
+/// - Fits individual linear `v(load) = a + b * load` from just 2 warm-up sets at distinct loads (or 1-set projection).
+/// - Solves today's real Daily 1RM at the AI-interpreted exercise Minimal Velocity Threshold (`mvtMs`).
+/// - Compares against the athlete's 30–90 day historical baseline 1RM & today's CNS readiness (`recoveryScore`),
+///   then recommends exact practical load adjustments (`+2.5 kg` / `-2.5 kg`) for the active goal.
+enum VbtLoadVelocityEngine {
+    struct ObservedSetPoint: Equatable, Sendable {
+        let loadKg: Double
+        let bestVelMs: Double
+        let setNumber: Int
+        let isFromToday: Bool
+    }
 
-    static func infer(from exerciseName: String) -> VbtExercisePattern {
-        let low = exerciseName.folding(options: .diacriticInsensitive, locale: .current).lowercased()
-        if low.contains("remo") || low.contains("row") || low.contains("jalon") || low.contains("pulldown")
-            || low.contains("dominada") || low.contains("pull up") || low.contains("pull-up")
-            || low.contains("curl") || low.contains("bicep") || low.contains("peso muerto") || low.contains("deadlift")
-            || low.contains("elevacion") || low.contains("lateral") || low.contains("face pull")
-            || low.contains("hip thrust") || low.contains("encogimiento") || low.contains("shrug")
-            || low.contains("clean") || low.contains("snatch") || low.contains("kettlebell") || low.contains("swing") {
-            return .pullFromBottom
+    static func normalizeExerciseKey(_ name: String) -> String {
+        let folded = name
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return folded
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    static func computeDaily1RmEstimate(
+        exerciseName: String,
+        profile: VbtAiExerciseProfile,
+        todaySets: [ObservedSetPoint],
+        historicalSets: [ObservedSetPoint],
+        currentLoadKg: Double,
+        userBodyMassKg: Double,
+        recoveryScore: Int?,
+        hrvDeltaPct: Double? = nil,
+        goal: VbtTrainingGoal
+    ) -> VbtDaily1RmEstimate? {
+        let bwMass = max(userBodyMassKg, 45.0)
+        let bwOffset = max(profile.bodyweightFactor, 0.0) * bwMass
+        let mvt = min(max(profile.mvtMs, 0.14), 0.50)
+        let typicalSlopePerPct = min(max(profile.typicalSlopePerPct1Rm < 0 ? profile.typicalSlopePerPct1Rm : -profile.typicalSlopePerPct1Rm, -0.020), -0.008)
+
+        let validToday = todaySets.filter { ($0.loadKg + bwOffset) >= 2.0 && $0.bestVelMs >= 0.08 && $0.bestVelMs <= 2.6 }
+        guard !validToday.isEmpty else { return nil }
+
+        // Group identical loads (within 0.5 kg) taking the fastest/freshest concentric velocity per load
+        // (González-Badillo LVP protocol: warm-up/best rep velocity represents non-fatigued neuromuscular capacity).
+        var loadBestMap: [Int: ObservedSetPoint] = [:]
+        for pt in validToday {
+            let bucket = Int((pt.loadKg * 2.0).rounded())
+            if let existing = loadBestMap[bucket] {
+                if pt.bestVelMs > existing.bestVelMs {
+                    loadBestMap[bucket] = pt
+                }
+            } else {
+                loadBestMap[bucket] = pt
+            }
         }
-        return .pushFromTop
+        let groupedToday = loadBestMap.values.sorted { $0.loadKg < $1.loadKg }
+        let distinctLoads = groupedToday.count
+        let minEffLoad = (groupedToday.first?.loadKg ?? 0.0) + bwOffset
+        let maxEffLoad = (groupedToday.last?.loadKg ?? 0.0) + bwOffset
+        let loadSpread = maxEffLoad - minEffLoad
+
+        var slope: Double = 0.0
+        var intercept: Double = 0.0
+        var rSquared: Double? = nil
+        var daily1RmEffKg: Double = 0.0
+        var usedMultiLoad = false
+
+        // Multi-load OLS regression when >= 2 distinct loads with meaningful spread (>= 4 kg or >= 6% spread)
+        if distinctLoads >= 2 && loadSpread >= max(4.0, 0.06 * maxEffLoad) {
+            let xs = groupedToday.map { $0.loadKg + bwOffset }
+            let ys = groupedToday.map(\.bestVelMs)
+            let n = Double(xs.count)
+            let meanX = xs.reduce(0, +) / n
+            let meanY = ys.reduce(0, +) / n
+            var covXY = 0.0
+            var varX = 0.0
+            for i in 0..<xs.count {
+                let dx = xs[i] - meanX
+                let dy = ys[i] - meanY
+                covXY += dx * dy
+                varX += dx * dx
+            }
+
+            if varX > 1e-6 {
+                let candidateSlope = covXY / varX
+                let candidateIntercept = meanY - candidateSlope * meanX
+                if candidateSlope < -0.0006 {
+                    let est1Rm = (mvt - candidateIntercept) / candidateSlope
+                    // Sanity bounds: 1RM must exceed heaviest load (unless velocity <= mvt) and stay physiological
+                    let lowerBound = max(maxEffLoad * 1.01, 5.0)
+                    let upperBound = max(maxEffLoad * 2.5, lowerBound + 10.0)
+                    if est1Rm.isFinite && est1Rm >= lowerBound && est1Rm <= upperBound {
+                        slope = candidateSlope
+                        intercept = candidateIntercept
+                        daily1RmEffKg = est1Rm
+                        usedMultiLoad = true
+
+                        if xs.count >= 3 {
+                            var ssRes = 0.0
+                            var ssTot = 0.0
+                            for i in 0..<xs.count {
+                                let pred = intercept + slope * xs[i]
+                                ssRes += (ys[i] - pred) * (ys[i] - pred)
+                                ssTot += (ys[i] - meanY) * (ys[i] - meanY)
+                            }
+                            rSquared = ssTot > 1e-6 ? min(max(1.0 - (ssRes / ssTot), 0.0), 1.0) : 1.0
+                        } else {
+                            rSquared = 1.0 // Exact 2-point LVP calibration line
+                        }
+                    }
+                }
+            }
+        }
+
+        // Single-load (or flat/inverted warm-up) fallback: use heaviest non-fatigued today set + exercise LVP slope
+        if !usedMultiLoad {
+            guard let anchor = groupedToday.last else { return nil }
+            let effLoad = anchor.loadKg + bwOffset
+            let deltaVelAboveMvt = max(anchor.bestVelMs - mvt, 0.0)
+            let pctBelowMax = deltaVelAboveMvt / abs(typicalSlopePerPct)
+            let estPct1Rm = min(max(100.0 - pctBelowMax, 32.0), 99.0)
+            daily1RmEffKg = effLoad / (estPct1Rm / 100.0)
+            slope = -(abs(typicalSlopePerPct) * 100.0) / max(daily1RmEffKg, 5.0)
+            intercept = mvt - slope * daily1RmEffKg
+            rSquared = nil
+        }
+
+        let daily1RmExternal = max(daily1RmEffKg - bwOffset, 0.0)
+        let roundedDaily1Rm = (daily1RmExternal * 2.0).rounded() / 2.0
+
+        // Historical 30–90d baseline 1RM from prior logged sets of this same exercise
+        var baseline1RmExternal: Double? = nil
+        var deltaVsBaselinePct: Double? = nil
+        let validHist = historicalSets.filter { ($0.loadKg + bwOffset) >= 2.0 && $0.bestVelMs >= 0.08 && $0.bestVelMs <= 2.6 }
+        if !validHist.isEmpty {
+            let histEstimates: [Double] = validHist.map { pt in
+                let effL = pt.loadKg + bwOffset
+                let pctBelow = max(pt.bestVelMs - mvt, 0.0) / abs(typicalSlopePerPct)
+                let pct = min(max(100.0 - pctBelow, 32.0), 99.0)
+                return max((effL / (pct / 100.0)) - bwOffset, 0.0)
+            }.sorted()
+            let p70Idx = min(max(Int(Double(histEstimates.count - 1) * 0.70), 0), histEstimates.count - 1)
+            let base = (histEstimates[p70Idx] * 2.0).rounded() / 2.0
+            if base >= 2.0 {
+                baseline1RmExternal = base
+                let rawDelta = ((roundedDaily1Rm - base) / base) * 100.0
+                deltaVsBaselinePct = (rawDelta * 10.0).rounded() / 10.0
+            }
+        }
+
+        // CNS Readiness adjustment from WHOOP/Apple Watch recovery score + HRV delta
+        let cnsLabel: String
+        let cnsAdjPct: Double
+        if let rec = recoveryScore {
+            let hrvBoost = (hrvDeltaPct ?? 0.0) >= 6.0 ? 0.5 : ((hrvDeltaPct ?? 0.0) <= -10.0 ? -1.0 : 0.0)
+            if rec >= 78 {
+                cnsLabel = "SNC verde (\(rec) %)"
+                cnsAdjPct = 2.0 + hrvBoost
+            } else if rec >= 62 {
+                cnsLabel = "SNC óptimo (\(rec) %)"
+                cnsAdjPct = 0.5 + hrvBoost
+            } else if rec >= 42 {
+                cnsLabel = "SNC moderado (\(rec) %)"
+                cnsAdjPct = -1.0 + min(hrvBoost, 0.0)
+            } else {
+                cnsLabel = "Fatiga SNC (\(rec) %)"
+                cnsAdjPct = -3.5 + min(hrvBoost, 0.0)
+            }
+        } else {
+            cnsLabel = "SNC neutro"
+            cnsAdjPct = 0.0
+        }
+
+        // Compute actionable next-set load suggestion rounded to practical gym increments (2.5 kg or 1.0 kg < 15 kg)
+        let targetEffLoad = daily1RmEffKg * goal.targetLoadFractionOf1Rm * (1.0 + cnsAdjPct / 100.0)
+        let rawSuggestedExt = min(max(targetEffLoad - bwOffset, 0.0), max(daily1RmExternal * 0.94, 0.0))
+        let increment = rawSuggestedExt < 15.0 ? 1.0 : 2.5
+        let suggestedLoadKg = max((rawSuggestedExt / increment).rounded() * increment, 0.0)
+        let suggestedDeltaKg = ((suggestedLoadKg - currentLoadKg) * 2.0).rounded() / 2.0
+        let targetZoneVel = max(mvt, min(intercept + slope * (suggestedLoadKg + bwOffset), 1.45))
+
+        let fmtKg: (Double) -> String = { val in
+            let r = (val * 10.0).rounded() / 10.0
+            return abs(r - r.rounded()) < 0.05 ? "\(Int(r.rounded()))" : String(format: "%.1f", r).replacingOccurrences(of: ".", with: ",")
+        }
+
+        let headline: String
+        if suggestedDeltaKg >= 1.0 {
+            headline = "Sube +\(fmtKg(suggestedDeltaKg)) kg → \(fmtKg(suggestedLoadKg)) kg"
+        } else if suggestedDeltaKg <= -1.0 {
+            headline = "Baja −\(fmtKg(abs(suggestedDeltaKg))) kg → \(fmtKg(suggestedLoadKg)) kg"
+        } else {
+            headline = "Mantén \(fmtKg(currentLoadKg)) kg (carga óptima)"
+        }
+
+        var detailParts: [String] = []
+        if usedMultiLoad {
+            detailParts.append("Perfil calibrado con \(distinctLoads) cargas hoy (MVT \(String(format: "%.2f", mvt)) m/s)")
+        } else {
+            detailParts.append("Estimación preliminar con 1 carga (haz otra serie con distinto peso para curva exacta)")
+        }
+        if let dPct = deltaVsBaselinePct {
+            let sign = dPct >= 0 ? "+" : ""
+            detailParts.append(String(format: "%@%.1f %% vs tu media", sign, dPct))
+        }
+        detailParts.append("\(cnsLabel) · objetivo \(goal.shortTitle.lowercased()) a ~\(String(format: "%.2f", targetZoneVel)) m/s")
+
+        let plotPoints = validToday.enumerated().map { idx, pt in
+            VbtLoadVelocityPoint(
+                id: "today_\(pt.setNumber)_\(idx)",
+                loadKg: pt.loadKg,
+                bestVelMs: (pt.bestVelMs * 100.0).rounded() / 100.0,
+                setNumber: pt.setNumber,
+                isFromToday: true
+            )
+        }
+
+        return VbtDaily1RmEstimate(
+            exerciseName: exerciseName,
+            daily1RmKg: roundedDaily1Rm,
+            baseline1RmKg: baseline1RmExternal,
+            deltaVsBaselinePct: deltaVsBaselinePct,
+            mvtMs: mvt,
+            regressionSlope: slope,
+            regressionIntercept: intercept,
+            rSquared: rSquared,
+            sampleCount: validToday.count,
+            distinctLoadsCount: distinctLoads,
+            isMultiLoadProfile: usedMultiLoad,
+            cnsReadinessLabel: cnsLabel,
+            cnsAdjustmentPct: (cnsAdjPct * 10.0).rounded() / 10.0,
+            currentLoadKg: currentLoadKg,
+            suggestedLoadKg: suggestedLoadKg,
+            suggestedDeltaKg: suggestedDeltaKg,
+            targetZoneVelMs: (targetZoneVel * 100.0).rounded() / 100.0,
+            targetGoal: goal,
+            recommendationHeadline: headline,
+            recommendationDetail: detailParts.joined(separator: " · ") + ".",
+            points: plotPoints
+        )
     }
 }
 
@@ -166,7 +389,9 @@ enum VbtSetInterpreter {
         avgEccentricSec: Double,
         bounceCount: Int,
         avgAsymmetryPct: Double?,
-        dominantSide: String?
+        dominantSide: String?,
+        collapseRepNumber: Int? = nil,
+        weakerSideLabel: String? = nil
     ) -> String {
         var parts: [String] = []
         let vlInt = Int(velocityLossPct.rounded())
@@ -185,12 +410,14 @@ enum VbtSetInterpreter {
             parts.append(String(format: "Buen control excéntrico (%.1f s/rep)", avgEccentricSec))
         }
 
-        if let asym = avgAsymmetryPct {
+        if let cRep = collapseRepNumber, let weak = weakerSideLabel {
+            parts.append("Colapso unilateral detectado en la rep \(cRep) (brazo \(weak.lowercased()) cede antes)")
+        } else if let asym = avgAsymmetryPct {
             let absA = abs(asym)
             if absA >= 10.0, let side = dominantSide {
                 parts.append(String(format: "Asimetría notable (%.0f %% más rápido lado %@)", absA, side.lowercased()))
             } else if absA <= 5.5 {
-                parts.append(String(format: "Simetría bi-muñeca excelente (%.0f %%)", absA))
+                parts.append(String(format: "Simetría bilateral 200 Hz excelente (%.0f %%)", absA))
             }
         }
 
@@ -224,7 +451,11 @@ final class SingleWristVbtProcessor {
     private(set) var exerciseName: String = "Remo con mancuerna"
     private(set) var weightKg: Double = 20.0
     private(set) var pattern: VbtExercisePattern = .pullFromBottom
+    private(set) var dominantAxisOverride: VbtDominantAxis = .auto
+    private(set) var bodyweightFactor: Double = 0.0
     private(set) var userBodyMassKg: Double = 75.0
+    /// Live instantaneous absolute velocity (m/s) exposed for real-time bilateral L/R UI meters.
+    var liveAbsVelocityMs: Double { abs(velocityMs) }
 
     // Gravity unit vector estimate in sensor body frame
     private var gravX: Double = 0.0
@@ -293,11 +524,21 @@ final class SingleWristVbtProcessor {
 
     static let autoCloseStillnessSec: Double = 3.2
 
-    func configure(exerciseName: String, weightKg: Double, userBodyMassKg: Double = 75.0, placementScale: Double = 1.0) {
+    func configure(
+        exerciseName: String,
+        weightKg: Double,
+        userBodyMassKg: Double = 75.0,
+        placementScale: Double = 1.0,
+        patternOverride: VbtExercisePattern? = nil,
+        dominantAxis: VbtDominantAxis = .auto,
+        bodyweightFactor: Double = 0.0
+    ) {
         self.exerciseName = exerciseName
         self.weightKg = max(weightKg, 0.0)
         self.userBodyMassKg = max(userBodyMassKg, 40.0)
-        self.pattern = VbtExercisePattern.infer(from: exerciseName)
+        self.pattern = patternOverride ?? VbtExercisePattern.infer(from: exerciseName)
+        self.dominantAxisOverride = dominantAxis
+        self.bodyweightFactor = min(max(bodyweightFactor, 0.0), 1.0)
         self.placementVelocityScale = min(max(placementScale, 0.8), 1.4)
     }
 
@@ -435,7 +676,13 @@ final class SingleWristVbtProcessor {
         }
 
         let horizG = hx * horizAxisX + hy * horizAxisY + hz * horizAxisZ
-        let useHorizontalDominant = horizEnergyEma > vertEnergyEma * 1.45 && horizEnergyEma > 0.12
+        let useHorizontalDominant: Bool = {
+            switch dominantAxisOverride {
+            case .horizontal: return true
+            case .vertical: return false
+            case .auto: return horizEnergyEma > vertEnergyEma * 1.45 && horizEnergyEma > 0.12
+            }
+        }()
         let activeAccelMs2 = (useHorizontalDominant ? horizG : vertG) * 9.80665 * placementVelocityScale
 
         // Low-pass filter (~5.5 Hz)
@@ -637,6 +884,9 @@ final class SingleWristVbtProcessor {
     }
 
     private func effectiveMovedMassKg() -> Double {
+        if bodyweightFactor > 0.05 {
+            return max(weightKg + userBodyMassKg * bodyweightFactor, 20.0)
+        }
         if weightKg >= 2.0 { return weightKg }
         // Bodyweight exercise fallback (~65% of body mass for pull-ups / dips / push-ups)
         return max(userBodyMassKg * 0.65, 35.0)
@@ -702,25 +952,72 @@ final class SingleWristVbtProcessor {
         }
     }
 
-    /// Attaches Phase 3 bi-wrist Watch velocity & ROM measurements to the matching rep index.
-    func attachBiWristReading(repIndex: Int, watchVelMs: Double, watchRomCm: Double) {
+    /// Attaches 200 Hz bilateral Watch velocity, ROM, and ms phase-lag to the matching rep index,
+    /// respecting physical WHOOP wrist placement (`left` vs `right`) and detecting unilateral collapse reps.
+    func attachBiWristReading(
+        repIndex: Int,
+        watchVelMs: Double,
+        watchRomCm: Double,
+        whoopWristSide: WhoopWristSide = .left,
+        phaseLagMs: Int? = nil
+    ) {
         guard currentSetReps.indices.contains(repIndex) else { return }
-        let leftV = max(currentSetReps[repIndex].concentricMeanVelMs, 0.05)
-        let rightV = max(watchVelMs, 0.05)
+        let whoopV = max(currentSetReps[repIndex].concentricMeanVelMs, 0.05)
+        let whoopRom = max(currentSetReps[repIndex].romCm, 1.0)
+        let watchV = max(watchVelMs, 0.05)
+        let watchRom = max(watchRomCm, 1.0)
+
+        let leftV: Double = (whoopWristSide == .left) ? whoopV : watchV
+        let rightV: Double = (whoopWristSide == .left) ? watchV : whoopV
+        let leftR: Double = (whoopWristSide == .left) ? whoopRom : watchRom
+        let rightR: Double = (whoopWristSide == .left) ? watchRom : whoopRom
+
+        // Consistent anatomical convention: + = right faster (left lags), - = left faster (right lags)
         let asym = ((rightV - leftV) / max(rightV, leftV)) * 100.0
-        currentSetReps[repIndex].watchPairedVelMs = (rightV * 100.0).rounded() / 100.0
-        currentSetReps[repIndex].watchPairedRomCm = (watchRomCm * 10.0).rounded() / 10.0
+        currentSetReps[repIndex].watchPairedVelMs = (watchV * 100.0).rounded() / 100.0
+        currentSetReps[repIndex].watchPairedRomCm = (watchRom * 10.0).rounded() / 10.0
+        currentSetReps[repIndex].leftVelMs = (leftV * 100.0).rounded() / 100.0
+        currentSetReps[repIndex].rightVelMs = (rightV * 100.0).rounded() / 100.0
+        currentSetReps[repIndex].leftRomCm = (leftR * 10.0).rounded() / 10.0
+        currentSetReps[repIndex].rightRomCm = (rightR * 10.0).rounded() / 10.0
         currentSetReps[repIndex].asymmetryPct = (asym * 10.0).rounded() / 10.0
+        currentSetReps[repIndex].phaseLagMs = phaseLagMs
+        recomputeBilateralCollapseFlags()
+    }
+
+    /// Detects the exact repetition where one arm begins collapsing significantly relative to Rep 1 baseline.
+    private func recomputeBilateralCollapseFlags() {
+        let pairedIndices = currentSetReps.indices.filter { currentSetReps[$0].asymmetryPct != nil }
+        guard !pairedIndices.isEmpty else { return }
+        let firstIdx = pairedIndices[0]
+        let baselineAbsAsym = min(abs(currentSetReps[firstIdx].asymmetryPct ?? 0.0), 6.5)
+
+        for idx in currentSetReps.indices {
+            guard let asym = currentSetReps[idx].asymmetryPct else {
+                currentSetReps[idx].isAsymmetryCollapseRep = false
+                continue
+            }
+            let absA = abs(asym)
+            let lagAbs = abs(currentSetReps[idx].phaseLagMs ?? 0)
+            let repNum = currentSetReps[idx].repNumber
+            let jumpedFromBaseline = (repNum >= 2 && absA >= 10.0 && (absA - baselineAbsAsym) >= 4.0)
+            let severeCollapse = (repNum >= 2 && absA >= 12.0) || (absA >= 15.0) || (repNum >= 2 && lagAbs >= 90 && absA >= 8.0)
+            currentSetReps[idx].isAsymmetryCollapseRep = jumpedFromBaseline || severeCollapse
+        }
     }
 
     /// Builds a complete persisted `VbtSetTelemetry` snapshot when closing the set.
     func buildTelemetrySnapshot(
         sensorsUsedLabel: String,
         restBeforeSec: Int?,
-        hrrDropBpm: Int? = nil
+        hrrDropBpm: Int? = nil,
+        whoopWristSide: WhoopWristSide = .left,
+        targetVelocityLossPct: Double? = nil,
+        aiProfileNote: String? = nil
     ) -> (startedAtSec: Int64, endedAtSec: Int64, telemetry: VbtSetTelemetry)? {
         guard !currentSetReps.isEmpty else { return nil }
         recomputeSetRelativeMetrics()
+        recomputeBilateralCollapseFlags()
 
         let reps = currentSetReps
         let n = Double(reps.count)
@@ -730,6 +1027,10 @@ final class SingleWristVbtProcessor {
         let lastVel = reps.last?.concentricMeanVelMs ?? meanVel
         let bestVel = max(reps.map(\.concentricMeanVelMs).max() ?? meanVel, 0.05)
         let vLoss = max(((bestVel - lastVel) / bestVel) * 100.0, 0.0)
+        let targetReached: Bool = {
+            guard let target = targetVelocityLossPct, reps.count >= 2 else { return false }
+            return vLoss >= target
+        }()
 
         let stimulus = VbtSetInterpreter.classifyStimulus(velocityLossPct: vLoss, repCount: reps.count)
         let avgRomCm = reps.map(\.romCm).reduce(0, +) / n
@@ -748,8 +1049,8 @@ final class SingleWristVbtProcessor {
         let formScore = VbtSetInterpreter.computeFormQualityScore(reps: reps, avgJerkMs3: avgJerk)
         let bounceCount = reps.filter(\.hadBounceOrImpulse).count
 
-        // Phase 3 Bi-wrist aggregate
-        let pairedReps = reps.filter { $0.asymmetryPct != nil && $0.watchPairedVelMs != nil }
+        // 200 Hz Bi-wrist anatomical aggregate + unilateral collapse analysis
+        let pairedReps = reps.filter { $0.asymmetryPct != nil }
         let dualUsed = !pairedReps.isEmpty
         var avgAsym: Double? = nil
         var dominantSide: String? = nil
@@ -757,6 +1058,12 @@ final class SingleWristVbtProcessor {
         var rightVelMean: Double? = nil
         var leftRomMean: Double? = nil
         var rightRomMean: Double? = nil
+        var collapseRepNumber: Int? = nil
+        var weakerSideLabel: String? = nil
+        var maxAsymmetryPct: Double? = nil
+        var avgPhaseLagMs: Int? = nil
+        var asymmetryAlertMsg: String? = nil
+
         if dualUsed {
             let pCount = Double(pairedReps.count)
             let aMean = pairedReps.compactMap(\.asymmetryPct).reduce(0, +) / pCount
@@ -766,10 +1073,42 @@ final class SingleWristVbtProcessor {
             } else {
                 dominantSide = aMean > 0 ? "Derecha" : "Izquierda"
             }
-            leftVelMean = ((pairedReps.map(\.concentricMeanVelMs).reduce(0, +) / pCount) * 100.0).rounded() / 100.0
-            rightVelMean = ((pairedReps.compactMap(\.watchPairedVelMs).reduce(0, +) / pCount) * 100.0).rounded() / 100.0
-            leftRomMean = ((pairedReps.map(\.romCm).reduce(0, +) / pCount) * 10.0).rounded() / 10.0
-            rightRomMean = ((pairedReps.compactMap(\.watchPairedRomCm).reduce(0, +) / pCount) * 10.0).rounded() / 10.0
+            let leftVels = pairedReps.compactMap { $0.leftVelMs ?? (whoopWristSide == .left ? $0.concentricMeanVelMs : $0.watchPairedVelMs) }
+            let rightVels = pairedReps.compactMap { $0.rightVelMs ?? (whoopWristSide == .left ? $0.watchPairedVelMs : $0.concentricMeanVelMs) }
+            let leftRoms = pairedReps.compactMap { $0.leftRomCm ?? (whoopWristSide == .left ? $0.romCm : $0.watchPairedRomCm) }
+            let rightRoms = pairedReps.compactMap { $0.rightRomCm ?? (whoopWristSide == .left ? $0.watchPairedRomCm : $0.romCm) }
+
+            if !leftVels.isEmpty {
+                leftVelMean = ((leftVels.reduce(0, +) / Double(leftVels.count)) * 100.0).rounded() / 100.0
+            }
+            if !rightVels.isEmpty {
+                rightVelMean = ((rightVels.reduce(0, +) / Double(rightVels.count)) * 100.0).rounded() / 100.0
+            }
+            if !leftRoms.isEmpty {
+                leftRomMean = ((leftRoms.reduce(0, +) / Double(leftRoms.count)) * 10.0).rounded() / 10.0
+            }
+            if !rightRoms.isEmpty {
+                rightRomMean = ((rightRoms.reduce(0, +) / Double(rightRoms.count)) * 10.0).rounded() / 10.0
+            }
+
+            if let worstRep = pairedReps.max(by: { abs($0.asymmetryPct ?? 0) < abs($1.asymmetryPct ?? 0) }),
+               let wAsym = worstRep.asymmetryPct {
+                maxAsymmetryPct = (abs(wAsym) * 10.0).rounded() / 10.0
+            }
+            let lags = pairedReps.compactMap(\.phaseLagMs)
+            if !lags.isEmpty {
+                avgPhaseLagMs = Int((Double(lags.reduce(0, +)) / Double(lags.count)).rounded())
+            }
+            if let firstCollapse = pairedReps.first(where: \.isAsymmetryCollapseRep),
+               let cAsym = firstCollapse.asymmetryPct {
+                collapseRepNumber = firstCollapse.repNumber
+                // + asymmetry => right faster => LEFT is weaker; - asymmetry => RIGHT is weaker
+                let weak = cAsym >= 0 ? "Izquierdo" : "Derecho"
+                weakerSideLabel = weak
+                let pctTxt = String(format: "%.0f %%", abs(cAsym))
+                let lagTxt = firstCollapse.phaseLagMs.map { abs($0) >= 20 ? " y \(abs($0)) ms de retraso" : "" } ?? ""
+                asymmetryAlertMsg = "El brazo \(weak.lowercased()) empezó a colapsar en la rep \(firstCollapse.repNumber) (−\(pctTxt) de velocidad\(lagTxt)). Vigila la estabilidad de hombro/escápula o descarga 2,5 kg."
+            }
         }
 
         let summary = VbtSetInterpreter.buildSummary(
@@ -780,7 +1119,9 @@ final class SingleWristVbtProcessor {
             avgEccentricSec: eccTut / n,
             bounceCount: bounceCount,
             avgAsymmetryPct: avgAsym,
-            dominantSide: dominantSide
+            dominantSide: dominantSide,
+            collapseRepNumber: collapseRepNumber,
+            weakerSideLabel: weakerSideLabel
         )
 
         let nowSec = lastActiveMotionTs ?? lastSampleTs ?? Date().timeIntervalSince1970
@@ -819,6 +1160,15 @@ final class SingleWristVbtProcessor {
             rightMeanVelMs: rightVelMean,
             leftAvgRomCm: leftRomMean,
             rightAvgRomCm: rightRomMean,
+            whoopWristSide: dualUsed ? whoopWristSide : nil,
+            targetVelocityLossPct: targetVelocityLossPct,
+            targetVelocityLossReached: targetReached,
+            collapseRepNumber: collapseRepNumber,
+            weakerSideLabel: weakerSideLabel,
+            maxAsymmetryPct: maxAsymmetryPct,
+            avgPhaseLagMs: avgPhaseLagMs,
+            asymmetryAlertMessage: asymmetryAlertMsg,
+            aiVbtProfileNote: aiProfileNote,
             reps: reps,
             waveSamples: savedSetWave
         )
@@ -827,7 +1177,7 @@ final class SingleWristVbtProcessor {
     }
 }
 
-// MARK: - Phase 3 Dual-Wrist Coordinator (WHOOP 4.0 Left + Apple Watch Right = 12 Axes)
+// MARK: - 200 Hz Dual-Wrist Bilateral Coordinator (WHOOP 100 Hz + Apple Watch 100 Hz = 12 Axes)
 
 final class DualWristVbtCoordinator {
     let whoopProcessor = SingleWristVbtProcessor()
@@ -835,10 +1185,16 @@ final class DualWristVbtCoordinator {
 
     private(set) var lastWhoopSampleAt: Double = 0
     private(set) var lastWatchSampleAt: Double = 0
+    private(set) var watchSampleRateHz: Int = 100
     private var lastWhoopReceivedWallAt: Double = 0
     private var lastWatchReceivedWallAt: Double = 0
-    private var recentWhoopReps: [(repIdx: Int, ts: Double)] = []
+    private var recentWhoopReps: [(repIdx: Int, ts: Double, paired: Bool)] = []
     private var recentWatchReps: [(velMs: Double, romCm: Double, ts: Double, paired: Bool)] = []
+    /// Learned RTC clock offset (`watchTs - whoopTs`) compensating BLE vs WCSession latency to millisecond precision.
+    private var estimatedClockOffsetSec: Double? = nil
+
+    var whoopPlacement: WhoopEffectivePlacement = .wrist
+    var whoopWristSide: WhoopWristSide = .left
 
     var isWhoopActive: Bool {
         lastWhoopReceivedWallAt > 0 && (Date().timeIntervalSince1970 - lastWhoopReceivedWallAt < 5.0)
@@ -860,29 +1216,76 @@ final class DualWristVbtCoordinator {
         return watchProcessor
     }
 
-    var whoopPlacement: WhoopEffectivePlacement = .wrist
+    /// Live instantaneous anatomical left & right velocities (m/s) for real-time 200 Hz bilateral gauges.
+    var liveLeftVelMs: Double {
+        let raw = (whoopWristSide == .left) ? whoopProcessor.liveAbsVelocityMs : watchProcessor.liveAbsVelocityMs
+        return (raw * 100.0).rounded() / 100.0
+    }
+
+    var liveRightVelMs: Double {
+        let raw = (whoopWristSide == .left) ? watchProcessor.liveAbsVelocityMs : whoopProcessor.liveAbsVelocityMs
+        return (raw * 100.0).rounded() / 100.0
+    }
+
+    var currentSetCollapseRep: Int? {
+        primaryProcessor.currentSetReps.first(where: \.isAsymmetryCollapseRep)?.repNumber
+    }
+
+    var currentSetWeakerSide: String? {
+        guard let rep = primaryProcessor.currentSetReps.first(where: \.isAsymmetryCollapseRep),
+              let asym = rep.asymmetryPct else { return nil }
+        return asym >= 0 ? "Izquierdo" : "Derecho"
+    }
+
+    var currentSetLatestAsymmetryPct: Double? {
+        primaryProcessor.currentSetReps.last(where: { $0.asymmetryPct != nil })?.asymmetryPct
+    }
+
+    var currentSetLatestPhaseLagMs: Int? {
+        primaryProcessor.currentSetReps.last(where: { $0.phaseLagMs != nil })?.phaseLagMs
+    }
 
     var activeSensorsLabel: String {
         let whoopTag = (whoopPlacement == .bicep) ? "WHOOP Bíceps" : "WHOOP"
-        if isDualWristActive { return "\(whoopTag) + Apple Watch (12 ejes)" }
+        if isDualWristActive {
+            let combinedHz = 100 + max(watchSampleRateHz, 20)
+            return "\(whoopTag) + Apple Watch (\(combinedHz) Hz · 12 ejes)"
+        }
         if isWhoopActive { return "\(whoopTag) 100 Hz (6 ejes)" }
-        if isWatchActive { return "Apple Watch 50 Hz (6 ejes)" }
+        if isWatchActive { return "Apple Watch \(max(watchSampleRateHz, 50)) Hz (6 ejes)" }
         return "Sensor en espera"
     }
 
-    func configure(exerciseName: String, weightKg: Double, userBodyMassKg: Double = 75.0, whoopPlacement: WhoopEffectivePlacement = .wrist) {
+    func configure(
+        exerciseName: String,
+        weightKg: Double,
+        userBodyMassKg: Double = 75.0,
+        whoopPlacement: WhoopEffectivePlacement = .wrist,
+        whoopWristSide: WhoopWristSide = .left,
+        aiProfile: VbtAiExerciseProfile? = nil
+    ) {
         self.whoopPlacement = whoopPlacement
+        self.whoopWristSide = whoopWristSide
+        let pat = aiProfile?.pattern
+        let axis = aiProfile?.dominantAxis ?? .auto
+        let bw = aiProfile?.bodyweightFactor ?? 0.0
         whoopProcessor.configure(
             exerciseName: exerciseName,
             weightKg: weightKg,
             userBodyMassKg: userBodyMassKg,
-            placementScale: whoopPlacement.vbtVelocityScale
+            placementScale: whoopPlacement.vbtVelocityScale,
+            patternOverride: pat,
+            dominantAxis: axis,
+            bodyweightFactor: bw
         )
         watchProcessor.configure(
             exerciseName: exerciseName,
             weightKg: weightKg,
             userBodyMassKg: userBodyMassKg,
-            placementScale: 1.0
+            placementScale: 1.0,
+            patternOverride: pat,
+            dominantAxis: axis,
+            bodyweightFactor: bw
         )
     }
 
@@ -914,7 +1317,7 @@ final class DualWristVbtCoordinator {
             if let ev = res.completedRep {
                 newReps += 1
                 let idx = whoopProcessor.currentSetReps.count - 1
-                recentWhoopReps.append((repIdx: idx, ts: ev.completedAtSec))
+                recentWhoopReps.append((repIdx: idx, ts: ev.completedAtSec, paired: false))
                 pairBiWristRepsIfMatched()
             }
             if res.shouldAutoCloseSet {
@@ -924,9 +1327,13 @@ final class DualWristVbtCoordinator {
         return (newReps, autoClose)
     }
 
-    func ingestWatchSamples(_ samples: [SingleWristVbtProcessor.InputSample]) -> (newRepCount: Int, shouldAutoClose: Bool) {
+    func ingestWatchSamples(
+        _ samples: [SingleWristVbtProcessor.InputSample],
+        sampleRateHz: Int = 100
+    ) -> (newRepCount: Int, shouldAutoClose: Bool) {
         guard !samples.isEmpty else { return (0, false) }
         lastWatchReceivedWallAt = Date().timeIntervalSince1970
+        if sampleRateHz > 0 { watchSampleRateHz = sampleRateHz }
         var newReps = 0
         var autoClose = false
         let watchIsPrimary = !isWhoopActive
@@ -945,24 +1352,72 @@ final class DualWristVbtCoordinator {
         return (newReps, autoClose)
     }
 
+    /// Pairs WHOOP 100 Hz and Apple Watch 100 Hz reps with learned millisecond RTC clock-offset calibration
+    /// so we separate transport/RTC skew from genuine inter-limb fatigue lag (`phaseLagMs`).
     private func pairBiWristRepsIfMatched() {
         for wIdx in recentWatchReps.indices where !recentWatchReps[wIdx].paired {
             let wRep = recentWatchReps[wIdx]
-            if let match = recentWhoopReps.min(by: { abs($0.ts - wRep.ts) < abs($1.ts - wRep.ts) }),
-               abs(match.ts - wRep.ts) <= 1.4 {
-                whoopProcessor.attachBiWristReading(
-                    repIndex: match.repIdx,
-                    watchVelMs: wRep.velMs,
-                    watchRomCm: wRep.romCm
-                )
-                recentWatchReps[wIdx].paired = true
+            let offset = estimatedClockOffsetSec ?? 0.0
+            let maxWindow = estimatedClockOffsetSec == nil ? 2.4 : 0.85
+
+            let unpairedWhoopIndices = recentWhoopReps.indices.filter { !recentWhoopReps[$0].paired }
+            guard let bestWhoopListIdx = unpairedWhoopIndices.min(by: {
+                abs((recentWhoopReps[$0].ts + offset) - wRep.ts) < abs((recentWhoopReps[$1].ts + offset) - wRep.ts)
+            }) else { continue }
+
+            let match = recentWhoopReps[bestWhoopListIdx]
+            let alignedDiffSec = wRep.ts - (match.ts + offset)
+            guard abs(alignedDiffSec) <= maxWindow else { continue }
+
+            let computedPhaseLagMs: Int
+            if estimatedClockOffsetSec == nil {
+                // Anchor initial RTC offset on Rep 1 (WHOOP RTC vs Watch NTP wall clock)
+                let initialOffset = wRep.ts - match.ts
+                if abs(initialOffset) <= 2.4 {
+                    estimatedClockOffsetSec = initialOffset
+                }
+                computedPhaseLagMs = 0
+            } else {
+                // True millisecond inter-limb lag (+ = Watch finished after WHOOP)
+                let rawLagMs = Int((alignedDiffSec * 1000.0).rounded())
+                let clampedRaw = min(max(rawLagMs, -450), 450)
+                // Anatomical convention: + = Right arm lagged behind Left arm; - = Left arm lagged behind Right arm
+                computedPhaseLagMs = (whoopWristSide == .left) ? clampedRaw : -clampedRaw
+
+                // Gently track tiny RTC quartz drift only when reps are symmetrical (< 8%)
+                let whoopV = whoopProcessor.currentSetReps.indices.contains(match.repIdx)
+                    ? whoopProcessor.currentSetReps[match.repIdx].concentricMeanVelMs : wRep.velMs
+                let approxAsym = abs((wRep.velMs - whoopV) / max(wRep.velMs, whoopV, 0.05)) * 100.0
+                if approxAsym < 8.0 && abs(alignedDiffSec) < 0.25 {
+                    estimatedClockOffsetSec = offset + alignedDiffSec * 0.12
+                }
             }
+
+            whoopProcessor.attachBiWristReading(
+                repIndex: match.repIdx,
+                watchVelMs: wRep.velMs,
+                watchRomCm: wRep.romCm,
+                whoopWristSide: whoopWristSide,
+                phaseLagMs: computedPhaseLagMs
+            )
+            recentWhoopReps[bestWhoopListIdx].paired = true
+            recentWatchReps[wIdx].paired = true
         }
     }
 
-    func closeCurrentSet(restBeforeSec: Int?) -> (startedAtSec: Int64, endedAtSec: Int64, telemetry: VbtSetTelemetry)? {
+    func closeCurrentSet(
+        restBeforeSec: Int?,
+        targetVelocityLossPct: Double? = nil,
+        aiProfileNote: String? = nil
+    ) -> (startedAtSec: Int64, endedAtSec: Int64, telemetry: VbtSetTelemetry)? {
         let label = activeSensorsLabel
-        let out = primaryProcessor.buildTelemetrySnapshot(sensorsUsedLabel: label, restBeforeSec: restBeforeSec)
+        let out = primaryProcessor.buildTelemetrySnapshot(
+            sensorsUsedLabel: label,
+            restBeforeSec: restBeforeSec,
+            whoopWristSide: whoopWristSide,
+            targetVelocityLossPct: targetVelocityLossPct,
+            aiProfileNote: aiProfileNote
+        )
         resetSet(keepWaveHistory: true)
         return out
     }

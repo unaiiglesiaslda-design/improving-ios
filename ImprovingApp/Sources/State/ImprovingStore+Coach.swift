@@ -586,6 +586,73 @@ extension ImprovingStore {
             payload["ultimo_test_ortostatico"] = oDict
         }
 
+        // Inject 200 Hz Bilateral Strength Lab & Daily 1RM LVP telemetry (live session or last 14 days)
+        var recentVbtSummaries: [[String: Any]] = []
+        if liveStrengthSession.isSessionActive {
+            var liveDict: [String: Any] = [
+                "estado": "sesion_en_directo",
+                "ejercicio": liveStrengthSession.selectedExerciseName,
+                "peso_actual_kg": liveStrengthSession.selectedWeightKg,
+                "objetivo_perdida_vel_pct": liveStrengthSession.trainingGoal.targetVelocityLossPct,
+                "sensores": liveStrengthSession.activeSensorsBadge
+            ]
+            if let est = liveStrengthSession.daily1RmEstimate {
+                liveDict["1rm_diario_kg"] = est.daily1RmKg
+                liveDict["carga_sugerida_kg"] = est.suggestedLoadKg
+                liveDict["recomendacion_lvp"] = est.recommendationHeadline
+            }
+            if let cRep = liveStrengthSession.liveCollapseRepNumber {
+                liveDict["colapso_unilateral_rep"] = cRep
+                if let weak = liveStrengthSession.liveWeakerSideLabel {
+                    liveDict["brazo_mas_debil"] = weak
+                }
+            }
+            recentVbtSummaries.append(liveDict)
+        }
+        let recentDaysForVbt = realHistory.values.sorted { $0.dateIso > $1.dateIso }.prefix(14)
+        for day in recentDaysForVbt {
+            for wk in day.workouts {
+                for ex in (wk.loggedExercises ?? []) {
+                    let vbtSets = ex.sets.compactMap { s -> (WorkoutExerciseSetEntry, VbtSetTelemetry)? in
+                        guard let t = s.vbtTelemetry else { return nil }
+                        return (s, t)
+                    }
+                    guard let (_, lastT) = vbtSets.last else { continue }
+                    var exDict: [String: Any] = [
+                        "fecha": day.dateIso,
+                        "ejercicio": ex.name,
+                        "series_vbt": vbtSets.count,
+                        "vel_media_ms": lastT.meanConcentricVelMs,
+                        "perdida_vel_pct": lastT.velocityLossPct,
+                        "rir_est": lastT.estimatedRir,
+                        "calidad_tecnica": lastT.formQualityScore
+                    ]
+                    if let rm = vbtSets.compactMap({ $0.1.dailyEstimated1RmKg }).last {
+                        exDict["1rm_diario_kg"] = rm
+                    }
+                    if let asym = lastT.avgAsymmetryPct {
+                        exDict["asimetria_media_pct"] = asym
+                    }
+                    if let cRep = vbtSets.compactMap({ $0.1.collapseRepNumber }).first {
+                        exDict["colapso_unilateral_rep"] = cRep
+                        if let weak = vbtSets.compactMap({ $0.1.weakerSideLabel }).first {
+                            exDict["brazo_mas_debil"] = weak
+                        }
+                    }
+                    if let lag = lastT.avgPhaseLagMs {
+                        exDict["desfase_interbrazo_ms"] = lag
+                    }
+                    recentVbtSummaries.append(exDict)
+                    if recentVbtSummaries.count >= 8 { break }
+                }
+                if recentVbtSummaries.count >= 8 { break }
+            }
+            if recentVbtSummaries.count >= 8 { break }
+        }
+        if !recentVbtSummaries.isEmpty {
+            payload["laboratorio_bilateral_vbt_200hz"] = recentVbtSummaries
+        }
+
         // Compact JSON (no .prettyPrinted) cuts Gemini input tokens by ~25-35%!
         if let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
            let str = String(data: data, encoding: .utf8) {

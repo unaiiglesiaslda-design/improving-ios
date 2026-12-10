@@ -49,7 +49,7 @@ struct LiveWorkoutFloatingBanner: View {
                                 .lineLimit(1)
                             Spacer()
                             if live.dualWristFusionActive {
-                                Text("12 EJES")
+                                Text("\(100 + max(live.watchSampleRateHz, 20)) Hz · 12 EJES")
                                     .font(ImprovingFont.microLabel(9))
                                     .foregroundColor(BevelColors.emeraldEnd)
                                     .padding(.horizontal, 6)
@@ -139,9 +139,7 @@ struct LiveStrengthVbtScreen: View {
     let onClose: () -> Void
 
     @State private var exerciseInput: String = ""
-    @State private var weightInput: Double = 20.0
-    @State private var showCatalogPicker: Bool = false
-    @State private var catalogQuery: String = ""
+    @State private var weightInput: Double = 60.0
     @State private var inspectedSet: InspectedFinishedSetContext? = nil
     @State private var showDiscardConfirm: Bool = false
 
@@ -154,12 +152,11 @@ struct LiveStrengthVbtScreen: View {
                     liveHeaderCard
                     exerciseAndWeightCard
                     livePhaseWaveformCard
+                    daily1RmLvpCard
                     if let rest = live.smartRest {
                         smartHrrRestCard(rest)
                     }
-                    if live.dualWristFusionActive || live.liveAsymmetryPct != nil {
-                        biWristAsymmetryCard
-                    }
+                    biWristAsymmetryCard
                     if !live.currentSetReps.isEmpty {
                         inProgressRepStripCard
                     }
@@ -170,7 +167,7 @@ struct LiveStrengthVbtScreen: View {
                 .padding(.bottom, 28)
             }
             .background(BevelColors.canvas.ignoresSafeArea())
-            .navigationTitle("Ejercicio en directo")
+            .navigationTitle("Laboratorio Bilateral 200 Hz")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -193,12 +190,27 @@ struct LiveStrengthVbtScreen: View {
                     live.startSession(title: "Fuerza funcional", fromWatch: false, store: store)
                 } else {
                     live.ensureWhoopImuStreamingIfConnected(store: store)
+                    live.recomputeDaily1RmEstimate(store: store)
                 }
                 exerciseInput = live.selectedExerciseName
                 weightInput = live.selectedWeightKg
             }
-            .sheet(isPresented: $showCatalogPicker) {
-                liveCatalogPickerSheet
+            .onChange(of: live.selectedWeightKg) { _, newW in
+                if abs(weightInput - newW) >= 0.1 {
+                    weightInput = newW
+                }
+            }
+            .onChange(of: live.isInterpretingExerciseWithAI) { wasRunning, isRunning in
+                if wasRunning && !isRunning {
+                    exerciseInput = live.selectedExerciseName
+                    weightInput = live.selectedWeightKg
+                }
+            }
+            .onChange(of: live.selectedExerciseName) { _, newName in
+                let trimmedInput = exerciseInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !newName.isEmpty && trimmedInput.isEmpty {
+                    exerciseInput = newName
+                }
             }
             .sheet(item: $inspectedSet) { ctx in
                 CompletedSetVbtDetailSheet(
@@ -285,7 +297,7 @@ struct LiveStrengthVbtScreen: View {
                     )
                 }
 
-                // Active Sensor Pills (Phase 1 WHOOP 4.0 100 Hz + Phase 3 Watch 50 Hz Bi-Wrist)
+                // Active Sensor Pills (200 Hz Bilateral: WHOOP 4.0 100 Hz + Apple Watch 100 Hz)
                 HStack(spacing: 6) {
                     sensorStatusPill(
                         icon: "waveform.path.ecg",
@@ -294,11 +306,11 @@ struct LiveStrengthVbtScreen: View {
                     )
                     sensorStatusPill(
                         icon: "applewatch",
-                        label: live.watchMotionActive ? "Watch 50 Hz" : (live.startedFromWatch ? "Watch en vivo" : "Watch en espera"),
+                        label: live.watchMotionActive ? "Watch \(max(live.watchSampleRateHz, 50)) Hz" : (live.startedFromWatch ? "Watch en vivo" : "Watch en espera"),
                         active: live.watchMotionActive || live.startedFromWatch
                     )
                     if live.dualWristFusionActive {
-                        Text("12 EJES")
+                        Text("\(100 + max(live.watchSampleRateHz, 20)) Hz · 12E")
                             .font(ImprovingFont.microLabel(9))
                             .foregroundColor(.white)
                             .padding(.horizontal, 7)
@@ -349,45 +361,153 @@ struct LiveStrengthVbtScreen: View {
         }
     }
 
-    // MARK: - 2. Simple Exercise + Weight Setup ("Solo metes ejercicio y peso")
+    // MARK: - 2. AI Free-Text Exercise Interpreter + Load ("Sin catálogo cerrado: escribe cualquier ejercicio")
 
     private var exerciseAndWeightCard: some View {
         BevelCard(cornerRadius: 18) {
             VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("EJERCICIO Y PESO")
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(BevelColors.periwinkleStart)
+                    Text("EJERCICIO LIBRE CON IA Y CARGA")
                         .font(ImprovingFont.microLabel(10.5))
                         .foregroundColor(BevelColors.textMuted)
                     Spacer()
-                    Button {
-                        AppHaptics.selection()
-                        showCatalogPicker = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 11, weight: .bold))
-                            Text("Catálogo")
-                                .font(ImprovingFont.caption(11.5))
-                                .fontWeight(.bold)
-                        }
-                        .foregroundColor(BevelColors.skyBlue)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(BevelColors.skySoftBg))
+                    if let prof = live.activeAiProfile {
+                        Text(prof.usedLiveAI ? "IA ACTIVA" : "BIOMECÁNICA")
+                            .font(ImprovingFont.microLabel(8.5))
+                            .foregroundColor(prof.usedLiveAI ? BevelColors.periwinkleStart : BevelColors.emeraldEnd)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(prof.usedLiveAI ? BevelColors.periwinkleStart.opacity(0.16) : BevelColors.greenSoftBg))
                     }
-                    .buttonStyle(.plain)
                 }
 
-                TextField("Ej: Remo con mancuerna, Press banca…", text: $exerciseInput)
-                    .font(ImprovingFont.cardTitle(15))
-                    .foregroundColor(BevelColors.textPrimary)
-                    .padding(11)
-                    .background(RoundedRectangle(cornerRadius: 11).fill(BevelColors.cardSubtle))
-                    .onChange(of: exerciseInput) { _, val in
-                        live.configureExercise(name: val, weightKg: weightInput, store: store)
-                    }
-
                 HStack(spacing: 8) {
+                    TextField("Ej: Press inclinado máquina 60kg fuerza…", text: $exerciseInput)
+                        .font(ImprovingFont.cardTitle(14.5))
+                        .foregroundColor(BevelColors.textPrimary)
+                        .submitLabel(.done)
+                        .onSubmit {
+                            live.interpretExerciseWithAI(query: exerciseInput, store: store, forceRefresh: true)
+                            exerciseInput = live.selectedExerciseName
+                        }
+                        .padding(11)
+                        .background(RoundedRectangle(cornerRadius: 11).fill(BevelColors.cardSubtle))
+                        .onChange(of: exerciseInput) { _, val in
+                            live.configureExercise(name: val, weightKg: weightInput, store: store)
+                        }
+
+                    Button {
+                        AppHaptics.selection()
+                        live.interpretExerciseWithAI(query: exerciseInput, store: store, forceRefresh: true)
+                        exerciseInput = live.selectedExerciseName
+                        weightInput = live.selectedWeightKg
+                    } label: {
+                        HStack(spacing: 4) {
+                            if live.isInterpretingExerciseWithAI {
+                                ProgressView()
+                                    .scaleEffect(0.75)
+                                    .tint(.white)
+                            } else {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 12, weight: .bold))
+                            }
+                            Text(live.isInterpretingExerciseWithAI ? "…" : "IA")
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.bold)
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 11)
+                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.periwinkleStart))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(exerciseInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || live.isInterpretingExerciseWithAI)
+                }
+
+                // AI Biomechanical Profile Readout (Detected muscles, bilateral mode, MVT, cue)
+                if let profile = live.activeAiProfile {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Text(profile.isBilateral ? "Bilateral 200 Hz" : "Unilateral")
+                                .font(ImprovingFont.microLabel(9))
+                                .foregroundColor(profile.isBilateral ? BevelColors.emeraldEnd : BevelColors.skyBlue)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(profile.isBilateral ? BevelColors.greenSoftBg : BevelColors.skySoftBg))
+
+                            Text(profile.pattern == .pullFromBottom ? "Tracción" : "Empuje")
+                                .font(ImprovingFont.microLabel(9))
+                                .foregroundColor(BevelColors.textSecondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(BevelColors.cardSubtle))
+
+                            Text(String(format: "MVT %.2f m/s", profile.mvtMs))
+                                .font(ImprovingFont.microLabel(9))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.amberStart)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(BevelColors.amberSoftBg))
+
+                            Spacer()
+                        }
+
+                        if !profile.muscleBreakdown.isEmpty {
+                            let muscleSummary = profile.muscleBreakdown.prefix(3)
+                                .map { "\($0.muscle.rawValue) \($0.sharePct)%" }
+                                .joined(separator: " · ")
+                            Text(muscleSummary)
+                                .font(ImprovingFont.caption(11))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.textPrimary)
+                        }
+
+                        Text(profile.biomechanicalCue)
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(BevelColors.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 11).fill(BevelColors.cardSubtle.opacity(0.85)))
+                }
+
+                // User's own recent custom exercises (zero hardcoded presets!)
+                if !live.recentCustomExercises.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            Text("Tus recientes:")
+                                .font(ImprovingFont.microLabel(9))
+                                .foregroundColor(BevelColors.textMuted)
+                            ForEach(live.recentCustomExercises.prefix(8), id: \.self) { recentName in
+                                let isSelected = VbtLoadVelocityEngine.normalizeExerciseKey(recentName)
+                                    == VbtLoadVelocityEngine.normalizeExerciseKey(live.selectedExerciseName)
+                                Button {
+                                    AppHaptics.selection()
+                                    exerciseInput = recentName
+                                    live.interpretExerciseWithAI(query: recentName, store: store, forceRefresh: false)
+                                } label: {
+                                    Text(recentName)
+                                        .font(ImprovingFont.caption(11))
+                                        .fontWeight(isSelected ? .bold : .medium)
+                                        .foregroundColor(isSelected ? BevelColors.emeraldEnd : BevelColors.textSecondary)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 5)
+                                        .background(Capsule().fill(isSelected ? BevelColors.greenSoftBg : BevelColors.cardSubtle))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+
+                Divider().background(BevelColors.divider)
+
+                // Weight Stepper Row
+                HStack(spacing: 7) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("PESO ACTUAL")
                             .font(ImprovingFont.microLabel(9.5))
@@ -398,6 +518,12 @@ struct LiveStrengthVbtScreen: View {
                             .foregroundColor(BevelColors.textPrimary)
                     }
                     Spacer()
+                    if weightInput >= 15 {
+                        weightStepPill("-5") {
+                            weightInput = max(0, weightInput - 5.0)
+                            live.configureExercise(name: exerciseInput, weightKg: weightInput, store: store)
+                        }
+                    }
                     weightStepPill("-2,5") {
                         weightInput = max(0, weightInput - 2.5)
                         live.configureExercise(name: exerciseInput, weightKg: weightInput, store: store)
@@ -461,6 +587,69 @@ struct LiveStrengthVbtScreen: View {
                     Text(live.isRepDetectionArmed ? "● Sensor armado" : "○ En pausa")
                         .font(ImprovingFont.microLabel(9.5))
                         .foregroundColor(live.isRepDetectionArmed ? BevelColors.emeraldEnd : BevelColors.textMuted)
+                }
+
+                // Configurable Mid-Set WHOOP Haptic RIR / Velocity-Loss Target
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Image(systemName: "waveform.and.magnifyingglass")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundColor(BevelColors.amberStart)
+                        Text("AVISO HÁPTICO WHOOP EN MITAD DE SERIE")
+                            .font(ImprovingFont.microLabel(9.5))
+                            .foregroundColor(BevelColors.textMuted)
+                        Spacer()
+                        Text("Vibra al \(live.trainingGoal.badgeText) · \(live.trainingGoal.rirHint)")
+                            .font(ImprovingFont.microLabel(9.5))
+                            .foregroundColor(BevelColors.amberStart)
+                    }
+
+                    HStack(spacing: 6) {
+                        ForEach(VbtTrainingGoal.allCases) { goal in
+                            let selected = live.trainingGoal == goal
+                            Button {
+                                live.setTrainingGoal(goal, store: store)
+                            } label: {
+                                VStack(spacing: 1) {
+                                    Text(goal.badgeText)
+                                        .font(ImprovingFont.caption(11.5))
+                                        .fontWeight(.bold)
+                                        .monospacedDigit()
+                                    Text(goal.shortTitle)
+                                        .font(ImprovingFont.microLabel(8.5))
+                                        .lineLimit(1)
+                                }
+                                .foregroundColor(selected ? .white : BevelColors.textSecondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(selected ? BevelColors.amberStart : BevelColors.cardSubtle)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                // Live Haptic Fired Pulse Banner!
+                if let vlBanner = live.targetVlReachedBannerText {
+                    HStack(spacing: 8) {
+                        Image(systemName: "bolt.ring.closed")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(BevelColors.amberStart)
+                        Text(vlBanner)
+                            .font(ImprovingFont.caption(12))
+                            .fontWeight(.bold)
+                            .foregroundColor(BevelColors.textPrimary)
+                        Spacer()
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 11).fill(BevelColors.amberSoftBg))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11)
+                            .strokeBorder(BevelColors.amberStart.opacity(0.65), lineWidth: 1.0)
+                    )
                 }
 
                 // Real-time color-coded Canvas waveform
@@ -527,6 +716,113 @@ struct LiveStrengthVbtScreen: View {
         }
     }
 
+    // MARK: - 3B. Load-Velocity Profile (LVP) & Automatic Daily 1RM Card (Zero Max Testing!)
+
+    private var daily1RmLvpCard: some View {
+        BevelCard(cornerRadius: 18) {
+            if let est = live.daily1RmEstimate {
+                VStack(alignment: .leading, spacing: 11) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chart.xyaxis.line")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(BevelColors.emeraldEnd)
+                        Text("1RM DIARIO AUTOMÁTICO (LVP)")
+                            .font(ImprovingFont.microLabel(10))
+                            .foregroundColor(BevelColors.textMuted)
+                        Spacer()
+                        Text(est.cnsReadinessLabel)
+                            .font(ImprovingFont.microLabel(9))
+                            .foregroundColor(est.cnsAdjustmentPct < 0 ? BevelColors.coralHigh : BevelColors.emeraldEnd)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(est.cnsAdjustmentPct < 0 ? BevelColors.coralSoftBg : BevelColors.greenSoftBg))
+                    }
+
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(formatKgEs(est.daily1RmKg) + " kg")
+                            .font(ImprovingFont.sectionTitle(26))
+                            .monospacedDigit()
+                            .foregroundColor(BevelColors.textPrimary)
+
+                        if let dPct = est.deltaVsBaselinePct {
+                            let up = dPct >= 0
+                            Text(String(format: "%@%.1f %% vs media", up ? "+" : "", dPct))
+                                .font(ImprovingFont.caption(11.5))
+                                .fontWeight(.bold)
+                                .monospacedDigit()
+                                .foregroundColor(up ? BevelColors.emeraldEnd : BevelColors.coralHigh)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(up ? BevelColors.greenSoftBg : BevelColors.coralSoftBg))
+                        }
+
+                        Spacer()
+
+                        Text(est.isMultiLoadProfile ? "Calibrado (\(est.distinctLoadsCount) cargas)" : "1 carga · haz otra")
+                            .font(ImprovingFont.microLabel(9))
+                            .foregroundColor(est.isMultiLoadProfile ? BevelColors.skyBlue : BevelColors.textMuted)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(est.isMultiLoadProfile ? BevelColors.skySoftBg : BevelColors.cardSubtle))
+                    }
+
+                    // Load-Velocity Regression Curve Canvas
+                    LoadVelocityProfileCanvas(estimate: est)
+                        .frame(height: 112)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.cardSubtle))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+
+                    // Actionable Load Suggestion + 1-Tap Apply
+                    HStack(alignment: .center, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(est.recommendationHeadline)
+                                .font(ImprovingFont.cardTitle(13.5))
+                                .foregroundColor(est.suggestedDeltaKg > 0 ? BevelColors.emeraldEnd : (est.suggestedDeltaKg < 0 ? BevelColors.amberStart : BevelColors.skyBlue))
+                            Text(est.recommendationDetail)
+                                .font(ImprovingFont.caption(11))
+                                .foregroundColor(BevelColors.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 4)
+                        if abs(est.suggestedDeltaKg) >= 1.0 {
+                            Button {
+                                live.applySuggestedLoad(store: store)
+                                weightInput = live.selectedWeightKg
+                            } label: {
+                                Text("Aplicar\n\(formatKgEs(est.suggestedLoadKg)) kg")
+                                    .font(ImprovingFont.caption(11))
+                                    .fontWeight(.bold)
+                                    .multilineTextAlignment(.center)
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 8)
+                                    .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.emeraldEnd))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(14)
+            } else {
+                HStack(spacing: 10) {
+                    Image(systemName: "chart.xyaxis.line")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundColor(BevelColors.skyBlue)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("PERFIL CARGA-VELOCIDAD Y 1RM DE HOY")
+                            .font(ImprovingFont.microLabel(9.5))
+                            .foregroundColor(BevelColors.textMuted)
+                        Text("Haz 2 series de calentamiento con pesos distintos para calcular tu 1RM real de hoy (ajustado al SNC) sin tirar máximos.")
+                            .font(ImprovingFont.caption(11.5))
+                            .foregroundColor(BevelColors.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(13)
+            }
+        }
+    }
+
     // MARK: - 4. Phase 3 · Smart HRR Rest Card
 
     private func smartHrrRestCard(_ rest: SmartHrrRestState) -> some View {
@@ -579,60 +875,158 @@ struct LiveStrengthVbtScreen: View {
         )
     }
 
-    // MARK: - 5. Phase 3 · Bi-Wrist Asymmetry Radar Card (WHOOP Left + Apple Watch Right)
+    // MARK: - 5. 200 Hz Bilateral Asymmetry & Collapse Radar Card (WHOOP 100 Hz + Watch 100 Hz)
 
     private var biWristAsymmetryCard: some View {
         let asym = live.liveAsymmetryPct ?? 0.0
         let absAsym = abs(asym)
-        let tone: Color = absAsym >= 10.0 ? BevelColors.coralHigh : (absAsym >= 6.0 ? BevelColors.amberStart : BevelColors.emeraldEnd)
+        let tone: Color = (live.liveCollapseRepNumber != nil || absAsym >= 10.0)
+            ? BevelColors.coralHigh
+            : (absAsym >= 6.0 ? BevelColors.amberStart : BevelColors.emeraldEnd)
         let normalizedOffset = min(max(asym / 25.0, -1.0), 1.0)
+        let leftSensorTag = live.whoopWristSide == .left ? "IZQ · WHOOP 100 Hz" : "IZQ · WATCH \(max(live.watchSampleRateHz, 50)) Hz"
+        let rightSensorTag = live.whoopWristSide == .left ? "DER · WATCH \(max(live.watchSampleRateHz, 50)) Hz" : "DER · WHOOP 100 Hz"
 
         return BevelCard(cornerRadius: 18) {
-            VStack(alignment: .leading, spacing: 9) {
-                HStack {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
                     Image(systemName: "arrow.left.and.right.circle.fill")
                         .font(.system(size: 14, weight: .bold))
-                        .foregroundColor(tone)
-                    Text("FUSIÓN BI-MUÑECA · ASIMETRÍA IZQ / DER")
+                        .foregroundColor(live.dualWristFusionActive ? tone : BevelColors.textMuted)
+                    Text("LABORATORIO BILATERAL 200 Hz")
                         .font(ImprovingFont.microLabel(10))
                         .foregroundColor(BevelColors.textMuted)
                     Spacer()
-                    Text(String(format: "%.0f %% · %@", absAsym, live.liveAsymmetrySide ?? "Equilibrado"))
-                        .font(ImprovingFont.caption(11.5))
-                        .fontWeight(.bold)
-                        .foregroundColor(tone)
-                }
-
-                GeometryReader { geo in
-                    let mid = geo.size.width * 0.5
-                    let indicatorX = mid + CGFloat(normalizedOffset) * (geo.size.width * 0.44)
-                    ZStack {
-                        Capsule().fill(BevelColors.cardSubtle).frame(height: 8)
-                        Rectangle().fill(BevelColors.textMuted.opacity(0.5)).frame(width: 1.5, height: 14).position(x: mid, y: 10)
-                        Circle()
-                            .fill(tone)
-                            .frame(width: 14, height: 14)
-                            .position(x: indicatorX, y: 10)
+                    Button {
+                        live.toggleWhoopWristSide(store: store)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.left.arrow.right")
+                                .font(.system(size: 9.5, weight: .bold))
+                            Text(live.whoopWristSide.shortConfigLabel)
+                                .font(ImprovingFont.microLabel(9))
+                        }
+                        .foregroundColor(BevelColors.skyBlue)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(BevelColors.skySoftBg))
                     }
+                    .buttonStyle(.plain)
                 }
-                .frame(height: 20)
 
+                if live.dualWristFusionActive || live.liveAsymmetryPct != nil {
+                    // Live Left vs Right Velocity Meters + Phase Lag
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(leftSensorTag)
+                                .font(ImprovingFont.microLabel(8.5))
+                                .foregroundColor(BevelColors.textMuted)
+                            Text(live.liveLeftVelMs > 0 ? String(format: "%.2f m/s", live.liveLeftVelMs) : "--")
+                                .font(ImprovingFont.cardTitle(16))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.skyBlue)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(9)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+
+                        VStack(spacing: 2) {
+                            Text(String(format: "%.0f %%", absAsym))
+                                .font(ImprovingFont.cardTitle(15))
+                                .monospacedDigit()
+                                .foregroundColor(tone)
+                            if let lag = live.livePhaseLagMs, abs(lag) >= 15 {
+                                Text("\(lag > 0 ? "+" : "")\(lag) ms")
+                                    .font(ImprovingFont.microLabel(8.5))
+                                    .monospacedDigit()
+                                    .foregroundColor(abs(lag) >= 75 ? BevelColors.coralHigh : BevelColors.textSecondary)
+                            } else {
+                                Text(live.liveAsymmetrySide ?? "Simétrico")
+                                    .font(ImprovingFont.microLabel(8.5))
+                                    .foregroundColor(tone)
+                            }
+                        }
+                        .frame(minWidth: 74)
+
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(rightSensorTag)
+                                .font(ImprovingFont.microLabel(8.5))
+                                .foregroundColor(BevelColors.textMuted)
+                            Text(live.liveRightVelMs > 0 ? String(format: "%.2f m/s", live.liveRightVelMs) : "--")
+                                .font(ImprovingFont.cardTitle(16))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.emeraldEnd)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(9)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                    }
+
+                    // Balance Needle Gauge
+                    GeometryReader { geo in
+                        let mid = geo.size.width * 0.5
+                        let indicatorX = mid + CGFloat(normalizedOffset) * (geo.size.width * 0.44)
+                        ZStack {
+                            Capsule().fill(BevelColors.cardSubtle).frame(height: 8)
+                            Rectangle().fill(BevelColors.textMuted.opacity(0.5)).frame(width: 1.5, height: 14).position(x: mid, y: 10)
+                            Circle()
+                                .fill(tone)
+                                .frame(width: 14, height: 14)
+                                .position(x: indicatorX, y: 10)
+                        }
+                    }
+                    .frame(height: 20)
+
+                    // Unilateral Arm Collapse Injury-Prevention Alert!
+                    if let alertMsg = live.liveAsymmetryCollapseAlert {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundColor(BevelColors.coralHigh)
+                            Text(alertMsg)
+                                .font(ImprovingFont.caption(11.5))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.textPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(9)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.coralSoftBg))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .strokeBorder(BevelColors.coralHigh.opacity(0.45), lineWidth: 0.9)
+                        )
+                    }
+                } else {
+                    Text("Inicia la sesión de Fuerza en tu Apple Watch (en la muñeca contraria a la WHOOP) para leer ambos acelerómetros a 100 Hz sincronizados al ms y detectar qué brazo colapsa primero.")
+                        .font(ImprovingFont.caption(11.5))
+                        .foregroundColor(BevelColors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                // Toggle for Mid-Set Asymmetry Collapse Haptic Warning
                 HStack {
-                    Text("IZQ · WHOOP 4.0")
-                        .font(ImprovingFont.microLabel(9.5))
-                        .foregroundColor(BevelColors.textMuted)
+                    Image(systemName: live.asymmetryHapticAlertEnabled ? "bell.badge.fill" : "bell.slash")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(live.asymmetryHapticAlertEnabled ? BevelColors.coralHigh : BevelColors.textMuted)
+                    Text("Vibrar WHOOP si un brazo colapsa ≥12 %")
+                        .font(ImprovingFont.caption(11))
+                        .foregroundColor(BevelColors.textSecondary)
                     Spacer()
-                    Text("0 %")
-                        .font(ImprovingFont.microLabel(9.5))
-                        .foregroundColor(BevelColors.textMuted)
-                    Spacer()
-                    Text("DER · APPLE WATCH")
-                        .font(ImprovingFont.microLabel(9.5))
-                        .foregroundColor(BevelColors.textMuted)
+                    Toggle("", isOn: Binding(
+                        get: { live.asymmetryHapticAlertEnabled },
+                        set: { live.setAsymmetryHapticAlertEnabled($0) }
+                    ))
+                    .labelsHidden()
+                    .scaleEffect(0.8)
                 }
             }
             .padding(14)
         }
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(live.liveAsymmetryCollapseAlert != nil ? BevelColors.coralHigh.opacity(0.6) : Color.clear, lineWidth: 1.0)
+        )
     }
 
     // MARK: - 6. Live In-Progress Rep Strip
@@ -647,21 +1041,39 @@ struct LiveStrengthVbtScreen: View {
                     HStack(spacing: 8) {
                         ForEach(live.currentSetReps) { rep in
                             VStack(spacing: 3) {
-                                Text("R\(rep.repNumber)")
-                                    .font(ImprovingFont.microLabel(9.5))
-                                    .foregroundColor(BevelColors.textMuted)
+                                HStack(spacing: 2) {
+                                    Text("R\(rep.repNumber)")
+                                        .font(ImprovingFont.microLabel(9.5))
+                                        .foregroundColor(rep.isAsymmetryCollapseRep ? BevelColors.coralHigh : BevelColors.textMuted)
+                                    if rep.isAsymmetryCollapseRep {
+                                        Image(systemName: "exclamationmark.triangle.fill")
+                                            .font(.system(size: 8.5))
+                                            .foregroundColor(BevelColors.coralHigh)
+                                    }
+                                }
                                 Text(String(format: "%.2f", rep.concentricMeanVelMs))
                                     .font(ImprovingFont.cardTitle(13.5))
                                     .monospacedDigit()
                                     .foregroundColor(velocityColor(velLoss: rep.velocityLossPct))
-                                Text("\(rep.depthPct)%")
-                                    .font(ImprovingFont.microLabel(9.5))
-                                    .monospacedDigit()
-                                    .foregroundColor(rep.isPartialRep ? BevelColors.amberStart : BevelColors.textSecondary)
+                                if let asym = rep.asymmetryPct {
+                                    Text(String(format: "Δ%.0f%%", abs(asym)))
+                                        .font(ImprovingFont.microLabel(8.5))
+                                        .monospacedDigit()
+                                        .foregroundColor(rep.isAsymmetryCollapseRep ? BevelColors.coralHigh : BevelColors.skyBlue)
+                                } else {
+                                    Text("\(rep.depthPct)%")
+                                        .font(ImprovingFont.microLabel(9.5))
+                                        .monospacedDigit()
+                                        .foregroundColor(rep.isPartialRep ? BevelColors.amberStart : BevelColors.textSecondary)
+                                }
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 7)
-                            .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                            .background(RoundedRectangle(cornerRadius: 10).fill(rep.isAsymmetryCollapseRep ? BevelColors.coralSoftBg : BevelColors.cardSubtle))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .strokeBorder(rep.isAsymmetryCollapseRep ? BevelColors.coralHigh.opacity(0.6) : Color.clear, lineWidth: 1.0)
+                            )
                         }
                     }
                 }
@@ -722,6 +1134,23 @@ struct LiveStrengthVbtScreen: View {
                                                         .padding(.vertical, 2)
                                                         .background(Capsule().fill(BevelColors.skySoftBg))
                                                 }
+                                                if let cRep = s.vbtTelemetry?.collapseRepNumber {
+                                                    Text("Colapso R\(cRep)")
+                                                        .font(ImprovingFont.microLabel(8.5))
+                                                        .foregroundColor(BevelColors.coralHigh)
+                                                        .padding(.horizontal, 5)
+                                                        .padding(.vertical, 2)
+                                                        .background(Capsule().fill(BevelColors.coralSoftBg))
+                                                }
+                                                if let est1Rm = s.vbtTelemetry?.dailyEstimated1RmKg, est1Rm > 0 {
+                                                    Text("1RM \(formatKgEs(est1Rm))")
+                                                        .font(ImprovingFont.microLabel(8.5))
+                                                        .monospacedDigit()
+                                                        .foregroundColor(BevelColors.emeraldEnd)
+                                                        .padding(.horizontal, 5)
+                                                        .padding(.vertical, 2)
+                                                        .background(Capsule().fill(BevelColors.greenSoftBg))
+                                                }
                                             }
                                             if let vbt = s.vbtTelemetry {
                                                 Text(String(format: "%.2f m/s · ROM %d%% · RIR %d · Calidad %d%%", vbt.meanConcentricVelMs, vbt.avgDepthPct, vbt.estimatedRir, vbt.formQualityScore))
@@ -774,48 +1203,10 @@ struct LiveStrengthVbtScreen: View {
         .opacity((live.totalCompletedSetsCount == 0 && live.currentSetReps.isEmpty) ? 0.45 : 1.0)
     }
 
-    // MARK: - Catalog Picker Sheet
-
-    private var liveCatalogPickerSheet: some View {
-        let q = catalogQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let filtered = q.isEmpty
-            ? StrengthCatalogExercise.all
-            : StrengthCatalogExercise.all.filter {
-                $0.name.lowercased().contains(q) || $0.category.lowercased().contains(q)
-            }
-        return NavigationStack {
-            List(filtered) { item in
-                Button {
-                    exerciseInput = item.name
-                    weightInput = item.defaultWeightKg
-                    live.selectCatalogExercise(item, store: store)
-                    showCatalogPicker = false
-                } label: {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.name)
-                                .font(ImprovingFont.cardTitle(14.5))
-                                .foregroundColor(BevelColors.textPrimary)
-                            Text("\(item.category) · \(item.equipment)")
-                                .font(ImprovingFont.caption(11.5))
-                                .foregroundColor(BevelColors.textSecondary)
-                        }
-                        Spacer()
-                        Text(item.defaultWeightKg > 0 ? "\(Int(item.defaultWeightKg)) kg" : "Corporal")
-                            .font(ImprovingFont.caption(12))
-                            .foregroundColor(BevelColors.skyBlue)
-                    }
-                }
-            }
-            .searchable(text: $catalogQuery, prompt: "Buscar ejercicio (ej. Remo, Press…)")
-            .navigationTitle("Elegir ejercicio")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Cerrar") { showCatalogPicker = false }
-                }
-            }
-        }
+    private func formatKgEs(_ value: Double) -> String {
+        let r = (value * 10.0).rounded() / 10.0
+        if abs(r - r.rounded()) < 0.05 { return "\(Int(r.rounded()))" }
+        return String(format: "%.1f", r).replacingOccurrences(of: ".", with: ",")
     }
 
     // MARK: - Small UI Helpers
@@ -993,6 +1384,75 @@ private struct LiveVbtPhaseCanvas: View {
     }
 }
 
+// MARK: - Load-Velocity Profile (LVP) Regression Canvas
+
+private struct LoadVelocityProfileCanvas: View {
+    let estimate: VbtDaily1RmEstimate
+
+    var body: some View {
+        Canvas { ctx, size in
+            let padL: CGFloat = 14
+            let padR: CGFloat = 16
+            let padT: CGFloat = 14
+            let padB: CGFloat = 18
+            let w = max(size.width - padL - padR, 1)
+            let h = max(size.height - padT - padB, 1)
+
+            let minPtLoad = estimate.points.map(\.loadKg).min() ?? 0.0
+            let maxLoad = max(estimate.daily1RmKg * 1.06, estimate.suggestedLoadKg * 1.1, minPtLoad + 20.0)
+            let minLoad = max(0.0, min(minPtLoad * 0.78, estimate.daily1RmKg * 0.30))
+            let loadSpan = max(maxLoad - minLoad, 10.0)
+
+            let maxPtVel = estimate.points.map(\.bestVelMs).max() ?? 0.9
+            let maxVel = max(maxPtVel * 1.18, estimate.targetZoneVelMs * 1.2, 0.85)
+            let minVel = max(0.05, estimate.mvtMs * 0.65)
+            let velSpan = max(maxVel - minVel, 0.35)
+
+            func xy(load: Double, vel: Double) -> CGPoint {
+                let nx = min(max((load - minLoad) / loadSpan, 0.0), 1.0)
+                let ny = min(max((vel - minVel) / velSpan, 0.0), 1.0)
+                return CGPoint(x: padL + w * CGFloat(nx), y: padT + h * CGFloat(1.0 - ny))
+            }
+
+            // MVT horizontal threshold dashed line (1RM velocity ceiling)
+            let mvtY = xy(load: minLoad, vel: estimate.mvtMs).y
+            var mvtLine = Path()
+            mvtLine.move(to: CGPoint(x: padL, y: mvtY))
+            mvtLine.addLine(to: CGPoint(x: padL + w, y: mvtY))
+            ctx.stroke(mvtLine, with: .color(BevelColors.coralHigh.opacity(0.45)), style: StrokeStyle(lineWidth: 1.0, dash: [4, 4]))
+
+            // Linear regression line connecting leftmost load down to Daily 1RM at MVT
+            let startVel = max(estimate.mvtMs, min(maxVel, estimate.mvtMs + abs(estimate.regressionSlope) * max(estimate.daily1RmKg - minLoad, 0.0)))
+            let pStart = xy(load: minLoad, vel: startVel)
+            let pEnd = xy(load: estimate.daily1RmKg, vel: estimate.mvtMs)
+            var regPath = Path()
+            regPath.move(to: pStart)
+            regPath.addLine(to: pEnd)
+            ctx.stroke(
+                regPath,
+                with: .color(BevelColors.skyBlue.opacity(0.85)),
+                style: StrokeStyle(lineWidth: 2.0, lineCap: .round, dash: estimate.isMultiLoadProfile ? [] : [5, 4])
+            )
+
+            // Suggested next-set target load dot (emerald halo)
+            let pTarget = xy(load: estimate.suggestedLoadKg, vel: estimate.targetZoneVelMs)
+            ctx.fill(Path(ellipseIn: CGRect(x: pTarget.x - 7, y: pTarget.y - 7, width: 14, height: 14)), with: .color(BevelColors.emeraldEnd.opacity(0.24)))
+            ctx.fill(Path(ellipseIn: CGRect(x: pTarget.x - 3.8, y: pTarget.y - 3.8, width: 7.6, height: 7.6)), with: .color(BevelColors.emeraldEnd))
+
+            // Daily 1RM intersection marker (coral diamond/dot on MVT line)
+            ctx.fill(Path(ellipseIn: CGRect(x: pEnd.x - 4.5, y: pEnd.y - 4.5, width: 9, height: 9)), with: .color(BevelColors.coralHigh))
+
+            // Today's observed set points (bright white + sky stroke)
+            for pt in estimate.points {
+                let c = xy(load: pt.loadKg, vel: pt.bestVelMs)
+                let dot = Path(ellipseIn: CGRect(x: c.x - 4, y: c.y - 4, width: 8, height: 8))
+                ctx.fill(dot, with: .color(.white))
+                ctx.stroke(dot, with: .color(BevelColors.skyBlue), lineWidth: 1.8)
+            }
+        }
+    }
+}
+
 // MARK: - Complete Detail Sheet When Clicking Any Finished Set
 
 struct CompletedSetVbtDetailSheet: View {
@@ -1034,6 +1494,9 @@ struct CompletedSetVbtDetailSheet: View {
                             savedPhaseChartCard(vbt)
                         }
                         metricsGridCard(vbt)
+                        if vbt.dailyEstimated1RmKg != nil {
+                            daily1RmSnapshotCard(vbt)
+                        }
                         if vbt.dualWristFusionUsed {
                             biWristDetailCard(vbt)
                         }
@@ -1340,14 +1803,57 @@ struct CompletedSetVbtDetailSheet: View {
         }
     }
 
-    private func biWristDetailCard(_ vbt: VbtSetTelemetry) -> some View {
-        let asym = vbt.avgAsymmetryPct ?? 0
-        let absA = abs(asym)
-        let color: Color = absA >= 10 ? BevelColors.coralHigh : (absA >= 6 ? BevelColors.amberStart : BevelColors.emeraldEnd)
+    private func daily1RmSnapshotCard(_ vbt: VbtSetTelemetry) -> some View {
+        let rm = vbt.dailyEstimated1RmKg ?? 0
+        let rmText = abs(rm - rm.rounded()) < 0.05 ? "\(Int(rm.rounded())) kg" : String(format: "%.1f kg", rm).replacingOccurrences(of: ".", with: ",")
         return BevelCard(cornerRadius: 18) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("FUSIÓN BI-MUÑECA (WHOOP IZQ + WATCH DER)")
+                    Image(systemName: "chart.xyaxis.line")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(BevelColors.emeraldEnd)
+                    Text("1RM DIARIO ESTIMADO AL CERRAR SERIE")
+                        .font(ImprovingFont.microLabel(10))
+                        .foregroundColor(BevelColors.textMuted)
+                    Spacer()
+                    if let dPct = vbt.readinessDeltaPct {
+                        Text(String(format: "%@%.1f %% vs media", dPct >= 0 ? "+" : "", dPct))
+                            .font(ImprovingFont.caption(11))
+                            .fontWeight(.bold)
+                            .foregroundColor(dPct >= 0 ? BevelColors.emeraldEnd : BevelColors.coralHigh)
+                    }
+                }
+                HStack(spacing: 10) {
+                    metricTile("1RM del día", rmText, vbt.baseline1RmKg.map { String(format: "Media %.1f kg", $0) } ?? "Sin tirada máxima", BevelColors.emeraldEnd)
+                    if let nextW = vbt.suggestedNextWeightKg {
+                        metricTile("Carga sugerida", String(format: "%.1f kg", nextW).replacingOccurrences(of: ".", with: ","), vbt.targetVelocityLossPct.map { "Meta −\(Int($0)) % VL" } ?? "Ajuste LVP", BevelColors.skyBlue)
+                    }
+                }
+                if let summary = vbt.loadSuggestionSummary, !summary.isEmpty {
+                    Text(summary)
+                        .font(ImprovingFont.caption(11.5))
+                        .foregroundColor(BevelColors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(14)
+        }
+    }
+
+    private func biWristDetailCard(_ vbt: VbtSetTelemetry) -> some View {
+        let asym = vbt.avgAsymmetryPct ?? 0
+        let absA = abs(asym)
+        let color: Color = (vbt.collapseRepNumber != nil || absA >= 10)
+            ? BevelColors.coralHigh
+            : (absA >= 6 ? BevelColors.amberStart : BevelColors.emeraldEnd)
+        let sideCfg = vbt.whoopWristSide ?? .left
+        let leftTitle = sideCfg == .left ? "Izquierda (WHOOP)" : "Izquierda (Watch)"
+        let rightTitle = sideCfg == .left ? "Derecha (Watch)" : "Derecha (WHOOP)"
+
+        return BevelCard(cornerRadius: 18) {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack {
+                    Text("LABORATORIO BILATERAL 200 Hz")
                         .font(ImprovingFont.microLabel(10))
                         .foregroundColor(BevelColors.textMuted)
                     Spacer()
@@ -1358,17 +1864,45 @@ struct CompletedSetVbtDetailSheet: View {
                 }
                 HStack(spacing: 10) {
                     metricTile(
-                        "Izquierda (WHOOP)",
+                        leftTitle,
                         vbt.leftMeanVelMs.map { String(format: "%.2f m/s", $0) } ?? "--",
                         vbt.leftAvgRomCm.map { String(format: "ROM %.0f cm", $0) } ?? "",
                         BevelColors.skyBlue
                     )
                     metricTile(
-                        "Derecha (Watch)",
+                        rightTitle,
                         vbt.rightMeanVelMs.map { String(format: "%.2f m/s", $0) } ?? "--",
                         vbt.rightAvgRomCm.map { String(format: "ROM %.0f cm", $0) } ?? "",
                         BevelColors.emeraldEnd
                     )
+                }
+
+                if vbt.maxAsymmetryPct != nil || vbt.avgPhaseLagMs != nil {
+                    HStack(spacing: 10) {
+                        if let maxA = vbt.maxAsymmetryPct {
+                            metricTile("Pico de asimetría", String(format: "%.0f %%", maxA), vbt.collapseRepNumber.map { "Colapso en Rep \($0)" } ?? "Sin colapso", maxA >= 10 ? BevelColors.coralHigh : BevelColors.emeraldEnd)
+                        }
+                        if let lag = vbt.avgPhaseLagMs {
+                            let lagSign = lag > 0 ? "+" : ""
+                            let lagSide = abs(lag) < 15 ? "Sincronizado" : (lag > 0 ? "Derecha retrasada" : "Izquierda retrasada")
+                            metricTile("Desfase inter-brazo", "\(lagSign)\(lag) ms", lagSide, abs(lag) >= 75 ? BevelColors.coralHigh : BevelColors.skyBlue)
+                        }
+                    }
+                }
+
+                if let alert = vbt.asymmetryAlertMessage, !alert.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(BevelColors.coralHigh)
+                        Text(alert)
+                            .font(ImprovingFont.caption(11.5))
+                            .foregroundColor(BevelColors.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.coralSoftBg))
                 }
             }
             .padding(14)
@@ -1387,11 +1921,11 @@ struct CompletedSetVbtDetailSheet: View {
                         Text("R\(rep.repNumber)")
                             .font(ImprovingFont.cardTitle(13))
                             .monospacedDigit()
-                            .foregroundColor(BevelColors.textPrimary)
+                            .foregroundColor(rep.isAsymmetryCollapseRep ? BevelColors.coralHigh : BevelColors.textPrimary)
                             .frame(width: 28, alignment: .leading)
 
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
+                            HStack(spacing: 5) {
                                 Text(String(format: "%.2f m/s", rep.concentricMeanVelMs))
                                     .font(ImprovingFont.cardTitle(13))
                                     .monospacedDigit()
@@ -1401,6 +1935,14 @@ struct CompletedSetVbtDetailSheet: View {
                                         .font(ImprovingFont.caption(10.5))
                                         .monospacedDigit()
                                         .foregroundColor(BevelColors.textMuted)
+                                }
+                                if rep.isAsymmetryCollapseRep {
+                                    Text("COLAPSO")
+                                        .font(ImprovingFont.microLabel(8.5))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1.5)
+                                        .background(Capsule().fill(BevelColors.coralHigh))
                                 }
                                 if rep.isPartialRep {
                                     Text("PARCIAL")
@@ -1422,6 +1964,13 @@ struct CompletedSetVbtDetailSheet: View {
                             Text(String(format: "Tempo %.1fs exc / %.1fs con · %d W", rep.eccentricDurationSec, rep.concentricDurationSec, Int(rep.peakPowerW)))
                                 .font(ImprovingFont.caption(10.5))
                                 .foregroundColor(BevelColors.textSecondary)
+                            if let lV = rep.leftVelMs, let rV = rep.rightVelMs, let asym = rep.asymmetryPct {
+                                let lagPart = rep.phaseLagMs.map { abs($0) >= 15 ? " · \($0 > 0 ? "+" : "")\($0) ms" : "" } ?? ""
+                                Text(String(format: "Izq %.2f · Der %.2f m/s · Δ%.0f%%%@", lV, rV, abs(asym), lagPart))
+                                    .font(ImprovingFont.caption(10))
+                                    .monospacedDigit()
+                                    .foregroundColor(rep.isAsymmetryCollapseRep ? BevelColors.coralHigh : BevelColors.skyBlue)
+                            }
                         }
 
                         Spacer()
@@ -1440,7 +1989,11 @@ struct CompletedSetVbtDetailSheet: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                    .background(RoundedRectangle(cornerRadius: 10).fill(rep.isAsymmetryCollapseRep ? BevelColors.coralSoftBg.opacity(0.65) : BevelColors.cardSubtle))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .strokeBorder(rep.isAsymmetryCollapseRep ? BevelColors.coralHigh.opacity(0.45) : Color.clear, lineWidth: 0.9)
+                    )
                 }
             }
             .padding(14)

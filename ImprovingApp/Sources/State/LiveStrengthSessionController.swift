@@ -40,21 +40,32 @@ final class LiveStrengthSessionController {
     var liveActiveKcal: Int = 0
     var liveZoneIndex: Int = 0
 
-    // Current exercise & weight (user only inputs exercise name + weight!)
-    var selectedExerciseName: String = "Remo con mancuerna"
-    var selectedWeightKg: Double = 20.0
-    var selectedMuscle: MuscleGroupKind = .dorsales
-    var selectedSecondaryMuscles: [MuscleGroupKind] = [.biceps, .espaldaAlta]
+    // Current exercise & weight (free-text AI-interpreted — zero forced catalog!)
+    var selectedExerciseName: String = "Press banca"
+    var selectedWeightKg: Double = 60.0
+    var selectedMuscle: MuscleGroupKind = .pectorales
+    var selectedSecondaryMuscles: [MuscleGroupKind] = [.triceps, .hombros]
+    var activeAiProfile: VbtAiExerciseProfile? = nil
+    var isInterpretingExerciseWithAI: Bool = false
+    var aiInterpretationStatusText: String? = nil
+    var recentCustomExercises: [String] = []
 
-    // Active sensors (Phase 1 WHOOP 100 Hz + Phase 3 Watch 50 Hz Bi-Wrist)
+    // Configurable 200 Hz Bilateral Wrist Side & Mid-Set Haptic Target (RIR / Velocity-Loss)
+    var whoopWristSide: WhoopWristSide = .left
+    var trainingGoal: VbtTrainingGoal = .strength
+    var asymmetryHapticAlertEnabled: Bool = true
+    var targetVlReachedBannerText: String? = nil
+
+    // Active sensors (200 Hz Bilateral: WHOOP 100 Hz + Apple Watch 100 Hz)
     var isRepDetectionArmed: Bool = true
     var whoopImuStreaming: Bool = false
     var whoopPacketsReceived: Int = 0
     var watchMotionActive: Bool = false
+    var watchSampleRateHz: Int = 100
     var dualWristFusionActive: Bool = false
     var activeSensorsBadge: String = "Esperando sensor"
 
-    // Real-time Phase 1 VBT waveform & rep telemetry
+    // Real-time VBT waveform & rep telemetry
     var currentPhase: StrengthRepPhase = .rest
     var liveWavePoints: [LiveVbtWavePoint] = []
     var currentSetReps: [VbtRepMetric] = []
@@ -64,10 +75,19 @@ final class LiveStrengthSessionController {
     var livePeakPowerW: Double = 0.0
     var liveVelocityLossPct: Double = 0.0
 
-    // Real-time Phase 3 Bi-Wrist Asymmetry & Smart HRR Rest
+    // Real-time 200 Hz Bilateral Asymmetry, Phase Lag, Collapse Detector & Smart HRR Rest
     var liveAsymmetryPct: Double? = nil
     var liveAsymmetrySide: String? = nil
+    var liveLeftVelMs: Double = 0.0
+    var liveRightVelMs: Double = 0.0
+    var livePhaseLagMs: Int? = nil
+    var liveCollapseRepNumber: Int? = nil
+    var liveWeakerSideLabel: String? = nil
+    var liveAsymmetryCollapseAlert: String? = nil
     var smartRest: SmartHrrRestState? = nil
+
+    // Load-Velocity Profile & Automatic Daily 1RM (Zero Max Testing!)
+    var daily1RmEstimate: VbtDaily1RmEstimate? = nil
 
     // Recorded exercises & completed sets (with exact workout timestamps + full VbtSetTelemetry!)
     var recordedExercises: [WorkoutExerciseEntry] = []
@@ -75,6 +95,9 @@ final class LiveStrengthSessionController {
     // Non-tracked internal engines & timers
     @ObservationIgnored private let coordinator = DualWristVbtCoordinator()
     @ObservationIgnored private var tickTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var aiInterpretTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var aiInterpretToken: Int = 0
+    @ObservationIgnored private var aiProfileCache: [String: VbtAiExerciseProfile] = [:]
     @ObservationIgnored private var lastSetEndedAt: Date? = nil
     @ObservationIgnored private var lastSetPeakHrBpm: Int = 0
     @ObservationIgnored private var lastSetVelocityLossPct: Double = 0.0
@@ -82,6 +105,7 @@ final class LiveStrengthSessionController {
     @ObservationIgnored private var lastCompletedSetId: String? = nil
     @ObservationIgnored private var didNotifyRestReadyForCurrentRest: Bool = false
     @ObservationIgnored private var didNotifyVelocityLossHapticForCurrentSet: Bool = false
+    @ObservationIgnored private var didNotifyAsymmetryCollapseForCurrentSet: Bool = false
     @ObservationIgnored private weak var activeStoreRef: ImprovingStore? = nil
     @ObservationIgnored private var lastCapturedRestBeforeSec: Int? = nil
     @ObservationIgnored private var hrSumBpm: Double = 0
@@ -91,9 +115,14 @@ final class LiveStrengthSessionController {
 
     @ObservationIgnored private(set) var pendingArchives: [PendingLiveVbtArchive] = []
     private static let pendingArchiveKey = "improving.live_vbt_pending_archives.v1"
+    private static let aiProfileCacheKey = "improving.live_vbt_ai_profiles.v1"
+    private static let whoopWristSideKey = "improving.live_vbt_whoop_wrist_side.v1"
+    private static let trainingGoalKey = "improving.live_vbt_training_goal.v1"
+    private static let asymmetryHapticKey = "improving.live_vbt_asym_haptic.v1"
 
     init() {
         loadPendingArchives()
+        loadUserPreferencesAndAiCache()
     }
 
     var totalCompletedSetsCount: Int {
@@ -148,6 +177,13 @@ final class LiveStrengthSessionController {
         self.liveVelocityLossPct = 0.0
         self.liveAsymmetryPct = nil
         self.liveAsymmetrySide = nil
+        self.liveLeftVelMs = 0.0
+        self.liveRightVelMs = 0.0
+        self.livePhaseLagMs = nil
+        self.liveCollapseRepNumber = nil
+        self.liveWeakerSideLabel = nil
+        self.liveAsymmetryCollapseAlert = nil
+        self.targetVlReachedBannerText = nil
         self.smartRest = nil
         self.lastSetEndedAt = nil
         self.lastCapturedRestBeforeSec = nil
@@ -155,6 +191,7 @@ final class LiveStrengthSessionController {
         self.lastCompletedSetId = nil
         self.didNotifyRestReadyForCurrentRest = false
         self.didNotifyVelocityLossHapticForCurrentSet = false
+        self.didNotifyAsymmetryCollapseForCurrentSet = false
         self.activeStoreRef = store
         if store.liveBleTelemetry.isLiveOpticalStreaming {
             store.stopWhoopOpticalMonitor()
@@ -172,14 +209,21 @@ final class LiveStrengthSessionController {
         self.restingHrRef = store.restingHrBpm > 30 ? store.restingHrBpm : norms.restingHrExpected
         self.maxHrRef = Double(max(norms.maxHrBpm, 145))
 
+        refreshRecentCustomExercises(from: store)
+        let profile = resolveCachedOrLocalProfile(for: selectedExerciseName)
+        applyAiProfileLocally(profile, updateWeightIfExtracted: false, updateGoalIfSuggested: false, store: store)
+
         coordinator.resetSet(keepWaveHistory: false)
         coordinator.setCountingArmed(true)
         coordinator.configure(
             exerciseName: selectedExerciseName,
             weightKg: selectedWeightKg,
             userBodyMassKg: store.userProfile.weightKg,
-            whoopPlacement: store.effectiveWhoopPlacement
+            whoopPlacement: store.effectiveWhoopPlacement,
+            whoopWristSide: whoopWristSide,
+            aiProfile: activeAiProfile
         )
+        recomputeDaily1RmEstimate(store: store)
 
         self.isSessionActive = true
         ensureWhoopImuStreamingIfConnected(store: store)
@@ -237,15 +281,18 @@ final class LiveStrengthSessionController {
             updateLiveHeartRate(payload.liveHrBpm, zoneOverride: payload.liveZoneIndex)
         }
 
-        if let batch = payload.motionBatch, !batch.isEmpty {
-            let samples = batch.map {
+        let decodedBatch = payload.decodedMotionSamples()
+        if !decodedBatch.isEmpty {
+            let sr = payload.effectiveMotionSampleRateHz
+            if sr > 0 { watchSampleRateHz = sr }
+            let samples = decodedBatch.map {
                 SingleWristVbtProcessor.InputSample(
                     timestampSec: $0.t,
                     ax: $0.ax, ay: $0.ay, az: $0.az,
                     gx: $0.gx, gy: $0.gy, gz: $0.gz
                 )
             }
-            let result = coordinator.ingestWatchSamples(samples)
+            let result = coordinator.ingestWatchSamples(samples, sampleRateHz: watchSampleRateHz)
             refreshTelemetryFromCoordinator(newReps: result.newRepCount, shouldAutoClose: result.shouldAutoClose, store: store)
         } else {
             refreshSensorStatusBadges()
@@ -329,6 +376,7 @@ final class LiveStrengthSessionController {
               let sIdx = recordedExercises[exIdx].sets.firstIndex(where: { $0.id == setId }) else { return }
         recordedExercises[exIdx].sets[sIdx].weightKg = cleanWeight
         recordedExercises[exIdx].sets[sIdx].reps = cleanReps
+        recomputeDaily1RmEstimate(store: store)
         persistLiveDraftArchive(store: store)
         pushLiveActivityUpdate(force: true)
     }
@@ -380,7 +428,163 @@ final class LiveStrengthSessionController {
         updateLiveHeartRate(bpm, zoneOverride: nil)
     }
 
-    // MARK: - Exercise & Weight Configuration
+    // MARK: - AI Free-Text Exercise Interpreter, Wrist Side & Velocity-Loss Goal
+
+    func toggleWhoopWristSide(store: ImprovingStore) {
+        whoopWristSide = whoopWristSide.toggled
+        UserDefaults.standard.set(whoopWristSide.rawValue, forKey: Self.whoopWristSideKey)
+        coordinator.configure(
+            exerciseName: selectedExerciseName,
+            weightKg: selectedWeightKg,
+            userBodyMassKg: store.userProfile.weightKg,
+            whoopPlacement: store.effectiveWhoopPlacement,
+            whoopWristSide: whoopWristSide,
+            aiProfile: activeAiProfile
+        )
+        AppHaptics.selection()
+    }
+
+    func setTrainingGoal(_ goal: VbtTrainingGoal, store: ImprovingStore) {
+        trainingGoal = goal
+        UserDefaults.standard.set(goal.rawValue, forKey: Self.trainingGoalKey)
+        // Re-arm velocity-loss haptic if the user raises the target mid-set (e.g. from -20% to -30%)
+        if liveVelocityLossPct < goal.targetVelocityLossPct {
+            didNotifyVelocityLossHapticForCurrentSet = false
+            targetVlReachedBannerText = nil
+        }
+        recomputeDaily1RmEstimate(store: store)
+        AppHaptics.selection()
+    }
+
+    func setAsymmetryHapticAlertEnabled(_ enabled: Bool) {
+        asymmetryHapticAlertEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.asymmetryHapticKey)
+        AppHaptics.selection()
+    }
+
+    func applySuggestedLoad(store: ImprovingStore) {
+        guard let est = daily1RmEstimate else { return }
+        configureExercise(name: selectedExerciseName, weightKg: est.suggestedLoadKg, store: store)
+        AppHaptics.success()
+    }
+
+    /// Interprets ANY free-text exercise name or natural sentence (e.g. "Press inclinado en máquina convergente 70kg hipertrofia")
+    /// using live Gemini AI (with instant local biomechanical preview + persistent cache).
+    func interpretExerciseWithAI(query: String, store: ImprovingStore, forceRefresh: Bool = false) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        // 1. Instant local / cached profile so the 200 Hz sensor DSP is ready immediately (< 1 ms)
+        let localPreview = GeminiCoachService.interpretLiveVbtExerciseLocally(trimmed)
+        let cacheKey = VbtLoadVelocityEngine.normalizeExerciseKey(localPreview.canonicalName)
+        let changedExercise = VbtLoadVelocityEngine.normalizeExerciseKey(localPreview.canonicalName)
+            != VbtLoadVelocityEngine.normalizeExerciseKey(selectedExerciseName)
+        if changedExercise && !currentSetReps.isEmpty {
+            closeCurrentSetIfNeeded(store: store)
+        }
+
+        if !forceRefresh, let cached = aiProfileCache[cacheKey], cached.usedLiveAI {
+            var hydrated = cached
+            if let extractedW = localPreview.extractedWeightKg {
+                hydrated.extractedWeightKg = extractedW
+            }
+            applyAiProfileLocally(
+                hydrated,
+                updateWeightIfExtracted: localPreview.extractedWeightKg != nil,
+                updateGoalIfSuggested: trimmed.lowercased().contains("fuerza")
+                    || trimmed.lowercased().contains("hipertrofia")
+                    || trimmed.lowercased().contains("potencia")
+                    || trimmed.lowercased().contains("fallo"),
+                store: store
+            )
+            aiInterpretationStatusText = "Perfil IA en caché · MVT \(String(format: "%.2f", hydrated.mvtMs)) m/s"
+            return
+        }
+
+        let explicitGoalMentioned = trimmed.lowercased().contains("fuerza")
+            || trimmed.lowercased().contains("hipertrofia")
+            || trimmed.lowercased().contains("potencia")
+            || trimmed.lowercased().contains("fallo")
+            || trimmed.lowercased().contains("explosiv")
+
+        applyAiProfileLocally(
+            localPreview,
+            updateWeightIfExtracted: localPreview.extractedWeightKg != nil,
+            updateGoalIfSuggested: explicitGoalMentioned,
+            store: store
+        )
+
+        // 2. Async Live Gemini AI refinement (if cloud AI is enabled & key/keyless available)
+        aiInterpretTask?.cancel()
+        aiInterpretToken += 1
+        let token = aiInterpretToken
+        let apiKey = store.geminiApiKey
+        let model = store.selectedGeminiModel
+        let allowCloud = store.effectiveCloudAIAllowed
+        let allowKeyless = store.coachAIEngine.allowsCloudGemini && store.allowKeylessAIFallback
+
+        guard allowCloud && (!apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || allowKeyless) else {
+            aiInterpretationStatusText = "Perfil biomecánico local · MVT \(String(format: "%.2f", localPreview.mvtMs)) m/s"
+            return
+        }
+
+        isInterpretingExerciseWithAI = true
+        aiInterpretationStatusText = "Interpretando biomecánica con IA…"
+
+        aiInterpretTask = Task { @MainActor [weak self, weak store] in
+            let profile = await GeminiCoachService.shared.interpretLiveVbtExerciseWithAI(
+                exerciseQuery: trimmed,
+                apiKey: apiKey,
+                selectedModel: model,
+                allowCloudAI: allowCloud,
+                allowKeylessFallback: allowKeyless
+            )
+            guard let self, let store, self.aiInterpretToken == token, !Task.isCancelled else { return }
+            self.isInterpretingExerciseWithAI = false
+            self.cacheAiProfile(profile)
+            self.applyAiProfileLocally(
+                profile,
+                updateWeightIfExtracted: profile.extractedWeightKg != nil,
+                updateGoalIfSuggested: explicitGoalMentioned,
+                store: store
+            )
+            self.aiInterpretationStatusText = profile.usedLiveAI
+                ? "Interpretado por IA · MVT \(String(format: "%.2f", profile.mvtMs)) m/s"
+                : "Perfil biomecánico local · MVT \(String(format: "%.2f", profile.mvtMs)) m/s"
+            AppHaptics.selection()
+        }
+    }
+
+    private func applyAiProfileLocally(
+        _ profile: VbtAiExerciseProfile,
+        updateWeightIfExtracted: Bool,
+        updateGoalIfSuggested: Bool,
+        store: ImprovingStore
+    ) {
+        activeAiProfile = profile
+        selectedExerciseName = profile.canonicalName
+        if updateWeightIfExtracted, let w = profile.extractedWeightKg, w >= 0 {
+            selectedWeightKg = max((w * 2.0).rounded() / 2.0, 0.0)
+        }
+        if updateGoalIfSuggested {
+            trainingGoal = profile.suggestedGoal
+            UserDefaults.standard.set(trainingGoal.rawValue, forKey: Self.trainingGoalKey)
+        }
+        if let prim = profile.muscleBreakdown.first(where: \.isPrimary)?.muscle ?? profile.muscleBreakdown.first?.muscle {
+            selectedMuscle = prim
+            selectedSecondaryMuscles = profile.muscleBreakdown.filter { $0.muscle != prim }.map(\.muscle)
+        }
+        coordinator.configure(
+            exerciseName: selectedExerciseName,
+            weightKg: selectedWeightKg,
+            userBodyMassKg: store.userProfile.weightKg,
+            whoopPlacement: store.effectiveWhoopPlacement,
+            whoopWristSide: whoopWristSide,
+            aiProfile: profile
+        )
+        recomputeDaily1RmEstimate(store: store)
+        pushLiveActivityUpdate(force: true)
+    }
 
     func configureExercise(
         name: String,
@@ -391,7 +595,8 @@ final class LiveStrengthSessionController {
     ) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedName = trimmed.isEmpty ? selectedExerciseName : trimmed
-        let changedExercise = resolvedName.lowercased() != selectedExerciseName.lowercased()
+        let changedExercise = VbtLoadVelocityEngine.normalizeExerciseKey(resolvedName)
+            != VbtLoadVelocityEngine.normalizeExerciseKey(selectedExerciseName)
         if changedExercise && !currentSetReps.isEmpty {
             closeCurrentSetIfNeeded(store: store)
         }
@@ -399,12 +604,15 @@ final class LiveStrengthSessionController {
         selectedExerciseName = resolvedName
         selectedWeightKg = max((weightKg * 2.0).rounded() / 2.0, 0.0)
 
+        let resolvedProfile = resolveCachedOrLocalProfile(for: resolvedName)
+        activeAiProfile = resolvedProfile
+
         if let m = muscle {
             selectedMuscle = m
             selectedSecondaryMuscles = secondaryMuscles ?? []
-        } else if let cat = StrengthCatalogExercise.all.first(where: { $0.name.lowercased() == resolvedName.lowercased() }) {
-            selectedMuscle = cat.primaryMuscles.first ?? .dorsales
-            selectedSecondaryMuscles = cat.secondaryMuscles
+        } else if let prim = resolvedProfile.muscleBreakdown.first(where: \.isPrimary)?.muscle ?? resolvedProfile.muscleBreakdown.first?.muscle {
+            selectedMuscle = prim
+            selectedSecondaryMuscles = resolvedProfile.muscleBreakdown.filter { $0.muscle != prim }.map(\.muscle)
         } else {
             let inferred = inferMuscles(for: resolvedName)
             selectedMuscle = inferred.primary
@@ -415,8 +623,11 @@ final class LiveStrengthSessionController {
             exerciseName: selectedExerciseName,
             weightKg: selectedWeightKg,
             userBodyMassKg: store.userProfile.weightKg,
-            whoopPlacement: store.effectiveWhoopPlacement
+            whoopPlacement: store.effectiveWhoopPlacement,
+            whoopWristSide: whoopWristSide,
+            aiProfile: activeAiProfile
         )
+        recomputeDaily1RmEstimate(store: store)
         pushLiveActivityUpdate(force: true)
     }
 
@@ -430,12 +641,181 @@ final class LiveStrengthSessionController {
         )
     }
 
+    // MARK: - Load-Velocity Profile & Automatic Daily 1RM Recomputation
+
+    func recomputeDaily1RmEstimate(store: ImprovingStore) {
+        let profile = activeAiProfile ?? resolveCachedOrLocalProfile(for: selectedExerciseName)
+        let targetKey = VbtLoadVelocityEngine.normalizeExerciseKey(selectedExerciseName)
+        let todayIso = store.isoFormatter.string(from: startedAt)
+
+        // 1. Collect today's completed sets for this exercise (live session + any earlier today workouts)
+        var todayPoints: [VbtLoadVelocityEngine.ObservedSetPoint] = []
+        var setCounter = 0
+        for ex in recordedExercises where VbtLoadVelocityEngine.normalizeExerciseKey(ex.name) == targetKey {
+            for s in ex.sets where s.completed {
+                if let t = s.vbtTelemetry {
+                    setCounter += 1
+                    let bestV = max(t.firstRepVelMs, t.reps.map(\.concentricMeanVelMs).max() ?? t.meanConcentricVelMs)
+                    todayPoints.append(VbtLoadVelocityEngine.ObservedSetPoint(
+                        loadKg: s.weightKg,
+                        bestVelMs: bestV,
+                        setNumber: setCounter,
+                        isFromToday: true
+                    ))
+                }
+            }
+        }
+        if let todaySummary = store.realHistory[todayIso] {
+            for wk in todaySummary.workouts {
+                for ex in (wk.loggedExercises ?? []) where VbtLoadVelocityEngine.normalizeExerciseKey(ex.name) == targetKey {
+                    for s in ex.sets where s.completed {
+                        if let t = s.vbtTelemetry {
+                            // Avoid double-counting if already present in recordedExercises
+                            let alreadyInLive = recordedExercises.contains { rEx in
+                                rEx.sets.contains { $0.id == s.id }
+                            }
+                            if !alreadyInLive {
+                                setCounter += 1
+                                let bestV = max(t.firstRepVelMs, t.reps.map(\.concentricMeanVelMs).max() ?? t.meanConcentricVelMs)
+                                todayPoints.append(VbtLoadVelocityEngine.ObservedSetPoint(
+                                    loadKg: s.weightKg,
+                                    bestVelMs: bestV,
+                                    setNumber: setCounter,
+                                    isFromToday: true
+                                ))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Collect historical VBT sets (prior 90 days) for baseline 1RM comparison
+        var historicalPoints: [VbtLoadVelocityEngine.ObservedSetPoint] = []
+        for (iso, day) in store.realHistory where iso != todayIso {
+            for wk in day.workouts {
+                for ex in (wk.loggedExercises ?? []) where VbtLoadVelocityEngine.normalizeExerciseKey(ex.name) == targetKey {
+                    for s in ex.sets where s.completed {
+                        if let t = s.vbtTelemetry {
+                            let bestV = max(t.firstRepVelMs, t.reps.map(\.concentricMeanVelMs).max() ?? t.meanConcentricVelMs)
+                            historicalPoints.append(VbtLoadVelocityEngine.ObservedSetPoint(
+                                loadKg: s.weightKg,
+                                bestVelMs: bestV,
+                                setNumber: historicalPoints.count + 1,
+                                isFromToday: false
+                            ))
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Today's CNS Readiness from WHOOP / Dual Fusion recovery + 14-day HRV delta
+        let recScore = store.validRecoveryPct(for: store.currentDaySummary)
+        let hrvDeltaPct: Double? = {
+            guard let todayHrv = store.currentDaySummary?.hrvMs, todayHrv > 5 else { return nil }
+            let recentHrvs: [Double] = store.realHistory.values
+                .sorted { $0.dateIso > $1.dateIso }
+                .prefix(15)
+                .compactMap { day in
+                    guard day.dateIso != todayIso, let h = day.hrvMs, h > 5 else { return nil }
+                    return h
+                }
+            guard !recentHrvs.isEmpty else { return nil }
+            let avgHrv = recentHrvs.reduce(0, +) / Double(recentHrvs.count)
+            guard avgHrv > 5 else { return nil }
+            return ((todayHrv - avgHrv) / avgHrv) * 100.0
+        }()
+
+        daily1RmEstimate = VbtLoadVelocityEngine.computeDaily1RmEstimate(
+            exerciseName: selectedExerciseName,
+            profile: profile,
+            todaySets: todayPoints,
+            historicalSets: historicalPoints,
+            currentLoadKg: selectedWeightKg,
+            userBodyMassKg: store.userProfile.weightKg,
+            recoveryScore: recScore,
+            hrvDeltaPct: hrvDeltaPct,
+            goal: trainingGoal
+        )
+    }
+
+    private func refreshRecentCustomExercises(from store: ImprovingStore) {
+        var seen: Set<String> = []
+        var names: [String] = []
+        let sortedDays = store.realHistory.values.sorted { $0.dateIso > $1.dateIso }.prefix(45)
+        for day in sortedDays {
+            for wk in day.workouts {
+                for ex in (wk.loggedExercises ?? []) {
+                    let clean = ex.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !clean.isEmpty else { continue }
+                    let key = VbtLoadVelocityEngine.normalizeExerciseKey(clean)
+                    if seen.insert(key).inserted {
+                        names.append(clean)
+                        if names.count >= 12 { break }
+                    }
+                }
+                if names.count >= 12 { break }
+            }
+            if names.count >= 12 { break }
+        }
+        for cached in aiProfileCache.values where names.count < 12 {
+            let key = VbtLoadVelocityEngine.normalizeExerciseKey(cached.canonicalName)
+            if seen.insert(key).inserted {
+                names.append(cached.canonicalName)
+            }
+        }
+        recentCustomExercises = names
+    }
+
+    private func resolveCachedOrLocalProfile(for name: String) -> VbtAiExerciseProfile {
+        let key = VbtLoadVelocityEngine.normalizeExerciseKey(name)
+        if let cached = aiProfileCache[key] {
+            return cached
+        }
+        return GeminiCoachService.interpretLiveVbtExerciseLocally(name)
+    }
+
+    private func cacheAiProfile(_ profile: VbtAiExerciseProfile) {
+        let key = VbtLoadVelocityEngine.normalizeExerciseKey(profile.canonicalName)
+        aiProfileCache[key] = profile
+        if aiProfileCache.count > 80 {
+            let keysToDrop = Array(aiProfileCache.keys.prefix(aiProfileCache.count - 80))
+            for k in keysToDrop { aiProfileCache.removeValue(forKey: k) }
+        }
+        if let data = try? JSONEncoder().encode(aiProfileCache) {
+            UserDefaults.standard.set(data, forKey: Self.aiProfileCacheKey)
+        }
+    }
+
+    private func loadUserPreferencesAndAiCache() {
+        if let rawSide = UserDefaults.standard.string(forKey: Self.whoopWristSideKey),
+           let parsed = WhoopWristSide(rawValue: rawSide) {
+            whoopWristSide = parsed
+        }
+        if let rawGoal = UserDefaults.standard.string(forKey: Self.trainingGoalKey),
+           let parsed = VbtTrainingGoal(rawValue: rawGoal) {
+            trainingGoal = parsed
+        }
+        if UserDefaults.standard.object(forKey: Self.asymmetryHapticKey) != nil {
+            asymmetryHapticAlertEnabled = UserDefaults.standard.bool(forKey: Self.asymmetryHapticKey)
+        }
+        if let data = UserDefaults.standard.data(forKey: Self.aiProfileCacheKey),
+           let decoded = try? JSONDecoder().decode([String: VbtAiExerciseProfile].self, from: data) {
+            aiProfileCache = decoded
+        }
+    }
+
     // MARK: - Set Completion & Manual Controls
 
     /// Finalizes the active in-progress VBT set (auto-called after 3.2 s stillness or via manual tap).
     @discardableResult
     func closeCurrentSetIfNeeded(store: ImprovingStore) -> WorkoutExerciseSetEntry? {
-        guard let closed = coordinator.closeCurrentSet(restBeforeSec: lastCapturedRestBeforeSec) else {
+        guard let closed = coordinator.closeCurrentSet(
+            restBeforeSec: lastCapturedRestBeforeSec,
+            targetVelocityLossPct: trainingGoal.targetVelocityLossPct,
+            aiProfileNote: activeAiProfile?.biomechanicalCue
+        ) else {
             return nil
         }
 
@@ -443,7 +823,7 @@ final class LiveStrengthSessionController {
         let relStart = max(Int(closed.startedAtSec - workoutStartEp), 0)
         let relEnd = max(Int(closed.endedAtSec - workoutStartEp), relStart + 1)
 
-        let entry = WorkoutExerciseSetEntry(
+        var entry = WorkoutExerciseSetEntry(
             id: UUID().uuidString,
             weightKg: selectedWeightKg,
             reps: closed.telemetry.reps.count,
@@ -459,6 +839,16 @@ final class LiveStrengthSessionController {
         )
 
         appendCompletedSetEntry(entry)
+        // Immediately recompute Daily 1RM & Load-Velocity Profile with this newly closed set and persist it on the set!
+        recomputeDaily1RmEstimate(store: store)
+        if let est = daily1RmEstimate {
+            attachDaily1RmSnapshotToLastCompletedSet(est)
+            entry.vbtTelemetry?.dailyEstimated1RmKg = est.daily1RmKg
+            entry.vbtTelemetry?.baseline1RmKg = est.baseline1RmKg
+            entry.vbtTelemetry?.readinessDeltaPct = est.deltaVsBaselinePct
+            entry.vbtTelemetry?.suggestedNextWeightKg = est.suggestedLoadKg
+            entry.vbtTelemetry?.loadSuggestionSummary = "\(est.recommendationHeadline) · \(est.recommendationDetail)"
+        }
         lastCapturedRestBeforeSec = nil
 
         // Reset live rep accumulators and start Phase 3 Smart HRR Rest!
@@ -469,6 +859,13 @@ final class LiveStrengthSessionController {
         liveDepthPct = closed.telemetry.avgDepthPct
         liveConcentricVelMs = closed.telemetry.meanConcentricVelMs
         livePeakPowerW = closed.telemetry.peakPowerW
+        liveLeftVelMs = closed.telemetry.leftMeanVelMs ?? 0.0
+        liveRightVelMs = closed.telemetry.rightMeanVelMs ?? 0.0
+        livePhaseLagMs = closed.telemetry.avgPhaseLagMs
+        liveCollapseRepNumber = closed.telemetry.collapseRepNumber
+        liveWeakerSideLabel = closed.telemetry.weakerSideLabel
+        liveAsymmetryCollapseAlert = closed.telemetry.asymmetryAlertMessage
+        targetVlReachedBannerText = nil
 
         let now = Date()
         lastSetEndedAt = now
@@ -476,9 +873,11 @@ final class LiveStrengthSessionController {
         lastSetVelocityLossPct = closed.telemetry.velocityLossPct
         didNotifyRestReadyForCurrentRest = false
         didNotifyVelocityLossHapticForCurrentSet = false
+        didNotifyAsymmetryCollapseForCurrentSet = false
         updateSmartRestState(now: now)
 
         persistLiveDraftArchive(store: store)
+        refreshRecentCustomExercises(from: store)
         AppHaptics.success()
         store.triggerWhoopWorkoutHapticIfEnabled(.doubleTap)
         pushLiveActivityUpdate(force: true)
@@ -579,6 +978,12 @@ final class LiveStrengthSessionController {
         smartRest = nil
         currentSetReps = []
         liveWavePoints = []
+        aiInterpretTask?.cancel()
+        aiInterpretTask = nil
+        isInterpretingExerciseWithAI = false
+        daily1RmEstimate = nil
+        liveAsymmetryCollapseAlert = nil
+        targetVlReachedBannerText = nil
         recordedExercises = []
         targetWorkoutIdToAttach = nil
         targetWorkoutDateIso = nil
@@ -682,6 +1087,8 @@ final class LiveStrengthSessionController {
         currentPhase = primary.currentPhase
         liveWavePoints = primary.liveWaveBuffer
         currentSetReps = primary.currentSetReps
+        liveLeftVelMs = coordinator.liveLeftVelMs
+        liveRightVelMs = coordinator.liveRightVelMs
 
         // If user just started lifting again after resting, lock in restBeforeSec & record HRR drop on previous set!
         if lastSetEndedAt != nil && (newReps > 0 || (prevPhase == .rest && (currentPhase == .concentric || currentPhase == .eccentric))) {
@@ -693,6 +1100,8 @@ final class LiveStrengthSessionController {
                 }
                 lastSetEndedAt = nil
                 smartRest = nil
+                liveAsymmetryCollapseAlert = nil
+                targetVlReachedBannerText = nil
             }
         }
 
@@ -701,15 +1110,39 @@ final class LiveStrengthSessionController {
             liveDepthPct = lastRep.depthPct
             liveVelocityLossPct = lastRep.velocityLossPct
             livePeakPowerW = max(livePeakPowerW, lastRep.peakPowerW)
-            if lastRep.velocityLossPct >= 20.0, currentSetReps.count >= 2, !didNotifyVelocityLossHapticForCurrentSet {
+
+            // Configurable Mid-Set Haptic RIR / Velocity-Loss Target (WHOOP cmd 79)
+            let targetVl = trainingGoal.targetVelocityLossPct
+            if lastRep.velocityLossPct >= targetVl, currentSetReps.count >= 2, !didNotifyVelocityLossHapticForCurrentSet {
                 didNotifyVelocityLossHapticForCurrentSet = true
+                targetVlReachedBannerText = "\(trainingGoal.hapticAlertTitle) — Cierra serie"
+                AppHaptics.warning()
                 store.triggerWhoopWorkoutHapticIfEnabled(.velocityLossAlert)
             }
+
             let cls = VbtSetInterpreter.classifyStimulus(velocityLossPct: lastRep.velocityLossPct, repCount: currentSetReps.count)
             liveEstimatedRir = cls.rir
+
             if let asym = lastRep.asymmetryPct {
                 liveAsymmetryPct = asym
                 liveAsymmetrySide = abs(asym) <= 5.5 ? "Equilibrado" : (asym > 0 ? "Derecha" : "Izquierda")
+            }
+            livePhaseLagMs = coordinator.currentSetLatestPhaseLagMs
+            liveCollapseRepNumber = coordinator.currentSetCollapseRep
+            liveWeakerSideLabel = coordinator.currentSetWeakerSide
+
+            // Real-time unilateral arm collapse prevention alert + optional WHOOP haptic!
+            if let cRep = liveCollapseRepNumber,
+               let weak = liveWeakerSideLabel,
+               (activeAiProfile?.isBilateral ?? true) {
+                let pctTxt = liveAsymmetryPct.map { String(format: "%.0f %%", abs($0)) } ?? ""
+                let lagTxt = livePhaseLagMs.map { abs($0) >= 20 ? " · \(abs($0)) ms" : "" } ?? ""
+                liveAsymmetryCollapseAlert = "Brazo \(weak.lowercased()) cede desde Rep \(cRep) (−\(pctTxt)\(lagTxt))"
+                if asymmetryHapticAlertEnabled && !didNotifyAsymmetryCollapseForCurrentSet {
+                    didNotifyAsymmetryCollapseForCurrentSet = true
+                    AppHaptics.warning()
+                    store.triggerWhoopWorkoutHapticIfEnabled(.zoneAlert)
+                }
             }
         }
 
@@ -803,25 +1236,48 @@ final class LiveStrengthSessionController {
 
     private func appendCompletedSetEntry(_ entry: WorkoutExerciseSetEntry) {
         let exName = selectedExerciseName
-        if let idx = recordedExercises.firstIndex(where: { $0.name.lowercased() == exName.lowercased() }) {
+        let normKey = VbtLoadVelocityEngine.normalizeExerciseKey(exName)
+        if let idx = recordedExercises.firstIndex(where: { VbtLoadVelocityEngine.normalizeExerciseKey($0.name) == normKey }) {
             recordedExercises[idx].sets.append(entry)
+            if let profile = activeAiProfile, !profile.muscleBreakdown.isEmpty {
+                recordedExercises[idx].muscleBreakdown = profile.muscleBreakdown
+                recordedExercises[idx].aiExplanation = profile.biomechanicalCue
+                recordedExercises[idx].detectedByAI = recordedExercises[idx].detectedByAI || profile.usedLiveAI
+            }
             lastCompletedSetExerciseId = recordedExercises[idx].id
             lastCompletedSetId = entry.id
         } else {
-            let breakdown = buildMuscleBreakdown(primary: selectedMuscle, secondary: selectedSecondaryMuscles)
+            let breakdown: [MuscleShareEntry]
+            if let profile = activeAiProfile, !profile.muscleBreakdown.isEmpty {
+                breakdown = profile.muscleBreakdown
+            } else {
+                breakdown = buildMuscleBreakdown(primary: selectedMuscle, secondary: selectedSecondaryMuscles)
+            }
             let newEx = WorkoutExerciseEntry(
                 id: UUID().uuidString,
                 name: exName,
                 trackingMode: .reps,
                 sets: [entry],
                 muscleBreakdown: breakdown,
-                aiExplanation: nil,
-                detectedByAI: false
+                aiExplanation: activeAiProfile?.biomechanicalCue,
+                detectedByAI: activeAiProfile?.usedLiveAI ?? false
             )
             recordedExercises.append(newEx)
             lastCompletedSetExerciseId = newEx.id
             lastCompletedSetId = entry.id
         }
+    }
+
+    private func attachDaily1RmSnapshotToLastCompletedSet(_ est: VbtDaily1RmEstimate) {
+        guard let exId = lastCompletedSetExerciseId,
+              let setId = lastCompletedSetId,
+              let exIdx = recordedExercises.firstIndex(where: { $0.id == exId }),
+              let sIdx = recordedExercises[exIdx].sets.firstIndex(where: { $0.id == setId }) else { return }
+        recordedExercises[exIdx].sets[sIdx].vbtTelemetry?.dailyEstimated1RmKg = est.daily1RmKg
+        recordedExercises[exIdx].sets[sIdx].vbtTelemetry?.baseline1RmKg = est.baseline1RmKg
+        recordedExercises[exIdx].sets[sIdx].vbtTelemetry?.readinessDeltaPct = est.deltaVsBaselinePct
+        recordedExercises[exIdx].sets[sIdx].vbtTelemetry?.suggestedNextWeightKg = est.suggestedLoadKg
+        recordedExercises[exIdx].sets[sIdx].vbtTelemetry?.loadSuggestionSummary = "\(est.recommendationHeadline) · \(est.recommendationDetail)"
     }
 
     private func attachHrrDropToLastCompletedSet(dropBpm: Int) {

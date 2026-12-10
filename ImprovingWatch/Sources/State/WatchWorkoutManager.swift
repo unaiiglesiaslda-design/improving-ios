@@ -6,28 +6,42 @@ import CoreMotion
 private final class WatchMotionRingBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var samples: [WatchLiveMotionSample] = []
-    private var decimationCounter: Int = 0
+    /// Anchors hardware quartz `CMDeviceMotion.timestamp` to wall-clock Unix epoch for ms-accurate 100 Hz timing.
+    private var wallClockOffset: Double? = nil
 
-    func appendFrom50Hz(_ dm: CMDeviceMotion) {
+    func appendFrom100Hz(_ dm: CMDeviceMotion) {
         lock.lock()
-        decimationCounter += 1
-        // 50 Hz -> ~20 Hz compact batch (keeps BLE/WCSession payload tiny while preserving all rep harmonics <= 6 Hz)
-        let take = (decimationCounter % 5 == 0) || (decimationCounter % 5 == 2)
-        if take {
-            let radToDeg = 180.0 / Double.pi
-            let sample = WatchLiveMotionSample(
-                t: Date().timeIntervalSince1970,
-                ax: dm.gravity.x + dm.userAcceleration.x,
-                ay: dm.gravity.y + dm.userAcceleration.y,
-                az: dm.gravity.z + dm.userAcceleration.z,
-                gx: dm.rotationRate.x * radToDeg,
-                gy: dm.rotationRate.y * radToDeg,
-                gz: dm.rotationRate.z * radToDeg
-            )
-            samples.append(sample)
-            if samples.count > 40 {
-                samples.removeFirst(samples.count - 40)
+        let nowWall = Date().timeIntervalSince1970
+        let sampleTime: Double
+        if let offset = wallClockOffset {
+            let candidate = dm.timestamp + offset
+            // Re-anchor smoothly if drift > 0.35 s (e.g. NTP adjustment or watch sleep)
+            if abs(candidate - nowWall) > 0.35 {
+                let freshOffset = nowWall - dm.timestamp
+                wallClockOffset = freshOffset
+                sampleTime = nowWall
+            } else {
+                sampleTime = candidate
             }
+        } else {
+            wallClockOffset = nowWall - dm.timestamp
+            sampleTime = nowWall
+        }
+
+        let radToDeg = 180.0 / Double.pi
+        let sample = WatchLiveMotionSample(
+            t: sampleTime,
+            ax: dm.gravity.x + dm.userAcceleration.x,
+            ay: dm.gravity.y + dm.userAcceleration.y,
+            az: dm.gravity.z + dm.userAcceleration.z,
+            gx: dm.rotationRate.x * radToDeg,
+            gy: dm.rotationRate.y * radToDeg,
+            gz: dm.rotationRate.z * radToDeg
+        )
+        samples.append(sample)
+        // Cap at 120 samples (1.2 s @ 100 Hz) so WCSession payloads stay ~0.6–1.7 KB
+        if samples.count > 120 {
+            samples.removeFirst(samples.count - 120)
         }
         lock.unlock()
     }
@@ -43,7 +57,7 @@ private final class WatchMotionRingBuffer: @unchecked Sendable {
     func clear() {
         lock.lock()
         samples.removeAll()
-        decimationCounter = 0
+        wallClockOffset = nil
         lock.unlock()
     }
 }
@@ -497,7 +511,11 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         isFinishing = false
     }
 
-    private func buildCurrentLivePayload(motionBatch: [WatchLiveMotionSample]? = nil) -> WatchLiveWorkoutPayload {
+    private func buildCurrentLivePayload(
+        packedMotion100Hz: Data? = nil,
+        packedBaseEpoch: Double? = nil,
+        packedSampleRateHz: Int? = nil
+    ) -> WatchLiveWorkoutPayload {
         WatchLiveWorkoutPayload(
             sessionId: activeSessionId.isEmpty ? UUID().uuidString : activeSessionId,
             workoutTitle: workoutTitle,
@@ -511,7 +529,10 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             isPaused: isPaused,
             currentExerciseName: currentExercise?.name,
             completedSetsCount: completedSets.count,
-            motionBatch: motionBatch
+            motionBatch: nil,
+            packedMotion100Hz: packedMotion100Hz,
+            packedBaseEpoch: packedBaseEpoch,
+            packedSampleRateHz: packedSampleRateHz
         )
     }
 
@@ -520,24 +541,29 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         // 1. Immediate start notification to iPhone (triggers Live Activity + time-sensitive notification!)
         watchStore?.sendLiveWorkoutStarted(buildCurrentLivePayload())
 
-        // 2. Start 50 Hz CoreMotion IMU capture for Phase 3 Bi-Wrist Fusion when in Strength mode
+        // 2. Start true 100 Hz CoreMotion IMU capture for 200 Hz Bilateral Fusion (WHOOP 100 Hz + Watch 100 Hz)
         if isStrengthMode && motionManager.isDeviceMotionAvailable {
             motionBuffer.clear()
-            motionManager.deviceMotionUpdateInterval = 1.0 / 50.0
+            motionManager.deviceMotionUpdateInterval = 1.0 / 100.0
             let ring = motionBuffer
             motionManager.startDeviceMotionUpdates(to: motionQueue) { dm, _ in
                 guard let dm else { return }
-                ring.appendFrom50Hz(dm)
+                ring.appendFrom100Hz(dm)
             }
         }
 
-        // 3. Stream live HR/Kcal/Zone + 20 Hz motion batches every 0.5 s while iPhone is reachable
+        // 3. Stream live HR/Kcal/Zone + compact binary-packed 100 Hz IMU batches every 0.45 s (~630 B/packet)
         telemetryBroadcastTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 500_000_000)
+                try? await Task.sleep(nanoseconds: 450_000_000)
                 guard let self, self.isActive else { break }
                 let batch = self.isStrengthMode ? self.motionBuffer.drain() : []
-                let payload = self.buildCurrentLivePayload(motionBatch: batch.isEmpty ? nil : batch)
+                let encoded = batch.isEmpty ? nil : WatchPackedImuCodec.encode(batch)
+                let payload = self.buildCurrentLivePayload(
+                    packedMotion100Hz: encoded?.data,
+                    packedBaseEpoch: encoded?.baseEpoch,
+                    packedSampleRateHz: encoded != nil ? 100 : nil
+                )
                 self.watchStore?.sendLiveWorkoutTelemetry(payload)
             }
         }

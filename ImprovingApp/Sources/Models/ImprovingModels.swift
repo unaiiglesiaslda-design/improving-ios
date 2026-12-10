@@ -508,6 +508,157 @@ enum StrengthRepPhase: String, Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// Motion start pattern for inertial VBT segmentation (interpreted by AI or offline heuristics).
+enum VbtExercisePattern: String, Codable, Equatable, Hashable, Sendable {
+    /// Starts with controlled lowering (eccentric) then pushes up (concentric): bench press, OHP, squat, dips.
+    case pushFromTop
+    /// Starts with pulling/lifting (concentric) then returns (eccentric): rows, pull-ups, deadlift, curls, lateral raises.
+    case pullFromBottom
+
+    static func infer(from exerciseName: String) -> VbtExercisePattern {
+        let low = exerciseName.folding(options: .diacriticInsensitive, locale: .current).lowercased()
+        if low.contains("remo") || low.contains("row") || low.contains("jalon") || low.contains("pulldown")
+            || low.contains("dominada") || low.contains("pull up") || low.contains("pull-up") || low.contains("chin up")
+            || low.contains("curl") || low.contains("bicep") || low.contains("peso muerto") || low.contains("deadlift")
+            || low.contains("elevacion") || low.contains("lateral") || low.contains("face pull") || low.contains("pajaro")
+            || low.contains("hip thrust") || low.contains("encogimiento") || low.contains("shrug")
+            || low.contains("clean") || low.contains("snatch") || low.contains("kettlebell") || low.contains("swing") {
+            return .pullFromBottom
+        }
+        return .pushFromTop
+    }
+}
+
+/// Dominant movement axis for 6-axis gravity/horizontal projection.
+enum VbtDominantAxis: String, Codable, Equatable, Hashable, Sendable {
+    case auto
+    case vertical
+    case horizontal
+}
+
+/// Physical wrist where the WHOOP 4.0 strap is worn during 200 Hz bilateral fusion (Apple Watch on opposite wrist).
+enum WhoopWristSide: String, Codable, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
+    case left
+    case right
+
+    var id: String { rawValue }
+
+    var whoopSideLabel: String { self == .left ? "Izquierda" : "Derecha" }
+    var watchSideLabel: String { self == .left ? "Derecha" : "Izquierda" }
+    var shortConfigLabel: String {
+        self == .left ? "WHOOP Izq · Watch Der" : "WHOOP Der · Watch Izq"
+    }
+    var toggled: WhoopWristSide { self == .left ? .right : .left }
+}
+
+/// Configurable mid-set velocity-loss goal that triggers WHOOP native haptics (`cmd 79`) on the exact target rep.
+enum VbtTrainingGoal: String, Codable, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
+    case power
+    case strength
+    case hypertrophy
+    case technicalFailure
+
+    var id: String { rawValue }
+
+    var shortTitle: String {
+        switch self {
+        case .power: return "Potencia"
+        case .strength: return "Fuerza"
+        case .hypertrophy: return "Hipertrofia"
+        case .technicalFailure: return "Fallo"
+        }
+    }
+
+    var targetVelocityLossPct: Double {
+        switch self {
+        case .power: return 10.0
+        case .strength: return 20.0
+        case .hypertrophy: return 30.0
+        case .technicalFailure: return 40.0
+        }
+    }
+
+    var badgeText: String { "−\(Int(targetVelocityLossPct))%" }
+
+    var rirHint: String {
+        switch self {
+        case .power: return "RIR 4"
+        case .strength: return "RIR 2–3"
+        case .hypertrophy: return "RIR 1–2"
+        case .technicalFailure: return "RIR 0"
+        }
+    }
+
+    /// Target % of today's Daily 1RM used for automatic load suggestions.
+    var targetLoadFractionOf1Rm: Double {
+        switch self {
+        case .power: return 0.68
+        case .strength: return 0.82
+        case .hypertrophy: return 0.74
+        case .technicalFailure: return 0.78
+        }
+    }
+
+    var hapticAlertTitle: String {
+        "Objetivo \(shortTitle.lowercased()) (\(badgeText) · \(rirHint)) alcanzado"
+    }
+}
+
+/// AI-interpreted biomechanical VBT profile for ANY free-text exercise name entered by the user.
+struct VbtAiExerciseProfile: Codable, Equatable, Hashable, Sendable {
+    var canonicalName: String
+    var muscleBreakdown: [MuscleShareEntry]
+    var pattern: VbtExercisePattern
+    var dominantAxis: VbtDominantAxis
+    var isBilateral: Bool
+    /// Minimal Velocity Threshold (mean concentric velocity at 1RM in m/s, e.g. 0.17 bench, 0.30 squat, 0.40 row).
+    var mvtMs: Double
+    /// Fallback load-velocity slope (m/s drop per +1% 1RM, typically -0.011 to -0.015) for 1-set preliminary estimates.
+    var typicalSlopePerPct1Rm: Double
+    /// Fraction of user body mass moved when external weight is 0 kg (e.g. 0.85 pull-up, 0.70 push-up, 0.0 barbell).
+    var bodyweightFactor: Double
+    var suggestedGoal: VbtTrainingGoal
+    var extractedWeightKg: Double? = nil
+    var biomechanicalCue: String
+    var usedLiveAI: Bool
+    var modelUsed: String
+}
+
+/// Single observed (load, best concentric velocity) point in today's Load-Velocity Profile.
+struct VbtLoadVelocityPoint: Identifiable, Codable, Equatable, Hashable, Sendable {
+    var id: String
+    var loadKg: Double
+    var bestVelMs: Double
+    var setNumber: Int
+    var isFromToday: Bool
+}
+
+/// Daily 1RM & automatic load adjustment computed from Load-Velocity Profile (no 1RM max testing required).
+struct VbtDaily1RmEstimate: Codable, Equatable, Hashable, Sendable {
+    var exerciseName: String
+    var daily1RmKg: Double
+    var baseline1RmKg: Double? = nil
+    var deltaVsBaselinePct: Double? = nil
+    var mvtMs: Double
+    /// Linear regression `v(load) = regressionIntercept + regressionSlope * load` (`regressionSlope < 0`).
+    var regressionSlope: Double
+    var regressionIntercept: Double
+    var rSquared: Double? = nil
+    var sampleCount: Int
+    var distinctLoadsCount: Int
+    var isMultiLoadProfile: Bool
+    var cnsReadinessLabel: String
+    var cnsAdjustmentPct: Double
+    var currentLoadKg: Double
+    var suggestedLoadKg: Double
+    var suggestedDeltaKg: Double
+    var targetZoneVelMs: Double
+    var targetGoal: VbtTrainingGoal
+    var recommendationHeadline: String
+    var recommendationDetail: String
+    var points: [VbtLoadVelocityPoint]
+}
+
 /// Compact ~12 Hz waveform point saved inside a completed set so clicking any finished set
 /// replays its exact concentric/eccentric/pause motion curve in full color.
 struct VbtSavedWavePoint: Identifiable, Codable, Equatable, Hashable, Sendable {
@@ -519,7 +670,7 @@ struct VbtSavedWavePoint: Identifiable, Codable, Equatable, Hashable, Sendable {
     var phase: StrengthRepPhase
 }
 
-/// Complete biomechanical & dual-wrist telemetry for one individual repetition inside a set.
+/// Complete biomechanical & 200 Hz dual-wrist telemetry for one individual repetition inside a set.
 struct VbtRepMetric: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: Int { repNumber }
     var repNumber: Int
@@ -537,13 +688,110 @@ struct VbtRepMetric: Identifiable, Codable, Equatable, Hashable, Sendable {
     var velocityLossPct: Double
     var isPartialRep: Bool
     var hadBounceOrImpulse: Bool
-    // Phase 3: Bi-wrist fusion (WHOOP left + Apple Watch right)
+    // Legacy & 200 Hz Bi-wrist fusion (WHOOP 100 Hz + Apple Watch 100 Hz)
     var watchPairedVelMs: Double? = nil
     var watchPairedRomCm: Double? = nil
     var asymmetryPct: Double? = nil // + = derecha más rápida, - = izquierda más rápida
+    // Anatomical Left vs Right kinematics + inter-limb phase lag & collapse detection
+    var leftVelMs: Double? = nil
+    var rightVelMs: Double? = nil
+    var leftRomCm: Double? = nil
+    var rightRomCm: Double? = nil
+    /// Millisecond lead/lag between arms (`+` = derecha llega más tarde, `-` = izquierda llega más tarde).
+    var phaseLagMs: Int? = nil
+    var isAsymmetryCollapseRep: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case repNumber, offsetSecInSet, concentricMeanVelMs, concentricPeakVelMs
+        case eccentricDurationSec, pauseDurationSec, concentricDurationSec
+        case romCm, romArcDeg, depthPct, peakPowerW, meanPowerW, velocityLossPct
+        case isPartialRep, hadBounceOrImpulse
+        case watchPairedVelMs, watchPairedRomCm, asymmetryPct
+        case leftVelMs, rightVelMs, leftRomCm, rightRomCm, phaseLagMs, isAsymmetryCollapseRep
+    }
+
+    init(
+        repNumber: Int,
+        offsetSecInSet: Double,
+        concentricMeanVelMs: Double,
+        concentricPeakVelMs: Double,
+        eccentricDurationSec: Double,
+        pauseDurationSec: Double,
+        concentricDurationSec: Double,
+        romCm: Double,
+        romArcDeg: Double,
+        depthPct: Int,
+        peakPowerW: Double,
+        meanPowerW: Double,
+        velocityLossPct: Double,
+        isPartialRep: Bool,
+        hadBounceOrImpulse: Bool,
+        watchPairedVelMs: Double? = nil,
+        watchPairedRomCm: Double? = nil,
+        asymmetryPct: Double? = nil,
+        leftVelMs: Double? = nil,
+        rightVelMs: Double? = nil,
+        leftRomCm: Double? = nil,
+        rightRomCm: Double? = nil,
+        phaseLagMs: Int? = nil,
+        isAsymmetryCollapseRep: Bool = false
+    ) {
+        self.repNumber = repNumber
+        self.offsetSecInSet = offsetSecInSet
+        self.concentricMeanVelMs = concentricMeanVelMs
+        self.concentricPeakVelMs = concentricPeakVelMs
+        self.eccentricDurationSec = eccentricDurationSec
+        self.pauseDurationSec = pauseDurationSec
+        self.concentricDurationSec = concentricDurationSec
+        self.romCm = romCm
+        self.romArcDeg = romArcDeg
+        self.depthPct = depthPct
+        self.peakPowerW = peakPowerW
+        self.meanPowerW = meanPowerW
+        self.velocityLossPct = velocityLossPct
+        self.isPartialRep = isPartialRep
+        self.hadBounceOrImpulse = hadBounceOrImpulse
+        self.watchPairedVelMs = watchPairedVelMs
+        self.watchPairedRomCm = watchPairedRomCm
+        self.asymmetryPct = asymmetryPct
+        self.leftVelMs = leftVelMs
+        self.rightVelMs = rightVelMs
+        self.leftRomCm = leftRomCm
+        self.rightRomCm = rightRomCm
+        self.phaseLagMs = phaseLagMs
+        self.isAsymmetryCollapseRep = isAsymmetryCollapseRep
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        repNumber = try c.decode(Int.self, forKey: .repNumber)
+        offsetSecInSet = try c.decode(Double.self, forKey: .offsetSecInSet)
+        concentricMeanVelMs = try c.decode(Double.self, forKey: .concentricMeanVelMs)
+        concentricPeakVelMs = try c.decode(Double.self, forKey: .concentricPeakVelMs)
+        eccentricDurationSec = try c.decode(Double.self, forKey: .eccentricDurationSec)
+        pauseDurationSec = try c.decode(Double.self, forKey: .pauseDurationSec)
+        concentricDurationSec = try c.decode(Double.self, forKey: .concentricDurationSec)
+        romCm = try c.decode(Double.self, forKey: .romCm)
+        romArcDeg = try c.decode(Double.self, forKey: .romArcDeg)
+        depthPct = try c.decode(Int.self, forKey: .depthPct)
+        peakPowerW = try c.decode(Double.self, forKey: .peakPowerW)
+        meanPowerW = try c.decode(Double.self, forKey: .meanPowerW)
+        velocityLossPct = try c.decode(Double.self, forKey: .velocityLossPct)
+        isPartialRep = try c.decode(Bool.self, forKey: .isPartialRep)
+        hadBounceOrImpulse = try c.decode(Bool.self, forKey: .hadBounceOrImpulse)
+        watchPairedVelMs = try c.decodeIfPresent(Double.self, forKey: .watchPairedVelMs)
+        watchPairedRomCm = try c.decodeIfPresent(Double.self, forKey: .watchPairedRomCm)
+        asymmetryPct = try c.decodeIfPresent(Double.self, forKey: .asymmetryPct)
+        leftVelMs = try c.decodeIfPresent(Double.self, forKey: .leftVelMs)
+        rightVelMs = try c.decodeIfPresent(Double.self, forKey: .rightVelMs)
+        leftRomCm = try c.decodeIfPresent(Double.self, forKey: .leftRomCm)
+        rightRomCm = try c.decodeIfPresent(Double.self, forKey: .rightRomCm)
+        phaseLagMs = try c.decodeIfPresent(Int.self, forKey: .phaseLagMs)
+        isAsymmetryCollapseRep = try c.decodeIfPresent(Bool.self, forKey: .isAsymmetryCollapseRep) ?? false
+    }
 }
 
-/// Full persisted VBT + Phase 3 bi-wrist + cardiac HRR telemetry attached to a completed set.
+/// Full persisted VBT + 200 Hz bilateral + Daily 1RM LVP + cardiac HRR telemetry attached to a completed set.
 struct VbtSetTelemetry: Codable, Equatable, Hashable, Sendable {
     var sensorsUsedLabel: String
     var meanConcentricVelMs: Double
@@ -571,7 +819,7 @@ struct VbtSetTelemetry: Codable, Equatable, Hashable, Sendable {
     var peakHrBpm: Int? = nil
     var hrrDropBpm: Int? = nil
     var restBeforeSec: Int? = nil
-    // Bi-wrist asymmetry summary (Phase 3)
+    // 200 Hz Bi-wrist asymmetry & collapse analysis
     var dualWristFusionUsed: Bool = false
     var avgAsymmetryPct: Double? = nil
     var dominantSideLabel: String? = nil
@@ -579,9 +827,191 @@ struct VbtSetTelemetry: Codable, Equatable, Hashable, Sendable {
     var rightMeanVelMs: Double? = nil
     var leftAvgRomCm: Double? = nil
     var rightAvgRomCm: Double? = nil
+    var whoopWristSide: WhoopWristSide? = nil
+    var targetVelocityLossPct: Double? = nil
+    var targetVelocityLossReached: Bool = false
+    var collapseRepNumber: Int? = nil
+    var weakerSideLabel: String? = nil
+    var maxAsymmetryPct: Double? = nil
+    var avgPhaseLagMs: Int? = nil
+    var asymmetryAlertMessage: String? = nil
+    // Load-Velocity Profile & Daily 1RM snapshot at set completion
+    var dailyEstimated1RmKg: Double? = nil
+    var baseline1RmKg: Double? = nil
+    var readinessDeltaPct: Double? = nil
+    var suggestedNextWeightKg: Double? = nil
+    var loadSuggestionSummary: String? = nil
+    var aiVbtProfileNote: String? = nil
     // Per-rep breakdown & saved phase wave for replay on set click
     var reps: [VbtRepMetric] = []
     var waveSamples: [VbtSavedWavePoint] = []
+
+    enum CodingKeys: String, CodingKey {
+        case sensorsUsedLabel, meanConcentricVelMs, peakConcentricVelMs, firstRepVelMs, lastRepVelMs
+        case velocityLossPct, estimatedRir, estimatedRpe, avgRomCm, avgRomArcDeg, avgDepthPct
+        case partialRepsCount, totalTutSec, eccentricTutSec, concentricTutSec
+        case peakPowerW, meanPowerW, totalWorkJ, formQualityScore, stimulusLabel, interpretationSummary
+        case startHrBpm, peakHrBpm, hrrDropBpm, restBeforeSec
+        case dualWristFusionUsed, avgAsymmetryPct, dominantSideLabel
+        case leftMeanVelMs, rightMeanVelMs, leftAvgRomCm, rightAvgRomCm
+        case whoopWristSide, targetVelocityLossPct, targetVelocityLossReached
+        case collapseRepNumber, weakerSideLabel, maxAsymmetryPct, avgPhaseLagMs, asymmetryAlertMessage
+        case dailyEstimated1RmKg, baseline1RmKg, readinessDeltaPct, suggestedNextWeightKg
+        case loadSuggestionSummary, aiVbtProfileNote
+        case reps, waveSamples
+    }
+
+    init(
+        sensorsUsedLabel: String,
+        meanConcentricVelMs: Double,
+        peakConcentricVelMs: Double,
+        firstRepVelMs: Double,
+        lastRepVelMs: Double,
+        velocityLossPct: Double,
+        estimatedRir: Int,
+        estimatedRpe: Int,
+        avgRomCm: Double,
+        avgRomArcDeg: Double,
+        avgDepthPct: Int,
+        partialRepsCount: Int,
+        totalTutSec: Double,
+        eccentricTutSec: Double,
+        concentricTutSec: Double,
+        peakPowerW: Double,
+        meanPowerW: Double,
+        totalWorkJ: Double,
+        formQualityScore: Int,
+        stimulusLabel: String,
+        interpretationSummary: String,
+        startHrBpm: Int? = nil,
+        peakHrBpm: Int? = nil,
+        hrrDropBpm: Int? = nil,
+        restBeforeSec: Int? = nil,
+        dualWristFusionUsed: Bool = false,
+        avgAsymmetryPct: Double? = nil,
+        dominantSideLabel: String? = nil,
+        leftMeanVelMs: Double? = nil,
+        rightMeanVelMs: Double? = nil,
+        leftAvgRomCm: Double? = nil,
+        rightAvgRomCm: Double? = nil,
+        whoopWristSide: WhoopWristSide? = nil,
+        targetVelocityLossPct: Double? = nil,
+        targetVelocityLossReached: Bool = false,
+        collapseRepNumber: Int? = nil,
+        weakerSideLabel: String? = nil,
+        maxAsymmetryPct: Double? = nil,
+        avgPhaseLagMs: Int? = nil,
+        asymmetryAlertMessage: String? = nil,
+        dailyEstimated1RmKg: Double? = nil,
+        baseline1RmKg: Double? = nil,
+        readinessDeltaPct: Double? = nil,
+        suggestedNextWeightKg: Double? = nil,
+        loadSuggestionSummary: String? = nil,
+        aiVbtProfileNote: String? = nil,
+        reps: [VbtRepMetric] = [],
+        waveSamples: [VbtSavedWavePoint] = []
+    ) {
+        self.sensorsUsedLabel = sensorsUsedLabel
+        self.meanConcentricVelMs = meanConcentricVelMs
+        self.peakConcentricVelMs = peakConcentricVelMs
+        self.firstRepVelMs = firstRepVelMs
+        self.lastRepVelMs = lastRepVelMs
+        self.velocityLossPct = velocityLossPct
+        self.estimatedRir = estimatedRir
+        self.estimatedRpe = estimatedRpe
+        self.avgRomCm = avgRomCm
+        self.avgRomArcDeg = avgRomArcDeg
+        self.avgDepthPct = avgDepthPct
+        self.partialRepsCount = partialRepsCount
+        self.totalTutSec = totalTutSec
+        self.eccentricTutSec = eccentricTutSec
+        self.concentricTutSec = concentricTutSec
+        self.peakPowerW = peakPowerW
+        self.meanPowerW = meanPowerW
+        self.totalWorkJ = totalWorkJ
+        self.formQualityScore = formQualityScore
+        self.stimulusLabel = stimulusLabel
+        self.interpretationSummary = interpretationSummary
+        self.startHrBpm = startHrBpm
+        self.peakHrBpm = peakHrBpm
+        self.hrrDropBpm = hrrDropBpm
+        self.restBeforeSec = restBeforeSec
+        self.dualWristFusionUsed = dualWristFusionUsed
+        self.avgAsymmetryPct = avgAsymmetryPct
+        self.dominantSideLabel = dominantSideLabel
+        self.leftMeanVelMs = leftMeanVelMs
+        self.rightMeanVelMs = rightMeanVelMs
+        self.leftAvgRomCm = leftAvgRomCm
+        self.rightAvgRomCm = rightAvgRomCm
+        self.whoopWristSide = whoopWristSide
+        self.targetVelocityLossPct = targetVelocityLossPct
+        self.targetVelocityLossReached = targetVelocityLossReached
+        self.collapseRepNumber = collapseRepNumber
+        self.weakerSideLabel = weakerSideLabel
+        self.maxAsymmetryPct = maxAsymmetryPct
+        self.avgPhaseLagMs = avgPhaseLagMs
+        self.asymmetryAlertMessage = asymmetryAlertMessage
+        self.dailyEstimated1RmKg = dailyEstimated1RmKg
+        self.baseline1RmKg = baseline1RmKg
+        self.readinessDeltaPct = readinessDeltaPct
+        self.suggestedNextWeightKg = suggestedNextWeightKg
+        self.loadSuggestionSummary = loadSuggestionSummary
+        self.aiVbtProfileNote = aiVbtProfileNote
+        self.reps = reps
+        self.waveSamples = waveSamples
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sensorsUsedLabel = try c.decode(String.self, forKey: .sensorsUsedLabel)
+        meanConcentricVelMs = try c.decode(Double.self, forKey: .meanConcentricVelMs)
+        peakConcentricVelMs = try c.decode(Double.self, forKey: .peakConcentricVelMs)
+        firstRepVelMs = try c.decode(Double.self, forKey: .firstRepVelMs)
+        lastRepVelMs = try c.decode(Double.self, forKey: .lastRepVelMs)
+        velocityLossPct = try c.decode(Double.self, forKey: .velocityLossPct)
+        estimatedRir = try c.decode(Int.self, forKey: .estimatedRir)
+        estimatedRpe = try c.decode(Int.self, forKey: .estimatedRpe)
+        avgRomCm = try c.decode(Double.self, forKey: .avgRomCm)
+        avgRomArcDeg = try c.decode(Double.self, forKey: .avgRomArcDeg)
+        avgDepthPct = try c.decode(Int.self, forKey: .avgDepthPct)
+        partialRepsCount = try c.decode(Int.self, forKey: .partialRepsCount)
+        totalTutSec = try c.decode(Double.self, forKey: .totalTutSec)
+        eccentricTutSec = try c.decode(Double.self, forKey: .eccentricTutSec)
+        concentricTutSec = try c.decode(Double.self, forKey: .concentricTutSec)
+        peakPowerW = try c.decode(Double.self, forKey: .peakPowerW)
+        meanPowerW = try c.decode(Double.self, forKey: .meanPowerW)
+        totalWorkJ = try c.decode(Double.self, forKey: .totalWorkJ)
+        formQualityScore = try c.decode(Int.self, forKey: .formQualityScore)
+        stimulusLabel = try c.decode(String.self, forKey: .stimulusLabel)
+        interpretationSummary = try c.decode(String.self, forKey: .interpretationSummary)
+        startHrBpm = try c.decodeIfPresent(Int.self, forKey: .startHrBpm)
+        peakHrBpm = try c.decodeIfPresent(Int.self, forKey: .peakHrBpm)
+        hrrDropBpm = try c.decodeIfPresent(Int.self, forKey: .hrrDropBpm)
+        restBeforeSec = try c.decodeIfPresent(Int.self, forKey: .restBeforeSec)
+        dualWristFusionUsed = try c.decodeIfPresent(Bool.self, forKey: .dualWristFusionUsed) ?? false
+        avgAsymmetryPct = try c.decodeIfPresent(Double.self, forKey: .avgAsymmetryPct)
+        dominantSideLabel = try c.decodeIfPresent(String.self, forKey: .dominantSideLabel)
+        leftMeanVelMs = try c.decodeIfPresent(Double.self, forKey: .leftMeanVelMs)
+        rightMeanVelMs = try c.decodeIfPresent(Double.self, forKey: .rightMeanVelMs)
+        leftAvgRomCm = try c.decodeIfPresent(Double.self, forKey: .leftAvgRomCm)
+        rightAvgRomCm = try c.decodeIfPresent(Double.self, forKey: .rightAvgRomCm)
+        whoopWristSide = try c.decodeIfPresent(WhoopWristSide.self, forKey: .whoopWristSide)
+        targetVelocityLossPct = try c.decodeIfPresent(Double.self, forKey: .targetVelocityLossPct)
+        targetVelocityLossReached = try c.decodeIfPresent(Bool.self, forKey: .targetVelocityLossReached) ?? false
+        collapseRepNumber = try c.decodeIfPresent(Int.self, forKey: .collapseRepNumber)
+        weakerSideLabel = try c.decodeIfPresent(String.self, forKey: .weakerSideLabel)
+        maxAsymmetryPct = try c.decodeIfPresent(Double.self, forKey: .maxAsymmetryPct)
+        avgPhaseLagMs = try c.decodeIfPresent(Int.self, forKey: .avgPhaseLagMs)
+        asymmetryAlertMessage = try c.decodeIfPresent(String.self, forKey: .asymmetryAlertMessage)
+        dailyEstimated1RmKg = try c.decodeIfPresent(Double.self, forKey: .dailyEstimated1RmKg)
+        baseline1RmKg = try c.decodeIfPresent(Double.self, forKey: .baseline1RmKg)
+        readinessDeltaPct = try c.decodeIfPresent(Double.self, forKey: .readinessDeltaPct)
+        suggestedNextWeightKg = try c.decodeIfPresent(Double.self, forKey: .suggestedNextWeightKg)
+        loadSuggestionSummary = try c.decodeIfPresent(String.self, forKey: .loadSuggestionSummary)
+        aiVbtProfileNote = try c.decodeIfPresent(String.self, forKey: .aiVbtProfileNote)
+        reps = try c.decodeIfPresent([VbtRepMetric].self, forKey: .reps) ?? []
+        waveSamples = try c.decodeIfPresent([VbtSavedWavePoint].self, forKey: .waveSamples) ?? []
+    }
 }
 
 struct WorkoutExerciseSetEntry: Identifiable, Codable, Equatable, Hashable {
@@ -671,7 +1101,7 @@ struct WorkoutExerciseSetEntry: Identifiable, Codable, Equatable, Hashable {
     }
 }
 
-struct MuscleShareEntry: Identifiable, Codable, Equatable, Hashable {
+struct MuscleShareEntry: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: String { muscle.rawValue }
     let muscle: MuscleGroupKind
     var sharePct: Int
@@ -3068,7 +3498,7 @@ struct MetricTrendPeriodRow: Identifiable, Equatable {
     var label: String { "\(periodDays) día(s)" }
 }
 
-enum MuscleGroupKind: String, CaseIterable, Codable, Identifiable {
+enum MuscleGroupKind: String, CaseIterable, Codable, Identifiable, Sendable {
     case abdominales = "Abdominales"
     case pantorrillas = "Pantorrillas"
     case flexoresCadera = "Flexores de cadera"

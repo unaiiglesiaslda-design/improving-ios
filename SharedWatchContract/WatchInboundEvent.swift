@@ -20,7 +20,94 @@ struct WatchLiveMotionSample: Codable, Equatable, Sendable {
     var gz: Double // Z in deg/s
 }
 
-/// Real-time live workout state + optional 20 Hz IMU batch streamed from Apple Watch -> iPhone.
+/// Compact binary codec for true 100 Hz 6-axis Apple Watch IMU streaming over `WCSession`.
+/// Format: 14 bytes per sample (little-endian):
+/// - `dtMs`: UInt16 (milliseconds since `baseEpoch`, up to 65.5 s)
+/// - `ax, ay, az`: Int16 quantized at 1/2048 g (±16 g dynamic range, 0.0005 g resolution)
+/// - `gx, gy, gz`: Int16 quantized at 1/16 deg/s (±2048 deg/s dynamic range, 0.0625 deg/s resolution)
+/// 50 samples (0.5 s at 100 Hz) = 700 bytes (~1.4 KB/s) — ~14x smaller than JSON structs.
+enum WatchPackedImuCodec {
+    static let bytesPerSample = 14
+    private static let accelScale = 2048.0
+    private static let gyroScale = 16.0
+
+    static func encode(_ samples: [WatchLiveMotionSample]) -> (baseEpoch: Double, data: Data)? {
+        guard let first = samples.first else { return nil }
+        let baseEpoch = first.t
+        var out = Data(capacity: samples.count * bytesPerSample)
+
+        @inline(__always)
+        func appendUInt16LE(_ v: UInt16) {
+            out.append(UInt8(truncatingIfNeeded: v & 0xFF))
+            out.append(UInt8(truncatingIfNeeded: (v >> 8) & 0xFF))
+        }
+
+        @inline(__always)
+        func appendInt16LE(_ v: Int16) {
+            appendUInt16LE(UInt16(bitPattern: v))
+        }
+
+        @inline(__always)
+        func clampInt16(_ value: Double) -> Int16 {
+            let r = value.rounded()
+            if r >= Double(Int16.max) { return Int16.max }
+            if r <= Double(Int16.min) { return Int16.min }
+            return Int16(r)
+        }
+
+        for s in samples {
+            let deltaMsDouble = max(0.0, min((s.t - baseEpoch) * 1000.0, Double(UInt16.max)))
+            appendUInt16LE(UInt16(deltaMsDouble.rounded()))
+            appendInt16LE(clampInt16(s.ax * accelScale))
+            appendInt16LE(clampInt16(s.ay * accelScale))
+            appendInt16LE(clampInt16(s.az * accelScale))
+            appendInt16LE(clampInt16(s.gx * gyroScale))
+            appendInt16LE(clampInt16(s.gy * gyroScale))
+            appendInt16LE(clampInt16(s.gz * gyroScale))
+        }
+        return (baseEpoch, out)
+    }
+
+    static func decode(data: Data, baseEpoch: Double) -> [WatchLiveMotionSample] {
+        let count = data.count / bytesPerSample
+        guard count > 0 else { return [] }
+        var result: [WatchLiveMotionSample] = []
+        result.reserveCapacity(count)
+
+        data.withUnsafeBytes { raw in
+            guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+
+            @inline(__always)
+            func readUInt16LE(_ offset: Int) -> UInt16 {
+                UInt16(ptr[offset]) | (UInt16(ptr[offset + 1]) << 8)
+            }
+
+            @inline(__always)
+            func readInt16LE(_ offset: Int) -> Int16 {
+                Int16(bitPattern: readUInt16LE(offset))
+            }
+
+            for i in 0..<count {
+                let o = i * bytesPerSample
+                let dtMs = Double(readUInt16LE(o))
+                let ax = Double(readInt16LE(o + 2)) / accelScale
+                let ay = Double(readInt16LE(o + 4)) / accelScale
+                let az = Double(readInt16LE(o + 6)) / accelScale
+                let gx = Double(readInt16LE(o + 8)) / gyroScale
+                let gy = Double(readInt16LE(o + 10)) / gyroScale
+                let gz = Double(readInt16LE(o + 12)) / gyroScale
+                result.append(WatchLiveMotionSample(
+                    t: baseEpoch + (dtMs / 1000.0),
+                    ax: ax, ay: ay, az: az,
+                    gx: gx, gy: gy, gz: gz
+                ))
+            }
+        }
+        return result
+    }
+}
+
+/// Real-time live workout state + 100 Hz binary-packed (or legacy 20 Hz JSON) IMU batch streamed from Apple Watch -> iPhone.
 struct WatchLiveWorkoutPayload: Codable, Equatable, Sendable {
     var sessionId: String
     var workoutTitle: String
@@ -35,6 +122,81 @@ struct WatchLiveWorkoutPayload: Codable, Equatable, Sendable {
     var currentExerciseName: String?
     var completedSetsCount: Int
     var motionBatch: [WatchLiveMotionSample]?
+    /// Packed 100 Hz binary IMU payload (14 B/sample) for 200 Hz Bilateral Fusion (WHOOP 100 Hz + Watch 100 Hz).
+    var packedMotion100Hz: Data?
+    var packedBaseEpoch: Double?
+    var packedSampleRateHz: Int?
+
+    init(
+        sessionId: String,
+        workoutTitle: String,
+        isFunctionalStrength: Bool,
+        isStrength: Bool,
+        startedAtEpoch: Double,
+        elapsedSec: Int,
+        liveHrBpm: Int,
+        activeKcal: Int,
+        liveZoneIndex: Int,
+        isPaused: Bool,
+        currentExerciseName: String?,
+        completedSetsCount: Int,
+        motionBatch: [WatchLiveMotionSample]? = nil,
+        packedMotion100Hz: Data? = nil,
+        packedBaseEpoch: Double? = nil,
+        packedSampleRateHz: Int? = nil
+    ) {
+        self.sessionId = sessionId
+        self.workoutTitle = workoutTitle
+        self.isFunctionalStrength = isFunctionalStrength
+        self.isStrength = isStrength
+        self.startedAtEpoch = startedAtEpoch
+        self.elapsedSec = elapsedSec
+        self.liveHrBpm = liveHrBpm
+        self.activeKcal = activeKcal
+        self.liveZoneIndex = liveZoneIndex
+        self.isPaused = isPaused
+        self.currentExerciseName = currentExerciseName
+        self.completedSetsCount = completedSetsCount
+        self.motionBatch = motionBatch
+        self.packedMotion100Hz = packedMotion100Hz
+        self.packedBaseEpoch = packedBaseEpoch
+        self.packedSampleRateHz = packedSampleRateHz
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sessionId = try c.decode(String.self, forKey: .sessionId)
+        workoutTitle = try c.decode(String.self, forKey: .workoutTitle)
+        isFunctionalStrength = try c.decode(Bool.self, forKey: .isFunctionalStrength)
+        isStrength = try c.decode(Bool.self, forKey: .isStrength)
+        startedAtEpoch = try c.decode(Double.self, forKey: .startedAtEpoch)
+        elapsedSec = try c.decode(Int.self, forKey: .elapsedSec)
+        liveHrBpm = try c.decode(Int.self, forKey: .liveHrBpm)
+        activeKcal = try c.decode(Int.self, forKey: .activeKcal)
+        liveZoneIndex = try c.decode(Int.self, forKey: .liveZoneIndex)
+        isPaused = try c.decode(Bool.self, forKey: .isPaused)
+        currentExerciseName = try c.decodeIfPresent(String.self, forKey: .currentExerciseName)
+        completedSetsCount = try c.decode(Int.self, forKey: .completedSetsCount)
+        motionBatch = try c.decodeIfPresent([WatchLiveMotionSample].self, forKey: .motionBatch)
+        packedMotion100Hz = try c.decodeIfPresent(Data.self, forKey: .packedMotion100Hz)
+        packedBaseEpoch = try c.decodeIfPresent(Double.self, forKey: .packedBaseEpoch)
+        packedSampleRateHz = try c.decodeIfPresent(Int.self, forKey: .packedSampleRateHz)
+    }
+
+    /// Decodes the highest-resolution motion batch available (100 Hz binary packed first, then legacy 20 Hz array).
+    func decodedMotionSamples() -> [WatchLiveMotionSample] {
+        if let packed = packedMotion100Hz, let base = packedBaseEpoch, !packed.isEmpty {
+            return WatchPackedImuCodec.decode(data: packed, baseEpoch: base)
+        }
+        return motionBatch ?? []
+    }
+
+    var effectiveMotionSampleRateHz: Int {
+        if let sr = packedSampleRateHz, sr > 0 { return sr }
+        if let packed = packedMotion100Hz, !packed.isEmpty { return 100 }
+        if let batch = motionBatch, !batch.isEmpty { return 20 }
+        return 0
+    }
 }
 
 /// Idempotent event transferred from Apple Watch -> iPhone via `WCSession.sendMessage` / `transferUserInfo`.

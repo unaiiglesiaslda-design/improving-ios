@@ -2577,4 +2577,245 @@ final class MasterplanM1ToM4Tests: XCTestCase {
             hasFreshDataRange: true
         ), "Fresh GET_DATA_RANGE confirming 0 pages cleanly skips empty manual offload")
     }
+
+    // MARK: - v1.4.0: 200 Hz Bilateral Strength Lab, AI Free-Text Exercise Interpreter & Daily 1RM LVP
+
+    func testWatchPackedImu100HzCodecRoundTripAndPayloadDecoding() throws {
+        let baseEpoch: Double = 1_765_400_000.125
+        let samples: [WatchLiveMotionSample] = (0..<50).map { i in
+            let t = baseEpoch + Double(i) * 0.01 // 100 Hz
+            return WatchLiveMotionSample(
+                t: t,
+                ax: sin(Double(i) * 0.15) * 1.4,
+                ay: cos(Double(i) * 0.12) * 0.65,
+                az: 0.98 + sin(Double(i) * 0.25) * 0.45,
+                gx: sin(Double(i) * 0.10) * 180.0,
+                gy: -cos(Double(i) * 0.08) * 95.0,
+                gz: 42.5
+            )
+        }
+
+        let encoded = try XCTUnwrap(WatchPackedImuCodec.encode(samples))
+        XCTAssertEqual(encoded.data.count, 50 * WatchPackedImuCodec.bytesPerSample, "50 samples at 100 Hz must pack into exactly 700 bytes")
+
+        let payload = WatchLiveWorkoutPayload(
+            sessionId: "sess_200hz",
+            workoutTitle: "Fuerza funcional",
+            isFunctionalStrength: true,
+            isStrength: true,
+            startedAtEpoch: baseEpoch,
+            elapsedSec: 120,
+            liveHrBpm: 138,
+            activeKcal: 92,
+            liveZoneIndex: 3,
+            isPaused: false,
+            currentExerciseName: "Press banca",
+            completedSetsCount: 1,
+            motionBatch: nil,
+            packedMotion100Hz: encoded.data,
+            packedBaseEpoch: encoded.baseEpoch,
+            packedSampleRateHz: 100
+        )
+
+        XCTAssertEqual(payload.effectiveMotionSampleRateHz, 100)
+        let decoded = payload.decodedMotionSamples()
+        XCTAssertEqual(decoded.count, 50)
+        for i in 0..<50 {
+            XCTAssertEqual(decoded[i].t, samples[i].t, accuracy: 0.002)
+            XCTAssertEqual(decoded[i].ax, samples[i].ax, accuracy: 0.002)
+            XCTAssertEqual(decoded[i].ay, samples[i].ay, accuracy: 0.002)
+            XCTAssertEqual(decoded[i].az, samples[i].az, accuracy: 0.002)
+            XCTAssertEqual(decoded[i].gx, samples[i].gx, accuracy: 0.15)
+            XCTAssertEqual(decoded[i].gy, samples[i].gy, accuracy: 0.15)
+            XCTAssertEqual(decoded[i].gz, samples[i].gz, accuracy: 0.15)
+        }
+
+        // Backwards-compatible Codable round-trip
+        let wire = try JSONEncoder().encode(payload)
+        let restored = try JSONDecoder().decode(WatchLiveWorkoutPayload.self, from: wire)
+        XCTAssertEqual(restored.decodedMotionSamples().count, 50)
+        XCTAssertEqual(restored.effectiveMotionSampleRateHz, 100)
+    }
+
+    func testAiFreeTextVbtExerciseInterpreterCustomExercises() throws {
+        // 1. Custom machine bench press with free-text weight & goal
+        let p1 = GeminiCoachService.interpretLiveVbtExerciseLocally("Press inclinado en máquina convergente 70kg hipertrofia")
+        XCTAssertEqual(p1.canonicalName, "Press inclinado en máquina convergente")
+        XCTAssertEqual(p1.extractedWeightKg, 70.0)
+        XCTAssertEqual(p1.suggestedGoal, .hypertrophy)
+        XCTAssertEqual(p1.pattern, .pushFromTop)
+        XCTAssertTrue(p1.isBilateral)
+        XCTAssertEqual(p1.mvtMs, 0.19, accuracy: 0.02)
+        XCTAssertEqual(p1.muscleBreakdown.reduce(0) { $0 + $1.sharePct }, 100)
+        XCTAssertTrue(p1.muscleBreakdown.contains { $0.muscle == .pectorales })
+
+        // 2. Unilateral horizontal cable row
+        let p2 = GeminiCoachService.interpretLiveVbtExerciseLocally("Remo unilateral en polea baja 28kg")
+        XCTAssertFalse(p2.isBilateral)
+        XCTAssertEqual(p2.pattern, .pullFromBottom)
+        XCTAssertEqual(p2.dominantAxis, .horizontal)
+        XCTAssertEqual(p2.extractedWeightKg, 28.0)
+        XCTAssertGreaterThanOrEqual(p2.mvtMs, 0.35)
+
+        // 3. Bodyweight + added load pull-ups
+        let p3 = GeminiCoachService.interpretLiveVbtExerciseLocally("Dominadas supinas 15kg fuerza")
+        XCTAssertTrue(p3.isBilateral)
+        XCTAssertEqual(p3.pattern, .pullFromBottom)
+        XCTAssertGreaterThan(p3.bodyweightFactor, 0.8)
+        XCTAssertEqual(p3.extractedWeightKg, 15.0)
+        XCTAssertEqual(p3.suggestedGoal, .strength)
+
+        // 4. Live Gemini JSON parsing contract
+        let rawJson = """
+        {
+          "canonical_name": "Remo Pendlay con barra",
+          "motion_pattern": "pull_from_bottom",
+          "dominant_axis": "vertical",
+          "is_bilateral": true,
+          "mvt_ms": 0.41,
+          "typical_slope_per_pct_1rm": -0.015,
+          "bodyweight_factor": 0.0,
+          "suggested_goal": "power",
+          "extracted_weight_kg": 82.5,
+          "muscles": [
+            {"muscle": "Espalda alta", "share_pct": 45, "is_primary": true},
+            {"muscle": "Dorsales", "share_pct": 35, "is_primary": true},
+            {"muscle": "Bíceps", "share_pct": 20, "is_primary": false}
+          ],
+          "biomechanical_cue": "Despega explosivo desde el suelo sin balanceo lumbar."
+        }
+        """
+        let parsed = try XCTUnwrap(GeminiCoachService.parseLiveVbtExerciseProfileJson(
+            rawJson,
+            fallbackQuery: "Remo Pendlay 82.5kg",
+            usedLiveAI: true,
+            modelUsed: "gemini-2.5-flash"
+        ))
+        XCTAssertEqual(parsed.canonicalName, "Remo Pendlay con barra")
+        XCTAssertEqual(parsed.pattern, .pullFromBottom)
+        XCTAssertEqual(parsed.dominantAxis, .vertical)
+        XCTAssertTrue(parsed.isBilateral)
+        XCTAssertEqual(parsed.mvtMs, 0.41, accuracy: 0.005)
+        XCTAssertEqual(parsed.suggestedGoal, .power)
+        XCTAssertEqual(parsed.extractedWeightKg, 82.5)
+        XCTAssertTrue(parsed.usedLiveAI)
+        XCTAssertEqual(parsed.muscleBreakdown.reduce(0) { $0 + $1.sharePct }, 100)
+    }
+
+    func testBilateralCollapseDetectionWristSwapAndTelemetryCodable() throws {
+        // Test anatomical Left/Right mapping when WHOOP is on Left vs Right wrist + collapse rep detection
+        let proc = SingleWristVbtProcessor()
+        proc.configure(exerciseName: "Press banca", weightKg: 80.0, userBodyMassKg: 78.0, patternOverride: .pushFromTop, dominantAxis: .vertical)
+
+        // Helper to drive 3 clean synthetic pushFromTop reps at 100 Hz on the processor
+        var t = 1_765_401_000.0
+        func feedQuiet(_ sec: Double) {
+            let n = Int((sec * 100.0).rounded())
+            for _ in 0..<n {
+                _ = proc.process(.init(timestampSec: t, ax: 0, ay: 0, az: 1.0, gx: 0, gy: 0, gz: 0))
+                t += 0.01
+            }
+        }
+        func feedPushRep(conAccelG: Double) {
+            // Lowering (eccentric: negative vertG = az > 1.0 -> vertG = -dotG < 0)
+            for i in 0..<80 {
+                let az = 1.0 + sin(Double(i) / 80.0 * Double.pi) * 0.35
+                _ = proc.process(.init(timestampSec: t, ax: 0, ay: 0, az: az, gx: 15, gy: 0, gz: 0))
+                t += 0.01
+            }
+            // Pushing up (concentric: positive vertG = az < 1.0 -> vertG = -dotG > 0)
+            for i in 0..<70 {
+                let az = 1.0 - sin(Double(i) / 70.0 * Double.pi) * conAccelG
+                _ = proc.process(.init(timestampSec: t, ax: 0, ay: 0, az: az, gx: 15, gy: 0, gz: 0))
+                t += 0.01
+            }
+            feedQuiet(0.45)
+        }
+
+        feedQuiet(0.4)
+        feedPushRep(conAccelG: 0.45)
+        feedPushRep(conAccelG: 0.40)
+        feedPushRep(conAccelG: 0.33)
+        XCTAssertGreaterThanOrEqual(proc.currentSetReps.count, 3, "3 clean synthetic bench reps must be segmented")
+
+        // Attach paired Watch readings: Rep 1 balanced (~2% asym), Rep 2 mild (~5%), Rep 3 LEFT collapses (-18% slower, -65 ms lag!)
+        let v1 = proc.currentSetReps[0].concentricMeanVelMs
+        let v2 = proc.currentSetReps[1].concentricMeanVelMs
+        let v3 = proc.currentSetReps[2].concentricMeanVelMs
+        proc.attachBiWristReading(repIndex: 0, watchVelMs: v1 * 1.02, watchRomCm: 42.0, whoopWristSide: .left, phaseLagMs: 0)
+        proc.attachBiWristReading(repIndex: 1, watchVelMs: v2 * 1.05, watchRomCm: 41.0, whoopWristSide: .left, phaseLagMs: -15)
+        proc.attachBiWristReading(repIndex: 2, watchVelMs: v3 * 1.24, watchRomCm: 41.0, whoopWristSide: .left, phaseLagMs: -65)
+
+        let closed = try XCTUnwrap(proc.buildTelemetrySnapshot(
+            sensorsUsedLabel: "WHOOP + Apple Watch (200 Hz · 12 ejes)",
+            restBeforeSec: 90,
+            whoopWristSide: .left,
+            targetVelocityLossPct: 20.0,
+            aiProfileNote: "Empuja simétrico"
+        ))
+        XCTAssertTrue(closed.telemetry.dualWristFusionUsed)
+        XCTAssertEqual(closed.telemetry.collapseRepNumber, 3, "Must pinpoint Rep 3 as the exact collapse repetition")
+        XCTAssertEqual(closed.telemetry.weakerSideLabel, "Izquierdo")
+        XCTAssertNotNil(closed.telemetry.asymmetryAlertMessage)
+        XCTAssertTrue(closed.telemetry.reps[2].isAsymmetryCollapseRep)
+        XCTAssertFalse(closed.telemetry.reps[0].isAsymmetryCollapseRep)
+        XCTAssertEqual(closed.telemetry.reps[2].phaseLagMs, -65)
+
+        // Codable round-trip must preserve all new bilateral & LVP fields
+        let encoded = try JSONEncoder().encode(closed.telemetry)
+        let decoded = try JSONDecoder().decode(VbtSetTelemetry.self, from: encoded)
+        XCTAssertEqual(decoded.collapseRepNumber, 3)
+        XCTAssertEqual(decoded.weakerSideLabel, "Izquierdo")
+        XCTAssertEqual(decoded.whoopWristSide, .left)
+        XCTAssertEqual(decoded.targetVelocityLossPct, 20.0)
+    }
+
+    func testLoadVelocityProfileDaily1RmMultiLoadAndCnsSuggestion() throws {
+        let benchProfile = GeminiCoachService.interpretLiveVbtExerciseLocally("Press banca")
+        XCTAssertEqual(benchProfile.mvtMs, 0.17, accuracy: 0.01)
+
+        // Exact 2 warm-up sets: 60 kg @ 0.77 m/s, 80 kg @ 0.57 m/s -> slope = -0.01 m/s/kg, intercept = 1.37 -> 1RM at 0.17 m/s = 120.0 kg!
+        let todayWarmups: [VbtLoadVelocityEngine.ObservedSetPoint] = [
+            .init(loadKg: 60.0, bestVelMs: 0.77, setNumber: 1, isFromToday: true),
+            .init(loadKg: 80.0, bestVelMs: 0.57, setNumber: 2, isFromToday: true)
+        ]
+        // Historical baseline around ~114 kg (80 kg @ 0.52 m/s)
+        let hist: [VbtLoadVelocityEngine.ObservedSetPoint] = [
+            .init(loadKg: 80.0, bestVelMs: 0.52, setNumber: 1, isFromToday: false),
+            .init(loadKg: 85.0, bestVelMs: 0.47, setNumber: 2, isFromToday: false)
+        ]
+
+        // Green CNS recovery (84%): suggests stepping UP load cleanly in 2.5 kg steps
+        let greenEst = try XCTUnwrap(VbtLoadVelocityEngine.computeDaily1RmEstimate(
+            exerciseName: "Press banca",
+            profile: benchProfile,
+            todaySets: todayWarmups,
+            historicalSets: hist,
+            currentLoadKg: 80.0,
+            userBodyMassKg: 78.0,
+            recoveryScore: 84,
+            hrvDeltaPct: 8.0,
+            goal: .strength
+        ))
+        XCTAssertTrue(greenEst.isMultiLoadProfile)
+        XCTAssertEqual(greenEst.daily1RmKg, 120.0, accuracy: 0.6, "Exact 2-load OLS LVP must solve daily 1RM at MVT = 0.17 m/s -> 120 kg")
+        XCTAssertGreaterThan(greenEst.suggestedLoadKg, 90.0, "Green CNS with 120 kg Daily 1RM should recommend higher working weight for strength")
+        XCTAssertEqual(greenEst.suggestedLoadKg.truncatingRemainder(dividingBy: 2.5), 0.0, accuracy: 0.001, "Suggested gym load must round to 2.5 kg increments")
+        XCTAssertTrue(greenEst.recommendationHeadline.contains("Sube"))
+
+        // Red CNS fatigue (32%): reduces suggested working load relative to green CNS!
+        let fatiguedEst = try XCTUnwrap(VbtLoadVelocityEngine.computeDaily1RmEstimate(
+            exerciseName: "Press banca",
+            profile: benchProfile,
+            todaySets: todayWarmups,
+            historicalSets: hist,
+            currentLoadKg: 100.0,
+            userBodyMassKg: 78.0,
+            recoveryScore: 32,
+            hrvDeltaPct: -14.0,
+            goal: .strength
+        ))
+        XCTAssertLessThan(fatiguedEst.suggestedLoadKg, greenEst.suggestedLoadKg, "Red CNS fatigue must pull back suggested working weight")
+        XCTAssertLessThan(fatiguedEst.cnsAdjustmentPct, 0.0)
+    }
 }

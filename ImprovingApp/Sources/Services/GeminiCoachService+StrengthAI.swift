@@ -362,7 +362,9 @@ extension GeminiCoachService {
             }
         }
         clean = clean
-            .replacingOccurrences(of: "  ", with: " ")
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
             .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ",-:@·")))
         if clean.isEmpty { clean = raw.trimmingCharacters(in: .whitespacesAndNewlines) }
         if let first = clean.first, first.isLowercase {
@@ -619,5 +621,359 @@ extension GeminiCoachService {
             out[0].sharePct = max(1, out[0].sharePct + (100 - sum))
         }
         return out
+    }
+
+    // MARK: - Live 200 Hz VBT Free-Text AI Exercise Interpreter (Zero Hardcoded Catalog!)
+
+    /// Interprets ANY free-text exercise name or conversational strength instruction
+    /// (e.g. "Press inclinado en máquina convergente 70kg hipertrofia", "Remo Pendlay", "Dominadas supinas 15kg")
+    /// into a full VBT biomechanical profile (`mvtMs`, `pattern`, `dominantAxis`, `isBilateral`,
+    /// `bodyweightFactor`, `muscleBreakdown`, `suggestedGoal`, `extractedWeightKg`, and coaching cue).
+    func interpretLiveVbtExerciseWithAI(
+        exerciseQuery: String,
+        apiKey: String,
+        selectedModel: String,
+        allowCloudAI: Bool = true,
+        allowKeylessFallback: Bool = false
+    ) async -> VbtAiExerciseProfile {
+        let trimmed = exerciseQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return Self.interpretLiveVbtExerciseLocally("Ejercicio libre")
+        }
+
+        let cleanKey = Self.sanitizeApiKey(apiKey)
+        let model = selectedModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "auto" : selectedModel
+        let validMuscleList = MuscleGroupKind.allCases.map(\.rawValue).joined(separator: ", ")
+
+        let sysPrompt = """
+        Eres un científico del deporte especialista en entrenamiento basado en velocidad (VBT, González-Badillo / Banyard / Weakley) y biomecánica dentro de Improving.
+        El usuario escribirá el nombre LIBRE de cualquier ejercicio de fuerza (en español o inglés, máquina, barra, mancuerna, polea, calistenia o variante específica) y opcionalmente el peso o el objetivo (potencia, fuerza, hipertrofia, fallo).
+        Debes devolver ÚNICAMENTE un objeto JSON válido sin markdown ni texto extra con esta estructura exacta:
+        {
+          "canonical_name": "Nombre limpio y preciso del ejercicio en español (sin peso ni objetivo)",
+          "motion_pattern": "push_from_top" | "pull_from_bottom",
+          "dominant_axis": "vertical" | "horizontal" | "auto",
+          "is_bilateral": true | false,
+          "mvt_ms": 0.18,
+          "typical_slope_per_pct_1rm": -0.012,
+          "bodyweight_factor": 0.0,
+          "suggested_goal": "power" | "strength" | "hypertrophy" | "failure",
+          "extracted_weight_kg": null,
+          "muscles": [
+            {"muscle": "Pectorales", "share_pct": 55, "is_primary": true},
+            {"muscle": "Hombros", "share_pct": 25, "is_primary": false},
+            {"muscle": "Tríceps", "share_pct": 20, "is_primary": false}
+          ],
+          "biomechanical_cue": "Consejo técnico corto en español (máx 110 caracteres) para maximizar simetría y velocidad."
+        }
+
+        REGLAS CIENTÍFICAS ESTRICTAS:
+        - `muscles`: usa ÚNICAMENTE nombres exactos de [\(validMuscleList)] cuya suma de `share_pct` sea 100.
+        - `motion_pattern`: "push_from_top" si primero bajas controlando (excéntrica) y luego empujas/subes (press banca, press militar, sentadilla, fondos, flexiones, press francés); "pull_from_bottom" si primero tiras/subes (concéntrica) desde reposo (remo, jalón, dominadas, peso muerto, curl bíceps, elevaciones laterales, hip thrust, encogimientos).
+        - `dominant_axis`: "horizontal" para remos en polea baja/máquina sentado, aperturas en máquina o face pull; "vertical" para presses, sentadillas, dominadas, jalones, peso muerto, remo con barra/Pendlay, curls; "auto" si es híbrido o diagonal.
+        - `is_bilateral`: true si ambos brazos trabajan simultáneamente (permite análisis de asimetría Izq vs Der a 200 Hz); false si es unilateral ("a una mano", "un brazo", "alterno", "unilateral", "single arm").
+        - `mvt_ms` (Velocidad Mínima en 1RM, rango 0.14–0.48 m/s): press banca/pecho ~0.17–0.19, press militar/hombro ~0.19–0.21, peso muerto ~0.15–0.17, sentadilla/prensa ~0.30–0.32, dominadas ~0.23, remos ~0.38–0.44, aislamientos/curls ~0.24–0.28.
+        - `typical_slope_per_pct_1rm`: pendiente negativa típica m/s por cada +1 % de 1RM (entre -0.010 y -0.017; ej. -0.012 banca/militar, -0.013 sentadilla, -0.015 remos).
+        - `bodyweight_factor`: 0.0 si el peso se introduce externo; 0.88 dominadas, 0.85 fondos, 0.65 flexiones (para que la potencia y el 1RM incluyan peso corporal + lastre).
+        - `extracted_weight_kg`: solo si el usuario escribió explícitamente un peso (convierte lb a kg redondeado a 0.5 kg); si no escribió peso, devuelve null.
+        - `suggested_goal`: si el usuario mencionó potencia/explosivo -> "power"; fuerza/pesado -> "strength"; hipertrofia/volumen -> "hypertrophy"; fallo -> "failure". Si no lo mencionó, elige "strength" para básicos compuestos pesados y "hypertrophy" para máquinas/mancuernas/aislamiento.
+        """
+
+        let userPrompt = "Interpreta este ejercicio para el Laboratorio Bilateral VBT 200 Hz: «\(trimmed)»."
+
+        // Tier 1: Live Gemini API (JSON mode)
+        if allowCloudAI && !cleanKey.isEmpty {
+            let candidates = await resolveCandidateModels(apiKey: cleanKey, selectedModel: model, forceDiscovery: model == "auto")
+            for m in candidates.prefix(3) {
+                let res = await callGeminiMultimodalJson(
+                    prompt: userPrompt,
+                    sysPrompt: sysPrompt,
+                    jpegImageData: nil,
+                    apiKey: cleanKey,
+                    model: m
+                )
+                if let raw = res.text,
+                   let parsed = Self.parseLiveVbtExerciseProfileJson(raw, fallbackQuery: trimmed, usedLiveAI: true, modelUsed: m) {
+                    return parsed
+                }
+                if res.statusCode == 401 || res.statusCode == 403 { break }
+            }
+        }
+
+        // Tier 2: Optional Keyless Cloud Fallback
+        if allowCloudAI && allowKeylessFallback {
+            if let raw = await callKeylessCloudOneShot(prompt: userPrompt, sysPrompt: sysPrompt, seed: nextSeed()),
+               let parsed = Self.parseLiveVbtExerciseProfileJson(raw, fallbackQuery: trimmed, usedLiveAI: true, modelUsed: "improving-cloud") {
+                return parsed
+            }
+        }
+
+        // Tier 3: Deterministic Offline VBT Biomechanical Interpreter
+        return Self.interpretLiveVbtExerciseLocally(trimmed)
+    }
+
+    nonisolated static func parseLiveVbtExerciseProfileJson(
+        _ raw: String,
+        fallbackQuery: String,
+        usedLiveAI: Bool,
+        modelUsed: String
+    ) -> VbtAiExerciseProfile? {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["```json", "```JSON", "```"] {
+            if cleaned.hasPrefix(prefix) { cleaned = String(cleaned.dropFirst(prefix.count)) }
+        }
+        if cleaned.hasSuffix("```") { cleaned = String(cleaned.dropLast(3)) }
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard let s = cleaned.firstIndex(of: "{"), let e = cleaned.lastIndex(of: "}"), e > s,
+              let data = String(cleaned[s...e]).data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+
+        let localBaseline = interpretLiveVbtExerciseLocally(fallbackQuery)
+        let rawName = ((root["canonical_name"] as? String) ?? (root["name"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let canonicalName = rawName.isEmpty ? localBaseline.canonicalName : rawName
+
+        let patStr = ((root["motion_pattern"] as? String) ?? "").lowercased()
+        let pattern: VbtExercisePattern = {
+            if patStr.contains("pull") { return .pullFromBottom }
+            if patStr.contains("push") { return .pushFromTop }
+            return localBaseline.pattern
+        }()
+
+        let axisStr = ((root["dominant_axis"] as? String) ?? "").lowercased()
+        let dominantAxis: VbtDominantAxis = {
+            if axisStr.contains("horiz") { return .horizontal }
+            if axisStr.contains("vert") { return .vertical }
+            if axisStr.contains("auto") { return .auto }
+            return localBaseline.dominantAxis
+        }()
+
+        let isBilateral = (root["is_bilateral"] as? Bool) ?? localBaseline.isBilateral
+
+        let mvtMs: Double = {
+            if let n = root["mvt_ms"] as? NSNumber {
+                return min(max(n.doubleValue, 0.14), 0.50)
+            }
+            return localBaseline.mvtMs
+        }()
+
+        let slopePerPct: Double = {
+            if let n = root["typical_slope_per_pct_1rm"] as? NSNumber {
+                let rawS = n.doubleValue > 0 ? -n.doubleValue : n.doubleValue
+                return min(max(rawS, -0.020), -0.008)
+            }
+            return localBaseline.typicalSlopePerPct1Rm
+        }()
+
+        let bwFactor: Double = {
+            if let n = root["bodyweight_factor"] as? NSNumber {
+                return min(max(n.doubleValue, 0.0), 1.0)
+            }
+            return localBaseline.bodyweightFactor
+        }()
+
+        let goalStr = ((root["suggested_goal"] as? String) ?? "").lowercased()
+        let suggestedGoal: VbtTrainingGoal = {
+            if goalStr.contains("power") || goalStr.contains("potenc") { return .power }
+            if goalStr.contains("strength") || goalStr.contains("fuerza") { return .strength }
+            if goalStr.contains("hyper") || goalStr.contains("hiper") { return .hypertrophy }
+            if goalStr.contains("fail") || goalStr.contains("fallo") { return .technicalFailure }
+            return localBaseline.suggestedGoal
+        }()
+
+        let extractedWeightKg: Double? = {
+            if let n = root["extracted_weight_kg"] as? NSNumber, n.doubleValue > 0 {
+                return (n.doubleValue * 2.0).rounded() / 2.0
+            }
+            return localBaseline.extractedWeightKg
+        }()
+
+        var shares: [MuscleShareEntry] = []
+        if let mArr = root["muscles"] as? [[String: Any]] {
+            for mObj in mArr {
+                guard let rawMuscle = (mObj["muscle"] as? String) ?? (mObj["name"] as? String),
+                      let resolved = resolveMuscleKind(rawMuscle) else { continue }
+                let pct = max(1, Int(((mObj["share_pct"] as? NSNumber)?.doubleValue ?? 20.0).rounded()))
+                let isPrim = (mObj["is_primary"] as? Bool) ?? (pct >= 30)
+                if let dupIdx = shares.firstIndex(where: { $0.muscle == resolved }) {
+                    shares[dupIdx].sharePct += pct
+                    shares[dupIdx].isPrimary = shares[dupIdx].isPrimary || isPrim
+                } else {
+                    shares.append(MuscleShareEntry(muscle: resolved, sharePct: pct, isPrimary: isPrim))
+                }
+            }
+        }
+        let finalMuscles = shares.isEmpty ? localBaseline.muscleBreakdown : normalizeMuscleShares(shares)
+        let cueRaw = ((root["biomechanical_cue"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cue = cueRaw.isEmpty ? localBaseline.biomechanicalCue : cueRaw
+
+        return VbtAiExerciseProfile(
+            canonicalName: canonicalName,
+            muscleBreakdown: finalMuscles,
+            pattern: pattern,
+            dominantAxis: dominantAxis,
+            isBilateral: isBilateral,
+            mvtMs: (mvtMs * 100.0).rounded() / 100.0,
+            typicalSlopePerPct1Rm: (slopePerPct * 1000.0).rounded() / 1000.0,
+            bodyweightFactor: (bwFactor * 100.0).rounded() / 100.0,
+            suggestedGoal: suggestedGoal,
+            extractedWeightKg: extractedWeightKg,
+            biomechanicalCue: cue,
+            usedLiveAI: usedLiveAI,
+            modelUsed: modelUsed
+        )
+    }
+
+    /// Rich deterministic offline VBT biomechanical profile resolver for any free-text exercise name.
+    nonisolated static func interpretLiveVbtExerciseLocally(_ rawQuery: String) -> VbtAiExerciseProfile {
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let low = trimmed.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+
+        // 1. Extract optional weight (kg / lb)
+        var extractedWeight: Double? = nil
+        if let wRegex = try? NSRegularExpression(pattern: "(\\d+(?:[\\.,]\\d+)?)\\s*(kg|kilos?|lb|libras?)\\b", options: [.caseInsensitive]),
+           let m = wRegex.firstMatch(in: low, range: NSRange(low.startIndex..., in: low)),
+           let numRange = Range(m.range(at: 1), in: low),
+           let unitRange = Range(m.range(at: 2), in: low),
+           let val = Double(low[numRange].replacingOccurrences(of: ",", with: ".")) {
+            let unit = String(low[unitRange])
+            let converted = unit.hasPrefix("lb") || unit.hasPrefix("lib") ? (val * 0.453592) : val
+            let rounded = (converted * 2.0).rounded() / 2.0
+            if rounded > 0 { extractedWeight = rounded }
+        }
+
+        // 2. Detect explicit training goal keyword in prompt
+        let explicitGoal: VbtTrainingGoal? = {
+            if low.contains("potencia") || low.contains("explosiv") || low.contains("velocidad") || low.contains("power") { return .power }
+            if low.contains("hipertrofia") || low.contains("volumen") || low.contains("hypertrophy") { return .hypertrophy }
+            if low.contains("fallo") || low.contains("al limite") || low.contains("failure") { return .technicalFailure }
+            if low.contains("fuerza") || low.contains("pesado") || low.contains("1rm") || low.contains("strength") { return .strength }
+            return nil
+        }()
+
+        // 3. Clean exercise name by stripping weight & goal modifiers
+        var clean = trimmed
+        let stripPatterns = [
+            "(?:con|a|@|de)?\\s*\\d+(?:[\\.,]\\d+)?\\s*(?:kg|kilos?|lb|libras?)\\b",
+            "\\b(?:para|modo|objetivo)?\\s*(?:potencia|hipertrofia|fuerza|fallo\\s*tecnico|fallo|explosivo)\\b",
+            "\\b\\d+\\s*(?:x|×)\\s*\\d+\\b"
+        ]
+        for pat in stripPatterns {
+            if let rx = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]) {
+                clean = rx.stringByReplacingMatches(in: clean, range: NSRange(clean.startIndex..., in: clean), withTemplate: " ")
+            }
+        }
+        clean = clean
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ",-:@·")))
+        if clean.isEmpty { clean = trimmed.isEmpty ? "Ejercicio libre" : trimmed }
+        if let first = clean.first, first.isLowercase {
+            clean = first.uppercased() + String(clean.dropFirst())
+        }
+
+        let cleanLow = clean.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        let muscles = normalizeMuscleShares(inferBiomechanicalMuscles(for: clean))
+        let pattern = VbtExercisePattern.infer(from: clean)
+
+        // 4. Unilateral vs Bilateral detection
+        let unilateralKeywords = [
+            "unilateral", "una mano", "1 mano", "un brazo", "1 brazo", "single arm", "one arm",
+            "alterno", "alternado", "alternas", "serrucho", "concentrado", "bulgara", "una pierna",
+            "single leg", "kroc"
+        ]
+        let isBilateral = !unilateralKeywords.contains(where: { cleanLow.contains($0) })
+
+        // 5. Dominant axis detection (horizontal cable/machine rows & chest flys vs vertical lifts)
+        let horizontalKeywords = [
+            "polea baja", "gironda", "sentado", "seated", "en maquina", "maquina", "cable",
+            "face pull", "apertura", "pec deck", "cruce", "horizontal", "chest supported", "seal row"
+        ]
+        let isHorizontalPullOrFly = (cleanLow.contains("remo") || cleanLow.contains("row") || cleanLow.contains("face pull") || cleanLow.contains("apertura") || cleanLow.contains("cruce"))
+            && horizontalKeywords.contains(where: { cleanLow.contains($0) })
+        let dominantAxis: VbtDominantAxis = isHorizontalPullOrFly ? .horizontal : .vertical
+
+        // 6. Exercise-specific MVT (Minimal Velocity Threshold at 1RM, González-Badillo / Banyard / Weakley),
+        //    slope per %1RM, bodyweight factor, default goal, and coaching cue
+        var mvtMs = 0.22
+        var slopePerPct = -0.012
+        var bwFactor = 0.0
+        var defaultGoal: VbtTrainingGoal = .hypertrophy
+        var cue = "Acelera la fase concéntrica con máxima intención y controla la bajada."
+
+        if cleanLow.contains("press banca") || cleanLow.contains("bench") || cleanLow.contains("press pecho") || cleanLow.contains("press inclinado") || cleanLow.contains("press declinado") || cleanLow.contains("convergente") {
+            mvtMs = cleanLow.contains("inclinad") ? 0.19 : 0.17
+            slopePerPct = -0.012
+            defaultGoal = .strength
+            cue = "Mantén ambos codos simétricos y empuja explosivo sin rebotar en el pecho."
+        } else if cleanLow.contains("press militar") || cleanLow.contains("press hombro") || cleanLow.contains("overhead") || cleanLow.contains("arnold") || cleanLow.contains("push press") {
+            mvtMs = 0.19
+            slopePerPct = -0.012
+            defaultGoal = .strength
+            cue = "Bloquea arriba con simetría bilateral y evita arquear la zona lumbar."
+        } else if cleanLow.contains("peso muerto") || cleanLow.contains("deadlift") || cleanLow.contains("rumano") || cleanLow.contains("rdl") {
+            mvtMs = cleanLow.contains("rumano") || cleanLow.contains("rdl") ? 0.22 : 0.16
+            slopePerPct = -0.011
+            defaultGoal = .strength
+            cue = "Tensa dorsales antes de despegar y acelera la cadera de forma uniforme."
+        } else if cleanLow.contains("sentadilla") || cleanLow.contains("squat") || cleanLow.contains("hack") || cleanLow.contains("prensa") || cleanLow.contains("zancada") || cleanLow.contains("bulgara") {
+            mvtMs = 0.30
+            slopePerPct = -0.013
+            defaultGoal = .strength
+            cue = "Controla la profundidad constante en cada rep y sube explosivo desde el fondo."
+        } else if cleanLow.contains("dominada") || cleanLow.contains("pull up") || cleanLow.contains("pullup") || cleanLow.contains("chin up") {
+            mvtMs = 0.23
+            slopePerPct = -0.014
+            bwFactor = 0.88
+            defaultGoal = .strength
+            cue = "Tracciona simétrico con ambos dorsales evitando balanceo de piernas."
+        } else if cleanLow.contains("fondo") || cleanLow.contains("dip") {
+            mvtMs = 0.20
+            slopePerPct = -0.012
+            bwFactor = 0.85
+            defaultGoal = .strength
+            cue = "Baja controlado hasta paralelo y empuja sin colapsar hombros."
+        } else if cleanLow.contains("flexion") || cleanLow.contains("push up") || cleanLow.contains("pushup") {
+            mvtMs = 0.18
+            slopePerPct = -0.012
+            bwFactor = 0.65
+            defaultGoal = .hypertrophy
+            cue = "Core firme y empuje uniforme en ambas manos durante toda la serie."
+        } else if cleanLow.contains("remo") || cleanLow.contains("row") || cleanLow.contains("jalon") || cleanLow.contains("pulldown") {
+            mvtMs = cleanLow.contains("jalon") || cleanLow.contains("pulldown") ? 0.32 : 0.40
+            slopePerPct = -0.015
+            defaultGoal = .hypertrophy
+            cue = "Tracciona hacia la cadera/pecho sin tirones lumbares y controla el retorno."
+        } else if cleanLow.contains("hip thrust") || cleanLow.contains("puente") {
+            mvtMs = 0.25
+            slopePerPct = -0.013
+            defaultGoal = .strength
+            cue = "Extiende la cadera con máxima velocidad y pausa 0,5 s arriba."
+        } else if cleanLow.contains("curl") || cleanLow.contains("tricep") || cleanLow.contains("frances") || cleanLow.contains("elevacion") || cleanLow.contains("lateral") || cleanLow.contains("pajaro") {
+            mvtMs = 0.25
+            slopePerPct = -0.013
+            defaultGoal = .hypertrophy
+            cue = "Codos estables, recorrido completo y busca −30 % de pérdida para hipertrofia."
+        }
+
+        return VbtAiExerciseProfile(
+            canonicalName: clean,
+            muscleBreakdown: muscles,
+            pattern: pattern,
+            dominantAxis: dominantAxis,
+            isBilateral: isBilateral,
+            mvtMs: mvtMs,
+            typicalSlopePerPct1Rm: slopePerPct,
+            bodyweightFactor: bwFactor,
+            suggestedGoal: explicitGoal ?? defaultGoal,
+            extractedWeightKg: extractedWeight,
+            biomechanicalCue: cue,
+            usedLiveAI: false,
+            modelUsed: "biomecánico-vbt-local"
+        )
     }
 }
