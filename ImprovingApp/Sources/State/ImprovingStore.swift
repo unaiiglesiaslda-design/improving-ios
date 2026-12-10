@@ -610,6 +610,7 @@ final class ImprovingStore {
     @ObservationIgnored var orthoUsed437HzOptical: Bool = false
     @ObservationIgnored var orthoTickTask: Task<Void, Never>? = nil
     @ObservationIgnored var whoopPostOffloadSetupPending: Bool = false
+    @ObservationIgnored var whoopDeferredSetupTask: Task<Void, Never>? = nil
     @ObservationIgnored var whoopAlarmDisarmPending: Bool = UserDefaults.standard.bool(forKey: "improving_whoop_alarm_disarm_pending_v1") {
         didSet {
             if customPersistenceURL == nil {

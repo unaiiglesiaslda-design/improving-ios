@@ -298,17 +298,28 @@ public enum WhoopOffloadProgressCalculator: Sendable {
     }
 
     /// Decide after a fresh post-`HISTORY_COMPLETE` `GET_DATA_RANGE` reply whether to start another batch.
-    /// Requires real remaining pages (> 2) AND verified downward progress so we NEVER spin on stale counters.
+    ///
+    /// - `previousBatchBacklogPages` MUST be the hardware `GET_DATA_RANGE` page count captured BEFORE the batch
+    ///   (never live-decremented by `trimCursor`, otherwise 2–10 new pages logged during the batch make `fresh >= prev`
+    ///   falsely abort the entire multi-batch drain!).
+    /// - When `trimAdvanced == true`, tolerates up to +32 newly recorded live pages during a short batch so active
+    ///   drains never abort prematurely while still blocking stagnant-cursor spin loops.
     public static func shouldLaunchFollowUpBatch(
         freshBacklogPages: Int?,
         previousBatchBacklogPages: Int?,
         currentChunkUnix: Int?,
-        newestUnix: Int?
+        newestUnix: Int?,
+        trimAdvanced: Bool = false
     ) -> Bool {
         if let fresh = freshBacklogPages {
             guard fresh > 2 else { return false }
-            if let prev = previousBatchBacklogPages, fresh >= prev {
-                return false
+            if let prev = previousBatchBacklogPages {
+                if fresh < prev {
+                    return true
+                }
+                // Strap keeps recording ~1 page every ~5-6s during offload; if trim genuinely advanced and
+                // remaining pages stayed within a small live-write margin (+32 pages), keep draining!
+                return trimAdvanced && fresh <= prev + 32
             }
             return true
         }
@@ -339,11 +350,12 @@ public enum WhoopIncrementalSyncGate: Sendable {
         lastSyncedChunkUnix: Int?,
         nowUnix: Int,
         minNewSecondsForAuto: Int = 300,
-        minPagesForAuto: Int = 3
+        minPagesForAuto: Int = 3,
+        hasFreshDataRange: Bool = true
     ) -> Bool {
         if trigger == .manual {
-            // Manual tap still confirms with the strap; skip only when GET_DATA_RANGE explicitly reports 0 pages.
-            if let pages = pagesBehind, pages == 0 {
+            // Manual tap skips ONLY when a FRESH GET_DATA_RANGE reply from this request explicitly reported 0 pages.
+            if hasFreshDataRange, let pages = pagesBehind, pages == 0 {
                 return true
             }
             return false

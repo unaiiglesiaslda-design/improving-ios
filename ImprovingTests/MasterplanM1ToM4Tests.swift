@@ -2528,4 +2528,53 @@ final class MasterplanM1ToM4Tests: XCTestCase {
             .reduce(0) { $0 + $1.hrCount }
         XCTAssertEqual(totalHrSamples, 20, "All 20 HR records from uncompacted WRF1 binary WAL chunk must survive cold restart")
     }
+
+    func testWhoopSyncFollowUpBatchLiveWriteToleranceAndManualStaleRangeGuard() {
+        // 1. Hardware range comparison: if trim advanced and strap recorded +5 live pages during a short batch,
+        //    shouldLaunchFollowUpBatch must CONTINUE draining instead of aborting prematurely!
+        XCTAssertTrue(WhoopOffloadProgressCalculator.shouldLaunchFollowUpBatch(
+            freshBacklogPages: 45_505,
+            previousBatchBacklogPages: 45_500,
+            currentChunkUnix: nil,
+            newestUnix: nil,
+            trimAdvanced: true
+        ), "Active drain with advancing trim cursor and +5 live-written pages must NOT prematurely abort")
+
+        // Stagnant trim cursor with non-decreasing backlog must STILL stop to prevent infinite loops
+        XCTAssertFalse(WhoopOffloadProgressCalculator.shouldLaunchFollowUpBatch(
+            freshBacklogPages: 45_505,
+            previousBatchBacklogPages: 45_500,
+            currentChunkUnix: nil,
+            newestUnix: nil,
+            trimAdvanced: false
+        ), "Stagnant trim cursor with fresh >= prev must stop cleanly")
+
+        // Strictly shrinking hardware backlog continues regardless
+        XCTAssertTrue(WhoopOffloadProgressCalculator.shouldLaunchFollowUpBatch(
+            freshBacklogPages: 45_000,
+            previousBatchBacklogPages: 46_000,
+            currentChunkUnix: nil,
+            newestUnix: nil,
+            trimAdvanced: true
+        ))
+
+        // 2. Manual sync must NEVER skip on stale cached `pagesBehind == 0` before fresh GET_DATA_RANGE arrives
+        XCTAssertFalse(WhoopIncrementalSyncGate.shouldSkipOffload(
+            trigger: .manual,
+            pagesBehind: 0,
+            newestUnix: nil,
+            lastSyncedChunkUnix: 1_765_300_000,
+            nowUnix: 1_765_300_100,
+            hasFreshDataRange: false
+        ), "Stale 0-page backlog must NEVER skip a user-initiated manual sync")
+
+        XCTAssertTrue(WhoopIncrementalSyncGate.shouldSkipOffload(
+            trigger: .manual,
+            pagesBehind: 0,
+            newestUnix: nil,
+            lastSyncedChunkUnix: 1_765_300_000,
+            nowUnix: 1_765_300_100,
+            hasFreshDataRange: true
+        ), "Fresh GET_DATA_RANGE confirming 0 pages cleanly skips empty manual offload")
+    }
 }

@@ -1756,6 +1756,8 @@ extension ImprovingStore {
                     self.whoopConnected = nowConnected
                 }
                 if !nowConnected {
+                    self.whoopDeferredSetupTask?.cancel()
+                    self.whoopDeferredSetupTask = nil
                     self.whoopLiveHrBpm = nil
                     self.whoopIsCharging = false
                     self.whoopBatteryPackPct = nil
@@ -1793,9 +1795,16 @@ extension ImprovingStore {
                     if self.whoopDeviceName != resolvedName {
                         self.whoopDeviceName = resolvedName
                     }
-                    // Defer optional setup commands until the post-bond offload finishes (keeps the ATT queue free).
+                    // Truly defer optional setup commands (cmd 84 body location, broadcast HR, alarm) until AFTER
+                    // the post-bond GET_CLOCK + GET_DATA_RANGE + SEND_HISTORICAL_DATA window completes!
                     self.whoopPostOffloadSetupPending = true
-                    self.applyDeferredWhoopSetupIfIdle()
+                    self.whoopDeferredSetupTask?.cancel()
+                    self.whoopDeferredSetupTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: 5_000_000_000)
+                        guard !Task.isCancelled, let self else { return }
+                        self.whoopDeferredSetupTask = nil
+                        self.applyDeferredWhoopSetupIfIdle()
+                    }
                     if self.liveStrengthSession.isSessionActive {
                         self.liveStrengthSession.ensureWhoopImuStreamingIfConnected(store: self)
                     }
@@ -1840,6 +1849,11 @@ extension ImprovingStore {
             .receive(on: RunLoop.main)
             .sink { [weak self] active in
                 guard let self else { return }
+                let wasOffloading = self.whoopOffloadingHistory
+                if active {
+                    self.whoopDeferredSetupTask?.cancel()
+                    self.whoopDeferredSetupTask = nil
+                }
                 if self.whoopOffloadingHistory != active {
                     self.whoopOffloadingHistory = active
                 }
@@ -1847,7 +1861,9 @@ extension ImprovingStore {
                     self.liveBleTelemetry.isOffloadingHistory = active
                 }
                 self.updateWhoopOffloadSystemProtection(active: active)
-                if !active { self.applyDeferredWhoopSetupIfIdle() }
+                if wasOffloading && !active {
+                    self.applyDeferredWhoopSetupIfIdle()
+                }
             }
             .store(in: &cancellables)
 

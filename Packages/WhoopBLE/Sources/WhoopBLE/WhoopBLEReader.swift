@@ -605,6 +605,10 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private var sessionNewestUnix: Int?
     private var strapClockDriftSeconds: Int?
     private var lastKnownBacklogPages: Int? = nil
+    /// Authoritative hardware `pagesBehind` strictly from `GET_DATA_RANGE` (NEVER live-decremented by `trimCursor`),
+    /// so post-batch `shouldLaunchFollowUpBatch` compares hardware range vs hardware range without false premature stops.
+    private var lastHardwareRangeBacklogPages: Int? = nil
+    private var lastBatchTrimAdvanced: Bool = false
     private var sessionRingWritePage: Int? = nil
     private var sessionRingReadPage: Int? = nil
     private var sessionRingCapacity: Int? = nil
@@ -824,7 +828,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                     self.triggerBackfillOnQueue(trigger: .foreground)
                     if !self.isOffloadingHistory && self.autoOffloadDispatchedThisLink && !self.standardHRFallback {
                         self.realtimeArmedAt = Date().timeIntervalSince1970
-                        self.sendCommandOnQueue(.toggleRealtimeHR, payload: [0x01], withResponse: false)
+                        self.sendCommandOnQueue(.toggleRealtimeHR, payload: [0x01], withResponse: true)
                     }
                 } else if self.autoReconnectEnabled, !self.userRequestedDisconnect, !self.rapidReconnectPaused, self.lastKnownStrapUUID != nil {
                     if let central = self.central, central.state == .poweredOn,
@@ -1026,17 +1030,15 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         let payload: [UInt8] = [0x01] + Array(endData.prefix(8))
         offloadChunksAckedCount += 1
 
-        // Send CMD 23 IMMEDIATELY before doing any UI diff / telemetry math so the strap resumes streaming with zero delay!
+        // Send confirmed CMD 23 (`withResponse: true`, ~15-30 ms ATT RTT with hardware delivery guarantee)
+        // matching NOOP macOS/Android & proven WHOOP 4.0 firmware behavior — ZERO silent `.withoutResponse` drops!
         if isOffloadingHistory {
             armOffloadStallWatchdog()
         }
-        let canFastNoResponse = (commandCharacteristic?.properties.contains(.writeWithoutResponse) == true)
-            && (peripheral?.canSendWriteWithoutResponse == true)
-            && !preferConfirmedAckThisLink
         lastAckEndData = endData
         ackRetryCountForCurrentChunk = 0
-        sendCommandOnQueue(.historicalDataResult, payload: payload, withResponse: !canFastNoResponse)
-        armAckRetryTimer(expectedEndData: endData, usedFastNoResponse: canFastNoResponse)
+        sendCommandOnQueue(.historicalDataResult, payload: payload, withResponse: true)
+        armAckRetryTimer(expectedEndData: endData, usedFastNoResponse: false)
 
         pushCoalescedOffloadUiDiff(force: offloadChunksAckedCount <= 2)
     }
@@ -1392,7 +1394,17 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 self.drainCommandQueue()
             }
             writeWatchdogWorkItem = item
-            let watchdogSec: TimeInterval = (next.label == WhoopCommand.historicalDataResult.label) ? 2.5 : 8.0
+            let watchdogSec: TimeInterval
+            if next.label == WhoopCommand.historicalDataResult.label {
+                watchdogSec = 2.5
+            } else if next.label == WhoopCommand.getBodyLocationAndStatus.label
+                        || next.label == WhoopCommand.getHelloHarvard.label
+                        || next.label == WhoopCommand.reportVersionInfo.label
+                        || next.label == WhoopCommand.getHello.label {
+                watchdogSec = 3.0
+            } else {
+                watchdogSec = 5.0
+            }
             bleQueue.asyncAfter(deadline: .now() + watchdogSec, execute: item)
         }
         peripheral.writeValue(Data(next.bytes), for: cmdChar, type: writeType)
@@ -1605,14 +1617,14 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             sendCommandOnQueue(.getDataRange, payload: [0x00], withResponse: true)
         }
 
-        // Fast settled-link fallback (~1.2s post-bond): normally `triggerGatedHistoricalOffloadIfReady()`
-        // launches after ~0.4s as soon as GET_CLOCK + GET_DATA_RANGE reply!
+        // Safety fallback (~2.5s post-bond): normally `triggerGatedHistoricalOffloadIfReady()`
+        // launches after ~0.25s as soon as GET_CLOCK + GET_DATA_RANGE reply!
         pendingAutoOffloadWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
             self?.dispatchPostBondOffloadIfAllowed()
         }
         pendingAutoOffloadWorkItem = item
-        bleQueue.asyncAfter(deadline: .now() + 1.2, execute: item)
+        bleQueue.asyncAfter(deadline: .now() + 2.5, execute: item)
     }
 
     private func sendSetClockNow(reasonDrift: Int) {
@@ -1631,15 +1643,15 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private func triggerGatedHistoricalOffloadIfReady() {
         guard connectHandshakeDone, !autoOffloadDispatchedThisLink, !isOffloadingHistory, !liveImuStreamingEnabled else { return }
         guard gotClockReplyThisLink && gotDataRangeReplyThisLink else { return }
-        // Brief 0.4s post-bond settle floor so notify channels are open before SEND_HISTORICAL_DATA.
+        // Brief 0.25s post-bond settle floor so notify channels are open before SEND_HISTORICAL_DATA.
         let sinceBond = bondedAt.map { Date().timeIntervalSince1970 - $0 } ?? 0
-        if sinceBond < 0.4 {
+        if sinceBond < 0.25 {
             pendingAutoOffloadWorkItem?.cancel()
             let item = DispatchWorkItem { [weak self] in
                 self?.dispatchPostBondOffloadIfAllowed()
             }
             pendingAutoOffloadWorkItem = item
-            bleQueue.asyncAfter(deadline: .now() + max(0.05, 0.4 - sinceBond), execute: item)
+            bleQueue.asyncAfter(deadline: .now() + max(0.05, 0.25 - sinceBond), execute: item)
             return
         }
         dispatchPostBondOffloadIfAllowed()
@@ -1693,7 +1705,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             pagesBehind: lastKnownBacklogPages,
             newestUnix: sessionNewestUnix,
             lastSyncedChunkUnix: lastSyncedChunkUnixValue,
-            nowUnix: nowUnixInt
+            nowUnix: nowUnixInt,
+            hasFreshDataRange: gotDataRangeReplyThisLink
         ) {
             lastOffloadInterruptedByDisconnect = false
             lastBackfillAt = now
@@ -1773,6 +1786,10 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         autoContinueWorkItem = nil
         gotClockReplyThisLink = false
         gotDataRangeReplyThisLink = false
+        lastKnownBacklogPages = nil
+        lastHardwareRangeBacklogPages = nil
+        sessionOldestUnix = nil
+        sessionNewestUnix = nil
         autoOffloadDispatchedThisLink = false
         if trigger == .manual || trigger == .autoContinue {
             pendingManualSyncRequested = true
@@ -1784,13 +1801,13 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         }
         sendCommandOnQueue(.getClock, payload: [0x00], withResponse: true)
         sendCommandOnQueue(.getDataRange, payload: [0x00], withResponse: true)
-        // Gate offload behind fresh GET_CLOCK + GET_DATA_RANGE replies (1.2s safety fallback)
+        // Gate offload behind fresh GET_CLOCK + GET_DATA_RANGE replies (2.5s safety fallback)
         pendingAutoOffloadWorkItem?.cancel()
         let fallbackItem = DispatchWorkItem { [weak self] in
             self?.dispatchPostBondOffloadIfAllowed()
         }
         pendingAutoOffloadWorkItem = fallbackItem
-        bleQueue.asyncAfter(deadline: .now() + 1.2, execute: fallbackItem)
+        bleQueue.asyncAfter(deadline: .now() + 2.5, execute: fallbackItem)
     }
 
     private func startHistoricalOffloadNow() {
@@ -1836,13 +1853,12 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             diff.updateOffloadThroughput = true
             diff.offloadPagesPerSecond = nil
             diff.offloadEstimatedSecondsRemaining = nil
-            // Quiesce competing realtime streams BEFORE offload so 100% of BLE radio airtime goes to HISTORICAL_DATA
-            // AND WHOOP 4.0 stops writing R10/R11 raw bloat into flash (persists across links, so send once per link!).
-            let quiesceNoResp = (commandCharacteristic?.properties.contains(.writeWithoutResponse) == true)
-            sendCommandOnQueue(.toggleRealtimeHR, payload: [0x00], withResponse: !quiesceNoResp)
+            // Quiesce competing realtime streams with CONFIRMED writes BEFORE offload so WHOOP 4.0's depth-1 GATT RX
+            // buffer NEVER drops them in an unconfirmed burst and 100% of BLE radio airtime goes to HISTORICAL_DATA!
+            sendCommandOnQueue(.toggleRealtimeHR, payload: [0x00], withResponse: true)
             if activeFamily == .whoop4 && !sentR10R11QuiesceThisLink {
                 sentR10R11QuiesceThisLink = true
-                sendCommandOnQueue(.sendR10R11Realtime, payload: [0x00], withResponse: !quiesceNoResp)
+                sendCommandOnQueue(.sendR10R11Realtime, payload: [0x00], withResponse: true)
             }
         } else {
             offloadBatchIndexValue = autoContinueCountThisLink + 1
@@ -1860,7 +1876,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             requestCleanFinishWhenDecodesDrain()
             return
         }
-        pagesBeforeAutoContinueProbe = lastKnownBacklogPages
+        // Compare fresh GET_DATA_RANGE strictly against the previous hardware GET_DATA_RANGE count (NEVER live-decremented!).
+        pagesBeforeAutoContinueProbe = lastHardwareRangeBacklogPages
         autoContinuePending = true
         autoOffloadDispatchedThisLink = true
         // Query fresh GET_DATA_RANGE with confirmed write so we NEVER decide on stale page counts!
@@ -1871,7 +1888,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             self.requestCleanFinishWhenDecodesDrain()
         }
         autoContinueWorkItem = timeout
-        bleQueue.asyncAfter(deadline: .now() + 1.5, execute: timeout)
+        bleQueue.asyncAfter(deadline: .now() + 3.0, execute: timeout)
     }
 
     /// Ensures any in-flight background chunk decodes yield `.historicalChunk` strictly BEFORE `.historicalComplete`.
@@ -1902,6 +1919,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         var diff = BleStateDiff()
         isOffloadingHistory = false
         lastKnownBacklogPages = 0
+        lastHardwareRangeBacklogPages = 0
+        lastBatchTrimAdvanced = false
         lastReportedOffloadProgress = nil
         offloadFirstChunkUnix = nil
         offloadCurrentChunkUnix = nil
@@ -2074,6 +2093,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         sessionNewestUnix = nil
         strapClockDriftSeconds = nil
         lastKnownBacklogPages = nil
+        lastHardwareRangeBacklogPages = nil
+        lastBatchTrimAdvanced = false
         sessionRingWritePage = nil
         sessionRingReadPage = nil
         sessionRingCapacity = nil
@@ -2174,6 +2195,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             guard let cur = currentSessionLastTrim, cur != 0xFFFF_FFFF else { return false }
             return cur != lastSessionCompletedTrim
         }()
+        lastBatchTrimAdvanced = trimAdvanced
         if let cur = currentSessionLastTrim, cur != 0xFFFF_FFFF {
             lastSessionCompletedTrim = cur
         }
@@ -2250,13 +2272,15 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 return
             }
             if fastType == "EVENT" || fastType == "CONSOLE_LOGS" {
-                ackRetryWorkItem?.cancel()
-                ackRetryWorkItem = nil
-                lastAckEndData = nil
+                // CRITICAL: NEVER cancel `ackRetryWorkItem` or reset `armOffloadStallWatchdog()` on background
+                // CONSOLE_LOGS/EVENT chatter — only real HISTORICAL_DATA/METADATA proves the offload is advancing!
                 if fastType == "EVENT" {
                     pendingRawHistoryFrames.append(raw)
                 }
-                armOffloadStallWatchdog()
+                return
+            }
+            if fastType == "REALTIME_DATA" || fastType == "REALTIME_RAW_DATA" {
+                // Drop any stray in-flight realtime frames while historical offload is active (zero CPU/MainActor noise).
                 return
             }
         }
@@ -2531,6 +2555,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                     sessionRingReadPage = rp.readPage
                     sessionRingCapacity = rp.capacity
                     lastKnownBacklogPages = rp.pagesBehind
+                    lastHardwareRangeBacklogPages = rp.pagesBehind
                     diff.updateBacklogPagesBehind = true
                     diff.backlogPagesBehind = rp.pagesBehind
                     if isOffloadingHistory && offloadSessionStartBacklogPages == nil && rp.pagesBehind > 0 {
@@ -2574,7 +2599,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                         freshBacklogPages: freshPages,
                         previousBatchBacklogPages: prevPages,
                         currentChunkUnix: offloadCurrentChunkUnix,
-                        newestUnix: sessionNewestUnix
+                        newestUnix: sessionNewestUnix,
+                        trimAdvanced: lastBatchTrimAdvanced
                     )
                     if !shouldLaunch {
                         if hasDiff { pushDiff(diff) }
