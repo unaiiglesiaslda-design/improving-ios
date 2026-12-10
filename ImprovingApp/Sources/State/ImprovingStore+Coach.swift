@@ -539,7 +539,7 @@ extension ImprovingStore {
         }
 
         // Inject Circadian Digital Twin (Forger-Kronauer), Strap Fit Guard, Vagal Resonance & Orthostatic CNS Test
-        if let circ = circadianDigitalTwin(for: iso) {
+        if let circ = circadianDigitalTwin(for: selectedDateIso) {
             var circDict: [String: Any] = [
                 "dlmo_melatonina_hhmm": circ.dlmoLabel,
                 "tmin_nadir_hhmm": circ.tMinLabel,
@@ -558,7 +558,7 @@ extension ImprovingStore {
             if let calAligned = circ.calendarAlignedSummary { circDict["hueco_pico_vbt_calendario"] = calAligned }
             payload["reloj_circadiano_hoy"] = circDict
         }
-        if let fit = whoopStrapFitReport(for: iso) {
+        if let fit = whoopStrapFitReport(for: selectedDateIso) {
             payload["ajuste_optico_whoop"] = [
                 "estado": fit.severity.spanishLabel,
                 "calidad_media": fit.meanSignalQuality,
