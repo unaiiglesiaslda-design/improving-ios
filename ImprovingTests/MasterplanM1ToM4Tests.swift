@@ -2069,6 +2069,9 @@ final class MasterplanM1ToM4Tests: XCTestCase {
             let sleepEnd = dayStart + 7 * 3600       // 07:00 wake
             var d = RealBiometricDaySummary(dateIso: iso)
             d.asleepMinutes = 430
+            if offset == 0 {
+                d.daylightMinutes = 42 // Real Apple Watch `timeInDaylight`
+            }
             d.sleepSession = SleepSessionDetail(
                 startEpochSec: sleepStart,
                 endEpochSec: sleepEnd,
@@ -2130,28 +2133,27 @@ final class MasterplanM1ToM4Tests: XCTestCase {
             calendar: cal
         ))
 
-        XCTAssertTrue(twin.hasAmbientLightData)
-        XCTAssertGreaterThanOrEqual(twin.lightHygieneScore ?? 0, 75, "Morning sun + dim evening + 0 night spikes must score >= 75")
-        XCTAssertGreaterThanOrEqual(twin.morningAnchorLightMinutes, 25)
+        XCTAssertFalse(twin.hasAmbientLightData, "WHOOP rear photodiode light must not drive circadian metrics")
+        XCTAssertNil(twin.lightHygieneScore, "Photodiode light hygiene score must stay nil")
+        XCTAssertEqual(twin.watchDaylightMinutes, 42, "Real Apple Watch timeInDaylight must surface cleanly")
+        XCTAssertEqual(twin.morningAnchorLightMinutes, 0)
         XCTAssertEqual(twin.eveningBrightLightMinutes, 0)
+        XCTAssertEqual(twin.nocturnalLightSpikes, 0)
         XCTAssertNotNil(twin.calendarAlignedSummary, "Peak Strength window must intersect with free calendar slot")
         XCTAssertFalse(twin.shouldTriggerDlmoHapticNow, "Afternoon must not trigger evening DLMO haptic")
 
-        // Verify DLMO evening haptic fires when within DLMO window AND room is still bright
-        var brightEveningCache = cache
+        // Verify DLMO evening haptic fires cleanly on schedule when entering the DLMO window (without relying on WHOOP photodiode)
         let dlmoMod = twin.dlmoMinuteOfDay
-        let dlmoBinMod = (dlmoMod / 5) * 5
-        brightEveningCache[targetIso]?.binsByMinute[dlmoBinMod]?.ambientLightMedian = 180
         let nowAtDlmo = Date(timeIntervalSince1970: TimeInterval(targetDayStart + Int64(dlmoMod) * 60))
         let twinAtDlmo = try XCTUnwrap(CircadianDigitalTwinEngine.evaluate(
             dateIso: targetIso,
             history: history,
-            whoopCache: brightEveningCache,
+            whoopCache: cache,
             calendarBrief: calBrief,
             now: nowAtDlmo,
             calendar: cal
         ))
-        XCTAssertTrue(twinAtDlmo.shouldTriggerDlmoHapticNow, "Bright ambient light inside DLMO window must arm the evening haptic cue")
+        XCTAssertTrue(twinAtDlmo.shouldTriggerDlmoHapticNow, "Entering DLMO evening window must arm the gentle wrist reminder")
 
         // Verify Strap Fit Guard: healthy 2850 quality -> .optimal; 2 consecutive low-quality nights -> .poorFit
         let optFit = try XCTUnwrap(WhoopStrapFitEvaluator.evaluate(dateIso: targetIso, history: history, whoopCache: cache, calendar: cal))

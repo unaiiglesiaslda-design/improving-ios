@@ -36,7 +36,9 @@ struct CircadianDigitalTwinSnapshot: Codable, Equatable, Sendable {
     let phaseShiftMinutes: Int
     /// Weekend vs. weekday sleep midpoint divergence across trailing 14 days (when both exist).
     let socialJetlagMinutes: Int?
-    /// Overall 0...100 Light Hygiene Score (nil when no WHOOP `ambient@74` bins are present).
+    /// Real Apple Watch outdoor daylight minutes (`HKQuantityTypeIdentifier.timeInDaylight`), strictly nil when absent.
+    let watchDaylightMinutes: Int?
+    /// Deprecated WHOOP rear-photodiode score (always nil; kept Codable-compatible for persisted payloads).
     let lightHygieneScore: Int?
     let morningAnchorLightMinutes: Int
     let eveningBrightLightMinutes: Int
@@ -46,7 +48,7 @@ struct CircadianDigitalTwinSnapshot: Codable, Equatable, Sendable {
     let prcActionDetail: String
     let modelConfidenceLabel: String
     let hasAmbientLightData: Bool
-    /// True when within `[DLMO - 15 min, DLMO + 45 min]` and recent ambient light is still bright (`>= 45` ADC).
+    /// True when current time enters the evening DLMO reminder window (`[DLMO - 15 min, DLMO + 20 min]`).
     let shouldTriggerDlmoHapticNow: Bool
 
     static func formatMinuteOfDay(_ minute: Int) -> String {
@@ -145,7 +147,6 @@ enum CircadianDigitalTwinEngine {
 
         // Collect real physiological phase markers (HR nadir & sleep wake/midpoint)
         var tMinAnchorCandidates: [Int] = []
-        var sleepSpans: [ClosedRange<Int64>] = []
         var weekdayMidpoints: [Double] = []
         var weekendMidpoints: [Double] = []
 
@@ -153,7 +154,6 @@ enum CircadianDigitalTwinEngine {
             guard let day = history[iso], day.hasRecordedSleep,
                   let sess = day.sleepSession,
                   let sEp = sess.startEpochSec, let eEp = sess.endEpochSec, eEp > sEp else { continue }
-            sleepSpans.append(sEp...eEp)
 
             let midEp = (sEp + eEp) / 2
             let midDate = Date(timeIntervalSince1970: TimeInterval(midEp))
@@ -181,102 +181,21 @@ enum CircadianDigitalTwinEngine {
             }
         }
 
-        // Gather real WHOOP ambient 5-min bins across trailing 7 days
-        var ambientBins7: [WhoopBleFiveMinBin] = []
-        for iso in trailIsos7 {
-            if let bins = whoopCache[iso]?.sortedBins {
-                ambientBins7.append(contentsOf: bins.filter { $0.ambientLightMedian != nil })
-            }
-        }
-        ambientBins7.sort { $0.epochSec < $1.epochSec }
+        // Strictly anchor Circadian Digital Twin on real recorded sleep + nocturnal HR nadir (T_min)
+        // and real Apple Watch `timeInDaylight` — NEVER using WHOOP's rear PPG photodiode (`ambient@74`),
+        // which is occluded by sleeves/strap fit and is not a calibrated ambient light sensor.
+        guard !tMinAnchorCandidates.isEmpty else { return nil }
 
-        let hasSleepHistory = !tMinAnchorCandidates.isEmpty
-        let hasAmbientHistory = ambientBins7.count >= 6
-        guard hasSleepHistory || hasAmbientHistory else { return nil }
-
-        // Circular mean of physiological T_min anchors (default 04:30 if ambient-only day 1)
-        let baselineTMinMod: Int = {
-            guard !tMinAnchorCandidates.isEmpty else { return 4 * 60 + 30 }
-            return circularMeanMinuteOfDay(tMinAnchorCandidates)
-        }()
-
-        // Build fast lookup by 5-min epoch grid
+        let baselineTMinMod = circularMeanMinuteOfDay(tMinAnchorCandidates)
         let targetDayStart = Int64(calendar.startOfDay(for: targetDate).timeIntervalSince1970)
-        let nowEpoch = Int64(now.timeIntervalSince1970)
         let todayIso = AppFormatters.isoDayString(from: now, calendar: calendar)
-        let simEndEpoch: Int64 = (dateIso == todayIso)
-            ? min(max(nowEpoch, targetDayStart), targetDayStart + 86_400)
-            : (targetDayStart + 21 * 3600)
-        let simStartEpoch = max(
-            ambientBins7.first?.epochSec ?? (simEndEpoch - 24 * 3600),
-            simEndEpoch - 7 * 86_400
-        )
 
-        var resolvedTMinMod = baselineTMinMod
-        if hasAmbientHistory && simEndEpoch > simStartEpoch + 1800 {
-            var ambByGrid: [Int64: Int] = [:]
-            ambByGrid.reserveCapacity(ambientBins7.count)
-            for b in ambientBins7 {
-                let grid = (b.epochSec / 300) * 300
-                if let med = b.ambientLightMedian {
-                    ambByGrid[grid] = med
-                }
-            }
-
-            // Initialize oscillator (x, xc, n) cleanly on the physiological baseline T_min limit cycle
-            let startDate = Date(timeIntervalSince1970: TimeInterval(simStartEpoch))
-            let sc = calendar.dateComponents([.hour, .minute], from: startDate)
-            let startMod = (sc.hour ?? 0) * 60 + (sc.minute ?? 0)
-            let hoursSinceTMinAtStart = Double(((startMod - baselineTMinMod) % 1440 + 1440) % 1440) / 60.0
-            let initAngle = Double.pi - (2.0 * Double.pi * hoursSinceTMinAtStart / 24.0)
-            var x = cos(initAngle)
-            var xc = sin(initAngle)
-            var nPhoto = 0.0
-
-            let dtHours = 1.0 / 12.0 // 5 minutes
-            var cursor = (simStartEpoch / 300) * 300
-            while cursor < simEndEpoch {
-                let isAsleep = sleepSpans.contains { $0.contains(cursor) }
-                let lux: Double = {
-                    if isAsleep { return 0.0 } // Eyelids closed during consolidated sleep
-                    if let adc = ambByGrid[cursor] {
-                        return estimatedLux(fromAmbientAdc: adc)
-                    }
-                    // Unobserved daytime gap: conservative indoor dim assumption so missing bins never distort phase
-                    let dt = Date(timeIntervalSince1970: TimeInterval(cursor))
-                    let hr = calendar.component(.hour, from: dt)
-                    return (hr >= 8 && hr <= 20) ? 120.0 : 0.0
-                }()
-
-                let stepped = rk4StepForgerKronauer(x: x, xc: xc, n: nPhoto, lux: lux, dtHours: dtHours)
-                x = stepped.x
-                xc = stepped.xc
-                nPhoto = stepped.n
-                cursor += 300
-            }
-
-            // Extract current circadian phase from limit-cycle angle `phi = atan2(xc, x)`:
-            // T_min occurs at (-1, 0) -> phi = pi; phase rotates clockwise (-2pi / 24h)
-            let phi = atan2(xc, x)
-            var deltaPhi = Double.pi - phi
-            while deltaPhi < 0 { deltaPhi += 2.0 * Double.pi }
-            while deltaPhi >= 2.0 * Double.pi { deltaPhi -= 2.0 * Double.pi }
-            let hoursSinceTMinNow = (deltaPhi / (2.0 * Double.pi)) * 24.0
-
-            let endDate = Date(timeIntervalSince1970: TimeInterval(simEndEpoch))
-            let ec = calendar.dateComponents([.hour, .minute], from: endDate)
-            let endMod = (ec.hour ?? 12) * 60 + (ec.minute ?? 0)
-            let odeTMinMod = ((endMod - Int((hoursSinceTMinNow * 60.0).rounded())) % 1440 + 1440) % 1440
-
-            // Clamp extreme single-day ODE drift to physiologically plausible ±180 min vs physiological anchor
-            if hasSleepHistory {
-                let rawDelta = signedCircularMinuteDiff(from: baselineTMinMod, to: odeTMinMod)
-                let clampedDelta = min(max(rawDelta, -180), 180)
-                resolvedTMinMod = ((baselineTMinMod + clampedDelta) % 1440 + 1440) % 1440
-            } else {
-                resolvedTMinMod = odeTMinMod
-            }
-        }
+        // Compare most recent night's T_min vs trailing 7-day baseline T_min to measure real physiological phase shift
+        let latestTMinMod = tMinAnchorCandidates.last ?? baselineTMinMod
+        let resolvedTMinMod = latestTMinMod
+        let phaseShift = tMinAnchorCandidates.count >= 2
+            ? signedCircularMinuteDiff(from: baselineTMinMod, to: latestTMinMod)
+            : 0
 
         // Derive canonical circadian landmarks from resolved T_min
         let dlmoMod = ((resolvedTMinMod - 7 * 60) % 1440 + 1440) % 1440
@@ -284,7 +203,6 @@ enum CircadianDigitalTwinEngine {
         let wmzEnd = dlmoMod
         let peakStart = ((resolvedTMinMod + 10 * 60 + 30) % 1440 + 1440) % 1440
         let peakEnd = ((resolvedTMinMod + 13 * 60) % 1440 + 1440) % 1440
-        let phaseShift = hasSleepHistory ? signedCircularMinuteDiff(from: baselineTMinMod, to: resolvedTMinMod) : 0
 
         // Social jetlag (weekend vs weekday midpoint diff)
         let socialJetlagMin: Int? = {
@@ -303,44 +221,10 @@ enum CircadianDigitalTwinEngine {
             calendar: calendar
         )
 
-        // Compute Light Hygiene Score (0...100) for target day + previous evening
-        let targetDayBins = whoopCache[dateIso]?.sortedBins ?? []
-        let nightBins = DualSensorFusionEngine.overnightBins(forWakeDateIso: dateIso, cache: whoopCache, calendar: calendar)
-        let targetSummary = history[dateIso]
-        let wakeEpoch: Int64? = targetSummary?.sleepSession?.endEpochSec
-        let sleepStartEpoch: Int64? = targetSummary?.sleepSession?.startEpochSec
-
-        let morningAnchorMins: Int = {
-            let startWin: Int64 = wakeEpoch ?? (targetDayStart + 7 * 3600)
-            let endWin = startWin + 90 * 60
-            let bins = targetDayBins.filter { $0.epochSec >= startWin && $0.epochSec <= endWin }
-            let bright = bins.filter { ($0.ambientLightMedian ?? 0) >= 600 }
-            return bright.count * 5
-        }()
-
-        let eveningBrightMins: Int = {
-            // Check 2 h before last night's sleep OR post-DLMO evening bins today
-            let refEnd: Int64 = sleepStartEpoch ?? (targetDayStart + Int64(dlmoMod) * 60 + 2 * 3600)
-            let refStart = refEnd - 2 * 3600
-            let pool = (sleepStartEpoch != nil) ? nightBins : targetDayBins
-            let bright = pool.filter {
-                $0.epochSec >= refStart && $0.epochSec < refEnd && ($0.ambientLightMedian ?? 0) >= 120
-            }
-            return bright.count * 5
-        }()
-
-        let nocturnalSpikes = targetSummary?.sleepSession?.nocturnalLightSpikesCount ?? 0
-        let todayAmbCount = targetDayBins.filter { $0.ambientLightMedian != nil }.count
-            + nightBins.filter { $0.ambientLightMedian != nil }.count
-
-        let lightHygieneScore: Int? = {
-            guard todayAmbCount >= 6 else { return nil }
-            // Morning light (up to +45 pts for >= 25 min), evening dimness (up to +35 pts), nocturnal darkness (+20 pts)
-            let morningPts = min(45.0, (Double(morningAnchorMins) / 25.0) * 45.0)
-            let eveningPenalty = min(35.0, Double(eveningBrightMins) * 0.65)
-            let eveningPts = max(0.0, 35.0 - eveningPenalty)
-            let nightPts = max(0.0, 20.0 - Double(nocturnalSpikes) * 10.0)
-            return min(100, max(5, Int((morningPts + eveningPts + nightPts).rounded())))
+        // Real Apple Watch outdoor daylight minutes (`HKQuantityTypeIdentifier.timeInDaylight`) only
+        let watchDaylightMin: Int? = {
+            guard let dl = history[dateIso]?.daylightMinutes, dl > 0 else { return nil }
+            return dl
         }()
 
         // Instantaneous Phase Response Curve (PRC) zone relative to resolved T_min
@@ -359,30 +243,20 @@ enum CircadianDigitalTwinEngine {
         } else if hoursSinceTMinForPrc >= 5.5 && hoursSinceTMinForPrc < 15.0 {
             prcZone = .deadZone
             prcTitle = "Fase diurna estable · pico de fuerza \(CircadianDigitalTwinSnapshot.formatMinuteOfDay(peakStart))–\(CircadianDigitalTwinSnapshot.formatMinuteOfDay(peakEnd))"
-            prcDetail = "La luz ahora mantiene tu alerta sin desplazar tu fase. Protege la oscuridad a partir de las \(CircadianDigitalTwinSnapshot.formatMinuteOfDay(dlmoMod))."
+            prcDetail = "Tu fase biológica está estable. Protege la oscuridad a partir de las \(CircadianDigitalTwinSnapshot.formatMinuteOfDay(dlmoMod))."
         } else {
             prcZone = .delay
             prcTitle = "Zona sensible: evita luz brillante"
             prcDetail = "Tu melatonina (DLMO) arranca sobre las \(CircadianDigitalTwinSnapshot.formatMinuteOfDay(dlmoMod)). Pantallas o focos intensos ahora retrasan tu reloj 20–40 min."
         }
 
-        // Check if we are in the live DLMO dim-light haptic trigger window right now (`[DLMO - 15 min, DLMO + 45 min]`)
+        // Schedule-based evening DLMO dim-light reminder window (`[DLMO - 15 min, DLMO + 20 min]`)
         let minsFromDlmo = signedCircularMinuteDiff(from: dlmoMod, to: nowMod)
-        let recentAmbientMed: Int? = targetDayBins
-            .filter { abs(nowEpoch - $0.epochSec) <= 20 * 60 }
-            .compactMap(\.ambientLightMedian)
-            .last
-        let shouldHapticDlmo: Bool = {
-            guard dateIso == todayIso, (-15...45).contains(minsFromDlmo) else { return false }
-            if let amb = recentAmbientMed {
-                return amb >= 45
-            }
-            return false
-        }()
+        let shouldHapticDlmo = (dateIso == todayIso) && (-15...20).contains(minsFromDlmo)
 
-        let confidenceLabel = hasAmbientHistory
-            ? (hasSleepHistory ? "Forger-Kronauer · Luz WHOOP 24/7 + Nadir" : "Forger-Kronauer · Luz WHOOP 24/7")
-            : "Fase por sueño y nadir (sin luz 24/7 aún)"
+        let confidenceLabel = watchDaylightMin != nil
+            ? "Sueño real + Nadir FC + Luz solar Watch"
+            : "Sueño real + Nadir FC nocturna"
 
         return CircadianDigitalTwinSnapshot(
             dateIso: dateIso,
@@ -397,15 +271,16 @@ enum CircadianDigitalTwinEngine {
             calendarAlignedSummary: alignedCal?.label,
             phaseShiftMinutes: phaseShift,
             socialJetlagMinutes: socialJetlagMin,
-            lightHygieneScore: lightHygieneScore,
-            morningAnchorLightMinutes: morningAnchorMins,
-            eveningBrightLightMinutes: eveningBrightMins,
-            nocturnalLightSpikes: nocturnalSpikes,
+            watchDaylightMinutes: watchDaylightMin,
+            lightHygieneScore: nil,
+            morningAnchorLightMinutes: 0,
+            eveningBrightLightMinutes: 0,
+            nocturnalLightSpikes: 0,
             prcZone: prcZone,
             prcActionTitle: prcTitle,
             prcActionDetail: prcDetail,
             modelConfidenceLabel: confidenceLabel,
-            hasAmbientLightData: hasAmbientHistory,
+            hasAmbientLightData: false,
             shouldTriggerDlmoHapticNow: shouldHapticDlmo
         )
     }

@@ -1854,31 +1854,25 @@ enum DualSensorFusionEngine {
         let chosenWatchSleep = hasWatchSleep && !useWhoopSleep
         if chosenWatchSleep {
             d.sleepSourceLabel = "Apple Watch"
-            // Upgrade sleep latency via WHOOP 4.0 ambient light sensor when no explicit manual lights-out exists,
-            // and count distinct nocturnal bright-light interruptions during sleep!
+            // Resolve sleep latency strictly from explicit manual «Apagar luces» or Apple HealthKit inBed
+            // (never from WHOOP's rear PPG photodiode ambient leakage!).
             if var sess = d.sleepSession, let sEp = sess.startEpochSec {
                 let asleepStartDt = Date(timeIntervalSince1970: TimeInterval(sEp))
-                let ambLightsOutDate = detectAmbientLightsOutEpoch(sleepStartEpoch: sEp, nightBins: nightBins)
-                    .map { Date(timeIntervalSince1970: TimeInterval($0)) }
                 if let resolvedLat = SmartWakeEngine.resolveSleepLatency(
                     explicitLightsOutDate: explicitLightsOutDate,
                     asleepStartDate: asleepStartDt,
                     healthKitInBedStartDate: nil,
                     healthKitFallbackLatencyMinutes: sess.latencyMinutes,
-                    ambientLightsOutDate: ambLightsOutDate
+                    ambientLightsOutDate: nil
                 ) {
-                    if resolvedLat.isExplicitLightsOut || sess.latencyMinutes == nil || resolvedLat.sourceLabel == "Luz ambiental WHOOP" {
+                    if resolvedLat.isExplicitLightsOut || sess.latencyMinutes == nil {
                         sess.latencyMinutes = resolvedLat.latencyMinutes
                         sess.lightsOutEpochSec = Int64(resolvedLat.lightsOutDate.timeIntervalSince1970)
                         sess.lightsOutTimeLabel = AppFormatters.hhmmString(from: resolvedLat.lightsOutDate, calendar: calendar)
                         sess.latencySourceLabel = resolvedLat.sourceLabel
-                        if resolvedLat.sourceLabel == "Luz ambiental WHOOP" { usedWhoopData = true }
                     }
                 }
-                if let eEp = sess.endEpochSec, eEp > sEp,
-                   let spikes = countNocturnalLightSpikes(sleepStartEpoch: sEp, sleepEndEpoch: eEp, nightBins: nightBins) {
-                    sess.nocturnalLightSpikesCount = spikes
-                }
+                sess.nocturnalLightSpikesCount = nil
                 d.sleepSession = sess
             }
         } else if useWhoopSleep, let whoopSleep = detectedWhoopSleep {
@@ -1888,21 +1882,15 @@ enum DualSensorFusionEngine {
             fullFmt.locale = Locale(identifier: "es_ES")
             fullFmt.dateFormat = "dd/MM/yy 'a las' H:mm"
 
-            // Honor explicit «Apagar luces / Dormir» timestamp or WHOOP 4.0 ambient light drop on WHOOP-owned nights!
-            let ambLightsOutDate = detectAmbientLightsOutEpoch(sleepStartEpoch: whoopSleep.startEpochSec, nightBins: nightBins)
-                .map { Date(timeIntervalSince1970: TimeInterval($0)) }
+            // Honor explicit «Apagar luces / Dormir» timestamp on WHOOP-owned nights (no photodiode light guessing).
             let resolvedLatency = SmartWakeEngine.resolveSleepLatency(
                 explicitLightsOutDate: explicitLightsOutDate,
                 asleepStartDate: startDt,
                 healthKitInBedStartDate: nil,
                 healthKitFallbackLatencyMinutes: nil,
-                ambientLightsOutDate: ambLightsOutDate
+                ambientLightsOutDate: nil
             )
-            let nocturnalSpikes = countNocturnalLightSpikes(
-                sleepStartEpoch: whoopSleep.startEpochSec,
-                sleepEndEpoch: whoopSleep.endEpochSec,
-                nightBins: nightBins
-            )
+            let nocturnalSpikes: Int? = nil
             let effectiveInBedMin: Int = {
                 if let lat = resolvedLatency, lat.isExplicitLightsOut {
                     return max(whoopSleep.inBedMinutes, whoopSleep.asleepMinutes + whoopSleep.awakeMinutes + lat.latencyMinutes)
@@ -2898,7 +2886,7 @@ enum DualSensorFusionEngine {
             }
         }
 
-        // ── F. STEPS & DAYLIGHT FALLBACKS (WHOOP 5 steps; WHOOP 4.0 ambient daylight fallback when Watch absent!)
+        // ── F. STEPS FALLBACK (WHOOP 5 steps; daylightMinutes stays strictly real Apple Watch `timeInDaylight`!)
         let whoopStepsTotal = dayBins.compactMap(\.stepDelta).reduce(0, +)
         if whoopStepsTotal > 0 {
             if let existingSteps = d.stepsCount {
@@ -2907,15 +2895,6 @@ enum DualSensorFusionEngine {
                 d.stepsCount = whoopStepsTotal
                 usedWhoopData = true
             }
-        }
-        if d.daylightMinutes == nil,
-           let whoopDaylight = estimateWhoopDaylightMinutes(
-               dayBins: dayBins,
-               sleepStartEpoch: sleepStartEp,
-               sleepEndEpoch: sleepEndEp
-           ) {
-            d.daylightMinutes = whoopDaylight
-            usedWhoopData = true
         }
 
         // ── G. PROVENANCE & CROSS-DEVICE CONCORDANCE DIAGNOSTICS

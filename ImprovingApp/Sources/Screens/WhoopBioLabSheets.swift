@@ -31,11 +31,11 @@ struct CircadianDigitalTwinDetailSheet: View {
                                 .font(ImprovingFont.microLabel(10))
                                 .foregroundColor(prcAccent)
                             Spacer()
-                            if let lh = snapshot.lightHygieneScore {
-                                Text("Luz \(lh)/100")
+                            if let dl = snapshot.watchDaylightMinutes, dl > 0 {
+                                Text("☀ \(dl) min · Watch")
                                     .font(ImprovingFont.microLabel(10))
                                     .monospacedDigit()
-                                    .foregroundColor(lh >= 70 ? BevelColors.emeraldEnd : (lh >= 45 ? BevelColors.amberStart : BevelColors.coralHigh))
+                                    .foregroundColor(BevelColors.amberStart)
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 3)
                                     .background(Capsule().fill(BevelColors.cardSubtle))
@@ -107,15 +107,15 @@ struct CircadianDigitalTwinDetailSheet: View {
                         landmarkTile(title: "MÍNIMO BIOLÓGICO (Tmin)", value: snapshot.tMinLabel, subtitle: "Nadir térmico y cardíaco", accent: BevelColors.skyBlue)
                     }
 
-                    // Light Hygiene & Phase Drift Card
+                    // Rhythm & Real Apple Watch Daylight Card
                     VStack(alignment: .leading, spacing: 9) {
-                        Text("HIGIENE LUMÍNICA Y DESFASE")
+                        Text("RITMO BIOLÓGICO Y LUZ SOLAR")
                             .font(ImprovingFont.microLabel(10))
                             .foregroundColor(BevelColors.textMuted)
 
-                        metricRow("Luz matutina (ancla circadiana)", value: "\(snapshot.morningAnchorLightMinutes) min")
-                        metricRow("Luz brillante 2 h pre-sueño", value: "\(snapshot.eveningBrightLightMinutes) min")
-                        metricRow("Interrupciones de luz nocturna", value: "\(snapshot.nocturnalLightSpikes)")
+                        if let dl = snapshot.watchDaylightMinutes, dl > 0 {
+                            metricRow("Luz solar exterior (Apple Watch)", value: "\(dl) min")
+                        }
                         metricRow("Desfase respecto a tu base 7d", value: snapshot.phaseShiftMinutes == 0 ? "0 min (en fase)" : (snapshot.phaseShiftMinutes > 0 ? "+\(snapshot.phaseShiftMinutes) min (retrasado)" : "\(snapshot.phaseShiftMinutes) min (adelantado)"))
                         if let sj = snapshot.socialJetlagMinutes {
                             metricRow("Jetlag social (fin de semana)", value: "\(sj) min")
@@ -131,11 +131,11 @@ struct CircadianDigitalTwinDetailSheet: View {
                         set: { store.setWhoopCircadianDlmoHaptic($0) }
                     )) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Aviso háptico de «Corte de luz» (DLMO)")
+                            Text("Recordatorio háptico de melatonina (DLMO)")
                                 .font(ImprovingFont.caption(12.5))
                                 .fontWeight(.semibold)
                                 .foregroundColor(BevelColors.textPrimary)
-                            Text("Pulso suave en tu WHOOP si detecta luz fuerte al arrancar tu ventana de melatonina.")
+                            Text("Pulso suave en tu WHOOP al entrar en tu ventana de melatonina para recordarte bajar las luces.")
                                 .font(ImprovingFont.caption(10.5))
                                 .foregroundColor(BevelColors.textSecondary)
                         }

@@ -548,12 +548,9 @@ extension ImprovingStore {
                 "desfase_fase_min": circ.phaseShiftMinutes,
                 "zona_prc_actual": circ.prcZone.spanishLabel,
                 "accion_prc_actual": circ.prcActionTitle,
-                "luz_manana_min": circ.morningAnchorLightMinutes,
-                "luz_tarde_pre_sueno_min": circ.eveningBrightLightMinutes,
-                "picos_luz_nocturna": circ.nocturnalLightSpikes,
                 "modelo": circ.modelConfidenceLabel
             ]
-            if let lh = circ.lightHygieneScore { circDict["higiene_luminica_0_100"] = lh }
+            if let dl = circ.watchDaylightMinutes, dl > 0 { circDict["luz_solar_watch_min"] = dl }
             if let sj = circ.socialJetlagMinutes { circDict["jetlag_social_min"] = sj }
             if let calAligned = circ.calendarAlignedSummary { circDict["hueco_pico_vbt_calendario"] = calAligned }
             payload["reloj_circadiano_hoy"] = circDict

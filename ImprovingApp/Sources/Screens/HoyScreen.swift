@@ -508,11 +508,11 @@ struct HoyScreen: View {
                                     .monospacedDigit()
                                     .foregroundColor(BevelColors.periwinkleStart)
                                 Spacer()
-                                if let lh = circadian.lightHygieneScore {
-                                    Text("Luz \(lh)/100")
+                                if let dl = circadian.watchDaylightMinutes, dl > 0 {
+                                    Text("☀ \(dl) min")
                                         .font(ImprovingFont.microLabel(9.5))
                                         .monospacedDigit()
-                                        .foregroundColor(lh >= 70 ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                                        .foregroundColor(BevelColors.amberStart)
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2)
                                         .background(Capsule().fill(BevelColors.cardSubtle))
