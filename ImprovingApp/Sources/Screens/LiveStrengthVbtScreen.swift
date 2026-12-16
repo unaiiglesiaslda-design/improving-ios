@@ -142,6 +142,7 @@ struct LiveStrengthVbtScreen: View {
     @State private var weightInput: Double = 60.0
     @State private var inspectedSet: InspectedFinishedSetContext? = nil
     @State private var showDiscardConfirm: Bool = false
+    @FocusState private var isExerciseFieldFocused: Bool
 
     private var live: LiveStrengthSessionController { store.liveStrengthSession }
 
@@ -388,16 +389,25 @@ struct LiveStrengthVbtScreen: View {
                     TextField("Ej: Press inclinado máquina 60kg fuerza…", text: $exerciseInput)
                         .font(ImprovingFont.cardTitle(14.5))
                         .foregroundColor(BevelColors.textPrimary)
+                        .focused($isExerciseFieldFocused)
                         .submitLabel(.done)
                         .onSubmit {
                             live.interpretExerciseWithAI(query: exerciseInput, store: store, forceRefresh: true)
                             exerciseInput = live.selectedExerciseName
+                            weightInput = live.selectedWeightKg
+                        }
+                        .onChange(of: isExerciseFieldFocused) { _, focused in
+                            if !focused {
+                                let trimmed = exerciseInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !trimmed.isEmpty,
+                                   trimmed.lowercased() != live.selectedExerciseName.lowercased() {
+                                    live.configureExercise(name: trimmed, weightKg: weightInput, store: store)
+                                    exerciseInput = live.selectedExerciseName
+                                }
+                            }
                         }
                         .padding(11)
                         .background(RoundedRectangle(cornerRadius: 11).fill(BevelColors.cardSubtle))
-                        .onChange(of: exerciseInput) { _, val in
-                            live.configureExercise(name: val, weightKg: weightInput, store: store)
-                        }
 
                     Button {
                         AppHaptics.selection()

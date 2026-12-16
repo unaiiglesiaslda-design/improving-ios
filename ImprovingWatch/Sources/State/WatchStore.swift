@@ -38,6 +38,7 @@ final class WatchStore: NSObject, ObservableObject {
 
     private var toastClearTask: Task<Void, Never>? = nil
     private var lastAutoPullAttempt: Date = .distantPast
+    private var lastLocalMutationAt: Date = .distantPast
     private var lastDeviceStatusPushAt: Date = .distantPast
     private var lastPushedChargingState: Bool? = nil
     private var pendingOutboundEvents: [WatchInboundEvent] = []
@@ -221,11 +222,12 @@ final class WatchStore: NSObject, ObservableObject {
         guard nextVal != effectiveWaterGlasses || delta > 0 else { return }
 
         WKInterfaceDevice.current().play(.click)
+        lastLocalMutationAt = Date()
         localWaterGlasses = nextVal
         UserDefaults.standard.set(today, forKey: Self.waterDayDefaultsKey)
         UserDefaults.standard.set(nextVal, forKey: Self.waterCountDefaultsKey)
 
-        if var snap = snapshot {
+        if var snap = snapshot, snap.dateIso == today {
             snap.waterGlassesToday = nextVal
             if var nut = snap.nutrition {
                 if let idx = nut.nutrientGoals.firstIndex(where: { $0.id == "water" }) {
@@ -258,6 +260,7 @@ final class WatchStore: NSObject, ObservableObject {
 
     func toggleQuickHabit(id: String, label: String) {
         WKInterfaceDevice.current().play(.click)
+        lastLocalMutationAt = Date()
         let today = currentIsoDay()
         let nextEnabled = !isHabitChecked(id)
         if nextEnabled {
@@ -268,7 +271,7 @@ final class WatchStore: NSObject, ObservableObject {
         UserDefaults.standard.set(today, forKey: Self.habitsDayDefaultsKey)
         UserDefaults.standard.set(Array(localCheckedHabitIds).sorted(), forKey: Self.habitsIdsDefaultsKey)
 
-        if var snap = snapshot {
+        if var snap = snapshot, snap.dateIso == today {
             var set = Set(snap.checkedHabitIds)
             if nextEnabled {
                 set.insert(id)
@@ -361,6 +364,7 @@ final class WatchStore: NSObject, ObservableObject {
 
     func updateSmartAlarmConfig(_ config: WatchSmartAlarmConfig) {
         let iso = currentIsoDay()
+        lastLocalMutationAt = Date()
         localSmartAlarmConfig = config
         if let data = try? JSONEncoder().encode(config) {
             UserDefaults.standard.set(data, forKey: Self.alarmDefaultsKey)
@@ -398,6 +402,7 @@ final class WatchStore: NSObject, ObservableObject {
 
     func reportLightsOutStarted(at date: Date) {
         let wakeIso = SmartWakeEngine.wakeDateIso(forLightsOut: date)
+        lastLocalMutationAt = Date()
         localActiveLightsOutEpoch = date.timeIntervalSince1970
         if var snap = snapshot {
             snap.activeLightsOutEpoch = date.timeIntervalSince1970
@@ -414,6 +419,7 @@ final class WatchStore: NSObject, ObservableObject {
     }
 
     func reportLightsOutCancelled(wakeDateIso: String) {
+        lastLocalMutationAt = Date()
         localActiveLightsOutEpoch = nil
         if var snap = snapshot {
             snap.activeLightsOutEpoch = nil
@@ -433,6 +439,14 @@ final class WatchStore: NSObject, ObservableObject {
             kind: .smartAlarmDismissed,
             dateIso: record.dateIso,
             wakeRecord: record
+        )
+        sendEventToPhone(event)
+    }
+
+    func reportSmartAlarmDisarmed() {
+        let event = WatchInboundEvent(
+            kind: .smartAlarmDisarmed,
+            dateIso: currentIsoDay()
         )
         sendEventToPhone(event)
     }
@@ -515,9 +529,8 @@ final class WatchStore: NSObject, ObservableObject {
             return false
         }
         if onlyIfNewerOrRicher, let cur = snapshot {
-            let curIsRicher = cur.schemaVersion > decoded.schemaVersion
-            let curIsNewer = cur.updatedAt > decoded.updatedAt
-            if curIsRicher && curIsNewer {
+            if cur.schemaVersion > decoded.schemaVersion { return false }
+            if cur.schemaVersion == decoded.schemaVersion && cur.updatedAt >= decoded.updatedAt {
                 return false
             }
         }
@@ -527,17 +540,20 @@ final class WatchStore: NSObject, ObservableObject {
 
     private func applySnapshot(_ snap: ImprovingWatchSnapshot) {
         self.snapshot = snap
-        if let sa = snap.smartAlarm {
+        let preserveLocalEdits = snap.updatedAt < lastLocalMutationAt
+        if !preserveLocalEdits, let sa = snap.smartAlarm {
             self.localSmartAlarmConfig = sa
             if let data = try? JSONEncoder().encode(sa) {
                 UserDefaults.standard.set(data, forKey: Self.alarmDefaultsKey)
             }
         }
-        if snap.dateIso == currentIsoDay() {
+        if !preserveLocalEdits && snap.dateIso == currentIsoDay() {
             self.localWaterGlasses = snap.waterGlassesToday
             self.localCheckedHabitIds = Set(snap.checkedHabitIds)
         }
-        self.localActiveLightsOutEpoch = snap.activeLightsOutEpoch
+        if !preserveLocalEdits {
+            self.localActiveLightsOutEpoch = snap.activeLightsOutEpoch
+        }
         WatchSnapshotStore.save(snap, reloadWidgets: true)
     }
 
@@ -611,7 +627,7 @@ extension WatchStore: WCSessionDelegate {
         Task { @MainActor in
             self.isPhoneReachable = reachable
             if !ctx.isEmpty {
-                _ = self.ingestContextPayload(ctx, onlyIfNewerOrRicher: false)
+                _ = self.ingestContextPayload(ctx, onlyIfNewerOrRicher: true)
             }
             self.flushPendingOutboundEvents()
             if reachable {

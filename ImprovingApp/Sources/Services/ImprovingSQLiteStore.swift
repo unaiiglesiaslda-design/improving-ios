@@ -131,6 +131,8 @@ struct SQLiteCoreStatePayload: Codable {
     var whoopAutoDetectedPlacement: WhoopEffectivePlacement? = nil
     var personalVagalResonanceRpm: Double? = nil
     var orthostaticTestHistory: [OrthostaticTestRecord]? = nil
+    var deletedWorkoutIds: [String]? = nil
+    var calendarSelectionExplicitlyEmpty: Bool? = nil
 }
 
 /// Incremental write delta dispatched to `ImprovingSQLiteStore` on a serial background queue.
@@ -611,6 +613,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             }
         } else {
             _ = execLocked("ROLLBACK;")
+            rowFingerprints.removeAll()
         }
         return ok
     }
@@ -656,11 +659,14 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         )
         // Replay any un-compacted WAL chunks from an interrupted historical offload (100% zero-loss recovery!)
         var chunkStmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, "SELECT payload FROM whoop_pending_chunks ORDER BY chunk_id ASC;", -1, &chunkStmt, nil) == SQLITE_OK, let chunkStmt {
-            defer { sqlite3_finalize(chunkStmt) }
+        var replayedDates: Set<String> = []
+        var maxReplayedChunkId: Int64 = 0
+        if sqlite3_prepare_v2(db, "SELECT chunk_id, payload FROM whoop_pending_chunks ORDER BY chunk_id ASC;", -1, &chunkStmt, nil) == SQLITE_OK, let chunkStmt {
             while sqlite3_step(chunkStmt) == SQLITE_ROW {
-                guard let blobPtr = sqlite3_column_blob(chunkStmt, 0) else { continue }
-                let len = Int(sqlite3_column_bytes(chunkStmt, 0))
+                let cid = sqlite3_column_int64(chunkStmt, 0)
+                if cid > maxReplayedChunkId { maxReplayedChunkId = cid }
+                guard let blobPtr = sqlite3_column_blob(chunkStmt, 1) else { continue }
+                let len = Int(sqlite3_column_bytes(chunkStmt, 1))
                 let data = Data(bytes: blobPtr, count: len)
                 if let env = WhoopRawChunkCodec.decode(data) {
                     let streams = extractHistoricalStreamsFast(
@@ -671,20 +677,56 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
                         sessionOldestUnix: env.sessionOldestUnix,
                         sessionNewestUnix: env.sessionNewestUnix
                     )
-                    _ = DualSensorFusionEngine.ingestStreamsIntoCache(
+                    let touched = DualSensorFusionEngine.ingestStreamsIntoCache(
                         streams,
                         family: env.family,
                         cache: &whoopDays,
                         isHistoricalOffload: true
                     )
+                    replayedDates.formUnion(touched)
                 } else if let rec = try? dec.decode(SQLitePendingWhoopChunk.self, from: data) {
                     let family: DeviceFamily = (rec.familyRaw == "whoop5") ? .whoop5 : .whoop4
-                    _ = DualSensorFusionEngine.ingestStreamsIntoCache(
+                    let touched = DualSensorFusionEngine.ingestStreamsIntoCache(
                         rec.streams,
                         family: family,
                         cache: &whoopDays,
                         isHistoricalOffload: true
                     )
+                    replayedDates.formUnion(touched)
+                }
+            }
+            sqlite3_finalize(chunkStmt)
+        }
+        // Durable compaction on launch: flush replayed days into `whoop_sensor_days` BEFORE deleting `whoop_pending_chunks`
+        // so the next incremental sync can NEVER purge un-compacted WAL records!
+        if maxReplayedChunkId > 0 {
+            var replayedDaysSubset: [String: WhoopBleDailySensorCache] = [:]
+            for iso in replayedDates {
+                if let cached = whoopDays[iso] {
+                    replayedDaysSubset[iso] = cached
+                }
+            }
+            if execLocked("BEGIN IMMEDIATE TRANSACTION;") {
+                var compactOk = true
+                if !replayedDaysSubset.isEmpty {
+                    compactOk = upsertWhoopDictLocked(db: db, dict: replayedDaysSubset, updatedAt: Date().timeIntervalSince1970, encoder: Self.makeDeterministicEncoder())
+                }
+                if compactOk {
+                    var delStmt: OpaquePointer?
+                    if sqlite3_prepare_v2(db, "DELETE FROM whoop_pending_chunks WHERE chunk_id <= ?;", -1, &delStmt, nil) == SQLITE_OK, let delStmt {
+                        sqlite3_bind_int64(delStmt, 1, maxReplayedChunkId)
+                        compactOk = (sqlite3_step(delStmt) == SQLITE_DONE)
+                        sqlite3_finalize(delStmt)
+                    } else {
+                        compactOk = false
+                    }
+                }
+                if compactOk {
+                    _ = execLocked("COMMIT;")
+                    _ = sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_PASSIVE, nil, nil)
+                } else {
+                    _ = execLocked("ROLLBACK;")
+                    rowFingerprints.removeAll()
                 }
             }
         }
@@ -812,7 +854,9 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             selectedCalendarIds: core.selectedCalendarIds,
             googleCalendarIcsUrl: core.googleCalendarIcsUrl,
             calendarAllowCoachWrites: core.calendarAllowCoachWrites,
-            calendarContextSnapshot: core.calendarContextSnapshot
+            calendarContextSnapshot: core.calendarContextSnapshot,
+            deletedWorkoutIds: core.deletedWorkoutIds,
+            calendarSelectionExplicitlyEmpty: core.calendarSelectionExplicitlyEmpty
         )
     }
 
@@ -833,7 +877,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         guard execLocked("BEGIN IMMEDIATE TRANSACTION;") else { return false }
         rowFingerprints.removeAll()
         var ok = true
-        for tbl in ["biometric_days", "whoop_sensor_days", "watch_raw_days", "meals_by_day", "journal_by_day", "coach_threads"] {
+        for tbl in ["biometric_days", "whoop_sensor_days", "whoop_pending_chunks", "watch_raw_days", "meals_by_day", "journal_by_day", "coach_threads"] {
             ok = ok && execLocked("DELETE FROM \(tbl);")
         }
         if ok, let coreData = try? enc.encode(core) {
@@ -997,7 +1041,9 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             whoopWearPlacementMode: snap.whoopWearPlacementMode,
             whoopAutoDetectedPlacement: snap.whoopAutoDetectedPlacement,
             personalVagalResonanceRpm: snap.personalVagalResonanceRpm,
-            orthostaticTestHistory: snap.orthostaticTestHistory
+            orthostaticTestHistory: snap.orthostaticTestHistory,
+            deletedWorkoutIds: snap.deletedWorkoutIds,
+            calendarSelectionExplicitlyEmpty: snap.calendarSelectionExplicitlyEmpty
         )
     }
 

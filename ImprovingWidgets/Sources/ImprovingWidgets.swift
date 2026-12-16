@@ -32,7 +32,7 @@ struct ImprovingWidgetProvider: TimelineProvider {
             strainPct: 0,
             recoveryPct: nil,
             sleepPct: nil,
-            energyPct: raw.energyPct,
+            energyPct: nil,
             stressScore: nil,
             hrvMs: nil,
             restingHrBpm: nil,
@@ -297,8 +297,9 @@ struct ImprovingResumenWidgetView: View {
         return HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 5) {
-                    Circle().fill(entry.hasLiveSnapshot ? WidgetPalette.recovery : WidgetPalette.strain).frame(width: 7, height: 7)
-                    Text(entry.hasLiveSnapshot ? "Improving · \(s.dateLabel) · \(syncTimeLabel)" : "Abre Improving para sincronizar")
+                    let isLiveToday = entry.hasLiveSnapshot && !entry.isStaleDay
+                    Circle().fill(isLiveToday ? WidgetPalette.recovery : WidgetPalette.strain).frame(width: 7, height: 7)
+                    Text(isLiveToday ? "Improving · \(s.dateLabel) · \(syncTimeLabel)" : (entry.isStaleDay ? "Nuevo día · Sincronizar" : "Abre Improving para sincronizar"))
                         .font(.system(size: 11, weight: .bold, design: .rounded))
                         .foregroundColor(.white)
                         .lineLimit(1)
@@ -568,10 +569,21 @@ struct ImprovingWorkoutLiveActivityWidget: Widget {
                             .padding(.vertical, 2)
                             .background(Capsule().fill(WidgetPalette.recovery.opacity(0.18)))
                     }
-                    Text(context.attributes.startedAt, style: .timer)
-                        .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundColor(s.isPaused ? WidgetPalette.strain : .white)
+                    if s.isPaused, let pSec = s.pausedElapsedSec {
+                        Text(String(format: "PAUSA %02d:%02d", pSec / 60, pSec % 60))
+                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(WidgetPalette.strain)
+                    } else if context.isStale {
+                        Text("DESCONECTADO")
+                            .font(.system(size: 11, weight: .heavy, design: .rounded))
+                            .foregroundColor(WidgetPalette.strain)
+                    } else {
+                        Text(context.attributes.startedAt, style: .timer)
+                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(.white)
+                    }
                 }
 
                 HStack(spacing: 12) {
@@ -655,10 +667,17 @@ struct ImprovingWorkoutLiveActivityWidget: Widget {
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     VStack(alignment: .trailing, spacing: 2) {
-                        Text(context.attributes.startedAt, style: .timer)
-                            .font(.system(size: 13, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundColor(.white)
+                        if s.isPaused, let pSec = s.pausedElapsedSec {
+                            Text(String(format: "PAUSA %02d:%02d", pSec / 60, pSec % 60))
+                                .font(.system(size: 12, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(WidgetPalette.strain)
+                        } else {
+                            Text(context.attributes.startedAt, style: .timer)
+                                .font(.system(size: 13, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(.white)
+                        }
                         Text(s.isResting ? (s.restIsReady ? "✓ Listo" : "Descanso") : "\(s.currentRepCount) reps")
                             .font(.system(size: 10.5, weight: .bold, design: .rounded))
                             .foregroundColor(s.restIsReady ? WidgetPalette.recovery : WidgetPalette.strain)

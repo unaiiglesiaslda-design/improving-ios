@@ -230,6 +230,11 @@ final class WatchConnectivityBridge: NSObject {
             activeStore.pushWatchSnapshotNow(force: true)
             return true
 
+        case .smartAlarmDisarmed:
+            activeStore.recordWatchSmartAlarmDisarmed()
+            activeStore.pushWatchSnapshotNow(force: true)
+            return true
+
         case .updateSmartAlarmConfig:
             if let cfg = event.alarmConfig {
                 activeStore.applyWatchSmartAlarmConfigUpdate(cfg)

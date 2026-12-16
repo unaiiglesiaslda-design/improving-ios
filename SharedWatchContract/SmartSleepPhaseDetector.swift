@@ -79,6 +79,8 @@ enum SmartWakeEngine {
     /// watchOS caps schedulable `WKExtendedRuntimeSession` (`alarm`) at 36 hours ahead and ~30 min runtime.
     static let maxWatchHorizonSeconds: TimeInterval = 36 * 3600
     static let maxWatchWindowMinutes: Int = 30
+    /// Reserve >= 5 min inside watchOS's 30-min runtime ceiling so repeating wake haptics always run at targetWakeDate.
+    static let maxWatchMonitoringLeadMinutes: Int = 25
     static let exactAlarmLeadSeconds: TimeInterval = 60
 
     /// Computes the next upcoming Smart Alarm schedule respecting weekday filters, midnight crossing,
@@ -109,7 +111,8 @@ enum SmartWakeEngine {
             let rawWindowStart = targetDate.addingTimeInterval(-TimeInterval(winMin * 60))
             let rawSessionStart: Date
             if winMin > 0 {
-                rawSessionStart = rawWindowStart
+                let leadMin = min(winMin, maxWatchMonitoringLeadMinutes)
+                rawSessionStart = targetDate.addingTimeInterval(-TimeInterval(leadMin * 60))
             } else {
                 rawSessionStart = targetDate.addingTimeInterval(-exactAlarmLeadSeconds)
             }

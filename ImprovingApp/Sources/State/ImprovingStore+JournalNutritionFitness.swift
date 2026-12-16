@@ -106,6 +106,7 @@ extension ImprovingStore {
         }
         for iso in journalMoodByDate.keys { dates.insert(iso) }
         for (iso, g) in hydrationGlassesByDate where g > 0 { dates.insert(iso) }
+        for (iso, m) in manualNutrientsByDate where (m["hidratacion_extra_ml"] ?? 0) > 0 { dates.insert(iso) }
         for (iso, n) in journalNotesByDate where !n.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { dates.insert(iso) }
         return dates.count
     }
@@ -225,24 +226,24 @@ extension ImprovingStore {
                     if let v = outcomesByIdx[j] { trail.append(v) }
                 }
             }
-            let baseCentered: Double
             if trail.count >= 7 {
                 let baseMean = trail.reduce(0.0, +) / Double(trail.count)
-                baseCentered = cur - baseMean
+                let baseCentered = cur - baseMean
                 detrendedByIdx[idx] = baseCentered
                 detrendedCount += 1
-            } else {
-                baseCentered = cur
+                let prevStrain = activeHistory[iso]?.strainPct.map { Double($0) }
+                let sleepMin: Double? = {
+                    guard target != .sleep else { return nil }
+                    let nextOrCurSleep = (idx + 1 < windowIsos.count) ? activeHistory[windowIsos[idx + 1]]?.asleepMinutes : activeHistory[iso]?.asleepMinutes
+                    return nextOrCurSleep.map { Double($0) }
+                }()
+                let isWknd: Bool = {
+                    guard let dt = isoFormatter.date(from: iso) else { return false }
+                    let wd = cal.component(.weekday, from: dt)
+                    return wd == 1 || wd == 7
+                }()
+                confounderObs.append((dateIso: iso, value: baseCentered, prevStrainPct: prevStrain, sleepMin: sleepMin, isWeekend: isWknd))
             }
-            let prevStrain = activeHistory[iso]?.strainPct.map { Double($0) }
-            let nextOrCurSleep = (idx + 1 < windowIsos.count) ? activeHistory[windowIsos[idx + 1]]?.asleepMinutes : activeHistory[iso]?.asleepMinutes
-            let sleepMin = nextOrCurSleep.map { Double($0) }
-            let isWknd: Bool = {
-                guard let dt = isoFormatter.date(from: iso) else { return false }
-                let wd = cal.component(.weekday, from: dt)
-                return wd == 1 || wd == 7
-            }()
-            confounderObs.append((dateIso: iso, value: baseCentered, prevStrainPct: prevStrain, sleepMin: sleepMin, isWeekend: isWknd))
         }
         let useRollingDetrend = detrendedCount >= 14
         let residualMap = confounderObs.count >= 14
@@ -483,6 +484,7 @@ extension ImprovingStore {
             var runningSleepDebtMin: Double = 0.0
             var prevDayStrain21: Double = 0.0
             var prevDayStrainPct: Int = 0
+            var prevDayNapMin: Int = 0
             var prevDayNapCredit: Int = 0
             var prevDayDate: Date? = nil
             let cal = Calendar.current
@@ -505,6 +507,7 @@ extension ImprovingStore {
                             previousDebtMinutes: runningSleepDebtMin,
                             missedDays: gap - 1
                         )
+                        prevDayNapMin = 0
                         prevDayNapCredit = 0
                     }
                 }
@@ -564,7 +567,7 @@ extension ImprovingStore {
                         previousDebtMinutes: runningSleepDebtMin,
                         asleepMinutes: asleep,
                         targetMinutes: Double(learnedBaseSleepMin),
-                        napMinutes: todayNapMin
+                        napMinutes: prevDayNapMin
                     )
                     runningSleepDebtMin = Double(debt)
                     day.sleepDebtMinutes = debt
@@ -580,11 +583,13 @@ extension ImprovingStore {
                     day.sleepDebtMinutes = nil
                     day.sleepSession = nil
                     day.recoveryPct = nil
-                    runningSleepDebtMin = WhoopPhysiologyEngine.decaySleepDebtAcrossUnrecordedDays(
+                    let decayedDebt = WhoopPhysiologyEngine.decaySleepDebtAcrossUnrecordedDays(
                         previousDebtMinutes: runningSleepDebtMin,
                         missedDays: 1
                     )
+                    runningSleepDebtMin = max(0.0, decayedDebt - Double(prevDayNapCredit))
                 }
+                prevDayNapMin = todayNapMin
                 prevDayNapCredit = todayNapCredit
 
                 // Recompute awake-only stress score when 5m stress samples exist
@@ -1055,14 +1060,29 @@ extension ImprovingStore {
     // MARK: - Persisted Nutrition & Nutrient Tracking
 
     static func normalizedNutrientBucketKey(_ raw: String) -> String {
-        let low = raw.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        let low = raw
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         if low.contains("carb") { return "carbohidratos" }
         if low.contains("prote") { return "proteina" }
-        if low.contains("gras") { return "grasas" }
-        if low.contains("hidra") || low.contains("agua") { return "hidratacion" }
-        if low.contains("cafe") { return "cafeina" }
+        if low.contains("gras") || low.contains("fat") { return "grasas" }
+        if low.contains("hidra") || low.contains("agua") || low.contains("water") { return "hidratacion" }
+        if low.contains("cafe") || low.contains("caff") { return "cafeina" }
         if low.contains("alco") { return "alcohol" }
-        return "calcio"
+        if low.contains("fibr") { return "fibra" }
+        if low.contains("azuc") || low.contains("sugar") { return "azucar" }
+        if low.contains("sodi") { return "sodio" }
+        if low.contains("potas") { return "potasio" }
+        if low.contains("magnes") { return "magnesio" }
+        if low.contains("hierr") || low.contains("iron") { return "hierro" }
+        if low.contains("zinc") { return "zinc" }
+        if low.contains("vitamina d") || low == "vitd" { return "vitamina_d" }
+        if low.contains("calci") { return "calcio" }
+        let slug = low
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+            .joined(separator: "_")
+        return slug.isEmpty ? "otro" : slug
     }
 
     func manualNutrientAmount(for key: String, dateIso: String? = nil) -> Double {
@@ -1145,8 +1165,9 @@ extension ImprovingStore {
     func deleteMeal(id: String, for dateIso: String? = nil, deletePhotoFromDisk: Bool = true) {
         let iso = dateIso ?? selectedDateIso
         guard var list = mealsByDate[iso] else { return }
+        let deletedMeals = list.filter { $0.id == id }
         if deletePhotoFromDisk {
-            for m in list where m.id == id {
+            for m in deletedMeals {
                 if let fname = m.photoFilename, !fname.isEmpty {
                     MealPhotoStorage.deletePhoto(filename: fname)
                 }
@@ -1158,7 +1179,7 @@ extension ImprovingStore {
         } else {
             mealsByDate[iso] = list
         }
-        syncAutoJournalHabits(for: iso, clearMissingFromDeletedMeal: true)
+        syncAutoJournalHabits(for: iso, clearMissingFromDeletedMeal: true, deletedMeals: deletedMeals)
         invalidateSectionCoachingCache(sections: [.hoy, .energia])
         dataRevision += 1
         persistState()
@@ -1609,9 +1630,25 @@ extension ImprovingStore {
             history: Array(activeHistory.values),
             fallbackMinutes: fallbackBase
         )
-        let todayIso = isoFormatter.string(from: Date())
+        let todayDate = Date()
+        let todayIso = isoFormatter.string(from: todayDate)
         let refDay = activeHistory[todayIso] ?? currentDaySummary
-        let debt = refDay?.sleepDebtMinutes ?? 0
+        let debt: Int = {
+            if let direct = refDay?.sleepDebtMinutes { return direct }
+            let cal = Calendar.current
+            for back in 1...7 {
+                if let prevDt = cal.date(byAdding: .day, value: -back, to: todayDate) {
+                    let prevIso = isoFormatter.string(from: prevDt)
+                    if let prevDebt = activeHistory[prevIso]?.sleepDebtMinutes {
+                        return Int(WhoopPhysiologyEngine.decaySleepDebtAcrossUnrecordedDays(
+                            previousDebtMinutes: Double(prevDebt),
+                            missedDays: back
+                        ).rounded())
+                    }
+                }
+            }
+            return 0
+        }()
         let st21 = refDay?.strain21 ?? 0.0
         let stPct = refDay?.strainPct ?? 0
         let napCredit = napCreditMinutes(for: todayIso)
@@ -1756,10 +1793,41 @@ extension ImprovingStore {
         dataRevision += 1
         persistState()
         // Cancel today's iPhone backup alarm so it doesn't ring again after Watch woke you early in light sleep!
+        LocalNotificationManager.shared.cancelSmartAlarmBackupForToday(dateIso: record.dateIso)
+        if whoopFirmwareAlarmSyncEnabled && whoopConnected {
+            whoopBleReader.disableStrapAlarm()
+            if smartAlarmEnabled {
+                // Re-arm strap alarm strictly for tomorrow's occurrence if recurring smart alarm stays active
+                whoopAlarmDisarmPending = false
+                if let nextSched = SmartWakeEngine.computeNextSchedule(
+                    config: currentWatchAlarmConfig,
+                    now: record.targetWakeDate.addingTimeInterval(60)
+                ) {
+                    whoopBleReader.armStrapAlarm(wakeDate: nextSched.targetWakeDate)
+                }
+            }
+        }
+    }
+
+    func recordWatchSmartAlarmDisarmed() {
+        var cfg = notificationSettings
+        cfg.smartAlarmWatchArmedWindowStartEpoch = nil
+        cfg.smartAlarmWatchArmedTargetEpoch = nil
+        cfg.smartAlarmWatchArmedConfigSignature = nil
+        notificationSettings = cfg
         LocalNotificationManager.shared.cancelSmartAlarmBackupForToday()
+        if whoopFirmwareAlarmSyncEnabled {
+            whoopAlarmDisarmPending = true
+            syncWhoopFirmwareAlarmIfConnected()
+        }
+        dataRevision += 1
+        persistState()
     }
 
     func applyWatchSmartAlarmConfigUpdate(_ config: WatchSmartAlarmConfig) {
+        if !config.enabled && smartAlarmEnabled && whoopFirmwareAlarmSyncEnabled {
+            whoopAlarmDisarmPending = true
+        }
         var cfg = notificationSettings
         cfg.smartAlarmHour = config.targetHour
         cfg.smartAlarmMinute = config.targetMinute
@@ -2304,8 +2372,28 @@ extension ImprovingStore {
     func deleteWorkout(id: String, dateIso: String? = nil) {
         let targetIso = dateIso ?? selectedWorkoutItem?.dateIso ?? selectedDateIso
         guard var d = activeHistory[targetIso] else { return }
+        let removedWorkouts = d.workouts.filter { $0.id == id }
+        deletedWorkoutIds.insert(id)
         d.workouts.removeAll { $0.id == id }
         realHistory[targetIso] = d
+        if var watchRaw = watchRawByDate[targetIso] {
+            watchRaw.workouts.removeAll { $0.id == id }
+            watchRawByDate[targetIso] = watchRaw
+        }
+        let remainingStrengthExercises = Set(
+            d.workouts.flatMap { ($0.loggedExercises ?? []).map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } }
+        )
+        let deletedExerciseNames = Set(
+            removedWorkouts.flatMap { ($0.loggedExercises ?? []).map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } }
+        )
+        strengthLogs.removeAll { log in
+            if log.workoutId == id { return true }
+            if log.dateIso == targetIso && log.workoutId == nil {
+                let norm = log.exercise.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return deletedExerciseNames.contains(norm) && !remainingStrengthExercises.contains(norm)
+            }
+            return false
+        }
         _ = liveStrengthSession.attachPendingLiveExercisesIfMatched(into: &realHistory)
         if selectedWorkoutItem?.id == id {
             selectedWorkoutItem = nil
@@ -2314,30 +2402,21 @@ extension ImprovingStore {
     }
 
     func workoutIntradaySamples(for workout: EffortEventItem) -> [TimedBiometricPoint] {
-        let iso = workout.dateIso ?? selectedDateIso
-        guard let day = activeHistory[iso], !day.stressSamples5m.isEmpty else { return [] }
-        // Parse `HH:mm - HH:mm` from `timeRange` when available
-        let parts = workout.timeRange.components(separatedBy: "-")
-        if parts.count == 2 {
-            let parseHHMM: (String) -> Int? = { raw in
-                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                let tokens = trimmed.split(separator: ":")
-                guard tokens.count == 2, let h = Int(tokens[0]), let m = Int(tokens[1]) else { return nil }
-                return h * 60 + m
-            }
-            if let sMin = parseHHMM(parts[0]), let eMin = parseHHMM(parts[1]), eMin >= sMin {
-                let window = max(0, sMin - 5)...min(1439, eMin + 5)
-                let slice = day.stressSamples5m.filter { window.contains($0.minuteOfDay) }
-                if slice.count >= 2 { return slice }
-            }
+        let cleanDirect = (workout.hrSamples ?? []).filter { $0.value >= 35.0 }
+        if cleanDirect.count >= 6 {
+            return cleanDirect
         }
-        if let sEp = workout.startEpochSec, workout.durationMin > 0 {
-            let eEp = sEp + Int64(workout.durationMin * 60)
-            let slice = day.stressSamples5m.filter { pt in
-                guard let ep = pt.epochSec else { return false }
-                return ep >= (sEp - 300) && ep <= (eEp + 300)
+        let iso = workout.dateIso ?? selectedDateIso
+        guard let sEp = workout.startEpochSec else { return [] }
+        let eEp = sEp + Int64(max(workout.totalDurationSec ?? (workout.durationMin * 60), 60))
+        if let bins = whoopSensorCacheByDate[iso]?.sortedBins, !bins.isEmpty {
+            let binHrPts: [TimedBiometricPoint] = bins.compactMap { b in
+                guard b.avgHrBpm >= 40.0, b.epochSec >= (sEp - 120), b.epochSec <= (eEp + 120) else { return nil }
+                return TimedBiometricPoint(minuteOfDay: b.minuteOfDay, value: b.avgHrBpm, epochSec: b.epochSec)
             }
-            if slice.count >= 2 { return slice }
+            if binHrPts.count >= 4 {
+                return binHrPts
+            }
         }
         return []
     }
@@ -2467,7 +2546,7 @@ extension ImprovingStore {
     }
 
     /// Automatically populates Diario habits (`caffeine`, `alcohol`, `late_meal`, `added_sugar`) from logged meals without double entry.
-    func syncAutoJournalHabits(for dateIso: String? = nil, clearMissingFromDeletedMeal: Bool = false) {
+    func syncAutoJournalHabits(for dateIso: String? = nil, clearMissingFromDeletedMeal: Bool = false, deletedMeals: [NutritionMealItem] = []) {
         let iso = dateIso ?? selectedDateIso
         let meals = mealsByDate[iso] ?? []
         if meals.isEmpty && !clearMissingFromDeletedMeal { return }
@@ -2481,6 +2560,15 @@ extension ImprovingStore {
             bedtimeMinutesOfDay: computedSleepPlan.bedtimeHour * 60 + computedSleepPlan.bedtimeMinute
         )
 
+        let deletedHadCaffeine = deletedMeals.isEmpty || deletedMeals.contains { ($0.caffeineMg ?? 0) > 0 || $0.title.localizedCaseInsensitiveContains("cafe") || $0.title.localizedCaseInsensitiveContains("espresso") || $0.title.localizedCaseInsensitiveContains("matcha") }
+        let deletedHadAlcohol = deletedMeals.isEmpty || deletedMeals.contains { ($0.alcoholDrinks ?? 0) > 0 }
+        let deletedHadSugar = deletedMeals.isEmpty || deletedMeals.contains { $0.effectiveSugarG > 0 || ($0.qualityFactors?.excessSugar ?? 0) > 0 }
+        let deletedWasLate = deletedMeals.isEmpty || deletedMeals.contains { m in
+            guard let mins = WhoopPhysiologyEngine.parseTimeLabelToMinutes(m.timeLabel) else { return false }
+            let bedMin = computedSleepPlan.bedtimeHour * 60 + computedSleepPlan.bedtimeMinute
+            return mins >= (20 * 60 + 45) || (bedMin - mins) < 168
+        }
+
         // 1. Caffeine auto-sync
         if timing.totalCaffeineTodayMg >= 25 {
             checkMap["caffeine"] = .yes
@@ -2488,7 +2576,7 @@ extension ImprovingStore {
             if let t = timing.lastCaffeineTimeLabel {
                 timeMap["caffeine"] = t
             }
-        } else if clearMissingFromDeletedMeal {
+        } else if clearMissingFromDeletedMeal && deletedHadCaffeine {
             checkMap.removeValue(forKey: "caffeine")
             quantMap.removeValue(forKey: "caffeine")
             timeMap.removeValue(forKey: "caffeine")
@@ -2502,7 +2590,7 @@ extension ImprovingStore {
             if let lastAlcMeal = meals.first(where: { ($0.alcoholDrinks ?? 0) > 0 }) {
                 timeMap["alcohol"] = lastAlcMeal.timeLabel
             }
-        } else if clearMissingFromDeletedMeal {
+        } else if clearMissingFromDeletedMeal && deletedHadAlcohol {
             checkMap.removeValue(forKey: "alcohol")
             quantMap.removeValue(forKey: "alcohol")
             timeMap.removeValue(forKey: "alcohol")
@@ -2519,7 +2607,7 @@ extension ImprovingStore {
             checkMap["late_meal"] = .yes
             quantMap["late_meal"] = timing.hoursFromLastMealToBedtime ?? 1.5
             timeMap["late_meal"] = lastT
-        } else if clearMissingFromDeletedMeal {
+        } else if clearMissingFromDeletedMeal && deletedWasLate {
             checkMap.removeValue(forKey: "late_meal")
             quantMap.removeValue(forKey: "late_meal")
             timeMap.removeValue(forKey: "late_meal")
@@ -2530,6 +2618,8 @@ extension ImprovingStore {
         let hasExcessSugarFactor = meals.contains { ($0.qualityFactors?.excessSugar ?? 0) > 0 }
         if hasExcessSugarFactor || totalSugar >= 40 {
             checkMap["added_sugar"] = .yes
+        } else if clearMissingFromDeletedMeal && deletedHadSugar {
+            checkMap.removeValue(forKey: "added_sugar")
         }
 
         if checkMap.isEmpty { journalCheckinsByDate.removeValue(forKey: iso) } else { journalCheckinsByDate[iso] = checkMap }

@@ -2562,17 +2562,56 @@ extension ImprovingStore {
               let eIdx = coachMessages[mIdx].memoryEvents.firstIndex(where: { $0.id == eventId }) else { return }
         let ev = coachMessages[mIdx].memoryEvents[eIdx]
         guard ev.kind == .proposed && !ev.isAccepted else { return }
+        let nowEpoch = Date().timeIntervalSince1970
+        let action = ev.proposedAction ?? .add
         coachMessages[mIdx].memoryEvents[eIdx].isAccepted = true
-        coachMessages[mIdx].memoryEvents[eIdx].kind = .added
-        if let created = addStructuredCoachMemory(
-            content: ev.summaryText,
-            category: ev.category,
-            importance: ev.category == .healthInjury || ev.category == .goals ? .high : .normal,
-            origin: .autoExtracted,
-            ttlDays: ev.ttlDays,
-            threadId: activeCoachThreadId
-        ) {
-            coachMessages[mIdx].memoryEvents[eIdx].memoryId = created.id
+
+        switch action {
+        case .resolve:
+            if let memIdx = coachMemories.firstIndex(where: { $0.id == ev.memoryId }) {
+                coachMemories[memIdx].isArchived = true
+                coachMemories[memIdx].archivedReason = "Actualizado desde conversación"
+                coachMemories[memIdx].updatedAtEpoch = nowEpoch
+            }
+            coachMessages[mIdx].memoryEvents[eIdx].kind = .resolved
+            syncLegacyCoachMemoryNotes()
+            persistState()
+        case .update:
+            if let memIdx = coachMemories.firstIndex(where: { $0.id == ev.memoryId }) {
+                coachMemories[memIdx].content = ev.summaryText
+                coachMemories[memIdx].category = ev.category
+                coachMemories[memIdx].expiresAtEpoch = ev.ttlDays.map { nowEpoch + Double($0) * 86_400.0 }
+                coachMemories[memIdx].isArchived = false
+                coachMemories[memIdx].archivedReason = nil
+                coachMemories[memIdx].updatedAtEpoch = nowEpoch
+                coachMessages[mIdx].memoryEvents[eIdx].kind = .updated
+                syncLegacyCoachMemoryNotes()
+                persistState()
+            } else {
+                coachMessages[mIdx].memoryEvents[eIdx].kind = .added
+                if let created = addStructuredCoachMemory(
+                    content: ev.summaryText,
+                    category: ev.category,
+                    importance: ev.category == .healthInjury || ev.category == .goals ? .high : .normal,
+                    origin: .autoExtracted,
+                    ttlDays: ev.ttlDays,
+                    threadId: activeCoachThreadId
+                ) {
+                    coachMessages[mIdx].memoryEvents[eIdx].memoryId = created.id
+                }
+            }
+        case .add:
+            coachMessages[mIdx].memoryEvents[eIdx].kind = .added
+            if let created = addStructuredCoachMemory(
+                content: ev.summaryText,
+                category: ev.category,
+                importance: ev.category == .healthInjury || ev.category == .goals ? .high : .normal,
+                origin: .autoExtracted,
+                ttlDays: ev.ttlDays,
+                threadId: activeCoachThreadId
+            ) {
+                coachMessages[mIdx].memoryEvents[eIdx].memoryId = created.id
+            }
         }
         syncCurrentChatIntoThreads(updatedAtLabel: coachMessages[mIdx].timestampLabel)
     }

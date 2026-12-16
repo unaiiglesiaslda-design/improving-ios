@@ -653,7 +653,14 @@ struct AskBevelScreen: View {
                         store.acceptProposedMemoryChatEvent(messageId: messageId, eventId: ev.id)
                     }
                 } label: {
-                    Text("Guardar")
+                    let acceptLabel: String = {
+                        switch ev.proposedAction {
+                        case .resolve: return "Archivar"
+                        case .update: return "Actualizar"
+                        case .add, .none: return "Guardar"
+                        }
+                    }()
+                    Text(acceptLabel)
                         .font(ImprovingFont.caption(10.5))
                         .fontWeight(.bold)
                         .foregroundColor(.white)
@@ -712,7 +719,12 @@ struct AskBevelScreen: View {
         case .added: return "Guardado en conciencia · \(ev.category.shortName)"
         case .updated: return "Actualizado en conciencia · \(ev.category.shortName)"
         case .resolved: return "Resuelto · \(ev.category.shortName)"
-        case .proposed: return "¿Recordar? · \(ev.category.shortName)"
+        case .proposed:
+            switch ev.proposedAction {
+            case .resolve: return "¿Archivar? · \(ev.category.shortName)"
+            case .update: return "¿Actualizar? · \(ev.category.shortName)"
+            case .add, .none: return "¿Recordar? · \(ev.category.shortName)"
+            }
         }
     }
 

@@ -2576,7 +2576,7 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         let midnightSched = try XCTUnwrap(SmartWakeEngine.computeNextSchedule(config: midnightCfg, now: nightNow, calendar: cal))
         XCTAssertEqual(midnightSched.effectiveWindowMinutes, 30)
         XCTAssertEqual(Int(midnightSched.targetWakeDate.timeIntervalSince(midnightSched.windowStartDate)), 1800)
-        XCTAssertEqual(midnightSched.sessionStartDate, midnightSched.windowStartDate)
+        XCTAssertEqual(Int(midnightSched.targetWakeDate.timeIntervalSince(midnightSched.sessionStartDate)), 1500)
         XCTAssertTrue(midnightSched.withinWatch36hHorizon)
 
         // Exact-time schedule opens 60s before targetWakeDate for crisp on-the-dot haptics
@@ -5089,5 +5089,56 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertTrue(store.whoopIsCharging)
         XCTAssertEqual(store.whoopBatteryPackPct, 92)
         XCTAssertEqual(store.liveBleTelemetry.liveHrBpm, 61)
+    }
+
+    @MainActor
+    func testNormalizedNutrientBucketsAndSingleNapDebtCredit() throws {
+        // 1. Fiber & minerals map cleanly to their own buckets instead of collapsing into "calcio"
+        XCTAssertEqual(ImprovingStore.normalizedNutrientBucketKey("Fibra"), "fibra")
+        XCTAssertEqual(ImprovingStore.normalizedNutrientBucketKey("Magnesio"), "magnesio")
+        XCTAssertEqual(ImprovingStore.normalizedNutrientBucketKey("Vitamina D"), "vitamina_d")
+        XCTAssertEqual(ImprovingStore.normalizedNutrientBucketKey("Potasio"), "potasio")
+        XCTAssertNotEqual(ImprovingStore.normalizedNutrientBucketKey("Fibra"), "calcio")
+
+        // 2. .optimal lab biomarkers do NOT count as out-of-range in Bio Age summary
+        let lab = LabReportRecord(
+            id: "lab_opt",
+            dateIso: "2026-12-10",
+            title: "Panel óptimo",
+            sourceLabel: "PDF",
+            summary: "",
+            biomarkers: [
+                LabBiomarkerItem(id: "b1", name: "Glucosa", value: 82, unit: "mg/dL", refMin: 70, refMax: 100, optimalMin: 72, optimalMax: 90, status: .optimal, category: "Metabolismo"),
+                LabBiomarkerItem(id: "b2", name: "Ferritina", value: 110, unit: "ng/mL", refMin: 30, refMax: 300, optimalMin: 50, optimalMax: 150, status: .normal, category: "Minerales")
+            ]
+        )
+        let insights = WhoopPhysiologyEngine.computeUnifiedCausalInsights(
+            history: [:],
+            mealsByDate: [:],
+            strengthLogs: [],
+            labReports: [lab],
+            profile: UserPhysiologyProfile()
+        )
+        let bloodInsights = insights.filter { $0.id.hasPrefix("cross_blood_") }
+        XCTAssertTrue(bloodInsights.isEmpty, ".optimal and .normal biomarkers must not emit out-of-range blood alerts")
+
+        let highLab = LabReportRecord(
+            id: "lab_high",
+            dateIso: "2026-12-10",
+            title: "Panel alterado",
+            sourceLabel: "PDF",
+            summary: "",
+            biomarkers: [
+                LabBiomarkerItem(id: "b3", name: "Glucosa", value: 118, unit: "mg/dL", refMin: 70, refMax: 100, optimalMin: 72, optimalMax: 90, status: .high, category: "Metabolismo")
+            ]
+        )
+        let highInsights = WhoopPhysiologyEngine.computeUnifiedCausalInsights(
+            history: [:],
+            mealsByDate: [:],
+            strengthLogs: [],
+            labReports: [highLab],
+            profile: UserPhysiologyProfile()
+        )
+        XCTAssertTrue(highInsights.contains(where: { $0.id.hasPrefix("cross_blood_") }))
     }
 }

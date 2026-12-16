@@ -25,6 +25,7 @@ extension DualSensorFusionEngine {
         let bypassMorningLock: Bool
         let nowEpoch: Double
         let whoopPlacement: WhoopEffectivePlacement
+        let deletedWorkoutIds: Set<String>
 
         init(
             profile: UserPhysiologyProfile,
@@ -44,7 +45,8 @@ extension DualSensorFusionEngine {
             isWhoopOffloadInFlight: Bool = false,
             bypassMorningLock: Bool = false,
             nowEpoch: Double = Date().timeIntervalSince1970,
-            whoopPlacement: WhoopEffectivePlacement = .wrist
+            whoopPlacement: WhoopEffectivePlacement = .wrist,
+            deletedWorkoutIds: Set<String> = []
         ) {
             self.profile = profile
             self.fusionMode = fusionMode
@@ -64,6 +66,7 @@ extension DualSensorFusionEngine {
             self.bypassMorningLock = bypassMorningLock
             self.nowEpoch = nowEpoch
             self.whoopPlacement = whoopPlacement
+            self.deletedWorkoutIds = deletedWorkoutIds
         }
     }
 
@@ -152,6 +155,7 @@ extension DualSensorFusionEngine {
         var runningSleepDebtMin: Double = 0.0
         var prevDayStrain21: Double = 0.0
         var prevDayStrainPct: Int = 0
+        var prevDayNapMin: Int = 0
         var prevDayNapCredit: Int = 0
         var prevDayDate: Date? = nil
         var prevDayEndEnergy: Double? = nil
@@ -181,6 +185,7 @@ extension DualSensorFusionEngine {
                         previousDebtMinutes: runningSleepDebtMin,
                         missedDays: gap - 1
                     )
+                    prevDayNapMin = 0
                     prevDayNapCredit = 0
                 }
             }
@@ -222,6 +227,7 @@ extension DualSensorFusionEngine {
             // Preserve user nap decisions (manual / confirmed / dismissed / didNotify) and manual non-HK/non-WHOOP workouts
             d.napSessions = existing?.napSessions
             let manualWorkouts: [EffortEventItem] = (existing?.workouts ?? []).filter { w in
+                guard !config.deletedWorkoutIds.contains(w.id) else { return false }
                 // Provisional live VBT sessions (`vbt_*`) and WatchConnectivity bridge workouts
                 // (`watch_strength_*`, `watch_cardio_*`) survive reconciliation until absorbed cleanly
                 // into the matching real HealthKit UUID `HKWorkout` below (zero duplicate workouts!).
@@ -229,7 +235,7 @@ extension DualSensorFusionEngine {
                     return true
                 }
                 let isHK = (UUID(uuidString: w.id) != nil) && !(w.sourceName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-                let isWhoop = w.id.hasPrefix("whoop_ble_") || (w.sourceName?.uppercased().contains("WHOOP") ?? false)
+                let isWhoop = w.id.hasPrefix("whoop_ble_") || w.id.hasPrefix("wh_ble_wk_") || (w.sourceName?.uppercased().contains("WHOOP") ?? false)
                 return !isHK && !isWhoop
             }
             let existingById = Dictionary(uniqueKeysWithValues: (existing?.workouts ?? []).map { ($0.id, $0) })
@@ -305,12 +311,14 @@ extension DualSensorFusionEngine {
                 // Merge Watch workouts preserving user annotations (RPE, reflection notes, Strength exercises)
                 // AND absorb any provisional `vbt_*` live-strength workout overlapping a real Watch HKWorkout (±15 min)
                 // so finishing from iPhone before HealthKit syncs NEVER leaves duplicate workouts!
-                var mergedWks: [EffortEventItem] = wr.workouts.map { w in
-                    if let prev = existingById[w.id] {
-                        return ImprovingStore.mergeWorkoutPreservingUserAnnotations(fresh: w, existing: prev)
+                var mergedWks: [EffortEventItem] = wr.workouts
+                    .filter { !config.deletedWorkoutIds.contains($0.id) }
+                    .map { w in
+                        if let prev = existingById[w.id] {
+                            return ImprovingStore.mergeWorkoutPreservingUserAnnotations(fresh: w, existing: prev)
+                        }
+                        return w
                     }
-                    return w
-                }
                 let watchIds = Set(mergedWks.map(\.id))
                 for m in manualWorkouts where !watchIds.contains(m.id) {
                     let isProvisionalWatchBridge = m.id.hasPrefix("vbt_")
@@ -350,9 +358,6 @@ extension DualSensorFusionEngine {
                     mergedWks.append(m)
                 }
                 d.workouts = mergedWks.sorted { ($0.startEpochSec ?? 0) < ($1.startEpochSec ?? 0) }
-                d.strengthMinutes = d.workouts
-                    .filter { $0.categoryLabel == "Fuerza" || !($0.loggedExercises?.isEmpty ?? true) }
-                    .reduce(0) { $0 + $1.durationMin }
                 d.dualSensorFusionLabel = "Apple Watch"
             } else {
                 d.workouts = manualWorkouts
@@ -638,6 +643,19 @@ extension DualSensorFusionEngine {
                 d.physiologyCalibrationVersion = ImprovingStore.currentPhysiologyCalibrationVersion
             }
 
+            if !config.deletedWorkoutIds.isEmpty {
+                d.workouts.removeAll { config.deletedWorkoutIds.contains($0.id) }
+            }
+            d.workouts = d.workouts.map { w in
+                if let prev = existingById[w.id] {
+                    return ImprovingStore.mergeWorkoutPreservingUserAnnotations(fresh: w, existing: prev)
+                }
+                return w
+            }
+            d.strengthMinutes = d.workouts
+                .filter { $0.categoryLabel == "Fuerza" || !($0.loggedExercises?.isEmpty ?? true) }
+                .reduce(0) { $0 + $1.durationMin }
+
             // 3. Causal Sleep Score, WHOOP Sleep Performance & Cumulative Rolling 7d Sleep Debt
             let confirmedAutoNapMin = (d.napSessions ?? []).filter { $0.status == .confirmed }.reduce(0) { $0 + $1.durationMinutes }
             let todayNapMin = max(config.manualNapMinutesByDate[iso] ?? 0, confirmedAutoNapMin)
@@ -683,7 +701,7 @@ extension DualSensorFusionEngine {
                     previousDebtMinutes: runningSleepDebtMin,
                     asleepMinutes: asleep,
                     targetMinutes: Double(learnedBaseSleepMin),
-                    napMinutes: todayNapMin
+                    napMinutes: prevDayNapMin
                 )
                 runningSleepDebtMin = Double(updatedDebt)
                 d.sleepDebtMinutes = updatedDebt
@@ -699,11 +717,13 @@ extension DualSensorFusionEngine {
                 d.sleepDebtMinutes = nil
                 d.sleepSession = nil
                 d.recoveryPct = nil
-                runningSleepDebtMin = WhoopPhysiologyEngine.decaySleepDebtAcrossUnrecordedDays(
+                let decayedDebt = WhoopPhysiologyEngine.decaySleepDebtAcrossUnrecordedDays(
                     previousDebtMinutes: runningSleepDebtMin,
                     missedDays: 1
                 )
+                runningSleepDebtMin = max(0.0, decayedDebt - Double(prevDayNapCredit))
             }
+            prevDayNapMin = todayNapMin
             prevDayNapCredit = todayNapCredit
 
             // 4. Isolated-Pool Causal Recovery % (5 HRV pools + 2 RHR pools!)

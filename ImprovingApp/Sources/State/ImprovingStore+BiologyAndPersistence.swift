@@ -65,25 +65,47 @@ extension ImprovingStore {
         diastolicBp: Int?
     ) {
         let iso = isoFormatter.string(from: date)
+        let todayIso = isoFormatter.string(from: Date())
+        let newestWeightIso = activeHistory.filter { $0.value.bodyWeightKg != nil }.keys.max()
+        let newestFatIso = activeHistory.filter { $0.value.bodyFatPct != nil }.keys.max()
+        let canUpdateProfileWeight = iso >= todayIso || newestWeightIso == nil || iso >= newestWeightIso!
+        let canUpdateProfileFat = iso >= todayIso || newestFatIso == nil || iso >= newestFatIso!
+
         var d = activeHistory[iso] ?? RealBiometricDaySummary(dateIso: iso)
+        var raw = watchRawByDate[iso] ?? WatchRawDaySnapshot(dateIso: iso)
         if let w = weightKg, w > 20, w < 300 {
-            d.bodyWeightKg = AppleHealthExportImporter.round1(w)
-            userProfile.weightKg = AppleHealthExportImporter.round1(w)
+            let rW = AppleHealthExportImporter.round1(w)
+            d.bodyWeightKg = rW
+            raw.bodyWeightKg = rW
+            if canUpdateProfileWeight {
+                userProfile.weightKg = rW
+            }
         }
         if let f = bodyFatPct, f >= 2, f <= 70 {
-            d.bodyFatPct = AppleHealthExportImporter.round1(f)
-            userProfile.bodyFatPct = AppleHealthExportImporter.round1(f)
+            let rF = AppleHealthExportImporter.round1(f)
+            d.bodyFatPct = rF
+            raw.bodyFatPct = rF
+            if canUpdateProfileFat {
+                userProfile.bodyFatPct = rF
+            }
         }
         if let l = leanMassKg, l > 15, l < 220 {
-            d.leanMassKg = AppleHealthExportImporter.round1(l)
+            let rL = AppleHealthExportImporter.round1(l)
+            d.leanMassKg = rL
+            raw.leanMassKg = rL
         } else if let w = d.bodyWeightKg, let f = d.bodyFatPct {
-            d.leanMassKg = AppleHealthExportImporter.round1(w * (1.0 - f / 100.0))
+            let rL = AppleHealthExportImporter.round1(w * (1.0 - f / 100.0))
+            d.leanMassKg = rL
+            raw.leanMassKg = rL
         }
         if let sys = systolicBp, let dia = diastolicBp, sys >= 70, sys <= 240, dia >= 40, dia <= 150 {
             d.systolicBp = sys
             d.diastolicBp = dia
+            raw.systolicBp = sys
+            raw.diastolicBp = dia
         }
 
+        watchRawByDate[iso] = raw
         realHistory[iso] = d
         if !hasImportedOrPairedRealData {
             simulatedHistory[iso] = d
@@ -205,7 +227,7 @@ extension ImprovingStore {
             z45 += (zm.count > 3 ? zm[3] : 0) + (zm.count > 4 ? zm[4] : 0)
             let sWorkouts = d.workouts.filter { $0.categoryLabel == "Fuerza" || ($0.totalSets ?? 0) > 0 }
             strengthSessions += sWorkouts.count
-            strengthMin += d.strengthMinutes ?? sWorkouts.reduce(0) { $0 + $1.durationMin }
+            strengthMin += d.strengthMinutes > 0 ? d.strengthMinutes : sWorkouts.reduce(0) { $0 + $1.durationMin }
         }
         let p1 = min(Double(z13) / 150.0, 1.0)
         let p2 = min(Double(z45) / 25.0, 1.0)
@@ -245,6 +267,41 @@ extension ImprovingStore {
 
         let priorSummaries = prior30.compactMap(\.summary)
         let priorBioHrvMethod = inferDominantBioAgeHrvMethod(in: priorSummaries)
+        let parseTimeMin: (String) -> Int? = { txt in
+            let parts = txt.split(separator: ":")
+            guard parts.count == 2, let h = Int(parts[0]), let m = Int(parts[1]) else { return nil }
+            return h * 60 + m
+        }
+        let priorSleepPairs: [(Int, Int)] = priorSummaries.compactMap { s in
+            guard let sess = s.sleepSession,
+                  let st = sess.startTimeLabel.flatMap(parseTimeMin),
+                  let en = sess.endTimeLabel.flatMap(parseTimeMin) else { return nil }
+            return (st, en)
+        }
+        let priorSleepConsistency = WhoopPhysiologyEngine.computeSleepConsistencyPercent(
+            sessions: priorSleepPairs,
+            method: priorBioHrvMethod
+        )
+        let priorWeekTrailing = Array(prior30.suffix(7))
+        var priorZ13 = 0
+        var priorZ45 = 0
+        var priorStrength = 0
+        for item in priorWeekTrailing {
+            guard let d = item.summary else { continue }
+            let zm = d.hrZoneMinutes
+            priorZ13 += (zm.count > 0 ? zm[0] : 0) + (zm.count > 1 ? zm[1] : 0) + (zm.count > 2 ? zm[2] : 0)
+            priorZ45 += (zm.count > 3 ? zm[3] : 0) + (zm.count > 4 ? zm[4] : 0)
+            let sWorkouts = d.workouts.filter { $0.categoryLabel == "Fuerza" || ($0.totalSets ?? 0) > 0 }
+            priorStrength += d.strengthMinutes > 0 ? d.strengthMinutes : sWorkouts.reduce(0) { $0 + $1.durationMin }
+        }
+        let hasPriorZones = (priorZ13 + priorZ45) > 0
+        let hasPriorStrength = priorStrength > 0
+        let latestLabAgeDays: Int? = {
+            guard let latestIso = labReports.sorted(by: { $0.dateIso > $1.dateIso }).first?.dateIso,
+                  let reportDate = AppFormatters.parseIsoDay(latestIso) else { return nil }
+            let days = Calendar.current.dateComponents([.day], from: reportDate, to: Date()).day ?? 0
+            return max(days, 0)
+        }()
         let priorEval: BiologicalAgeEvaluation? = hasPrior
             ? WhoopPhysiologyEngine.computeBiologicalAge(
                 profile: userProfile,
@@ -256,7 +313,12 @@ extension ImprovingStore {
                 latestWeightKg: latestBodyWeightKg,
                 latestBodyFatPct: latestBodyFatPct,
                 labBiomarkers: latestBiomarkersByName,
-                hrvMethod: priorBioHrvMethod
+                sleepConsistencyPct: priorSleepConsistency,
+                weeklyZone1To3Min: hasPriorZones ? priorZ13 : nil,
+                weeklyZone4To5Min: hasPriorZones ? priorZ45 : nil,
+                weeklyStrengthMin: hasPriorStrength ? priorStrength : nil,
+                hrvMethod: priorBioHrvMethod,
+                labReportAgeDays: latestLabAgeDays
             )
             : nil
 
@@ -1196,12 +1258,14 @@ extension ImprovingStore {
             WatchFoodFactorRow(id: "sodium", emoji: "🧂", title: "Sodio excesivo", score: Int(qf.excessSodium.rounded()), progress: min(max(abs(qf.excessSodium) / 14.0, 0), 1), isNegative: true),
             WatchFoodFactorRow(id: "alcohol", emoji: "🍷", title: "Alcohol", score: Int(qf.alcohol.rounded()), progress: min(max(abs(qf.alcohol) / 14.0, 0), 1), isNegative: true)
         ]
+        let totalWaterMl = Int(manualNutrientAmount(for: "Hidratación", dateIso: todayIso).rounded())
+        let waterGlassesComputed = max(waterToday, Int((Double(totalWaterMl) / 250.0).rounded()))
         let fiberToday = Int(((mealsByDate[todayIso] ?? []).reduce(0.0) { $0 + ($1.fiberG ?? 0) } + manualNutrientAmount(for: "Fibra", dateIso: todayIso)).rounded())
         let nutrientGoalsList: [WatchNutrientGoalRow] = [
             WatchNutrientGoalRow(id: "prot", title: "Proteína", consumed: Int(nutTotals.proteinG.rounded()), goal: goals.proteinG, unit: "g"),
             WatchNutrientGoalRow(id: "carbs", title: "Carbohidratos", consumed: Int(nutTotals.carbsG.rounded()), goal: goals.carbsG, unit: "g"),
             WatchNutrientGoalRow(id: "fat", title: "Grasas", consumed: Int(nutTotals.fatG.rounded()), goal: goals.fatG, unit: "g"),
-            WatchNutrientGoalRow(id: "water", title: "Hidratación", consumed: waterToday * 250, goal: Int(effectiveHydrationGoalMl.rounded()), unit: "ml"),
+            WatchNutrientGoalRow(id: "water", title: "Hidratación", consumed: totalWaterMl, goal: Int(effectiveHydrationGoalMl.rounded()), unit: "ml"),
             WatchNutrientGoalRow(id: "fiber", title: "Fibra", consumed: fiberToday, goal: norms.fiberGoalG, unit: "g")
         ]
         let unlockKcal = max(Int((Double(goals.kcal) * 0.30).rounded()), 300)
@@ -1258,7 +1322,7 @@ extension ImprovingStore {
             caffeineCutoffText: cutoffText,
             caloriesToday: nutTotals.kcal,
             caloriesGoal: goals.kcal,
-            waterGlassesToday: waterToday,
+            waterGlassesToday: waterGlassesComputed,
             waterGoalGlasses: waterGoal,
             stepsCount: targetDay?.stepsCount,
             checkedHabitIds: checkedToday,
@@ -1366,6 +1430,7 @@ extension ImprovingStore {
                 _ = sqlite.replaceEntireDatabase(from: fullSnap)
                 _ = sqlite.writeHotBackup()
             }
+            whoopBleReader.resetSyncWatermarks()
             markAllDomainsPersisted()
             refreshStorageAndCloudStatus()
             refreshSmartNotificationSchedules(promptPermission: false)
@@ -1470,7 +1535,9 @@ extension ImprovingStore {
             selectedCalendarIds: Array(selectedCalendarIds).sorted(),
             googleCalendarIcsUrl: googleCalendarIcsUrl.isEmpty ? nil : googleCalendarIcsUrl,
             calendarAllowCoachWrites: calendarAllowCoachWrites,
-            calendarContextSnapshot: calendarContextSnapshot
+            calendarContextSnapshot: calendarContextSnapshot,
+            deletedWorkoutIds: deletedWorkoutIds.isEmpty ? nil : Array(deletedWorkoutIds).sorted(),
+            calendarSelectionExplicitlyEmpty: calendarSelectionExplicitlyEmpty
         )
     }
 
@@ -1823,9 +1890,16 @@ extension ImprovingStore {
             guard let weakTarget = self else { return }
             Task { @MainActor [weak weakTarget] in
                 guard let self = weakTarget else { return }
-                if committed && self.persistedWhoopCacheRevision < targetRev {
-                    self.persistedWhoopCacheRevision = targetRev
-                    self.previousWhoopCacheKeys = curKeys
+                if committed {
+                    if self.persistedWhoopCacheRevision < targetRev {
+                        self.persistedWhoopCacheRevision = targetRev
+                        self.previousWhoopCacheKeys = curKeys
+                    }
+                    if self.pendingWhoopCompactionMaxChunkId == maxChunkId {
+                        self.pendingWhoopCompactionMaxChunkId = 0
+                    }
+                } else {
+                    self.pendingWhoopCompactionDates.formUnion(dates)
                 }
                 if let freshStats, self.sqliteStats != freshStats {
                     self.sqliteStats = freshStats
@@ -1956,14 +2030,50 @@ extension ImprovingStore {
             case .success(let remoteSnap):
                 let merged = ImprovingCloudBackupService.mergeSnapshots(local: localSnap, remote: remoteSnap)
                 self.applyPersistedSnapshot(merged, fromDisk: false)
+                let finalSnap = self.buildPersistedSnapshot()
+                let bioRev = self.biometricsRevision
+                let coachRev = self.coachRevision
+                let whoopRev = self.whoopCacheRevision
+                let watchRawRev = self.watchRawRevision
+                let mealRev = self.mealsRevision
+                let jRev = self.journalRevision
+                let bioKeys = Set(self.realHistory.keys)
+                let whoopKeys = Set(self.whoopSensorCacheByDate.keys)
+                let watchKeys = Set(self.watchRawByDate.keys)
+                let mealKeys = Set(self.mealsByDate.keys)
+                let jKeys = self.allCurrentJournalDates()
+
                 self.pendingPersistWorkItem?.cancel()
                 self.pendingPersistWorkItem = nil
+                let dbOk: Bool = await withCheckedContinuation { continuation in
+                    self.persistenceQueue.async {
+                        let ok = sqlite.replaceEntireDatabase(from: finalSnap)
+                        if ok { _ = sqlite.writeHotBackup() }
+                        continuation.resume(returning: ok)
+                    }
+                }
+                guard !Task.isCancelled else { return }
                 await Task.detached(priority: .utility) {
-                    _ = sqlite.replaceEntireDatabase(from: merged)
-                    _ = sqlite.writeHotBackup()
-                    _ = ImprovingCloudBackupService.uploadEncryptedSnapshot(merged)
+                    _ = ImprovingCloudBackupService.uploadEncryptedSnapshot(finalSnap)
                 }.value
-                self.markAllDomainsPersisted()
+                guard !Task.isCancelled else { return }
+                if dbOk {
+                    if self.biometricsRevision == bioRev { self.persistedBiometricsRevision = bioRev; self.previousRealHistoryKeys = bioKeys }
+                    if self.coachRevision == coachRev { self.persistedCoachRevision = coachRev }
+                    if self.whoopCacheRevision == whoopRev { self.persistedWhoopCacheRevision = whoopRev; self.previousWhoopCacheKeys = whoopKeys }
+                    if self.watchRawRevision == watchRawRev { self.persistedWatchRawRevision = watchRawRev; self.previousWatchRawKeys = watchKeys }
+                    if self.mealsRevision == mealRev { self.persistedMealsRevision = mealRev; self.previousMealKeys = mealKeys }
+                    if self.journalRevision == jRev { self.persistedJournalRevision = jRev; self.previousJournalKeys = jKeys }
+                }
+                if self.biometricsRevision != self.persistedBiometricsRevision
+                    || self.coachRevision != self.persistedCoachRevision
+                    || self.whoopCacheRevision != self.persistedWhoopCacheRevision
+                    || self.watchRawRevision != self.persistedWatchRawRevision
+                    || self.mealsRevision != self.persistedMealsRevision
+                    || self.journalRevision != self.persistedJournalRevision {
+                    self.persistState(immediate: false)
+                }
+                self.whoopBleReader.resetSyncWatermarks()
                 self.refreshStorageAndCloudStatus()
                 self.refreshSmartNotificationSchedules(promptPermission: false)
                 self.publishWidgetSnapshot(triggerReload: true, forceReload: true)
@@ -1993,7 +2103,16 @@ extension ImprovingStore {
 
         // 1. Primary Native SQLite3 WAL Database (fast indexed load, zero monolithic JSON parsing!)
         if let sqliteSnap = sqliteStore.loadFullSnapshot() {
+            let bioDaysBefore = sqliteSnap.realHistory.values.compactMap { $0.hrvMs != nil ? $0.dateIso : nil }.count
             applyPersistedSnapshot(sqliteSnap, fromDisk: true)
+            if !whoopSensorCacheByDate.isEmpty {
+                let recheck = whoopSensorCacheByDate.keys.contains { iso in
+                    (whoopSensorCacheByDate[iso]?.binsByMinute.count ?? 0) > 12 && realHistory[iso]?.hrvMs == nil
+                }
+                if recheck || bioDaysBefore < whoopSensorCacheByDate.count {
+                    reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: false)
+                }
+            }
             refreshStorageAndCloudStatus()
             return
         }
@@ -2158,8 +2277,10 @@ extension ImprovingStore {
                     updatedAtEpoch: nowEp
                 )
             }
+        } else if !fromDisk {
+            coachMemories = []
         }
-        if let eps = snap.coachEpisodes { coachEpisodes = eps }
+        if let eps = snap.coachEpisodes { coachEpisodes = eps } else if !fromDisk { coachEpisodes = [] }
         if let autoMem = snap.coachAutoMemoryMode { coachAutoMemoryMode = autoMem }
         if let calVer = snap.physiologyCalibrationVersion { physiologyCalibrationVersion = calVer }
         if let wr = snap.watchRawByDate, !wr.isEmpty {
@@ -2173,18 +2294,20 @@ extension ImprovingStore {
                 }
             }
             watchRawByDate = seeded
+        } else if !fromDisk {
+            watchRawByDate = [:]
         }
         if let gMode = snap.globalGoalMode { globalGoalMode = gMode }
-        if let nRecs = snap.nutritionRecipes { nutritionRecipes = nRecs }
+        if let nRecs = snap.nutritionRecipes { nutritionRecipes = nRecs } else if !fromDisk { nutritionRecipes = [] }
         if let cSet = snap.cycleTrackingSettings { cycleTrackingSettings = cSet }
         if let dMode = snap.autoDeloadModeActive { autoDeloadModeActive = dMode }
         if let wCity = snap.weatherCityName { weatherCityName = wCity }
-        if let wSnap = snap.weatherSnapshot { weatherSnapshot = wSnap }
+        if let wSnap = snap.weatherSnapshot { weatherSnapshot = wSnap } else if !fromDisk { weatherSnapshot = nil }
         if let cTone = snap.coachPersonalityTone { coachPersonalityTone = cTone }
         if let cDet = snap.coachDetailLevel { coachDetailLevel = cDet }
-        if let arch = snap.archivedAiInsights { archivedAiInsights = arch }
+        if let arch = snap.archivedAiInsights { archivedAiInsights = arch } else if !fromDisk { archivedAiInsights = [] }
         if let dynNut = snap.dynamicStrainNutritionEnabled { dynamicStrainNutritionEnabled = dynNut }
-        if let gPlan = snap.activeGoalEventPlan { activeGoalEventPlan = gPlan }
+        if let gPlan = snap.activeGoalEventPlan { activeGoalEventPlan = gPlan } else if !fromDisk { activeGoalEventPlan = nil }
         if let vAuto = snap.voiceReadoutAutoEnabled { voiceReadoutAutoEnabled = vAuto }
         if let hrvMethod = snap.hrvCalculationMethod { hrvCalculationMethod = hrvMethod }
         if let mindful = snap.useMindfulMorningHrv { useMindfulMorningHrv = mindful }
@@ -2196,10 +2319,12 @@ extension ImprovingStore {
         }
         if let calEnabled = snap.calendarSyncEnabled { calendarSyncEnabled = calEnabled }
         if let calPrivacy = snap.calendarPrivacyMode { calendarPrivacyMode = calPrivacy }
-        if let calIds = snap.selectedCalendarIds { selectedCalendarIds = Set(calIds) }
-        if let calIcs = snap.googleCalendarIcsUrl { googleCalendarIcsUrl = calIcs }
+        if let calIds = snap.selectedCalendarIds { selectedCalendarIds = Set(calIds) } else if !fromDisk { selectedCalendarIds = [] }
+        if let calIcs = snap.googleCalendarIcsUrl { googleCalendarIcsUrl = calIcs } else if !fromDisk { googleCalendarIcsUrl = "" }
         if let calWrites = snap.calendarAllowCoachWrites { calendarAllowCoachWrites = calWrites }
-        if let calSnap = snap.calendarContextSnapshot { calendarContextSnapshot = calSnap }
+        if let calSnap = snap.calendarContextSnapshot { calendarContextSnapshot = calSnap } else if !fromDisk { calendarContextSnapshot = nil }
+        if let delIds = snap.deletedWorkoutIds { deletedWorkoutIds = Set(delIds) } else if !fromDisk { deletedWorkoutIds = [] }
+        if let calEmpty = snap.calendarSelectionExplicitlyEmpty { calendarSelectionExplicitlyEmpty = calEmpty } else if !fromDisk { calendarSelectionExplicitlyEmpty = false }
         if calendarSyncEnabled {
             CalendarContextService.shared.startObservingChanges { [weak self] in
                 guard let self else { return }
@@ -2216,12 +2341,15 @@ extension ImprovingStore {
         if let dlmoH = snap.whoopCircadianDlmoHapticEnabled { whoopCircadianDlmoHapticEnabled = dlmoH }
         if let placeMode = snap.whoopWearPlacementMode { whoopWearPlacementMode = placeMode }
         if let autoPlace = snap.whoopAutoDetectedPlacement { whoopAutoDetectedPlacement = autoPlace }
-        if let vagalRpm = snap.personalVagalResonanceRpm { personalVagalResonanceRpm = vagalRpm }
-        if let orthoHist = snap.orthostaticTestHistory { orthostaticTestHistory = Array(orthoHist.prefix(30)) }
+        if let vagalRpm = snap.personalVagalResonanceRpm { personalVagalResonanceRpm = vagalRpm } else if !fromDisk { personalVagalResonanceRpm = nil }
+        if let orthoHist = snap.orthostaticTestHistory { orthostaticTestHistory = Array(orthoHist.prefix(30)) } else if !fromDisk { orthostaticTestHistory = [] }
         if var wCache = snap.whoopSensorCacheByDate {
             _ = DualSensorFusionEngine.pruneOldCache(&wCache, keepDays: 90)
             whoopSensorCacheByDate = wCache
             liveBleTelemetry.cachedDaysCount = wCache.count
+        } else if !fromDisk {
+            whoopSensorCacheByDate = [:]
+            liveBleTelemetry.cachedDaysCount = 0
         }
 
         // Automatically migrate retired Gemini 2.0 / 2.5-flash-lite defaults to live Auto-Discovery ("auto")
@@ -2271,7 +2399,14 @@ extension ImprovingStore {
             } else if let first = threads.first {
                 activeCoachThreadId = first.id
                 coachMessages = first.messages
+            } else if !fromDisk {
+                activeCoachThreadId = nil
+                coachMessages = []
             }
+        } else if !fromDisk {
+            coachThreads = []
+            activeCoachThreadId = nil
+            coachMessages = []
         }
         if let labs = snap.labReports { labReports = labs }
         if let wkCache = snap.weeklyAiInsightsCache { weeklyAiInsightsCache = wkCache }

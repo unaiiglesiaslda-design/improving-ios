@@ -440,11 +440,14 @@ extension ImprovingStore {
         let pendingSigs = pending.map(\.1)
         let newestFileName = pendingURLs.last?.lastPathComponent ?? "Atajos"
 
+        let sigKey = pendingSigs.sorted().joined(separator: "|")
+
         Task.detached(priority: .userInitiated) {
             let result = WhoopExportImporter.importURLs(pendingURLs, profile: profileSnapshot, priorHistory: priorSnapshot)
             await MainActor.run {
                 self.isAutoSyncing = false
                 if !result.days.isEmpty {
+                    self.inboxRetryCountBySignature.removeValue(forKey: sigKey)
                     // Only mark signatures as processed AFTER a valid parse so partial mid-write reads are NEVER blacklisted!
                     self.recordProcessedAutoSyncSignatures(pendingSigs)
                     let latestEnvPath = ShortcutsHealthSyncImporter.latestShortcutsEnvelopeURL.standardizedFileURL.path
@@ -461,16 +464,27 @@ extension ImprovingStore {
                         self.presentSyncBanner(.synced("Sincronizado"), autoDismissAfter: 2.1)
                     }
                 } else {
-                    if force {
-                        self.autoSyncStatusText = result.errorMessage ?? "Archivo detectado sin muestras válidas (\(newestFileName))"
-                    }
-                    if showBanner || self.syncBannerState != .hidden {
-                        self.presentSyncBanner(.hidden)
-                    }
-                    // Retry once after 1.1s in case Apple Shortcuts was still flushing `health_sync.json`!
-                    Task { @MainActor [weak self] in
-                        try? await Task.sleep(nanoseconds: 1_100_000_000)
-                        self?.scanAutoSyncInboxIfNeeded(force: false, showBanner: showBanner)
+                    let priorRetries = self.inboxRetryCountBySignature[sigKey] ?? 0
+                    if priorRetries < 2 {
+                        self.inboxRetryCountBySignature[sigKey] = priorRetries + 1
+                        if force {
+                            self.autoSyncStatusText = result.errorMessage ?? "Archivo detectado sin muestras válidas (\(newestFileName))"
+                        }
+                        if showBanner || self.syncBannerState != .hidden {
+                            self.presentSyncBanner(.hidden)
+                        }
+                        // Bounded retry (max 2 attempts) in case Apple Shortcuts was still flushing `health_sync.json`
+                        Task { @MainActor [weak self] in
+                            try? await Task.sleep(nanoseconds: 1_100_000_000)
+                            self?.scanAutoSyncInboxIfNeeded(force: false, showBanner: showBanner)
+                        }
+                    } else {
+                        self.inboxRetryCountBySignature.removeValue(forKey: sigKey)
+                        self.recordProcessedAutoSyncSignatures(pendingSigs)
+                        self.autoSyncStatusText = result.errorMessage ?? "Archivo sin muestras válidas omitido (\(newestFileName))"
+                        if showBanner || self.syncBannerState != .hidden {
+                            self.presentSyncBanner(.hidden)
+                        }
                     }
                 }
 
@@ -980,7 +994,8 @@ extension ImprovingStore {
             isManualFusionModeOverride: isManualOverride,
             isWhoopOffloadInFlight: whoopOffloadingHistory,
             bypassMorningLock: bypassMorningLock,
-            whoopPlacement: effectiveWhoopPlacement
+            whoopPlacement: effectiveWhoopPlacement,
+            deletedWorkoutIds: deletedWorkoutIds
         )
     }
 
@@ -1696,6 +1711,7 @@ extension ImprovingStore {
         whoopOffloadingHistory = false
         appendBleLog("Descarga histórica WHOOP detenida (los datos sin confirmar siguen a salvo en la pulsera)")
         presentSyncBanner(.notice("Descarga WHOOP detenida"), autoDismissAfter: 2.0)
+        applyDeferredWhoopSetupIfIdle()
     }
 
     func syncWhoopFirmwareAlarmIfConnected() {
@@ -2110,7 +2126,9 @@ extension ImprovingStore {
                     let validRrInt = rrMs.filter { (300...2000).contains($0) }
                     let validRr = validRrInt.map(Double.init)
                     if !validRr.isEmpty {
-                        self.ingestLiveRrIntoBiofeedback(validRrInt, timestamp: ts)
+                        if nowTs - self.lastWhoopRealtimeRrEpoch >= 5.0 {
+                            self.ingestLiveRrIntoBiofeedback(validRrInt, timestamp: ts)
+                        }
                         self.whoopPendingRrBuffer.append(contentsOf: validRr)
                         if self.whoopPendingRrBuffer.count > 120 {
                             self.whoopPendingRrBuffer.removeFirst(self.whoopPendingRrBuffer.count - 120)
@@ -2210,6 +2228,11 @@ extension ImprovingStore {
                         // @ObservationIgnored cache update -> ZERO main-thread SwiftUI redraws!
                         let family = (self.whoopBleReader.connectedModel ?? self.preferredWhoopModel).deviceFamily
                         if !streams.rr.isEmpty {
+                            let validRtRr = streams.rr.map(\.rrMs).filter { (300...2000).contains($0) }
+                            if !validRtRr.isEmpty {
+                                self.lastWhoopRealtimeRrEpoch = nowTs
+                                self.ingestLiveRrIntoBiofeedback(validRtRr, timestamp: Date(timeIntervalSince1970: nowTs))
+                            }
                             let rtSrc: RRSourceChannel = (family == .whoop5) ? .whoop5Realtime : .whoop4Realtime
                             self.appendLiveWhoopRrSamples(
                                 streams.rr.map { (ts: $0.ts, rrMs: $0.rrMs) },
@@ -2269,6 +2292,7 @@ extension ImprovingStore {
                         self.appendBleLog("✓ Historial WHOOP al día")
                         self.presentSyncBanner(.synced("WHOOP al día"), autoDismissAfter: 2.0)
                     }
+                    self.applyDeferredWhoopSetupIfIdle()
                     self.refreshStorageAndCloudStatus()
                 case .historicalStalled:
                     self.whoopOffloadingHistory = false
@@ -2287,6 +2311,7 @@ extension ImprovingStore {
                         self.runOffMainWhoopFusionAndPersist(forDates: partialDates.isEmpty ? nil : partialDates, announceCompletion: false)
                     }
                     self.presentSyncBanner(.notice("Sincronización WHOOP en pausa · reintentando pronto"), autoDismissAfter: 2.5)
+                    self.applyDeferredWhoopSetupIfIdle()
                     self.scheduleBleStallSoftRetry()
                 case .battery(let pct, _, let charging, _):
                     if self.whoopBatteryPct != pct {
@@ -2423,9 +2448,8 @@ extension ImprovingStore {
         // buffer in memory and fold in bursts of 40 (compacting & passively checkpointing WAL every 120 chunks)
         // so UI stays 120 FPS and WAL stays tiny even on a 46,000-page backlog!
         if let rowId = persistedRowId, whoopOffloadingHistory {
-            if rowId > pendingWhoopCompactionMaxChunkId {
-                pendingWhoopCompactionMaxChunkId = rowId
-            }
+            // `drainBufferedWhoopOffloadChunks` advances `pendingWhoopCompactionMaxChunkId` only AFTER
+            // folding each chunk into `whoopSensorCacheByDate`, so an interrupted batch is never purged prematurely.
             pendingOffloadBufferedChunks.append((streams: streams, family: family, rowId: rowId))
             if pendingOffloadBufferedChunks.count >= 40 {
                 drainBufferedWhoopOffloadChunks()

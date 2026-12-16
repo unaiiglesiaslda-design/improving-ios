@@ -540,11 +540,15 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
 
     private func startLivePhoneStreaming() {
         stopLivePhoneStreaming(notifyEnded: false)
+        guard isStrengthMode else {
+            activeSessionId = ""
+            return
+        }
         // 1. Immediate start notification to iPhone (triggers Live Activity + time-sensitive notification!)
         watchStore?.sendLiveWorkoutStarted(buildCurrentLivePayload())
 
         // 2. Start true 100 Hz CoreMotion IMU capture for 200 Hz Bilateral Fusion (WHOOP 100 Hz + Watch 100 Hz)
-        if isStrengthMode && motionManager.isDeviceMotionAvailable {
+        if motionManager.isDeviceMotionAvailable {
             motionBuffer.clear()
             motionManager.deviceMotionUpdateInterval = 1.0 / 100.0
             let ring = motionBuffer
@@ -559,7 +563,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 450_000_000)
                 guard let self, self.isActive else { break }
-                let batch = self.isStrengthMode ? self.motionBuffer.drain() : []
+                let batch = self.motionBuffer.drain()
                 let encoded = batch.isEmpty ? nil : WatchPackedImuCodec.encode(batch)
                 let payload = self.buildCurrentLivePayload(
                     packedMotion100Hz: encoded?.data,

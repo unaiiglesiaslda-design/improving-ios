@@ -5,7 +5,7 @@ import FoundationModels
 
 // MARK: - M4: Coach AI Conscious Memory Engine (Semantic + Temporal + Episodic + Multi-Backend Distiller)
 
-enum CoachMemoryOpKind: String, Codable, Equatable, Sendable {
+enum CoachMemoryOpKind: String, Codable, Equatable, Hashable, Sendable {
     case add
     case update
     case resolve
@@ -236,7 +236,8 @@ enum CoachConsciousnessEngine {
                     summaryText: oldText,
                     ttlDays: nil,
                     isUndone: false,
-                    isAccepted: autoSave
+                    isAccepted: autoSave,
+                    proposedAction: autoSave ? nil : .resolve
                 ))
 
             case .update:
@@ -263,6 +264,7 @@ enum CoachConsciousnessEngine {
                         ttlDays: ttl,
                         isUndone: false,
                         isAccepted: autoSave,
+                        proposedAction: autoSave ? nil : .update,
                         previousContent: prevContent,
                         previousCategory: prevCategory,
                         previousExpiresAtEpoch: prevExpires
@@ -296,6 +298,7 @@ enum CoachConsciousnessEngine {
                             ttlDays: ttl,
                             isUndone: false,
                             isAccepted: autoSave,
+                            proposedAction: autoSave ? nil : .update,
                             previousContent: prevContent,
                             previousCategory: prevCategory,
                             previousExpiresAtEpoch: prevExpires
@@ -326,7 +329,8 @@ enum CoachConsciousnessEngine {
                     summaryText: rec.content,
                     ttlDays: ttl,
                     isUndone: false,
-                    isAccepted: autoSave
+                    isAccepted: autoSave,
+                    proposedAction: autoSave ? nil : .add
                 ))
             }
         }

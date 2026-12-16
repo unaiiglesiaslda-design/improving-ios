@@ -826,6 +826,7 @@ struct CoachMemoryChatEvent: Identifiable, Codable, Equatable, Hashable, Sendabl
     var ttlDays: Int? = nil
     var isUndone: Bool = false
     var isAccepted: Bool = true
+    var proposedAction: CoachMemoryOpKind? = nil
     /// Preserved prior values for `.updated` events so tapping "Deshacer" rolls back cleanly instead of deleting the memory.
     var previousContent: String? = nil
     var previousCategory: CoachMemoryCategory? = nil

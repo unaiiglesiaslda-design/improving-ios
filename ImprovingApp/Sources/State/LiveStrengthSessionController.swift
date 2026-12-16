@@ -113,6 +113,7 @@ final class LiveStrengthSessionController {
     @ObservationIgnored private var didNotifyVelocityLossHapticForCurrentSet: Bool = false
     @ObservationIgnored private var didNotifyAsymmetryCollapseForCurrentSet: Bool = false
     @ObservationIgnored private weak var activeStoreRef: ImprovingStore? = nil
+    @ObservationIgnored private var terminatedWatchSessionIds: Set<String> = []
     @ObservationIgnored private var lastCapturedRestBeforeSec: Int? = nil
     @ObservationIgnored private var hrSumBpm: Double = 0
     @ObservationIgnored private var hrSampleCount: Int = 0
@@ -165,7 +166,9 @@ final class LiveStrengthSessionController {
             closeCurrentSetIfNeeded(store: store)
         }
 
-        self.sessionId = sessionId ?? UUID().uuidString
+        let newSid = sessionId ?? UUID().uuidString
+        self.terminatedWatchSessionIds.remove(newSid)
+        self.sessionId = newSid
         self.workoutTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Fuerza funcional" : title
         self.startedFromWatch = fromWatch
         self.startedAt = startedAt
@@ -228,7 +231,7 @@ final class LiveStrengthSessionController {
         let profile = resolveCachedOrLocalProfile(for: selectedExerciseName)
         applyAiProfileLocally(profile, updateWeightIfExtracted: false, updateGoalIfSuggested: false, store: store)
 
-        coordinator.resetSet(keepWaveHistory: false)
+        coordinator.resetSession()
         coordinator.setCountingArmed(self.isRepDetectionArmed)
         coordinator.configure(
             exerciseName: selectedExerciseName,
@@ -247,6 +250,8 @@ final class LiveStrengthSessionController {
     }
 
     func handleWatchLiveStarted(_ payload: WatchLiveWorkoutPayload, store: ImprovingStore) {
+        guard payload.isStrength else { return }
+        terminatedWatchSessionIds.remove(payload.sessionId)
         let startDate = Date(timeIntervalSince1970: payload.startedAtEpoch)
         startSession(
             title: payload.workoutTitle,
@@ -277,6 +282,8 @@ final class LiveStrengthSessionController {
     }
 
     func handleWatchLiveTelemetry(_ payload: WatchLiveWorkoutPayload, store: ImprovingStore) {
+        guard payload.isStrength else { return }
+        guard !terminatedWatchSessionIds.contains(payload.sessionId) else { return }
         if !isSessionActive {
             let startDate = Date(timeIntervalSince1970: payload.startedAtEpoch)
             startSession(
@@ -297,7 +304,7 @@ final class LiveStrengthSessionController {
         }
 
         let decodedBatch = payload.decodedMotionSamples()
-        if !decodedBatch.isEmpty {
+        if !decodedBatch.isEmpty && !isPaused {
             watchPacketsReceived += 1
             let sr = payload.effectiveMotionSampleRateHz
             if sr > 0 { watchSampleRateHz = sr }
@@ -312,11 +319,12 @@ final class LiveStrengthSessionController {
             refreshTelemetryFromCoordinator(newReps: result.newRepCount, shouldAutoClose: result.shouldAutoClose, store: store)
         } else {
             refreshSensorStatusBadges()
-            pushLiveActivityUpdate(force: false)
+            pushLiveActivityUpdate(force: isPaused)
         }
     }
 
     func handleWatchLiveEnded(_ payload: WatchLiveWorkoutPayload, store: ImprovingStore) {
+        terminatedWatchSessionIds.insert(payload.sessionId)
         guard isSessionActive else { return }
         closeCurrentSetIfNeeded(store: store)
         stopWhoopImuStream(store: store)
@@ -365,8 +373,30 @@ final class LiveStrengthSessionController {
     /// Re-launches or refreshes the iOS Dynamic Island & Lock Screen Live Activity when returning to foreground
     /// (crucial when the session started from Apple Watch while the iPhone screen was locked!).
     func ensureLiveActivityActiveIfRunning() {
-        guard isSessionActive else { return }
+        guard isSessionActive else {
+            WorkoutLiveActivityManager.shared.endAll()
+            return
+        }
         pushLiveActivityUpdate(force: true)
+    }
+
+    private func resetLiveSetIndicators() {
+        liveConcentricVelMs = 0.0
+        liveDepthPct = 100
+        liveEstimatedRir = nil
+        livePeakPowerW = 0.0
+        liveVelocityLossPct = 0.0
+        liveLeftVelMs = 0.0
+        liveRightVelMs = 0.0
+        liveAsymmetryPct = nil
+        liveAsymmetrySide = nil
+        livePhaseLagMs = nil
+        liveCollapseRepNumber = nil
+        liveWeakerSideLabel = nil
+        liveAsymmetryCollapseAlert = nil
+        targetVlReachedBannerText = nil
+        didNotifyVelocityLossHapticForCurrentSet = false
+        didNotifyAsymmetryCollapseForCurrentSet = false
     }
 
     /// Starts a clean new set with a setup countdown (default 3 s) so the user can put the phone down,
@@ -384,10 +414,7 @@ final class LiveStrengthSessionController {
         liveWavePoints = []
         currentSetReps = []
         currentPhase = .rest
-        targetVlReachedBannerText = nil
-        liveAsymmetryCollapseAlert = nil
-        didNotifyVelocityLossHapticForCurrentSet = false
-        didNotifyAsymmetryCollapseForCurrentSet = false
+        resetLiveSetIndicators()
 
         let secs = preferredCountdownSec
         if secs <= 0 {
@@ -432,6 +459,7 @@ final class LiveStrengthSessionController {
         isRepDetectionArmed = true
         liveWavePoints = []
         currentPhase = .rest
+        resetLiveSetIndicators()
         AppHaptics.success()
         store.triggerWhoopWorkoutHapticIfEnabled(.doubleTap)
         pushLiveActivityUpdate(force: true)
@@ -466,6 +494,7 @@ final class LiveStrengthSessionController {
         if armed {
             coordinator.resetSet(keepWaveHistory: false)
             liveWavePoints = []
+            resetLiveSetIndicators()
         }
         isRepDetectionArmed = armed
         coordinator.setCountingArmed(armed)
@@ -484,12 +513,6 @@ final class LiveStrengthSessionController {
         recordedExercises[exIdx].sets[sIdx].weightKg = cleanWeight
         recordedExercises[exIdx].sets[sIdx].reps = cleanReps
         recomputeDaily1RmEstimate(store: store)
-        // Auto-disarm right after saving the set so standing up, putting down the handles, or picking up
-        // the iPhone to inspect metrics NEVER counts phantom reps!
-        if autoDisarmAfterSet {
-            isRepDetectionArmed = false
-            coordinator.setCountingArmed(false)
-        }
 
         persistLiveDraftArchive(store: store)
         pushLiveActivityUpdate(force: true)
@@ -523,6 +546,7 @@ final class LiveStrengthSessionController {
         if let hr = batch.hrBpm, hr > 30 {
             updateLiveHeartRate(hr, zoneOverride: nil)
         }
+        guard !isPaused else { return }
 
         let dt = 1.0 / Double(max(batch.sampleRateHz, 1))
         let baseTs = Double(batch.baseTs > 1_500_000_000 ? batch.baseTs : Int(Date().timeIntervalSince1970))
@@ -593,8 +617,11 @@ final class LiveStrengthSessionController {
         let cacheKey = VbtLoadVelocityEngine.normalizeExerciseKey(localPreview.canonicalName)
         let changedExercise = VbtLoadVelocityEngine.normalizeExerciseKey(localPreview.canonicalName)
             != VbtLoadVelocityEngine.normalizeExerciseKey(selectedExerciseName)
-        if changedExercise && !currentSetReps.isEmpty {
-            closeCurrentSetIfNeeded(store: store)
+        if changedExercise {
+            if !currentSetReps.isEmpty {
+                closeCurrentSetIfNeeded(store: store)
+            }
+            resetLiveSetIndicators()
         }
 
         if !forceRefresh, let cached = aiProfileCache[cacheKey], cached.usedLiveAI {
@@ -711,8 +738,11 @@ final class LiveStrengthSessionController {
         let resolvedName = trimmed.isEmpty ? selectedExerciseName : trimmed
         let changedExercise = VbtLoadVelocityEngine.normalizeExerciseKey(resolvedName)
             != VbtLoadVelocityEngine.normalizeExerciseKey(selectedExerciseName)
-        if changedExercise && !currentSetReps.isEmpty {
-            closeCurrentSetIfNeeded(store: store)
+        if changedExercise {
+            if !currentSetReps.isEmpty {
+                closeCurrentSetIfNeeded(store: store)
+            }
+            resetLiveSetIndicators()
         }
 
         selectedExerciseName = resolvedName
@@ -1040,6 +1070,7 @@ final class LiveStrengthSessionController {
 
         // Clear live session state & dismiss Live Activity
         let savedSessionId = sessionId
+        terminatedWatchSessionIds.insert(savedSessionId)
         isSessionActive = false
         smartRest = nil
         targetWorkoutIdToAttach = nil
@@ -1099,6 +1130,7 @@ final class LiveStrengthSessionController {
     }
 
     func discardLiveSession(store: ImprovingStore) {
+        terminatedWatchSessionIds.insert(sessionId)
         stopWhoopImuStream(store: store)
         stopTicker()
         countdownTask?.cancel()
@@ -1487,6 +1519,7 @@ final class LiveStrengthSessionController {
             dualWristActive: dualWristFusionActive,
             asymmetryPct: liveAsymmetryPct,
             isPaused: isPaused,
+            pausedElapsedSec: isPaused ? elapsedSeconds : nil,
             force: force
         )
     }

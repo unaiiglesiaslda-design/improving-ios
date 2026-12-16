@@ -609,6 +609,7 @@ final class SingleWristVbtProcessor {
         turnaroundPeakG = 0.0
         totalPowerSumW = 0.0
         totalPowerCount = 0
+        totalWorkJ = 0.0
     }
 
     /// Processes a single 6-axis IMU sample and returns any newly completed rep + whether the set auto-closed.
@@ -1416,6 +1417,15 @@ final class DualWristVbtCoordinator {
         watchProcessor.resetSetState(keepWaveHistory: keepWaveHistory)
         recentWhoopReps.removeAll()
         recentWatchReps.removeAll()
+    }
+
+    func resetSession() {
+        estimatedClockOffsetSec = nil
+        lastWhoopSampleAt = 0
+        lastWatchSampleAt = 0
+        lastWhoopReceivedWallAt = 0
+        lastWatchReceivedWallAt = 0
+        resetSet(keepWaveHistory: false)
     }
 
     func ingestWhoopSamples(_ samples: [SingleWristVbtProcessor.InputSample]) -> (newRepCount: Int, shouldAutoClose: Bool) {

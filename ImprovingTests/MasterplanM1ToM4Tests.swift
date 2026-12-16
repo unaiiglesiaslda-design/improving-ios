@@ -3149,4 +3149,116 @@ final class MasterplanM1ToM4Tests: XCTestCase {
         XCTAssertEqual(mergedDay.workouts.first?.totalSets, 1, "Watch logged sets must survive HKWorkout merge")
         XCTAssertEqual(mergedDay.strengthMinutes, 40)
     }
+
+    @MainActor
+    func testHardeningPhase1To3VbtCoachPdfAndWhoopRingGate() throws {
+        // 1. SingleWristVbtProcessor.resetSetState() resets cumulative work Joules cleanly
+        let vbt = SingleWristVbtProcessor()
+        let freshVbt = SingleWristVbtProcessor()
+        vbt.configure(exerciseName: "Press banca", weightKg: 80.0, userBodyMassKg: 78.0, patternOverride: .pushFromTop, dominantAxis: .vertical)
+        freshVbt.configure(exerciseName: "Press banca", weightKg: 80.0, userBodyMassKg: 78.0, patternOverride: .pushFromTop, dominantAxis: .vertical)
+        func driveRep(_ p: SingleWristVbtProcessor, startSec: inout Double) {
+            let dur = 1.5
+            let steps = 150
+            let omega = 2.0 * Double.pi / dur
+            for _ in 0..<40 {
+                _ = p.process(.init(timestampSec: startSec, ax: 0, ay: 0, az: 1.0, gx: 0, gy: 0, gz: 0))
+                startSec += 0.01
+            }
+            for i in 0..<steps {
+                let u = Double(i) * 0.01
+                let aUpMs2 = -(0.44 * 0.5) * omega * omega * cos(omega * u)
+                let az = 1.0 + (aUpMs2 / 9.80665)
+                _ = p.process(.init(timestampSec: startSec, ax: 0, ay: 0, az: az, gx: 30.0 * sin(omega * u), gy: 0, gz: 0))
+                startSec += 0.01
+            }
+            for _ in 0..<45 {
+                _ = p.process(.init(timestampSec: startSec, ax: 0, ay: 0, az: 1.0, gx: 0, gy: 0, gz: 0))
+                startSec += 0.01
+            }
+        }
+        var t1 = 1_765_402_000.0
+        driveRep(vbt, startSec: &t1)
+        XCTAssertGreaterThan(vbt.buildTelemetrySnapshot(sensorsUsedLabel: "WHOOP", restBeforeSec: nil)?.telemetry.totalWorkJ ?? 0, 0)
+        vbt.resetSetState()
+        XCTAssertTrue(vbt.currentSetReps.isEmpty)
+        driveRep(vbt, startSec: &t1)
+        var t2 = 1_765_402_100.0
+        driveRep(freshVbt, startSec: &t2)
+        let resetWork = try XCTUnwrap(vbt.buildTelemetrySnapshot(sensorsUsedLabel: "WHOOP", restBeforeSec: nil)?.telemetry.totalWorkJ)
+        let freshWork = try XCTUnwrap(freshVbt.buildTelemetrySnapshot(sensorsUsedLabel: "WHOOP", restBeforeSec: nil)?.telemetry.totalWorkJ)
+        XCTAssertEqual(resetWork, freshWork, accuracy: 2.0)
+
+        // 2. AskFirst mode preserves .resolve / .update proposedAction and acceptProposedMemoryChatEvent applies it
+        let seedMem = CoachMemoryRecord(
+            id: "mem_knee",
+            content: "Dolor leve en rodilla derecha al bajar en sentadilla",
+            category: .healthInjury,
+            importance: .high,
+            origin: .autoExtracted,
+            createdAtEpoch: 1_765_000_000,
+            updatedAtEpoch: 1_765_000_000
+        )
+        let resOp = CoachMemoryOperation(
+            action: .resolve,
+            content: "Ya recuperado de la rodilla derecha",
+            category: .healthInjury,
+            importance: .normal,
+            ttlDays: nil,
+            matchText: "rodilla derecha"
+        )
+        let applied = CoachConsciousnessEngine.applyOperations(
+            [resOp],
+            to: [seedMem],
+            autoSave: false,
+            threadId: "t1",
+            nowEpoch: 1_765_100_000
+        )
+        XCTAssertEqual(applied.events.first?.kind, .proposed)
+        XCTAssertEqual(applied.events.first?.proposedAction, .resolve)
+
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("hardening_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+        store.coachMemories = [seedMem]
+        let msg = CoachChatMessage(
+            id: "m1",
+            isUser: false,
+            verdictTitle: "Coach",
+            text: "Genial que estés mejor",
+            bullets: [],
+            timestampLabel: "10:00",
+            isSuggestionChip: false,
+            memoryEvents: applied.events
+        )
+        store.coachMessages = [msg]
+        store.acceptProposedMemoryChatEvent(messageId: "m1", eventId: applied.events[0].id)
+        XCTAssertTrue(store.coachMemories[0].isArchived)
+        XCTAssertEqual(store.coachMessages[0].memoryEvents[0].kind, .resolved)
+
+        // 3. Local PDF parser ignores "25-OH" prefix on Vitamin D and distinguishes HbA1c from Hemoglobin
+        let labTxt = """
+        BIOQUÍMICA SANGUÍNEA
+        Vitamina D (25-OH): 44.5 ng/mL
+        Hemoglobina glicosilada HbA1c: 5.1 %
+        Hemoglobina: 15.2 g/dL
+        """
+        let rep = try XCTUnwrap(GeminiCoachService.parseLabReportFromPlainTextLocally(labTxt))
+        let vitD = try XCTUnwrap(rep.biomarkers.first(where: { $0.name.contains("Vitamina D") }))
+        let hb = try XCTUnwrap(rep.biomarkers.first(where: { $0.name == "Hemoglobina" }))
+        let a1c = try XCTUnwrap(rep.biomarkers.first(where: { $0.name == "HbA1c" }))
+        XCTAssertEqual(vitD.value, 44.5, accuracy: 0.01)
+        XCTAssertEqual(hb.value, 15.2, accuracy: 0.01)
+        XCTAssertEqual(a1c.value, 5.1, accuracy: 0.01)
+
+        // 4. WhoopIncrementalSyncGate handles 131,072 ring wraparound cleanly
+        XCTAssertTrue(WhoopIncrementalSyncGate.isAlreadySavedChunk(
+            unix: 1_765_000_000,
+            trimCursor: 131_050,
+            lastSyncedChunkUnix: 1_765_010_000,
+            lastSyncedTrimCursor: 100,
+            ringCapacity: 131_072
+        ))
+    }
 }

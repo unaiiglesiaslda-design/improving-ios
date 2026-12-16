@@ -258,6 +258,10 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         core.disconnect(forgetUUID: true)
     }
 
+    public func resetSyncWatermarks() {
+        core.resetSyncWatermarks()
+    }
+
     /// Send a safe, curated `WhoopCommand` framed for the connected strap family (4.0 CRC8 vs 5/MG puffin CRC16).
     /// All writes are strictly serialized (1 in-flight write at a time) so WHOOP 4.0 never drops back-to-back GATT commands.
     public func sendCommand(_ command: WhoopCommand, payload: [UInt8] = [0x00], withResponse: Bool = true) {
@@ -863,6 +867,20 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         }
     }
 
+    func resetSyncWatermarks() {
+        bleQueue.async { [weak self] in
+            guard let self else { return }
+            UserDefaults.standard.removeObject(forKey: Self.lastSyncedChunkUnixKey)
+            UserDefaults.standard.removeObject(forKey: Self.lastSyncedTrimCursorKey)
+            self.lastSyncedChunkUnixValue = nil
+            self.lastSyncedTrimCursorValue = nil
+            var diff = BleStateDiff()
+            diff.updateLastSyncedChunkUnix = true
+            diff.lastSyncedChunkUnix = nil
+            self.pushDiff(diff)
+        }
+    }
+
     func stopScanning() {
         bleQueue.async { [weak self] in
             guard let self else { return }
@@ -1363,13 +1381,14 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             let targetSec = wakeDate.timeIntervalSince1970
             switch self.activeFamily {
             case .whoop4:
+                if self.strapClockDriftSeconds == nil || abs(self.strapClockDriftSeconds ?? 0) > 5 {
+                    let nowU32 = UInt32(clamping: Int64(Date().timeIntervalSince1970.rounded()))
+                    self.sendCommandOnQueue(.setClock, payload: WhoopCommand.setClockPayload(epochSec: nowU32), withResponse: true)
+                    self.sendCommandOnQueue(.setClock, payload: WhoopCommand.setClockPayloadLegacy(epochSec: nowU32), withResponse: true)
+                }
                 let epochU32 = UInt32(clamping: Int64(targetSec.rounded()))
                 self.sendCommandOnQueue(.setAlarmTime, payload: WhoopCommand.setAlarmPayload(epochSec: epochU32), withResponse: true)
-                if let drift = self.strapClockDriftSeconds, abs(drift) > 120 {
-                    self.emit(.log("Alarma WHOOP 4.0 armada (aviso: desfase reloj \(drift)s)"))
-                } else {
-                    self.emit(.log("Alarma háptica armada en firmware WHOOP 4.0"))
-                }
+                self.emit(.log("Alarma háptica armada en firmware WHOOP 4.0 (reloj sincronizado)"))
             case .whoop5:
                 let wakeMs = Int64((targetSec * 1000.0).rounded())
                 self.sendCommandOnQueue(.setAlarmTime, payload: AlarmPayload.setAlarmRev4(wakeEpochMs: wakeMs), withResponse: true)
@@ -2401,9 +2420,13 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                     unix: unix,
                     trimCursor: trim,
                     lastSyncedChunkUnix: lastSyncedChunkUnixValue,
-                    lastSyncedTrimCursor: lastSyncedTrimCursorValue
+                    lastSyncedTrimCursor: lastSyncedTrimCursorValue,
+                    ringCapacity: sessionRingCapacity
                 )
                 if rawChunk.isEmpty || alreadyStoredChunk {
+                    if alreadyStoredChunk {
+                        currentOffloadReceivedRecords = true
+                    }
                     // Empty metadata-only or already-stored chunk: instant fast-ACK (< 0.05 ms) with zero decode/SQLite!
                     ackHistoricalChunkOnBleQueue(endData: endData)
                     if !alreadyStoredChunk {

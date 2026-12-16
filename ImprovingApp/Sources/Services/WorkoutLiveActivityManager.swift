@@ -35,6 +35,7 @@ final class WorkoutLiveActivityManager {
         dualWristActive: Bool,
         asymmetryPct: Double?,
         isPaused: Bool,
+        pausedElapsedSec: Int? = nil,
         force: Bool = false
     ) {
         #if os(iOS) && canImport(ActivityKit)
@@ -59,10 +60,13 @@ final class WorkoutLiveActivityManager {
             restIsReady: restIsReady,
             dualWristActive: dualWristActive,
             asymmetryPct: asymmetryPct,
-            isPaused: isPaused
+            isPaused: isPaused,
+            pausedElapsedSec: pausedElapsedSec
         )
 
-        if let existing = currentActivity, existing.activityState == .active {
+        if let existing = currentActivity,
+           existing.activityState == .active,
+           existing.attributes.sessionId == sessionId {
             guard force || now.timeIntervalSince(lastUpdateAt) >= 1.5 else { return }
             lastUpdateAt = now
             let content = ActivityContent(state: contentState, staleDate: now.addingTimeInterval(180))
@@ -72,8 +76,18 @@ final class WorkoutLiveActivityManager {
             return
         }
 
-        // Adopt any already-running activity for this session if app resumed, else request a fresh one
-        if let active = Activity<WorkoutLiveActivityAttributes>.activities.first(where: { $0.activityState == .active }) {
+        // Adopt ONLY an already-running activity matching THIS exact `sessionId`; dismiss any stale orphans!
+        var matchedActivity: Activity<WorkoutLiveActivityAttributes>? = nil
+        for act in Activity<WorkoutLiveActivityAttributes>.activities where act.activityState == .active {
+            if act.attributes.sessionId == sessionId && matchedActivity == nil {
+                matchedActivity = act
+            } else {
+                Task {
+                    await act.end(nil, dismissalPolicy: .immediate)
+                }
+            }
+        }
+        if let active = matchedActivity {
             currentActivity = active
             lastUpdateAt = now
             let content = ActivityContent(state: contentState, staleDate: now.addingTimeInterval(180))

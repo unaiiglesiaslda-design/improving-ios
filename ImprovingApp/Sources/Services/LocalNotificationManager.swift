@@ -68,11 +68,36 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
     }
 
     /// Cancels today's iPhone backup wake notification cleanly when Apple Watch already woke the user
-    /// earlier inside the light-sleep window (preserves tomorrow's rolling d1...d7 backups!).
-    func cancelSmartAlarmBackupForToday() {
+    /// earlier inside the light-sleep window or disarmed the alarm (preserves tomorrow's rolling backups!).
+    func cancelSmartAlarmBackupForToday(dateIso: String? = nil) {
         let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: ["\(smartAlarmDayPrefix)0", smartAlarmId])
-        center.removeDeliveredNotifications(withIdentifiers: ["\(smartAlarmDayPrefix)0", smartAlarmId])
+        let cal = Calendar.current
+        let now = Date()
+        let targetIso: String = {
+            if let explicit = dateIso, !explicit.isEmpty { return explicit }
+            let comps = cal.dateComponents([.year, .month, .day], from: now)
+            return String(format: "%04d-%02d-%02d", comps.year ?? 2026, comps.month ?? 1, comps.day ?? 1)
+        }()
+        let immediateIds = ["\(smartAlarmDayPrefix)\(targetIso)", "\(smartAlarmDayPrefix)0", smartAlarmId]
+        center.removePendingNotificationRequests(withIdentifiers: immediateIds)
+        center.removeDeliveredNotifications(withIdentifiers: immediateIds)
+        let prefix = smartAlarmDayPrefix
+        Task {
+            let pending = await center.pendingNotificationRequests()
+            let matchingIds = pending.compactMap { req -> String? in
+                guard req.identifier.hasPrefix(prefix) else { return nil }
+                if req.identifier == "\(prefix)\(targetIso)" { return req.identifier }
+                if let calTrigger = req.trigger as? UNCalendarNotificationTrigger,
+                   let nextDate = calTrigger.nextTriggerDate(),
+                   cal.isDate(nextDate, inSameDayAs: now) {
+                    return req.identifier
+                }
+                return nil
+            }
+            if !matchingIds.isEmpty {
+                center.removePendingNotificationRequests(withIdentifiers: matchingIds)
+            }
+        }
     }
 
     func registerDelegate() {
@@ -564,7 +589,12 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         }
 
         let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: managedIdentifiers)
+        var staleIds = managedIdentifiers
+        let pendingReqs = await center.pendingNotificationRequests()
+        for req in pendingReqs where req.identifier.hasPrefix(smartAlarmDayPrefix) {
+            staleIds.append(req.identifier)
+        }
+        center.removePendingNotificationRequests(withIdentifiers: Array(Set(staleIds)))
 
         let anyEnabled = settings.journalReminderEnabled || settings.bedtimeReminderEnabled || smartAlarmEnabled
         guard anyEnabled else {
@@ -701,9 +731,15 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
                 content.interruptionLevel = .timeSensitive
                 content.userInfo = ["route": "sleep"]
 
+                let isoStr = String(
+                    format: "%04d-%02d-%02d",
+                    comps.year ?? 2026,
+                    comps.month ?? 1,
+                    comps.day ?? 1
+                )
                 let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
                 let req = UNNotificationRequest(
-                    identifier: "\(smartAlarmDayPrefix)\(dayOffset)",
+                    identifier: "\(smartAlarmDayPrefix)\(isoStr)",
                     content: content,
                     trigger: trigger
                 )

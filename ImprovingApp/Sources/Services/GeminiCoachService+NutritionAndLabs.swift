@@ -1366,7 +1366,7 @@ extension GeminiCoachService {
         let patterns: [(regex: String, name: String, unit: String, rMin: Double, rMax: Double, oMin: Double, oMax: Double, cat: String)] = [
             (#"(?i)glucosa[^\d]{0,20}(\d{2,3}(?:[.,]\d+)?)"#, "Glucosa", "mg/dL", 70, 100, 72, 90, "Metabolismo"),
             (#"(?i)(?:hba1c|hemoglobina\s+glicosilada)[^\d]{0,20}(\d(?:[.,]\d+)?)"#, "HbA1c", "%", 4.0, 5.6, 4.5, 5.3, "Metabolismo"),
-            (#"(?i)vitamina\s*d[^\d]{0,25}(\d{1,3}(?:[.,]\d+)?)"#, "Vitamina D (25-OH)", "ng/mL", 30, 100, 40, 70, "Vitaminas y Minerales"),
+            (#"(?i)(?:vitamina\s*d(?:\s*(?:total|\(?\s*25\s*[\-\s]?oh\s*\)?))*|25\s*[\-\s]?oh[\-\s]?vitamina\s*d)(?:[^\d\n]|25\s*[\-\s]?oh\b){0,25}?(\d{1,3}(?:[.,]\d+)?)(?!\s*[\-\s]?oh\b)"#, "Vitamina D (25-OH)", "ng/mL", 30, 100, 40, 70, "Vitaminas y Minerales"),
             (#"(?i)ferritina[^\d]{0,20}(\d{1,4}(?:[.,]\d+)?)"#, "Ferritina", "ng/mL", 30, 300, 50, 150, "Vitaminas y Minerales"),
             (#"(?i)colesterol\s+total[^\d]{0,20}(\d{2,3}(?:[.,]\d+)?)"#, "Colesterol total", "mg/dL", 120, 200, 140, 190, "Lípidos"),
             (#"(?i)\bhdl\b[^\d]{0,20}(\d{2,3}(?:[.,]\d+)?)"#, "Colesterol HDL", "mg/dL", 40, 100, 55, 90, "Lípidos"),
@@ -1375,7 +1375,7 @@ extension GeminiCoachService {
             (#"(?i)\btsh\b[^\d]{0,20}(\d(?:[.,]\d+)?)"#, "TSH", "µUI/mL", 0.4, 4.2, 0.8, 2.5, "Hormonas"),
             (#"(?i)testosterona\s+total[^\d]{0,20}(\d{2,4}(?:[.,]\d+)?)"#, "Testosterona total", "ng/dL", 280, 900, 450, 850, "Hormonas"),
             (#"(?i)vitamina\s*b12[^\d]{0,20}(\d{2,4}(?:[.,]\d+)?)"#, "Vitamina B12", "pg/mL", 200, 900, 450, 850, "Vitaminas y Minerales"),
-            (#"(?i)hemoglobina[^\d]{0,20}(\d{1,2}(?:[.,]\d+)?)"#, "Hemoglobina", "g/dL", 13.0, 17.5, 14.0, 16.5, "Hematología")
+            (#"(?i)\bhemoglobina\b(?!\s*(?:glic\w*|a1c|glucos\w*))[^\d\n]{0,20}(\d{1,2}(?:[.,]\d+)?)"#, "Hemoglobina", "g/dL", 13.0, 17.5, 14.0, 16.5, "Hematología")
         ]
         var found: [LabBiomarkerItem] = []
         let nsText = text as NSString

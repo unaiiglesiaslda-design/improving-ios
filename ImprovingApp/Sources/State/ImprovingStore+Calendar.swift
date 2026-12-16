@@ -28,7 +28,7 @@ extension ImprovingStore {
             calendarSyncEnabled = true
             let cals = CalendarContextService.shared.fetchAvailableCalendars()
             availableDeviceCalendars = cals
-            if selectedCalendarIds.isEmpty {
+            if selectedCalendarIds.isEmpty && !calendarSelectionExplicitlyEmpty {
                 selectedCalendarIds = Set(cals.map(\.id))
             }
             CalendarContextService.shared.startObservingChanges { [weak self] in
@@ -74,7 +74,8 @@ extension ImprovingStore {
             eventKitDigests = service.fetchEventKitDigests(
                 selectedCalendarIds: selectedCalendarIds,
                 privacyMode: privacy,
-                daysAhead: 7
+                daysAhead: 7,
+                explicitlyEmpty: calendarSelectionExplicitlyEmpty
             )
             service.startObservingChanges { [weak self] in
                 guard let self else { return }
@@ -103,15 +104,17 @@ extension ImprovingStore {
         combined.sort { $0.startEpoch < $1.startEpoch }
 
         var sources: [String] = []
-        let hasGoogleInEk = cals.contains { $0.isGoogleLike && (selectedCalendarIds.isEmpty || selectedCalendarIds.contains($0.id)) }
-        if !cals.isEmpty {
+        let activeDeviceCalsEmpty = calendarSelectionExplicitlyEmpty && selectedCalendarIds.isEmpty
+        let hasGoogleInEk = !activeDeviceCalsEmpty && cals.contains { $0.isGoogleLike && (selectedCalendarIds.isEmpty || selectedCalendarIds.contains($0.id)) }
+        if !cals.isEmpty && !activeDeviceCalsEmpty {
             sources.append(hasGoogleInEk ? "Apple + Google (iOS)" : "Apple Calendar")
         }
         if !trimmedIcs.isEmpty {
             sources.append(icsDigests.isEmpty ? "Feed .ics (sin eventos)" : "Google (.ics)")
         }
 
-        let activeCount = (selectedCalendarIds.isEmpty ? cals.count : selectedCalendarIds.count) + (!trimmedIcs.isEmpty ? 1 : 0)
+        let ekCount = activeDeviceCalsEmpty ? 0 : (selectedCalendarIds.isEmpty ? cals.count : selectedCalendarIds.count)
+        let activeCount = ekCount + (!trimmedIcs.isEmpty ? 1 : 0)
         let sourceLabel = sources.isEmpty ? "Calendario" : sources.joined(separator: " + ")
 
         let snapshot = CalendarContextAnalyzer.buildSnapshot(
@@ -137,7 +140,7 @@ extension ImprovingStore {
 
     @MainActor
     func toggleCalendarSelection(_ calendarId: String) {
-        if selectedCalendarIds.isEmpty && !availableDeviceCalendars.isEmpty {
+        if selectedCalendarIds.isEmpty && !calendarSelectionExplicitlyEmpty && !availableDeviceCalendars.isEmpty {
             selectedCalendarIds = Set(availableDeviceCalendars.map(\.id))
         }
         if selectedCalendarIds.contains(calendarId) {
@@ -145,6 +148,7 @@ extension ImprovingStore {
         } else {
             selectedCalendarIds.insert(calendarId)
         }
+        calendarSelectionExplicitlyEmpty = selectedCalendarIds.isEmpty
         Task { await refreshCalendarContext(force: true) }
     }
 

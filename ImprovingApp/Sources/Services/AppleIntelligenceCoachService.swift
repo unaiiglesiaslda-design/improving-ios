@@ -547,20 +547,28 @@ struct AppleAddHydrationTool: Tool {
 
     @Generable
     struct Arguments {
-        @Guide(description: "Cantidad de agua añadida en mililitros (ej. 250 para 1 vaso, 500 para 2 vasos)")
-        var waterMl: Int
+        @Guide(description: "Nutriente a registrar: 'hidratacion' (agua en ml) o 'cafeina' (en mg)")
+        var nutrient: String
+        @Guide(description: "Cantidad numérica (ml para agua, ej. 250 o 500; mg para cafeína, ej. 80 o 120)")
+        var amount: Int
     }
 
     func call(arguments: Arguments) async throws -> String {
         guard let executor else { return "Herramienta no disponible." }
-        let ml = min(max(arguments.waterMl, 50), 3000)
-        let dict: [String: Any] = ["date_iso": defaultDateIso, "nutrient": "hidratacion", "amount": Double(ml)]
+        let norm = arguments.nutrient
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let isCaffeine = norm.contains("cafe") || norm.contains("caff") || norm.contains("espres")
+        let key = isCaffeine ? "cafeina" : "hidratacion"
+        let clamped = isCaffeine ? min(max(arguments.amount, 10), 600) : min(max(arguments.amount, 50), 3000)
+        let dict: [String: Any] = ["date_iso": defaultDateIso, "nutrient": key, "amount": Double(clamped)]
         guard let data = try? JSONSerialization.data(withJSONObject: dict),
               let json = String(data: data, encoding: .utf8) else { return "Error." }
         let outcome = await executor("add_quick_nutrient", json)
         if let act = outcome.appliedAction { collector.append(act) }
         let ok = outcome.appliedAction != nil || outcome.responseJson.contains("\"ok\":true")
-        return ok ? "Hidratación añadida: +\(ml) ml." : "No se pudo actualizar."
+        if !ok { return "No se pudo actualizar." }
+        return isCaffeine ? "Cafeína añadida: +\(clamped) mg." : "Hidratación añadida: +\(clamped) ml."
     }
 }
 

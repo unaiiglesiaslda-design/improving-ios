@@ -3670,7 +3670,7 @@ enum WhoopPhysiologyEngine {
             let rhrVals14 = recent14.compactMap(\.restingHrBpm)
             let avgHrv14: Double? = hrvVals14.isEmpty ? nil : (hrvVals14.reduce(0, +) / Double(hrvVals14.count))
             let avgRhr14: Double? = rhrVals14.isEmpty ? nil : (rhrVals14.reduce(0, +) / Double(rhrVals14.count))
-            let outOfRange = latestLab.biomarkers.filter { $0.status != .normal }
+            let outOfRange = latestLab.biomarkers.filter { $0.status == .high || $0.status == .low }
             var bioBits: [String] = []
             if let h = avgHrv14 { bioBits.append(String(format: "VFC 14d %.0f ms", h)) }
             if let r = avgRhr14 { bioBits.append(String(format: "FCR 14d %.0f ppm", r)) }

@@ -462,9 +462,9 @@ struct LabReportScannerSheet: View {
                                 .foregroundColor(.white)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
-                                .background(Capsule().fill((pageJpegs.isEmpty && extractedPdfText.isEmpty) ? Color.gray.opacity(0.45) : BevelColors.indigoEnd))
+                                .background(Capsule().fill((pageJpegs.isEmpty && extractedPdfText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) ? Color.gray.opacity(0.45) : BevelColors.indigoEnd))
                             }
-                            .disabled(isAnalyzing || (store.isAIEnabled ? (pageJpegs.isEmpty && extractedPdfText.isEmpty) : extractedPdfText.isEmpty))
+                            .disabled(isAnalyzing || (store.isAIEnabled ? (pageJpegs.isEmpty && extractedPdfText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) : extractedPdfText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
 
                             if let err = errorMsg {
                                 Text(err)
@@ -642,16 +642,19 @@ struct LabReportScannerSheet: View {
             var jpegs: [Data] = []
             var fullText = ""
             let pageCount = doc.pageCount
-            let maxPages = min(pageCount, 4)
-            for idx in 0..<maxPages {
+            let maxTextPages = min(pageCount, 30)
+            let maxImagePages = min(pageCount, 6)
+            for idx in 0..<maxTextPages {
                 guard let page = doc.page(at: idx) else { continue }
                 if let t = page.string, !t.isEmpty {
                     fullText += t + "\n"
                 }
-                let thumb = page.thumbnail(of: CGSize(width: 1100, height: 1500), for: .mediaBox)
-                imgs.append(thumb)
-                if let jpg = MealPhotoStorage.prepareJpegData(from: thumb, maxDimension: 1400, quality: 0.80) {
-                    jpegs.append(jpg)
+                if idx < maxImagePages {
+                    let thumb = page.thumbnail(of: CGSize(width: 1100, height: 1500), for: .mediaBox)
+                    imgs.append(thumb)
+                    if let jpg = MealPhotoStorage.prepareJpegData(from: thumb, maxDimension: 1400, quality: 0.80) {
+                        jpegs.append(jpg)
+                    }
                 }
             }
             let fileName = url.lastPathComponent

@@ -31,10 +31,13 @@ struct ImprovingWatchTimelineProvider: TimelineProvider {
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<ImprovingWatchEntry>) -> Void) {
         let now = Date()
+        let cal = Calendar.current
+        let nextMidnight = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: now)) ?? now.addingTimeInterval(3600 * 12)
         let snap = WatchSnapshotStore.load()
         let entry = ImprovingWatchEntry(date: now, snapshot: snap, isPreview: false)
-        let nextRefresh = Calendar.current.date(byAdding: .minute, value: 20, to: now) ?? now.addingTimeInterval(1200)
-        completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
+        let midnightEntry = ImprovingWatchEntry(date: nextMidnight, snapshot: snap, isPreview: false)
+        let nextRefresh = cal.date(byAdding: .minute, value: 20, to: now) ?? now.addingTimeInterval(1200)
+        completion(Timeline(entries: [entry, midnightEntry], policy: .after(nextRefresh)))
     }
 }
 

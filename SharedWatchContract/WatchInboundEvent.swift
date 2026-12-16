@@ -210,6 +210,7 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
         case completeStrengthSession
         case smartAlarmArmed
         case smartAlarmDismissed
+        case smartAlarmDisarmed
         case updateSmartAlarmConfig
         case lightsOutStarted
         case lightsOutCancelled

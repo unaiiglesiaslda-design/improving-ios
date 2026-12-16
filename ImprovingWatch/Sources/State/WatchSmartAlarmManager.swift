@@ -292,6 +292,7 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
         phase = .idle
         statusMessage = "Alarma desarmada"
         WKInterfaceDevice.current().play(.click)
+        watchStore?.reportSmartAlarmDisarmed()
     }
 
     /// Called by `ImprovingWatchAppDelegate.handle(_ extendedRuntimeSession:)` when watchOS wakes
@@ -302,7 +303,11 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
 
         let snap = watchStore?.snapshot ?? WatchSnapshotStore.load()
         if activeConfig == nil {
-            activeConfig = snap?.smartAlarm ?? WatchSmartAlarmConfig(enabled: true)
+            let localCfg: WatchSmartAlarmConfig? = {
+                guard let data = UserDefaults.standard.data(forKey: "improving.watch.local_alarm_cfg.v1") else { return nil }
+                return try? JSONDecoder().decode(WatchSmartAlarmConfig.self, from: data)
+            }()
+            activeConfig = watchStore?.effectiveSmartAlarmConfig ?? localCfg ?? snap?.smartAlarm ?? WatchSmartAlarmConfig(enabled: true)
         }
         if activeSchedule == nil {
             let saved = WatchSmartAlarmArmedState.load()
@@ -425,10 +430,21 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
                     HKCategoryValueSleepAnalysis.asleepDeep.rawValue,
                     HKCategoryValueSleepAnalysis.asleepREM.rawValue
                 ]
-                var totalSec: TimeInterval = 0
-                for c in cats where asleepValues.contains(c.value) {
-                    totalSec += max(c.endDate.timeIntervalSince(c.startDate), 0)
+                // Merge overlapping intervals across HealthKit sleep sources so duration is never double-counted
+                let spans: [(start: Date, end: Date)] = cats.compactMap { c in
+                    guard asleepValues.contains(c.value), c.endDate > c.startDate else { return nil }
+                    return (c.startDate, c.endDate)
+                }.sorted { $0.start < $1.start }
+                var merged: [(start: Date, end: Date)] = []
+                for span in spans {
+                    if var last = merged.last, span.start <= last.end {
+                        last.end = max(last.end, span.end)
+                        merged[merged.count - 1] = last
+                    } else {
+                        merged.append(span)
+                    }
                 }
+                let totalSec = merged.reduce(0.0) { $0 + $1.end.timeIntervalSince($1.start) }
                 let mins = Int((totalSec / 60.0).rounded())
                 if mins >= 60 {
                     Task { @MainActor [weak self] in
@@ -625,7 +641,7 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
             isArmed: true,
             isMonitoring: false,
             isRinging: false,
-            windowStartDate: nextStart,
+            windowStartDate: nextTarget,
             targetWakeDate: nextTarget,
             configSignature: cfg.configSignature,
             lastWakeRecord: armedState.lastWakeRecord,
@@ -734,7 +750,7 @@ extension WatchSmartAlarmManager: WKExtendedRuntimeSessionDelegate {
                 cleared.isRinging = false
                 cleared.updatedAt = Date()
                 self.persistArmedState(cleared)
-                if !self.isRinging {
+                if !self.isRinging && !self.triggerFlag.isTriggered {
                     self.phase = .idle
                     self.statusMessage = reason == .expired
                         ? "Ventana finalizada · Respaldo iPhone activo"

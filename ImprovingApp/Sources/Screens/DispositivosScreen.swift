@@ -27,12 +27,18 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
     }
 }
 
+private enum SettingsFileImportMode: Equatable {
+    case healthExport
+    case backupRestore
+    case iCloudFolder
+}
+
 struct DispositivosScreen: View {
     var store: ImprovingStore
     let onBack: () -> Void
 
     @State private var selectedSection: SettingsSection? = nil
-    @State private var showingImporter = false
+    @State private var activeFileImportMode: SettingsFileImportMode? = nil
     @State private var showShortcutsGuide = false
     @State private var copiedUrlToast = false
     @State private var apiKeyDraft: String = ""
@@ -54,8 +60,6 @@ struct DispositivosScreen: View {
     @State private var selectedAvatarPhoto: PhotosPickerItem? = nil
     @State private var savingAvatarPhoto: Bool = false
     @State private var showDeleteAvatarConfirm: Bool = false
-    @State private var showingBackupImporter: Bool = false
-    @State private var showingICloudFolderPicker: Bool = false
     @State private var exportedBackupURL: URL? = nil
     @State private var backupStatusToast: (ok: Bool, text: String)? = nil
     @State private var showCoachMemorySheet: Bool = false
@@ -105,7 +109,7 @@ struct DispositivosScreen: View {
                     case .datosCopias:
                         SQLiteAndICloudSyncCard(
                             store: store,
-                            onPickICloudFolder: { showingICloudFolderPicker = true }
+                            onPickICloudFolder: { activeFileImportMode = .iCloudFolder }
                         )
                         .padding(.horizontal, 16)
                         manualBackupCard()
@@ -159,52 +163,59 @@ struct DispositivosScreen: View {
             }
         }
         .fileImporter(
-            isPresented: $showingImporter,
-            allowedContentTypes: [.zip, .xml, .json, .plainText, .commaSeparatedText, .data],
-            allowsMultipleSelection: true
-        ) { result in
-            if case .success(let urls) = result {
-                store.importExportFiles(urls: urls)
-            }
-        }
-        .fileImporter(
-            isPresented: $showingBackupImporter,
-            allowedContentTypes: [.data, .json],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                if let first = urls.first {
-                    switch store.restoreFullBackup(from: first) {
-                    case .success(let msg):
-                        backupStatusToast = (true, "✓ \(msg)")
-                        UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    case .failure(let err):
-                        backupStatusToast = (false, err.localizedDescription)
-                    }
+            isPresented: Binding(
+                get: { activeFileImportMode != nil },
+                set: { if !$0 { activeFileImportMode = nil } }
+            ),
+            allowedContentTypes: {
+                switch activeFileImportMode {
+                case .healthExport: return [.zip, .xml, .json, .plainText, .commaSeparatedText, .data]
+                case .backupRestore: return [.data, .json]
+                case .iCloudFolder: return [.folder]
+                case nil: return [.data]
                 }
-            case .failure(let err):
-                backupStatusToast = (false, err.localizedDescription)
-            }
-        }
-        .fileImporter(
-            isPresented: $showingICloudFolderPicker,
-            allowedContentTypes: [.folder],
-            allowsMultipleSelection: false
+            }(),
+            allowsMultipleSelection: activeFileImportMode == .healthExport
         ) { result in
-            switch result {
-            case .success(let urls):
-                if let folderURL = urls.first {
-                    switch store.linkICloudDriveFolder(url: folderURL) {
-                    case .success(let msg):
-                        backupStatusToast = (true, "✓ \(msg)")
-                        UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    case .failure(let err):
-                        backupStatusToast = (false, err.localizedDescription)
-                    }
+            let mode = activeFileImportMode
+            activeFileImportMode = nil
+            switch mode {
+            case .healthExport:
+                if case .success(let urls) = result {
+                    store.importExportFiles(urls: urls)
                 }
-            case .failure(let err):
-                backupStatusToast = (false, err.localizedDescription)
+            case .backupRestore:
+                switch result {
+                case .success(let urls):
+                    if let first = urls.first {
+                        switch store.restoreFullBackup(from: first) {
+                        case .success(let msg):
+                            backupStatusToast = (true, "✓ \(msg)")
+                            UINotificationFeedbackGenerator().notificationOccurred(.success)
+                        case .failure(let err):
+                            backupStatusToast = (false, err.localizedDescription)
+                        }
+                    }
+                case .failure(let err):
+                    backupStatusToast = (false, err.localizedDescription)
+                }
+            case .iCloudFolder:
+                switch result {
+                case .success(let urls):
+                    if let folderURL = urls.first {
+                        switch store.linkICloudDriveFolder(url: folderURL) {
+                        case .success(let msg):
+                            backupStatusToast = (true, "✓ \(msg)")
+                            UINotificationFeedbackGenerator().notificationOccurred(.success)
+                        case .failure(let err):
+                            backupStatusToast = (false, err.localizedDescription)
+                        }
+                    }
+                case .failure(let err):
+                    backupStatusToast = (false, err.localizedDescription)
+                }
+            case nil:
+                break
             }
         }
         .confirmationDialog(
@@ -817,7 +828,7 @@ struct DispositivosScreen: View {
                                 .disabled(store.healthKitSyncing)
                             } else {
                                 Button {
-                                    showingImporter = true
+                                    activeFileImportMode = .healthExport
                                 } label: {
                                     HStack(spacing: 6) {
                                         Image(systemName: "square.and.arrow.down")
@@ -835,7 +846,7 @@ struct DispositivosScreen: View {
 
                         if store.healthKitAuthorized {
                             Button {
-                                showingImporter = true
+                                activeFileImportMode = .healthExport
                             } label: {
                                 HStack(spacing: 6) {
                                     Image(systemName: "square.and.arrow.down")
@@ -1792,7 +1803,7 @@ struct DispositivosScreen: View {
                             }
 
                             Button {
-                                showingBackupImporter = true
+                                activeFileImportMode = .backupRestore
                             } label: {
                                 Label("Restaurar copia", systemImage: "square.and.arrow.down")
                                     .font(ImprovingFont.caption(12.5))

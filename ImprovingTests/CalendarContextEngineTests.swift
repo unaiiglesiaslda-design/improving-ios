@@ -223,4 +223,69 @@ final class CalendarContextEngineTests: XCTestCase {
         XCTAssertTrue(reloaded.calendarAllowCoachWrites)
         XCTAssertEqual(reloaded.calendarContextSnapshot?.todayBrief.events.first?.id, "ev-roundtrip")
     }
+
+    func testAddressFalsePositivesValarmCancelledAndRruleIcs() throws {
+        // 1. Spanish street/country substrings ("Avenida", "Calle", "España") must NOT misclassify events
+        let midday = Date(timeIntervalSince1970: 1_765_022_400) // ~12:00
+        XCTAssertEqual(
+            CalendarContextAnalyzer.classifyCategory(
+                title: "Almuerzo tranquilo",
+                calendarName: "Personal",
+                location: "Avenida de España 14, Calle Mayor",
+                notes: nil,
+                startDate: midday
+            ),
+            .personal
+        )
+
+        // 2. VALARM SUMMARY must NOT clobber VEVENT SUMMARY, CANCELLED skipped, RRULE DAILY expanded
+        let start = Date(timeIntervalSince1970: 1_765_065_600) // 2025-12-07 00:00 UTC approx
+        let end = start.addingTimeInterval(4 * 86_400)
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd"
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        let day0 = f.string(from: start)
+        let ics = """
+        BEGIN:VCALENDAR
+        VERSION:2.0
+        BEGIN:VEVENT
+        UID:daily-workout
+        SUMMARY:Gimnasio fuerza
+        DTSTART:\(day0)T180000Z
+        DTEND:\(day0)T190000Z
+        RRULE:FREQ=DAILY;COUNT=3
+        BEGIN:VALARM
+        TRIGGER:-PT15M
+        ACTION:DISPLAY
+        SUMMARY:Recordatorio alarma
+        END:VALARM
+        END:VEVENT
+        BEGIN:VEVENT
+        UID:cancelled-flight
+        SUMMARY:Vuelo cancelado
+        STATUS:CANCELLED
+        DTSTART:\(day0)T090000Z
+        DTEND:\(day0)T110000Z
+        END:VEVENT
+        END:VCALENDAR
+        """
+        let parsed = CalendarContextAnalyzer.parseIcsEvents(
+            ics,
+            windowStart: start.addingTimeInterval(-3600),
+            windowEnd: end,
+            privacyMode: .fullTitles
+        )
+        XCTAssertEqual(parsed.count, 3, "RRULE DAILY;COUNT=3 should expand to 3 occurrences and skip CANCELLED event")
+        XCTAssertTrue(parsed.allSatisfy { $0.redactedTitle == "Gimnasio fuerza" }, "VALARM SUMMARY must never overwrite VEVENT SUMMARY")
+        XCTAssertEqual(parsed.first?.category, .training)
+
+        // 3. explicitlyEmpty = true must return [] even if device calendars exist
+        let digests = CalendarContextService.shared.fetchEventKitDigests(
+            selectedCalendarIds: [],
+            privacyMode: .fullTitles,
+            daysAhead: 7,
+            explicitlyEmpty: true
+        )
+        XCTAssertTrue(digests.isEmpty)
+    }
 }

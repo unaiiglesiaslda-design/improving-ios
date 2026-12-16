@@ -1006,14 +1006,14 @@ struct SleepSessionDetailScreen: View {
                         HStack {
                             Text("Puntuación del Sueño")
                                 .font(ImprovingFont.cardTitle(15.5))
-                                .foregroundColor(.white)
+                                .foregroundColor(BevelColors.textPrimary)
                             Spacer()
                             Text("\(pct)%")
                                 .font(ImprovingFont.cardTitle(16))
                                 .monospacedDigit()
-                                .foregroundColor(.white)
+                                .foregroundColor(BevelColors.textPrimary)
                             ZStack {
-                                Circle().stroke(Color.white.opacity(0.12), lineWidth: 3.6).frame(width: 28, height: 28)
+                                Circle().stroke(BevelColors.trackGroove, lineWidth: 3.6).frame(width: 28, height: 28)
                                 Circle()
                                     .trim(from: 0, to: CGFloat(min(max(Double(pct) / 100.0, 0.02), 1)))
                                     .stroke(
@@ -1027,11 +1027,12 @@ struct SleepSessionDetailScreen: View {
                         .padding(.horizontal, 18)
                         .padding(.vertical, 14)
                         .background(Capsule().fill(cardNavy))
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.9))
+                        .overlay(Capsule().strokeBorder(BevelColors.cardBorder, lineWidth: 0.9))
                     }
 
                     // 2. Período de sueño + Tiempo en la cama | Duración del sueño + Quality 2xN Grid (Screenshot 3)
                     if sess?.startTimeLabel != nil || inBedMin > 0 || asleepMin > 0 || !subRatings.isEmpty {
+                        let groupBg = BevelColors.isDarkMode ? Color(hex: 0x151A30) : BevelColors.cardSubtle
                         VStack(spacing: 10) {
                             if let sLbl = sess?.startTimeLabel, let eLbl = sess?.endTimeLabel {
                                 HStack {
@@ -1040,12 +1041,12 @@ struct SleepSessionDetailScreen: View {
                                         .foregroundColor(BevelColors.textSecondary)
                                     Text("Período de sueño")
                                         .font(ImprovingFont.cardTitle(14.5))
-                                        .foregroundColor(.white)
+                                        .foregroundColor(BevelColors.textPrimary)
                                     Spacer()
                                     Text("\(sLbl) - \(eLbl)")
                                         .font(ImprovingFont.cardTitle(14.5))
                                         .monospacedDigit()
-                                        .foregroundColor(.white)
+                                        .foregroundColor(BevelColors.textPrimary)
                                 }
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 13)
@@ -1060,12 +1061,12 @@ struct SleepSessionDetailScreen: View {
                                             Text("\(inBedMin / 60) h \(String(format: "%02d", inBedMin % 60)) min")
                                                 .font(ImprovingFont.metricHero(22))
                                                 .monospacedDigit()
-                                                .foregroundColor(.white)
+                                                .foregroundColor(BevelColors.textPrimary)
                                         }
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                     }
                                     if inBedMin > 0 && asleepMin > 0 {
-                                        Rectangle().fill(Color.white.opacity(0.10)).frame(width: 1, height: 42).padding(.horizontal, 12)
+                                        Rectangle().fill(BevelColors.cardBorder).frame(width: 1, height: 42).padding(.horizontal, 12)
                                     }
                                     if asleepMin > 0 {
                                         VStack(alignment: .leading, spacing: 4) {
@@ -1073,7 +1074,7 @@ struct SleepSessionDetailScreen: View {
                                             Text("\(asleepMin / 60) h \(String(format: "%02d", asleepMin % 60)) min")
                                                 .font(ImprovingFont.metricHero(22))
                                                 .monospacedDigit()
-                                                .foregroundColor(.white)
+                                                .foregroundColor(BevelColors.textPrimary)
                                         }
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                     }
@@ -1091,14 +1092,14 @@ struct SleepSessionDetailScreen: View {
                                                 .foregroundColor(BevelColors.textSecondary)
                                             Text(item.ratingText)
                                                 .font(ImprovingFont.cardTitle(16))
-                                                .foregroundColor(.white)
+                                                .foregroundColor(BevelColors.textPrimary)
                                             Text(item.label)
                                                 .font(ImprovingFont.caption(12))
                                                 .foregroundColor(BevelColors.textSecondary)
                                                 .lineLimit(1)
                                             GeometryReader { geo in
                                                 ZStack(alignment: .leading) {
-                                                    Capsule().fill(Color.white.opacity(0.10)).frame(height: 5)
+                                                    Capsule().fill(BevelColors.trackGroove).frame(height: 5)
                                                     Capsule().fill(item.color).frame(width: geo.size.width * CGFloat(item.fillFrac), height: 5)
                                                 }
                                             }
@@ -1114,8 +1115,8 @@ struct SleepSessionDetailScreen: View {
                             }
                         }
                         .padding(10)
-                        .background(RoundedRectangle(cornerRadius: 22).fill(Color(hex: 0x151A30)))
-                        .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Color.white.opacity(0.08), lineWidth: 0.8))
+                        .background(RoundedRectangle(cornerRadius: 22).fill(groupBg))
+                        .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
                     }
 
                     // 3. Registrado con [Real Device / Dual Sensor Breakdown] (ONLY if sourceName exists!)
@@ -1149,7 +1150,7 @@ struct SleepSessionDetailScreen: View {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Fases de sueño")
                                 .font(ImprovingFont.sectionTitle(18.5))
-                                .foregroundColor(.white)
+                                .foregroundColor(BevelColors.textPrimary)
 
                             if let stages = sess?.stages, !stages.isEmpty,
                                let stEp = sess?.startEpochSec, let enEp = sess?.endEpochSec, enEp > stEp {
@@ -1162,9 +1163,9 @@ struct SleepSessionDetailScreen: View {
                                             Text(sLbl)
                                         }
                                         .font(ImprovingFont.caption(11.5))
-                                        .foregroundColor(.white)
+                                        .foregroundColor(BevelColors.textPrimary)
                                         .padding(.horizontal, 8).padding(.vertical, 3)
-                                        .background(Capsule().fill(Color.white.opacity(0.10)))
+                                        .background(Capsule().fill(BevelColors.cardSubtle))
                                     }
                                     Spacer()
                                     if let eLbl = sess?.endTimeLabel {
@@ -1173,9 +1174,9 @@ struct SleepSessionDetailScreen: View {
                                             Text(eLbl)
                                         }
                                         .font(ImprovingFont.caption(11.5))
-                                        .foregroundColor(.white)
+                                        .foregroundColor(BevelColors.textPrimary)
                                         .padding(.horizontal, 8).padding(.vertical, 3)
-                                        .background(Capsule().fill(Color.white.opacity(0.10)))
+                                        .background(Capsule().fill(BevelColors.cardSubtle))
                                     }
                                 }
                             }
@@ -1189,7 +1190,7 @@ struct SleepSessionDetailScreen: View {
                                     Text("Duración: \(formatHMS(totalStageSec))")
                                         .font(ImprovingFont.caption(13))
                                         .monospacedDigit()
-                                        .foregroundColor(.white)
+                                        .foregroundColor(BevelColors.textPrimary)
                                 }
                             }
 
@@ -1203,7 +1204,7 @@ struct SleepSessionDetailScreen: View {
                                                 Text(formatHMS(sec))
                                                     .font(ImprovingFont.metricTile(19))
                                                     .monospacedDigit()
-                                                    .foregroundColor(.white)
+                                                    .foregroundColor(BevelColors.textPrimary)
                                                 Text("\(pct)%")
                                                     .font(ImprovingFont.caption(12.5))
                                                     .fontWeight(.semibold)
@@ -1211,7 +1212,7 @@ struct SleepSessionDetailScreen: View {
                                             }
                                             Spacer()
                                             ZStack {
-                                                Circle().stroke(Color.white.opacity(0.10), lineWidth: 4.5).frame(width: 44, height: 44)
+                                                Circle().stroke(BevelColors.trackGroove, lineWidth: 4.5).frame(width: 44, height: 44)
                                                 Circle()
                                                     .trim(from: 0, to: CGFloat(min(max(Double(pct) / 100.0, 0.02), 1.0)))
                                                     .stroke(color, style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
@@ -1230,18 +1231,17 @@ struct SleepSessionDetailScreen: View {
 
                     // 5. Necesidad sueño (noche ant.) — ONLY if sleep data exists
                     if asleepMin > 0 {
-                        let debt = d?.sleepDebtMinutes ?? 0
-                        let needM = max(420, 480 + debt)
+                        let needM = d?.sleepNeedMinutes ?? store.tonightSleepNeedBreakdown.totalMin
                         Button(action: onOpenSleepNeed) {
                             HStack {
                                 Text("Necesidad sueño (noche ant.)")
                                     .font(ImprovingFont.cardTitle(14.5))
-                                    .foregroundColor(.white)
+                                    .foregroundColor(BevelColors.textPrimary)
                                 Spacer()
                                 Text("\(needM / 60)h \(String(format: "%02d", needM % 60))m")
                                     .font(ImprovingFont.cardTitle(14.5))
                                     .monospacedDigit()
-                                    .foregroundColor(.white)
+                                    .foregroundColor(BevelColors.textPrimary)
                                 Image(systemName: "arrow.right")
                                     .font(.system(size: 12))
                                     .foregroundColor(BevelColors.textMuted)
@@ -1259,7 +1259,7 @@ struct SleepSessionDetailScreen: View {
                             HStack {
                                 Text("Tiempo que tardaste en dormirte")
                                     .font(ImprovingFont.sectionTitle(17.5))
-                                    .foregroundColor(.white)
+                                    .foregroundColor(BevelColors.textPrimary)
                                 Spacer()
                                 if let src = sess?.latencySourceLabel {
                                     Text(src)
@@ -1274,7 +1274,7 @@ struct SleepSessionDetailScreen: View {
                             VStack(spacing: 12) {
                                 Text("\(lat) minutos")
                                     .font(ImprovingFont.metricTile(19))
-                                    .foregroundColor(.white)
+                                    .foregroundColor(BevelColors.textPrimary)
 
                                 if let loLbl = sess?.lightsOutTimeLabel, let asLbl = sess?.asleepStartTimeLabel {
                                     HStack(spacing: 10) {
@@ -1294,7 +1294,7 @@ struct SleepSessionDetailScreen: View {
                                     }
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
-                                    .background(Capsule().fill(Color.white.opacity(0.06)))
+                                    .background(Capsule().fill(BevelColors.cardSubtle))
                                 }
 
                                 GeometryReader { geo in
@@ -1309,11 +1309,11 @@ struct SleepSessionDetailScreen: View {
                                             )
                                             .frame(height: 8)
                                         Circle()
-                                            .fill(Color.white.opacity(0.28))
+                                            .fill(BevelColors.periwinkleStart.opacity(0.32))
                                             .frame(width: 24, height: 24)
                                             .offset(x: geo.size.width * CGFloat(clampedFrac) - 12)
                                         Circle()
-                                            .fill(.white)
+                                            .fill(BevelColors.isDarkMode ? Color.white : BevelColors.periwinkleStart)
                                             .frame(width: 11, height: 11)
                                             .offset(x: geo.size.width * CGFloat(clampedFrac) - 5.5)
                                     }
@@ -1325,17 +1325,17 @@ struct SleepSessionDetailScreen: View {
                                     Text("Rápido")
                                         .font(ImprovingFont.caption(12.5))
                                         .fontWeight(lat <= 15 ? .bold : .regular)
-                                        .foregroundColor(lat <= 15 ? .white : BevelColors.textSecondary)
+                                        .foregroundColor(lat <= 15 ? BevelColors.textPrimary : BevelColors.textSecondary)
                                     Spacer()
                                     Text("Normal")
                                         .font(ImprovingFont.caption(12.5))
                                         .fontWeight((16...30).contains(lat) ? .bold : .regular)
-                                        .foregroundColor((16...30).contains(lat) ? .white : BevelColors.textSecondary)
+                                        .foregroundColor((16...30).contains(lat) ? BevelColors.textPrimary : BevelColors.textSecondary)
                                     Spacer()
                                     Text("Tarde")
                                         .font(ImprovingFont.caption(12.5))
                                         .fontWeight(lat > 30 ? .bold : .regular)
-                                        .foregroundColor(lat > 30 ? .white : BevelColors.textSecondary)
+                                        .foregroundColor(lat > 30 ? BevelColors.textPrimary : BevelColors.textSecondary)
                                 }
                             }
                             .padding(16)
@@ -2374,7 +2374,8 @@ struct EstresScreen: View {
         let samples = store.stressSamplesToday
         let workoutOverlays = store.workoutTimelineOverlaysToday
         let avail = store.dataAvailability
-        let stepMin = samples.count > 40 ? 5 : (samples.isEmpty ? 0 : 60)
+        let has5mSamples = !(store.currentDaySummary?.stressSamples5m.isEmpty ?? true)
+        let stepMin = samples.isEmpty ? 0 : (has5mSamples ? 5 : 60)
         // M3: 4 Bevel-calibrated stress bands in a single unified view (0–25 Descanso, 26–50 Bajo, 51–75 Moderado, 76–100 Alto)
         let highBins = samples.filter { $0.value > 75 }.count
         let modBins = samples.filter { $0.value > 50 && $0.value <= 75 }.count
@@ -2453,7 +2454,7 @@ struct EstresScreen: View {
                         Text(store.fullDateLabel)
                             .font(ImprovingFont.cardTitle(16))
                             .foregroundColor(BevelColors.textPrimary)
-                        Text("ESTRÉS DE HOY (DETALLE CADA 5 MIN)")
+                        Text("\(store.dayOffset == 0 ? "ESTRÉS DE HOY" : "ESTRÉS DEL DÍA") (\(has5mSamples ? "DETALLE CADA 5 MIN" : "RESUMEN HORARIO"))")
                             .font(ImprovingFont.microLabel(11))
                             .foregroundColor(BevelColors.textMuted)
                     }

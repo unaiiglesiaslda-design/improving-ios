@@ -383,13 +383,14 @@ public enum WhoopIncrementalSyncGate: Sendable {
     }
 
     /// True if a `HISTORY_END` chunk is strictly older than already-persisted history AND its trim cursor
-    /// is at or behind the last acknowledged trim cursor (ignoring wraparound), meaning we can ACK
-    /// immediately to advance strap flash without writing duplicate records to SQLite or CPU fusion.
+    /// is at or behind the last acknowledged trim cursor along the ring buffer `[read -> write] mod capacity`,
+    /// meaning we can ACK immediately to advance strap flash without writing duplicate records to SQLite or CPU fusion.
     public static func isAlreadySavedChunk(
         unix: UInt32,
         trimCursor: UInt32,
         lastSyncedChunkUnix: Int?,
-        lastSyncedTrimCursor: UInt32?
+        lastSyncedTrimCursor: UInt32?,
+        ringCapacity: Int? = nil
     ) -> Bool {
         guard unix > 0, trimCursor != 0xFFFF_FFFF,
               let lastUnix = lastSyncedChunkUnix, lastUnix > 0,
@@ -397,10 +398,13 @@ public enum WhoopIncrementalSyncGate: Sendable {
             return false
         }
         guard Int(unix) <= lastUnix - 120 else { return false }
-        // Guard against ring wraparound (if difference > 500_000 assume wrapped and don't skip)
-        if trimCursor <= lastTrim && (lastTrim - trimCursor) < 500_000 {
-            return true
+        let cap = (ringCapacity ?? 0) > 0 ? ringCapacity! : 131_072
+        let halfCap = cap / 2
+        if Int(trimCursor) < cap && Int(lastTrim) < cap {
+            let backwardDelta = (Int(lastTrim) - Int(trimCursor) + cap) % cap
+            return backwardDelta < halfCap
         }
-        return false
+        // Linear fallback if firmware uses monotonic page counters outside ring capacity
+        return trimCursor <= lastTrim && (lastTrim - trimCursor) < 65_536
     }
 }

@@ -315,7 +315,9 @@ enum WidgetSnapshotStore {
                 prev.fatG != snapshot.fatG ||
                 prev.stepsCount != snapshot.stepsCount ||
                 prev.optimalStrainLowPct != snapshot.optimalStrainLowPct ||
-                prev.optimalStrainHighPct != snapshot.optimalStrainHighPct
+                prev.optimalStrainHighPct != snapshot.optimalStrainHighPct ||
+                prev.hrvSourceShortLabel != snapshot.hrvSourceShortLabel ||
+                prev.isMorningLockFinal != snapshot.isMorningLockFinal
         }()
 
         // Skip redundant disk + WidgetKit writes when nothing visible on widgets changed and not forced

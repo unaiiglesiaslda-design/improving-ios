@@ -886,8 +886,16 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
         strainPct == nil && recoveryPct == nil && sleepPct == nil && energyPct == nil && hrvMs == nil
     }
 
+    func isFromSameCalendarDay(as now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        guard !dateIso.isEmpty else { return false }
+        let comps = calendar.dateComponents([.year, .month, .day], from: now)
+        let todayIso = String(format: "%04d-%02d-%02d", comps.year ?? 2026, comps.month ?? 1, comps.day ?? 1)
+        return dateIso == todayIso
+    }
+
     func isStale(now: Date = Date()) -> Bool {
-        now.timeIntervalSince(updatedAt) > Self.stalenessThresholdSec
+        if !isFromSameCalendarDay(as: now) { return true }
+        return now.timeIntervalSince(updatedAt) > Self.stalenessThresholdSec
     }
 
     /// Compares all visible Watch metrics ignoring `updatedAt` so `WatchConnectivity` never wastes

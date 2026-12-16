@@ -223,6 +223,8 @@ final class ImprovingStore {
         var googleCalendarIcsUrl: String? = nil
         var calendarAllowCoachWrites: Bool? = nil
         var calendarContextSnapshot: CalendarContextSnapshot? = nil
+        var deletedWorkoutIds: [String]? = nil
+        var calendarSelectionExplicitlyEmpty: Bool? = nil
     }
 
     /// Shared app-wide store instance booted synchronously from `ImprovingAppDelegate` for background BLE state restoration.
@@ -615,6 +617,10 @@ final class ImprovingStore {
     @ObservationIgnored var orthoTickTask: Task<Void, Never>? = nil
     @ObservationIgnored var whoopPostOffloadSetupPending: Bool = false
     @ObservationIgnored var whoopDeferredSetupTask: Task<Void, Never>? = nil
+    @ObservationIgnored var lastWhoopRealtimeRrEpoch: Double = 0
+    @ObservationIgnored var inboxRetryCountBySignature: [String: Int] = [:]
+    var deletedWorkoutIds: Set<String> = []
+    var calendarSelectionExplicitlyEmpty: Bool = false
     @ObservationIgnored var whoopAlarmDisarmPending: Bool = UserDefaults.standard.bool(forKey: "improving_whoop_alarm_disarm_pending_v1") {
         didSet {
             if customPersistenceURL == nil {

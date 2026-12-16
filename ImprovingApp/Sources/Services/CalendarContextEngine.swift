@@ -159,6 +159,11 @@ enum CalendarContextAnalyzer {
         return f
     }()
 
+    private static func matchesWord(_ foldedText: String, _ keyword: String) -> Bool {
+        let pattern = "(?<![a-z0-9])" + NSRegularExpression.escapedPattern(for: keyword) + "(?![a-z0-9])"
+        return foldedText.range(of: pattern, options: .regularExpression) != nil
+    }
+
     static func classifyCategory(
         title: String,
         calendarName: String,
@@ -167,12 +172,16 @@ enum CalendarContextAnalyzer {
         startDate: Date,
         calendar: Calendar = .current
     ) -> CalendarEventCategory {
-        let joined = [title, calendarName, location ?? "", notes ?? ""]
+        let titleAndMeta = [title, calendarName, notes ?? ""]
             .joined(separator: " ")
             .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        let foldedLocation = (location ?? "")
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
 
-        let travelKeywords = ["vuelo", "flight", "aeropuerto", "airport", "tren", "ave", "hotel", "viaje", "trip", "embarque", "boarding"]
-        if travelKeywords.contains(where: { joined.contains($0) }) {
+        let travelKeywords = ["vuelo", "flight", "aeropuerto", "airport", "tren", "train", "ave", "iryo", "ouigo", "renfe", "hotel", "viaje", "trip", "embarque", "boarding"]
+        let travelLocationKeywords = ["aeropuerto", "airport", "hotel", "estacion"]
+        if travelKeywords.contains(where: { matchesWord(titleAndMeta, $0) })
+            || travelLocationKeywords.contains(where: { matchesWord(foldedLocation, $0) }) {
             return .travel
         }
 
@@ -181,22 +190,26 @@ enum CalendarContextAnalyzer {
             "carrera", "run", "running", "maraton", "trail", "bici", "ciclismo", "natacion",
             "swim", "padel", "tenis", "futbol", "yoga", "pilates", "movilidad", "hiit", "zone 2"
         ]
-        if trainingKeywords.contains(where: { joined.contains($0) }) {
+        let trainingLocationKeywords = ["gym", "gimnasio", "crossfit", "polideportivo"]
+        if trainingKeywords.contains(where: { matchesWord(titleAndMeta, $0) })
+            || trainingLocationKeywords.contains(where: { matchesWord(foldedLocation, $0) }) {
             return .training
         }
 
         let recoveryKeywords = ["masaje", "fisio", "fisioter", "sauna", "descanso", "rest day", "spa", "meditacion", "siesta"]
-        if recoveryKeywords.contains(where: { joined.contains($0) }) {
+        if recoveryKeywords.contains(where: { matchesWord(titleAndMeta, $0) }) {
             return .recovery
         }
 
         let healthKeywords = ["medico", "dentista", "clinica", "hospital", "analitica", "doctor", "revision", "vacuna"]
-        if healthKeywords.contains(where: { joined.contains($0) }) {
+        let healthLocationKeywords = ["clinica", "hospital"]
+        if healthKeywords.contains(where: { matchesWord(titleAndMeta, $0) })
+            || healthLocationKeywords.contains(where: { matchesWord(foldedLocation, $0) }) {
             return .health
         }
 
-        let socialKeywords = ["cena", "comida con", "cumple", "boda", "fiesta", "amigos", "familia", "copa", "concierto"]
-        if socialKeywords.contains(where: { joined.contains($0) }) {
+        let socialKeywords = ["cena", "comida con", "cumple", "cumpleanos", "boda", "fiesta", "amigos", "familia", "copa", "concierto", "bar", "pub"]
+        if socialKeywords.contains(where: { matchesWord(titleAndMeta, $0) }) {
             return .social
         }
 
@@ -205,7 +218,7 @@ enum CalendarContextAnalyzer {
             "presentacion", "cliente", "entrevista", "oficina", "trabajo", "work", "zoom",
             "teams", "meet", "examen", "clase", "universidad", "turno", "guardia", "deadline"
         ]
-        if workKeywords.contains(where: { joined.contains($0) }) {
+        if workKeywords.contains(where: { matchesWord(titleAndMeta, $0) }) {
             return .work
         }
 
@@ -503,9 +516,12 @@ enum CalendarContextAnalyzer {
 
         let lines = normalized.components(separatedBy: "\n")
         var insideEvent = false
+        var insideAlarm = false
         var uid = ""
         var summary = ""
         var location = ""
+        var status = ""
+        var rrule = ""
         var dtStartRaw = ""
         var dtStartParams = ""
         var dtEndRaw = ""
@@ -517,6 +533,8 @@ enum CalendarContextAnalyzer {
             uid = ""
             summary = ""
             location = ""
+            status = ""
+            rrule = ""
             dtStartRaw = ""
             dtStartParams = ""
             dtEndRaw = ""
@@ -524,57 +542,85 @@ enum CalendarContextAnalyzer {
         }
 
         func flushEvent() {
+            guard status.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() != "CANCELLED" else { return }
             guard let (startDate, isAllDay) = parseIcsDate(dtStartRaw, params: dtStartParams, calendar: cal) else { return }
-            let endDate: Date
+            let baseEndDate: Date
             if !dtEndRaw.isEmpty, let parsedEnd = parseIcsDate(dtEndRaw, params: dtEndParams, calendar: cal)?.date {
-                endDate = parsedEnd
+                baseEndDate = parsedEnd
             } else {
-                endDate = isAllDay
+                baseEndDate = isAllDay
                     ? (cal.date(byAdding: .day, value: 1, to: startDate) ?? startDate.addingTimeInterval(86_400))
                     : startDate.addingTimeInterval(3_600)
             }
-            guard endDate > windowStart && startDate < windowEnd else { return }
+            let durationSec = max(300.0, baseEndDate.timeIntervalSince(startDate))
+            let occurrenceStarts: [Date] = rrule.isEmpty
+                ? [startDate]
+                : expandRruleOccurrences(
+                    rrule: rrule,
+                    dtStart: startDate,
+                    durationSec: durationSec,
+                    windowStart: windowStart,
+                    windowEnd: windowEnd,
+                    calendar: cal
+                )
 
             let cleanSummary = unescapeIcsText(summary)
             let cleanLocation = unescapeIcsText(location)
-            let category = classifyCategory(
-                title: cleanSummary,
-                calendarName: calendarName,
-                location: cleanLocation,
-                notes: nil,
-                startDate: startDate,
-                calendar: cal
-            )
-            let digestId = uid.isEmpty
-                ? "ics_\(Int(startDate.timeIntervalSince1970))_\(abs(cleanSummary.hashValue))"
-                : "ics_\(uid)_\(Int(startDate.timeIntervalSince1970))"
 
-            results.append(CalendarEventDigest(
-                id: digestId,
-                calendarId: "google_ics_feed",
-                calendarName: calendarName,
-                startEpoch: startDate.timeIntervalSince1970,
-                endEpoch: max(startDate.timeIntervalSince1970 + 300, endDate.timeIntervalSince1970),
-                isAllDay: isAllDay,
-                category: category,
-                redactedTitle: sanitizeTitle(cleanSummary, privacyMode: privacyMode),
-                hasLocation: !cleanLocation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                sourceTag: "Google .ics"
-            ))
+            for occStart in occurrenceStarts {
+                let occEnd = occStart.addingTimeInterval(durationSec)
+                guard occEnd > windowStart && occStart < windowEnd else { continue }
+
+                let category = classifyCategory(
+                    title: cleanSummary,
+                    calendarName: calendarName,
+                    location: cleanLocation,
+                    notes: nil,
+                    startDate: occStart,
+                    calendar: cal
+                )
+                let digestId = uid.isEmpty
+                    ? "ics_\(Int(occStart.timeIntervalSince1970))_\(abs(cleanSummary.hashValue))"
+                    : "ics_\(uid)_\(Int(occStart.timeIntervalSince1970))"
+
+                results.append(CalendarEventDigest(
+                    id: digestId,
+                    calendarId: "google_ics_feed",
+                    calendarName: calendarName,
+                    startEpoch: occStart.timeIntervalSince1970,
+                    endEpoch: max(occStart.timeIntervalSince1970 + 300, occEnd.timeIntervalSince1970),
+                    isAllDay: isAllDay,
+                    category: category,
+                    redactedTitle: sanitizeTitle(cleanSummary, privacyMode: privacyMode),
+                    hasLocation: !cleanLocation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    sourceTag: "Google .ics"
+                ))
+            }
         }
 
         for line in lines {
-            if line == "BEGIN:VEVENT" {
+            let trimmedUpper = line.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if trimmedUpper == "BEGIN:VEVENT" {
                 insideEvent = true
+                insideAlarm = false
                 resetFields()
                 continue
             }
-            if line == "END:VEVENT" {
+            if trimmedUpper == "END:VEVENT" {
                 if insideEvent { flushEvent() }
                 insideEvent = false
+                insideAlarm = false
                 continue
             }
-            guard insideEvent, let colonIdx = line.firstIndex(of: ":") else { continue }
+            if trimmedUpper == "BEGIN:VALARM" {
+                insideAlarm = true
+                continue
+            }
+            if trimmedUpper == "END:VALARM" {
+                insideAlarm = false
+                continue
+            }
+            guard insideEvent, !insideAlarm, let colonIdx = line.firstIndex(of: ":") else { continue }
             let left = String(line[..<colonIdx])
             let value = String(line[line.index(after: colonIdx)...])
             let parts = left.components(separatedBy: ";")
@@ -585,6 +631,8 @@ enum CalendarContextAnalyzer {
             case "UID": uid = value
             case "SUMMARY": summary = value
             case "LOCATION": location = value
+            case "STATUS": status = value
+            case "RRULE": rrule = value
             case "DTSTART":
                 dtStartRaw = value
                 dtStartParams = params
@@ -596,6 +644,113 @@ enum CalendarContextAnalyzer {
             }
         }
         return results.sorted { $0.startEpoch < $1.startEpoch }
+    }
+
+    private static func expandRruleOccurrences(
+        rrule: String,
+        dtStart: Date,
+        durationSec: TimeInterval,
+        windowStart: Date,
+        windowEnd: Date,
+        calendar: Calendar
+    ) -> [Date] {
+        var params: [String: String] = [:]
+        for part in rrule.split(separator: ";") {
+            let kv = part.split(separator: "=", maxSplits: 1)
+            if kv.count == 2 {
+                params[kv[0].uppercased()] = String(kv[1]).uppercased()
+            }
+        }
+        guard let freq = params["FREQ"] else { return [dtStart] }
+        let interval = max(1, Int(params["INTERVAL"] ?? "1") ?? 1)
+        let maxCount = params["COUNT"].flatMap(Int.init)
+        let untilDate = params["UNTIL"].flatMap { parseIcsDate($0, params: "", calendar: calendar)?.date }
+        let effectiveEndLimit = untilDate.map { min($0, windowEnd) } ?? windowEnd
+        guard dtStart <= effectiveEndLimit else { return [] }
+
+        let weekdayMap: [String: Int] = ["SU": 1, "MO": 2, "TU": 3, "WE": 4, "TH": 5, "FR": 6, "SA": 7]
+        let byDayWeekdays: [Int] = (params["BYDAY"] ?? "")
+            .split(separator: ",")
+            .compactMap { weekdayMap[String($0.suffix(2))] }
+
+        var occurrences: [Date] = []
+        let timeComps = calendar.dateComponents([.hour, .minute, .second], from: dtStart)
+
+        if freq == "WEEKLY", !byDayWeekdays.isEmpty {
+            let startWeek = calendar.dateInterval(of: .weekOfYear, for: dtStart)?.start ?? calendar.startOfDay(for: dtStart)
+            var weekOffset = 0
+            if maxCount == nil, windowStart > startWeek {
+                let weeksBetween = max(0, Int(windowStart.timeIntervalSince(startWeek) / (7 * 86_400)) - 1)
+                weekOffset = (weeksBetween / interval) * interval
+            }
+            var yieldedCount = 0
+            var stepGuards = 0
+            let allowedSet = Set(byDayWeekdays)
+            while stepGuards < 260 && occurrences.count < 30 {
+                stepGuards += 1
+                guard let weekBase = calendar.date(byAdding: .weekOfYear, value: weekOffset, to: startWeek) else { break }
+                if weekBase > effectiveEndLimit { break }
+                for dayInWeek in 0..<7 {
+                    guard let dayDt = calendar.date(byAdding: .day, value: dayInWeek, to: weekBase) else { continue }
+                    let wd = calendar.component(.weekday, from: dayDt)
+                    guard allowedSet.contains(wd) else { continue }
+                    guard let candidate = calendar.date(
+                        bySettingHour: timeComps.hour ?? 0,
+                        minute: timeComps.minute ?? 0,
+                        second: timeComps.second ?? 0,
+                        of: dayDt
+                    ) else { continue }
+                    if candidate < dtStart { continue }
+                    if let untilDate, candidate > untilDate { return occurrences }
+                    yieldedCount += 1
+                    if let maxCount, yieldedCount > maxCount { return occurrences }
+                    if candidate < windowEnd && candidate.addingTimeInterval(durationSec) > windowStart {
+                        occurrences.append(candidate)
+                    }
+                    if occurrences.count >= 30 { return occurrences }
+                }
+                weekOffset += interval
+            }
+            return occurrences
+        }
+
+        let component: Calendar.Component
+        switch freq {
+        case "DAILY": component = .day
+        case "WEEKLY": component = .weekOfYear
+        case "MONTHLY": component = .month
+        case "YEARLY": component = .year
+        default: return [dtStart]
+        }
+
+        var stepIdx = 0
+        if maxCount == nil, windowStart > dtStart {
+            switch freq {
+            case "DAILY":
+                let days = max(0, Int(windowStart.timeIntervalSince(dtStart) / 86_400) - 2)
+                stepIdx = days / interval
+            case "WEEKLY":
+                let weeks = max(0, Int(windowStart.timeIntervalSince(dtStart) / (7 * 86_400)) - 2)
+                stepIdx = weeks / interval
+            default:
+                break
+            }
+        }
+
+        var iterations = 0
+        while iterations < 400 && occurrences.count < 30 {
+            iterations += 1
+            let occNumber = stepIdx + 1
+            if let maxCount, occNumber > maxCount { break }
+            guard let candidate = calendar.date(byAdding: component, value: stepIdx * interval, to: dtStart) else { break }
+            if let untilDate, candidate > untilDate { break }
+            if candidate >= windowEnd { break }
+            if candidate.addingTimeInterval(durationSec) > windowStart {
+                occurrences.append(candidate)
+            }
+            stepIdx += 1
+        }
+        return occurrences
     }
 
     private static func unescapeIcsText(_ s: String) -> String {
@@ -763,10 +918,12 @@ final class CalendarContextService {
     func fetchEventKitDigests(
         selectedCalendarIds: Set<String>,
         privacyMode: CalendarPrivacyMode,
-        daysAhead: Int = 7
+        daysAhead: Int = 7,
+        explicitlyEmpty: Bool = false
     ) -> [CalendarEventDigest] {
         #if canImport(EventKit)
         guard isAuthorized, privacyMode != .disabled else { return [] }
+        if explicitlyEmpty && selectedCalendarIds.isEmpty { return [] }
         let cal = Calendar.current
         let todayStart = cal.startOfDay(for: Date())
         guard let endDate = cal.date(byAdding: .day, value: max(2, daysAhead), to: todayStart) else { return [] }
