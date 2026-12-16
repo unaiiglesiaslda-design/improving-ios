@@ -149,7 +149,11 @@ final class WatchConnectivityBridge: NSObject {
                 kcal: kcal,
                 sets: loggedSets,
                 rpe: event.rpe,
-                notifyIfFresh: true
+                notifyIfFresh: true,
+                dateIso: iso,
+                endedAt: event.createdAt,
+                customWorkoutId: "watch_strength_\(event.eventId)",
+                sourceName: "Apple Watch"
             )
             activeStore.pushWatchSnapshotNow(force: true)
             #if os(iOS)

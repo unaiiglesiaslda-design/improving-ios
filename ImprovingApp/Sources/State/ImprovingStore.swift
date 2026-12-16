@@ -1357,8 +1357,15 @@ final class ImprovingStore {
         kcal: Int,
         sets: [StrengthLoggedSet],
         rpe: Int? = nil,
-        notifyIfFresh: Bool = false
+        notifyIfFresh: Bool = false,
+        dateIso: String? = nil,
+        endedAt: Date? = nil,
+        customWorkoutId: String? = nil,
+        sourceName: String? = nil
     ) -> EffortEventItem {
+        let targetIso = (dateIso?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? dateIso!
+            : selectedDateIso
         let completedOnly = sets.filter(\.completed)
         for s in completedOnly {
             strengthLogs.append(s)
@@ -1368,83 +1375,90 @@ final class ImprovingStore {
         let muscleNames = Array(Set(completedOnly.flatMap { $0.primaryMuscles.map(\.rawValue) }))
         let estKcal = kcal > 0 ? kcal : max(durationMin * 5, totalSets * 12)
         let clampedRpe = rpe.map { min(max($0, 1), 10) }
-        let ws = WhoopPhysiologyEngine.computeWorkoutStrain(
-            durationMin: max(durationMin, 5),
-            kcal: estKcal,
-            avgHrBpm: 0,
-            rhrBpm: restingHrBpm > 30 ? restingHrBpm : 55.0,
-            maxHrBpm: Double(observedMaxHeartRateBpm),
-            banisterB: userProfile.sex.banisterB,
-            totalSets: totalSets,
-            totalVolumeKg: totalVol,
-            rpe: clampedRpe
-        )
+
         let nowFmt = AppFormatters.hhmm
         let cal = Calendar.current
         let now = Date()
-        let timeComp = cal.dateComponents([.hour, .minute], from: now)
-        let selectedEndDate = cal.date(
-            bySettingHour: timeComp.hour ?? 12,
-            minute: timeComp.minute ?? 0,
-            second: 0,
-            of: selectedDate
-        ) ?? selectedDate
+        let selectedEndDate: Date = {
+            if let explicitEnd = endedAt { return explicitEnd }
+            let baseDate = AppFormatters.parseIsoDay(targetIso, calendar: cal) ?? selectedDate
+            let timeComp = cal.dateComponents([.hour, .minute], from: now)
+            return cal.date(
+                bySettingHour: timeComp.hour ?? 12,
+                minute: timeComp.minute ?? 0,
+                second: 0,
+                of: baseDate
+            ) ?? baseDate
+        }()
         let clampedDuration = max(durationMin, 5)
         let selectedStartDate = selectedEndDate.addingTimeInterval(-Double(clampedDuration * 60))
         let endStr = nowFmt.string(from: selectedEndDate)
         let startStr = nowFmt.string(from: selectedStartDate)
 
-        var d = realHistory[selectedDateIso] ?? currentDaySummary ?? RealBiometricDaySummary(dateIso: selectedDateIso)
+        // Group completed sets into structured `WorkoutExerciseEntry` so Watch/manual strength sessions
+        // preserve full per-exercise sets/muscles when absorbed into an overlapping Apple Watch HKWorkout.
+        let structuredExercises: [WorkoutExerciseEntry]? = {
+            guard !completedOnly.isEmpty else { return nil }
+            var order: [String] = []
+            var byName: [String: [StrengthLoggedSet]] = [:]
+            for s in completedOnly {
+                let name = s.exercise.trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = name.isEmpty ? "Ejercicio de fuerza" : name
+                if byName[key] == nil { order.append(key) }
+                byName[key, default: []].append(s)
+            }
+            return order.map { name in
+                let group = byName[name] ?? []
+                let primaryMuscles = Array(Set(group.flatMap(\.primaryMuscles)))
+                let shares: [MuscleShareEntry] = {
+                    guard !primaryMuscles.isEmpty else { return [] }
+                    let pct = max(1, 100 / primaryMuscles.count)
+                    return primaryMuscles.map { MuscleShareEntry(muscle: $0, sharePct: pct, isPrimary: true) }
+                }()
+                let setEntries = group.map { s in
+                    WorkoutExerciseSetEntry(weightKg: s.weightKg, reps: s.reps, completed: true)
+                }
+                return WorkoutExerciseEntry(name: name, sets: setEntries, muscleBreakdown: shares)
+            }
+        }()
+
+        var d = realHistory[targetIso] ?? activeHistory[targetIso] ?? RealBiometricDaySummary(dateIso: targetIso)
+        let evId = (customWorkoutId?.isEmpty == false) ? customWorkoutId! : UUID().uuidString
         let ev = EffortEventItem(
-            id: UUID().uuidString,
+            id: evId,
             title: title,
             timeRange: "\(startStr) - \(endStr)",
             durationMin: clampedDuration,
             avgHrBpm: 0,
-            strainScore: ws.strain21,
-            strainPct: ws.strainPct,
+            strainScore: 0,
+            strainPct: 0,
             categoryLabel: "Fuerza",
             kcal: estKcal,
             distanceKm: nil,
             elevationM: nil,
-            dateIso: selectedDateIso,
+            dateIso: targetIso,
             startEpochSec: Int64(selectedStartDate.timeIntervalSince1970),
             totalSets: totalSets > 0 ? totalSets : nil,
             totalVolumeKg: totalVol > 0 ? AppleHealthExportImporter.round1(totalVol) : nil,
             targetMuscles: muscleNames.isEmpty ? nil : muscleNames,
-            rpe: clampedRpe
+            rpe: clampedRpe,
+            activeDurationSec: clampedDuration * 60,
+            totalDurationSec: clampedDuration * 60,
+            sourceName: sourceName,
+            loggedExercises: structuredExercises
         )
         d.workouts.insert(ev, at: 0)
-        d.strengthMinutes += clampedDuration
-        let obsPeak = observedPeakHrBpm90d
-        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile, observedPeakHrBpm: obsPeak)
-        let rhrRef = d.restingHrBpm ?? norms.restingHrExpected
-        if let st = WhoopPhysiologyEngine.computeBevelStrain(
-            profile: userProfile,
-            rhrBpm: rhrRef,
-            hrZoneMinutes: d.hrZoneMinutes,
-            workouts: d.workouts,
-            activeKcal: d.activeKcal.map { Double($0) },
-            observedPeakHrBpm: obsPeak
-        ) {
-            d.strain21 = st.strain21
-            d.strainPct = st.strainPct
-        }
-        // Always persist real user-logged workouts in realHistory so they survive restart & first wearable sync!
-        realHistory[selectedDateIso] = d
-        recomputeContinuousEnergy(in: &realHistory)
+        // Persist in realHistory first, then run the single authoritative strain/1RM/muscular/energy recomputer!
+        realHistory[targetIso] = d
         if !hasImportedOrPairedRealData {
-            simulatedHistory[selectedDateIso] = realHistory[selectedDateIso] ?? d
+            simulatedHistory[targetIso] = d
         }
-        invalidateSectionCoachingCache(sections: [.hoy, .esfuerzo, .fitness, .energia])
-        dataRevision += 1
-        persistState()
-        publishWidgetSnapshot(triggerReload: true, forceReload: false)
-        pushWatchSnapshotNow(force: true)
+        recomputeWorkoutAndDayStrain(dateIso: targetIso, mutatedWorkoutId: ev.id, persist: true)
+        let finalEv = realHistory[targetIso]?.workouts.first(where: { $0.id == ev.id }) ?? ev
         if notifyIfFresh {
-            notifySingleFinishedWorkoutIfEligible(ev, dateIso: selectedDateIso)
+            notifySingleFinishedWorkoutIfEligible(finalEv, dateIso: targetIso)
         }
-        return ev
+        return finalEv
     }
 
     var energyPercent: Int { currentDaySummary?.energyBankPercent ?? 0 }

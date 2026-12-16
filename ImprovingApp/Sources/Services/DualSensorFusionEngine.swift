@@ -286,7 +286,7 @@ enum DualSensorFusionEngine {
             }
         }
 
-        // Accumulate WHOOP 4.0 v24 optical signal quality (`signal_quality@82`) & ambient light (`ambient@74`)
+        // Accumulate WHOOP 4.0 v24 optical signal quality (`signal_quality@82`)
         var sigQualByKey: [String: [Int: (sum: Int, count: Int, binEpoch: Int64)]] = [:]
         for sq in streams.signalQuality where isPlausibleTs(sq.ts) && !isOffWristTimestamp(sq.ts) {
             let info = dayAndBin(for: sq.ts)
@@ -298,18 +298,6 @@ enum DualSensorFusionEngine {
             sigQualByKey[info.iso] = dayMap
         }
 
-        var ambientByKey: [String: [Int: (raws: [Int], maxRaw: Int, binEpoch: Int64)]] = [:]
-        for amb in streams.ambientLight where isPlausibleTs(amb.ts) {
-            let rawVal = max(0, amb.raw)
-            let info = dayAndBin(for: amb.ts)
-            var dayMap = ambientByKey[info.iso] ?? [:]
-            var entry = dayMap[info.minuteOfDay] ?? ([], 0, info.binEpoch)
-            entry.raws.append(rawVal)
-            if rawVal > entry.maxRaw { entry.maxRaw = rawVal }
-            dayMap[info.minuteOfDay] = entry
-            ambientByKey[info.iso] = dayMap
-        }
-
         // Union all affected dates and merge cleanly into persisted `cache`
         var allDates = Set<String>()
         allDates.formUnion(hrByKey.keys)
@@ -319,7 +307,6 @@ enum DualSensorFusionEngine {
         allDates.formUnion(stepsByKey.keys)
         allDates.formUnion(offWristByKey.keys)
         allDates.formUnion(sigQualByKey.keys)
-        allDates.formUnion(ambientByKey.keys)
 
         for iso in allDates {
             var dayCache = cache[iso] ?? WhoopBleDailySensorCache(
@@ -339,7 +326,6 @@ enum DualSensorFusionEngine {
             if let m = stepsByKey[iso] { binMods.formUnion(m.keys) }
             if let m = offWristByKey[iso] { binMods.formUnion(m.keys) }
             if let m = sigQualByKey[iso] { binMods.formUnion(m.keys) }
-            if let m = ambientByKey[iso] { binMods.formUnion(m.keys) }
 
             for mod in binMods {
                 let hrAcc = hrByKey[iso]?[mod]
@@ -349,18 +335,11 @@ enum DualSensorFusionEngine {
                 let stepEntry = stepsByKey[iso]?[mod]
                 let offWristEntry = offWristByKey[iso]?[mod]
                 let sigQualEntry = sigQualByKey[iso]?[mod]
-                let ambientEntry = ambientByKey[iso]?[mod]
 
                 let incomingOffWristSec: Int? = offWristEntry.map { min($0.count, 300) }
                 let incomingMeanSigQual: Int? = sigQualEntry.flatMap { e in
                     e.count > 0 ? Int((Double(e.sum) / Double(e.count)).rounded()) : nil
                 }
-                let incomingAmbientMed: Int? = ambientEntry.flatMap { e in
-                    guard !e.raws.isEmpty else { return nil }
-                    let s = e.raws.sorted()
-                    return s[s.count / 2]
-                }
-                let incomingAmbientMax: Int? = ambientEntry?.maxRaw
                 let opticalQualityDropout: Bool = {
                     if let ow = incomingOffWristSec, ow >= 180 { return true }
                     if let sq = incomingMeanSigQual, sq <= 50 { return true }
@@ -421,7 +400,7 @@ enum DualSensorFusionEngine {
                     return map.isEmpty ? nil : map
                 }()
 
-                let binEpoch = hrAcc?.binEpoch ?? rrEntry?.binEpoch ?? gravEntry?.binEpoch ?? tempEntry?.binEpoch ?? stepEntry?.binEpoch ?? offWristEntry?.binEpoch ?? sigQualEntry?.binEpoch ?? ambientEntry?.binEpoch ?? nowEpoch
+                let binEpoch = hrAcc?.binEpoch ?? rrEntry?.binEpoch ?? gravEntry?.binEpoch ?? tempEntry?.binEpoch ?? stepEntry?.binEpoch ?? offWristEntry?.binEpoch ?? sigQualEntry?.binEpoch ?? nowEpoch
 
                 var bin: WhoopBleFiveMinBin
                 if var existing = dayCache.binsByMinute[mod] {
@@ -469,9 +448,7 @@ enum DualSensorFusionEngine {
                             rrSpanStartSec: isOverCountRejected ? nil : (incomingRrSpanStart ?? existing.rrSpanStartSec),
                             rrSpanEndSec: isOverCountRejected ? nil : (incomingRrSpanEnd ?? existing.rrSpanEndSec),
                             offWristSec: incomingOffWristSec ?? existing.offWristSec,
-                            meanSignalQuality: incomingMeanSigQual ?? existing.meanSignalQuality,
-                            ambientLightMedian: incomingAmbientMed ?? existing.ambientLightMedian,
-                            ambientLightMax: incomingAmbientMax ?? existing.ambientLightMax
+                            meanSignalQuality: incomingMeanSigQual ?? existing.meanSignalQuality
                         )
                     } else {
                         // Same-authority merge (e.g. chunk-boundary split across two historical chunks OR two live packets!)
@@ -623,12 +600,6 @@ enum DualSensorFusionEngine {
                                 existing.meanSignalQuality = sq
                             }
                         }
-                        if let ambMed = incomingAmbientMed {
-                            existing.ambientLightMedian = ambMed
-                        }
-                        if let ambMax = incomingAmbientMax {
-                            existing.ambientLightMax = max(existing.ambientLightMax ?? 0, ambMax)
-                        }
                         if opticalQualityDropout {
                             existing.rmssdMs = nil
                             existing.rrBeatCount = 0
@@ -670,14 +641,12 @@ enum DualSensorFusionEngine {
                         rrSpanStartSec: incomingRrSpanStart,
                         rrSpanEndSec: incomingRrSpanEnd,
                         offWristSec: incomingOffWristSec,
-                        meanSignalQuality: incomingMeanSigQual,
-                        ambientLightMedian: incomingAmbientMed,
-                        ambientLightMax: incomingAmbientMax
+                        meanSignalQuality: incomingMeanSigQual
                     )
                 }
 
-                // Store bin if it carries real HR, RR, gravity, temperature, off-wrist wear state, or ambient light data
-                if bin.avgHrBpm >= 28.0 || bin.rmssdMs != nil || bin.motionDeltaG != nil || bin.skinTempRawMedian != nil || bin.offWristSec != nil || bin.ambientLightMedian != nil {
+                // Store bin if it carries real HR, RR, gravity, temperature, or off-wrist wear state
+                if bin.avgHrBpm >= 28.0 || bin.rmssdMs != nil || bin.motionDeltaG != nil || bin.skinTempRawMedian != nil || bin.offWristSec != nil {
                     dayCache.binsByMinute[mod] = bin
                 }
             }

@@ -1091,12 +1091,13 @@ public final class HealthKitReader: ObservableObject {
         let pred = HKQuery.predicateForSamples(withStart: s, end: e, options: [])
         let sortAsc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
 
-        let seriesSamples: [HKHeartbeatSeriesSample] = await withCheckedContinuation { continuation in
+        let rawSeriesSamples: [HKHeartbeatSeriesSample] = await withCheckedContinuation { continuation in
             let q = HKSampleQuery(sampleType: hbType, predicate: pred, limit: HKObjectQueryNoLimit, sortDescriptors: [sortAsc]) { _, res, _ in
                 continuation.resume(returning: (res as? [HKHeartbeatSeriesSample]) ?? [])
             }
             healthStore.execute(q)
         }
+        let seriesSamples = rawSeriesSamples.filter { !Self.isWhoopHealthKitSource($0) }
         guard !seriesSamples.isEmpty else { return [] }
 
         var results: [TimedHealthSample] = []
@@ -1307,6 +1308,7 @@ public final class HealthKitReader: ObservableObject {
             healthStore.execute(q)
         }
         return samples.compactMap { s in
+            guard !Self.isWhoopHealthKitSource(s) else { return nil }
             let v = s.quantity.doubleValue(for: msUnit)
             return (3.0...350.0).contains(v) ? TimedHealthSample(date: s.startDate, value: v) : nil
         }
@@ -1500,6 +1502,7 @@ public final class HealthKitReader: ObservableObject {
                 healthStore.execute(q)
             }
             return samples.compactMap { s in
+                guard !Self.isWhoopHealthKitSource(s) else { return nil }
                 let v = s.quantity.doubleValue(for: msUnit)
                 return (3.0...350.0).contains(v) ? TimedHealthSample(date: s.startDate, value: v) : nil
             }
@@ -1932,7 +1935,9 @@ public final class HealthKitReader: ObservableObject {
             }
             healthStore.execute(q)
         }
-        return raw.map { TimedHealthSample(date: $0.startDate, value: $0.quantity.doubleValue(for: unit) * scale) }
+        return raw
+            .filter { !Self.isWhoopHealthKitSource($0) }
+            .map { TimedHealthSample(date: $0.startDate, value: $0.quantity.doubleValue(for: unit) * scale) }
     }
 
     private func queryTimedSamplesIf(
@@ -2005,12 +2010,13 @@ public final class HealthKitReader: ObservableObject {
     private func queryWorkouts(start: Date, end: Date) async -> [HKWorkout] {
         let pred = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
         let sortDesc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)
-        return await withCheckedContinuation { continuation in
+        let rawWorkouts: [HKWorkout] = await withCheckedContinuation { continuation in
             let q = HKSampleQuery(sampleType: HKObjectType.workoutType(), predicate: pred, limit: 25, sortDescriptors: [sortDesc]) { _, res, _ in
                 continuation.resume(returning: (res as? [HKWorkout]) ?? [])
             }
             healthStore.execute(q)
         }
+        return rawWorkouts.filter { !Self.isWhoopHealthKitSource($0) }
     }
 
     public func extractDailyActivity(targetDay: Date, includeRoute: Bool = true, dayRestingHr: Double? = nil) async -> (steps: Int?, cals: Double?, workouts: [WorkoutSummary]) {

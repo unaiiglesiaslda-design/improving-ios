@@ -2996,20 +2996,19 @@ final class MasterplanM1ToM4Tests: XCTestCase {
 
     @MainActor
     func testWhoopLiveHrSanitizerWatchWorkoutParityAndInstantLoadUpdates() throws {
-        // 1. WhoopLiveHrSanitizer corrects optical cadence-lock (155 bpm scalar vs ~665 ms RR = 90 bpm),
-        //    rejects transient spikes until 3 consecutive beats confirm, and clears on skin-contact loss!
+        // 1. WhoopLiveHrSanitizer passes exact real hardware BPM immediately (zero artificial delay or RR override)
+        //    and returns nil ONLY on off-wrist skin-contact loss or invalid (<28 / >235) hardware values.
         var sanitizer = WhoopLiveHrSanitizer()
         var t = 1_765_410_000.0
-        // Establish real post-workout 90 bpm with consistent ~665 ms R-R intervals
         XCTAssertEqual(sanitizer.ingest(rawBpm: 90, rrMs: [662, 668], now: t), 90)
         t += 1.0
-        // WHOOP scalar HR jumps to 155 bpm (cadence lock walking out of gym) while R-R stays ~665 ms (~90 bpm) -> corrected!
-        XCTAssertEqual(sanitizer.ingest(rawBpm: 155, rrMs: [665, 670], now: t), 90, "RR cross-check must correct 155 bpm cadence lock back to ~90 bpm")
+        // Immediate real jump/drop passes straight through with ZERO 3-beat lag or RR override
+        XCTAssertEqual(sanitizer.ingest(rawBpm: 142, rrMs: [665, 670], now: t), 142, "Real hardware BPM must pass directly without artificial filtering")
         t += 1.0
-        // Single-packet 155 bpm spike without R-R must be rejected (holds 90 bpm until 3 consistent beats confirm)
-        XCTAssertEqual(sanitizer.ingest(rawBpm: 155, rrMs: [], now: t), 90)
+        XCTAssertEqual(sanitizer.ingest(rawBpm: 95, rrMs: [], now: t), 95)
+        // Invalid 0 bpm returns nil
         t += 1.0
-        XCTAssertEqual(sanitizer.ingest(rawBpm: 154, rrMs: [], now: t), 90)
+        XCTAssertNil(sanitizer.ingest(rawBpm: 0, rrMs: [], now: t))
         // Loss of skin contact immediately clears HR to nil
         t += 1.0
         XCTAssertNil(sanitizer.ingest(rawBpm: 155, rrMs: [], skinContactLost: true, now: t))
@@ -3108,5 +3107,46 @@ final class MasterplanM1ToM4Tests: XCTestCase {
         XCTAssertGreaterThan(updatedWk.strainPct, 0)
         XCTAssertGreaterThanOrEqual(store.strainPercent, afterWorkoutStrain, "saveWorkoutExercises must recompute daily Strain immediately")
         XCTAssertFalse(store.workoutPhysiologyDetail(for: updatedWk).muscleShares.isEmpty)
+
+        // 4. Watch strength workout routes to event.dateIso (even if iPhone is browsing another day!)
+        //    and deduplicates cleanly when the matching Apple Watch HealthKit UUID workout arrives!
+        store.dayOffset = -2 // User left iPhone browsing 2 days ago
+        let watchEnd = Date(timeIntervalSince1970: Double(wkStart + 40 * 60))
+        let watchStrengthEvent = WatchInboundEvent(
+            kind: .completeStrengthSession,
+            dateIso: "2026-12-10",
+            createdAt: watchEnd,
+            workoutTitle: "Fuerza · Apple Watch",
+            durationMin: 40,
+            kcal: 280,
+            rpe: 8,
+            completedSets: [
+                WatchCompletedSetPayload(
+                    exercise: "Press banca",
+                    reps: 8,
+                    weightKg: 80.0,
+                    primaryMuscleRawValues: [MuscleGroupKind.pectorales.rawValue]
+                )
+            ]
+        )
+        WatchConnectivityBridge.shared.resetForTests()
+        let applied = WatchConnectivityBridge.shared.handleInboundEvent(watchStrengthEvent, into: store)
+        XCTAssertTrue(applied)
+        XCTAssertEqual(store.realHistory["2026-12-10"]?.workouts.count, 1, "Watch strength event must save onto event.dateIso, not selectedDateIso")
+        XCTAssertEqual(store.realHistory["2026-12-10"]?.workouts.first?.rpe, 8)
+
+        // Now HealthKit delivers the official Apple Watch UUID HKWorkout for the exact same session
+        store.watchRawByDate["2026-12-10"] = WatchRawDaySnapshot(
+            dateIso: "2026-12-10",
+            capturedAtEpoch: Double(wkStart + 45 * 60),
+            workouts: [watchWorkout]
+        )
+        store.reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: false)
+        let mergedDay = try XCTUnwrap(store.realHistory["2026-12-10"])
+        XCTAssertEqual(mergedDay.workouts.count, 1, "Provisional watch_strength_* must merge into real HKWorkout with ZERO duplicates")
+        XCTAssertEqual(mergedDay.workouts.first?.id, watchWorkout.id)
+        XCTAssertEqual(mergedDay.workouts.first?.rpe, 8, "Watch RPE must survive HKWorkout merge")
+        XCTAssertEqual(mergedDay.workouts.first?.totalSets, 1, "Watch logged sets must survive HKWorkout merge")
+        XCTAssertEqual(mergedDay.strengthMinutes, 40)
     }
 }

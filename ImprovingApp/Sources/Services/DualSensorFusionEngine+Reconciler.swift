@@ -222,10 +222,12 @@ extension DualSensorFusionEngine {
             // Preserve user nap decisions (manual / confirmed / dismissed / didNotify) and manual non-HK/non-WHOOP workouts
             d.napSessions = existing?.napSessions
             let manualWorkouts: [EffortEventItem] = (existing?.workouts ?? []).filter { w in
-                // Provisional live VBT sessions (`vbt_*`) are user-recorded strength workouts even when their
-                // sourceName mentions "WHOOP VBT"; keep them here so they survive reconciliation or get absorbed
-                // cleanly into an overlapping Watch HKWorkout below.
-                if w.id.hasPrefix("vbt_") { return true }
+                // Provisional live VBT sessions (`vbt_*`) and WatchConnectivity bridge workouts
+                // (`watch_strength_*`, `watch_cardio_*`) survive reconciliation until absorbed cleanly
+                // into the matching real HealthKit UUID `HKWorkout` below (zero duplicate workouts!).
+                if w.id.hasPrefix("vbt_") || w.id.hasPrefix("watch_strength_") || w.id.hasPrefix("watch_cardio_") {
+                    return true
+                }
                 let isHK = (UUID(uuidString: w.id) != nil) && !(w.sourceName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
                 let isWhoop = w.id.hasPrefix("whoop_ble_") || (w.sourceName?.uppercased().contains("WHOOP") ?? false)
                 return !isHK && !isWhoop
@@ -311,7 +313,10 @@ extension DualSensorFusionEngine {
                 }
                 let watchIds = Set(mergedWks.map(\.id))
                 for m in manualWorkouts where !watchIds.contains(m.id) {
-                    if m.id.hasPrefix("vbt_"),
+                    let isProvisionalWatchBridge = m.id.hasPrefix("vbt_")
+                        || m.id.hasPrefix("watch_strength_")
+                        || m.id.hasPrefix("watch_cardio_")
+                    if isProvisionalWatchBridge,
                        let mStart = m.startEpochSec {
                         let mEnd = mStart + Int64(max(m.totalDurationSec ?? (m.durationMin * 60), 60))
                         if let overlapTarget = LiveStrengthSessionController.findOverlappingWorkout(
@@ -321,17 +326,21 @@ extension DualSensorFusionEngine {
                         ),
                            let tIdx = mergedWks.firstIndex(where: { $0.id == overlapTarget.id }) {
                             var target = mergedWks[tIdx]
-                            if let vbtEx = m.loggedExercises, !vbtEx.isEmpty {
+                            if let bridgedEx = m.loggedExercises, !bridgedEx.isEmpty {
                                 let combined = LiveStrengthSessionController.mergeExercises(
                                     existing: target.loggedExercises ?? [],
-                                    incoming: vbtEx,
+                                    incoming: bridgedEx,
                                     workoutStartEpochSec: target.startEpochSec
                                 )
                                 target.loggedExercises = combined
                                 target.totalSets = combined.flatMap { $0.sets.filter(\.completed) }.count
                                 let vol = combined.reduce(0.0) { $0 + $1.totalVolumeKg }
                                 target.totalVolumeKg = vol > 0 ? AppleHealthExportImporter.round1(vol) : target.totalVolumeKg
+                            } else {
+                                if target.totalSets == nil { target.totalSets = m.totalSets }
+                                if target.totalVolumeKg == nil { target.totalVolumeKg = m.totalVolumeKg }
                             }
+                            if target.targetMuscles == nil { target.targetMuscles = m.targetMuscles }
                             if target.rpe == nil { target.rpe = m.rpe }
                             if target.reflectionNote == nil { target.reflectionNote = m.reflectionNote }
                             mergedWks[tIdx] = target
@@ -341,7 +350,9 @@ extension DualSensorFusionEngine {
                     mergedWks.append(m)
                 }
                 d.workouts = mergedWks.sorted { ($0.startEpochSec ?? 0) < ($1.startEpochSec ?? 0) }
-                d.strengthMinutes = d.workouts.filter { $0.categoryLabel == "Fuerza" }.reduce(0) { $0 + $1.durationMin }
+                d.strengthMinutes = d.workouts
+                    .filter { $0.categoryLabel == "Fuerza" || !($0.loggedExercises?.isEmpty ?? true) }
+                    .reduce(0) { $0 + $1.durationMin }
                 d.dualSensorFusionLabel = "Apple Watch"
             } else {
                 d.workouts = manualWorkouts

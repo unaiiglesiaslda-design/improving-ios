@@ -2097,7 +2097,8 @@ extension ImprovingStore {
                         self.evaluateAutoSensorFusionModeIfNeeded(now: ts, force: true)
                     }
                     if (28...235).contains(bpm) {
-                        self.whoopLiveHrBpm = bpm
+                        // Single source of truth: `whoopLiveHrBpm` is driven exclusively by `whoopBleReader.$latestHeartRate`
+                        // so 20s stale expiry, background clear & WRIST_OFF clear stay 100% synchronized.
                         if self.liveStrengthSession.isSessionActive {
                             self.liveStrengthSession.ingestExternalLiveHr(bpm)
                         }
@@ -2161,17 +2162,16 @@ extension ImprovingStore {
                     }
                 case .liveFrame(_, let streams):
                     if let lastHr = streams.hr.last, (28...235).contains(lastHr.bpm) {
-                        let sanitizedHr = lastHr.bpm
-                        self.whoopLiveHrBpm = sanitizedHr
+                        let realHr = lastHr.bpm
                         let wasOff = (self.whoopSkinContactDetected == false)
                         self.whoopSkinContactDetected = true
                         self.whoopOffWristSinceEpoch = nil
                         self.whoopLastWornSignalEpoch = max(self.whoopLastWornSignalEpoch ?? 0, Double(lastHr.ts))
                         if self.liveStrengthSession.isSessionActive {
-                            self.liveStrengthSession.ingestExternalLiveHr(sanitizedHr)
+                            self.liveStrengthSession.ingestExternalLiveHr(realHr)
                         }
                         let frameDate = Date(timeIntervalSince1970: nowTs)
-                        self.ingestLiveHrIntoCardioCoach(sanitizedHr, now: frameDate)
+                        self.ingestLiveHrIntoCardioCoach(realHr, now: frameDate)
                         self.evaluateCircadianDlmoHapticIfNeeded(now: frameDate)
                         if wasOff {
                             self.evaluateAutoSensorFusionModeIfNeeded(force: true)
@@ -2411,7 +2411,7 @@ extension ImprovingStore {
         guard !streams.hr.isEmpty || !streams.rr.isEmpty || !streams.skinTemp.isEmpty
             || !streams.gravity.isEmpty || !streams.steps.isEmpty || !streams.ppgHr.isEmpty
             || !streams.spo2.isEmpty || !streams.resp.isEmpty
-            || !streams.skinContact.isEmpty || !streams.ambientLight.isEmpty
+            || !streams.skinContact.isEmpty
             || !streams.signalQuality.isEmpty || !streams.events.isEmpty else {
             if !alreadyAcked {
                 whoopBleReader.ackHistoricalChunkFromAnyThread(endData: endData)

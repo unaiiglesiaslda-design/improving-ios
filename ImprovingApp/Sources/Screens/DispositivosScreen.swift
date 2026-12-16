@@ -274,14 +274,33 @@ struct DispositivosScreen: View {
                 // 3 Compact Live Status Pills (WHOOP chip observes ONLY LiveBleTelemetryState!)
                 HStack(spacing: 8) {
                     Button { openSection(.sensores) } label: {
+                        let watchStatus = store.currentSensorWearSnapshot.watchStatus
+                        let healthDotColor: Color = {
+                            if !store.healthKitAuthorized { return BevelColors.amberStart }
+                            switch watchStatus {
+                            case .worn: return BevelColors.emeraldEnd
+                            case .offWrist: return BevelColors.amberStart
+                            case .unknown: return BevelColors.skyBlue
+                            }
+                        }()
+                        let healthPillLabel: String = {
+                            if !store.healthKitAuthorized { return "Salud" }
+                            switch watchStatus {
+                            case .worn: return "Watch ✓"
+                            case .offWrist: return "Watch off"
+                            case .unknown: return "Salud ✓"
+                            }
+                        }()
                         HStack(spacing: 5) {
                             Circle()
-                                .fill(store.healthKitAuthorized ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                                .fill(healthDotColor)
                                 .frame(width: 6.5, height: 6.5)
-                            Text(store.healthKitAuthorized ? "Salud ✓" : "Salud")
+                            Text(healthPillLabel)
                                 .font(ImprovingFont.caption(11))
                                 .fontWeight(.semibold)
                                 .foregroundColor(BevelColors.textPrimary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
