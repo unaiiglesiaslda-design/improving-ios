@@ -16,6 +16,7 @@ extension DualSensorFusionEngine {
         let lightsOutByWakeDate: [String: Double]
         let autoNapDetectionEnabled: Bool
         let requireNapConfirmation: Bool
+        let autoWhoopWorkoutDetectionEnabled: Bool
         let todayHeatStressLevel: Int
         let clockDriftSeconds: Int
         let calendar: Calendar
@@ -37,6 +38,7 @@ extension DualSensorFusionEngine {
             lightsOutByWakeDate: [String: Double] = [:],
             autoNapDetectionEnabled: Bool = true,
             requireNapConfirmation: Bool = true,
+            autoWhoopWorkoutDetectionEnabled: Bool = false,
             todayHeatStressLevel: Int = 0,
             clockDriftSeconds: Int = 0,
             calendar: Calendar = .current,
@@ -57,6 +59,7 @@ extension DualSensorFusionEngine {
             self.lightsOutByWakeDate = lightsOutByWakeDate
             self.autoNapDetectionEnabled = autoNapDetectionEnabled
             self.requireNapConfirmation = requireNapConfirmation
+            self.autoWhoopWorkoutDetectionEnabled = autoWhoopWorkoutDetectionEnabled
             self.todayHeatStressLevel = todayHeatStressLevel
             self.clockDriftSeconds = clockDriftSeconds
             self.calendar = calendar
@@ -461,7 +464,8 @@ extension DualSensorFusionEngine {
                     bypassMorningLock: config.bypassMorningLock,
                     nowEpoch: config.nowEpoch,
                     hasRecentWatchSleepHistory: hasRecentWatchSleepHistory,
-                    whoopPlacement: config.whoopPlacement
+                    whoopPlacement: config.whoopPlacement,
+                    autoWhoopWorkoutDetectionEnabled: config.autoWhoopWorkoutDetectionEnabled
                 )
             } else {
                 // Watch-only day: annotate Apple Watch per-vital labels, honor Morning Lock (still upgradable if WHOOP arrives later!),

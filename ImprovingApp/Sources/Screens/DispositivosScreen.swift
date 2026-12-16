@@ -2878,6 +2878,27 @@ private struct WhoopDualSensorHubCard: View {
             }
             .tint(BevelColors.periwinkleStart)
 
+            Toggle(isOn: Binding(
+                get: { store.notificationSettings.autoWhoopWorkoutDetectionEnabled },
+                set: { val in
+                    var cfg = store.notificationSettings
+                    cfg.autoWhoopWorkoutDetectionEnabled = val
+                    store.updateNotificationSettings(cfg, promptPermission: false)
+                    store.reconcileAllHistoryFromRawLayers(triggerNapNotifications: false)
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Detectar entrenos automáticamente (solo WHOOP)")
+                        .font(ImprovingFont.caption(12))
+                        .fontWeight(.semibold)
+                        .foregroundColor(BevelColors.textPrimary)
+                    Text("Actívalo solo si entrenas sin Apple Watch. Desactivado evita falsos entrenos; tus zonas de FC y esfuerzo diario se siguen calculando.")
+                        .font(ImprovingFont.caption(10.5))
+                        .foregroundColor(BevelColors.textMuted)
+                }
+            }
+            .tint(BevelColors.emeraldEnd)
+
             // Advanced WHOOP 4.0 hardware tools: Live 437 Hz Optical PPG, 7 haptic patterns, Body Location (cmd 84), Rename (cmd 77)
             WhoopHardwareToolsPanel(
                 store: store,

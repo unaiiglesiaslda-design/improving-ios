@@ -3330,7 +3330,8 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
             restingHrHint: 52.0,
             lnHrvBaselineMean: log(72.0),
             daytimeLnHrvBaselineMean: log(52.0),
-            calendar: cal
+            calendar: cal,
+            autoWhoopWorkoutDetectionEnabled: true
         )
 
         // Best-of-both assertions:
@@ -5140,5 +5141,166 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
             profile: UserPhysiologyProfile()
         )
         XCTAssertTrue(highInsights.contains(where: { $0.id.hasPrefix("cross_blood_") }))
+    }
+
+    @MainActor
+    func testWhoopStandaloneWorkoutRejectsPhantomArtefactsAndRespectsOptInToggle() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let profile = UserPhysiologyProfile(ageYears: 28, sex: .male, weightKg: 74, heightCm: 178) // maxHr = 188
+        let rhr = 52.0
+        let maxHr = 188.0
+        let day = try XCTUnwrap(AppFormatters.parseIsoDay("2026-12-16", calendar: cal))
+        let dayStart = Int64(cal.startOfDay(for: day).timeIntervalSince1970)
+
+        func makeBin(
+            minuteOfDay: Int,
+            avgHr: Double,
+            maxHrBpm: Double? = nil,
+            sampleCount: Int = 300,
+            hist: [Int: Int]? = nil,
+            motionDeltaG: Double? = 0.22,
+            dynAccelG: Double? = 0.20,
+            offWristSec: Int? = 0,
+            sigQual: Int? = 92
+        ) -> WhoopBleFiveMinBin {
+            let bucket = (Int(avgHr) / 5) * 5
+            return WhoopBleFiveMinBin(
+                minuteOfDay: minuteOfDay,
+                epochSec: dayStart + Int64(minuteOfDay * 60),
+                avgHrBpm: avgHr,
+                minHrBpm: max(avgHr - 6, 40),
+                maxHrBpm: maxHrBpm ?? (avgHr + 6),
+                hrSampleCount: sampleCount,
+                motionDeltaG: motionDeltaG,
+                isHistoricalAuthoritative: true,
+                hrBpm5HistogramSec: hist ?? [bucket: min(sampleCount, 300)],
+                dynAccelG: dynAccelG,
+                offWristSec: offWristSec,
+                meanSignalQuality: sigQual
+            )
+        }
+
+        // 1. Off-wrist strap noise rejected
+        let offWristBins = [600, 605, 610].map { makeBin(minuteOfDay: $0, avgHr: 152, offWristSec: 120) }
+        XCTAssertTrue(DualSensorFusionEngine.detectStandaloneWhoopWorkouts(
+            dateIso: "2026-12-16", bins: offWristBins, existingWorkouts: [], sleepSpan: nil,
+            rhrRef: rhr, maxHr: maxHr, profile: profile, calendar: cal
+        ).isEmpty)
+
+        // 2. Poor optical signal quality rejected
+        let lowSigBins = [600, 605, 610].map { makeBin(minuteOfDay: $0, avgHr: 152, sigQual: 35) }
+        XCTAssertTrue(DualSensorFusionEngine.detectStandaloneWhoopWorkouts(
+            dateIso: "2026-12-16", bins: lowSigBins, existingWorkouts: [], sleepSpan: nil,
+            rhrRef: rhr, maxHr: maxHr, profile: profile, calendar: cal
+        ).isEmpty)
+
+        // 3. Sparse live BLE ticks (< 12 samples) rejected
+        let sparseBins = [600, 605, 610].map { makeBin(minuteOfDay: $0, avgHr: 152, sampleCount: 5) }
+        XCTAssertTrue(DualSensorFusionEngine.detectStandaloneWhoopWorkouts(
+            dateIso: "2026-12-16", bins: sparseBins, existingWorkouts: [], sleepSpan: nil,
+            rhrRef: rhr, maxHr: maxHr, profile: profile, calendar: cal
+        ).isEmpty)
+
+        // 4. Single-second maxHr glitch on calm 108 bpm bins rejected
+        let glitchBins = [600, 605, 610].map {
+            makeBin(minuteOfDay: $0, avgHr: 108, maxHrBpm: 178, hist: [105: 298, 175: 2])
+        }
+        XCTAssertTrue(DualSensorFusionEngine.detectStandaloneWhoopWorkouts(
+            dateIso: "2026-12-16", bins: glitchBins, existingWorkouts: [], sleepSpan: nil,
+            rhrRef: rhr, maxHr: maxHr, profile: profile, calendar: cal
+        ).isEmpty)
+
+        // 5. Non-consecutive bins separated by 5-minute resting gaps rejected
+        let gappedBins = [600, 610, 620].map { makeBin(minuteOfDay: $0, avgHr: 150) }
+        XCTAssertTrue(DualSensorFusionEngine.detectStandaloneWhoopWorkouts(
+            dateIso: "2026-12-16", bins: gappedBins, existingWorkouts: [], sleepSpan: nil,
+            rhrRef: rhr, maxHr: maxHr, profile: profile, calendar: cal
+        ).isEmpty)
+
+        // 6. Sedentary motionless elevated HR (desk stress / caffeine / hot shower) rejected
+        let sedentaryBins = [600, 605, 610].map {
+            makeBin(minuteOfDay: $0, avgHr: 136, motionDeltaG: 0.03, dynAccelG: 0.02)
+        }
+        XCTAssertTrue(DualSensorFusionEngine.detectStandaloneWhoopWorkouts(
+            dateIso: "2026-12-16", bins: sedentaryBins, existingWorkouts: [], sleepSpan: nil,
+            rhrRef: rhr, maxHr: maxHr, profile: profile, calendar: cal
+        ).isEmpty)
+
+        // 7. WHOOP optical cadence lock contradicted by simultaneous Apple Watch resting HR rejected
+        let realActiveBins = [600, 605, 610].map { makeBin(minuteOfDay: $0, avgHr: 148, motionDeltaG: 0.20, dynAccelG: 0.18) }
+        let calmWatchHr: [(Int64, Int, Double)] = [
+            (dayStart + 602 * 60, 602, 74.0),
+            (dayStart + 607 * 60, 607, 76.0),
+            (dayStart + 612 * 60, 612, 73.0)
+        ]
+        XCTAssertTrue(DualSensorFusionEngine.detectStandaloneWhoopWorkouts(
+            dateIso: "2026-12-16", bins: realActiveBins, existingWorkouts: [], sleepSpan: nil,
+            rhrRef: rhr, maxHr: maxHr, profile: profile, healthKitIntradayHr: calmWatchHr, calendar: cal
+        ).isEmpty)
+
+        // 8. Genuine continuous active WHOOP-only workout IS detected when no Watch contradiction exists
+        let validDetected = DualSensorFusionEngine.detectStandaloneWhoopWorkouts(
+            dateIso: "2026-12-16", bins: realActiveBins, existingWorkouts: [], sleepSpan: nil,
+            rhrRef: rhr, maxHr: maxHr, profile: profile, calendar: cal
+        )
+        XCTAssertEqual(validDetected.count, 1)
+
+        // 9. Default ReconcileConfig (autoWhoopWorkoutDetectionEnabled == false) creates ZERO wh_ble_wk_* workouts
+        //    and automatically purges previously saved phantom wh_ble_wk_* workouts on reconcile!
+        let binsMap = Dictionary(uniqueKeysWithValues: realActiveBins.map { ($0.minuteOfDay, $0) })
+        let cache: [String: WhoopBleDailySensorCache] = [
+            "2026-12-16": WhoopBleDailySensorCache(
+                dateIso: "2026-12-16",
+                deviceFamilyRaw: "whoop4",
+                binsByMinute: binsMap,
+                lastUpdatedEpoch: Double(dayStart + 700 * 60)
+            )
+        ]
+        let oldPhantom = EffortEventItem(
+            id: "wh_ble_wk_2026-12-16_600",
+            title: "Actividad moderada (WHOOP 4.0)",
+            timeRange: "10:00 - 10:15",
+            durationMin: 15,
+            avgHrBpm: 120,
+            strainScore: 5.0,
+            strainPct: 24,
+            categoryLabel: "Actividad",
+            kcal: 110,
+            dateIso: "2026-12-16",
+            startEpochSec: dayStart + 600 * 60,
+            sourceName: "WHOOP 4.0 BLE"
+        )
+        let existingDay = RealBiometricDaySummary(dateIso: "2026-12-16", workouts: [oldPhantom])
+        let defaultCfg = DualSensorFusionEngine.ReconcileConfig(
+            profile: profile,
+            fusionMode: .autoBestOfBoth,
+            hrvMethod: .whoop,
+            calendar: cal
+        )
+        XCTAssertFalse(defaultCfg.autoWhoopWorkoutDetectionEnabled)
+        let reconciledOff = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: [:],
+            whoopCacheByDate: cache,
+            existingHistory: ["2026-12-16": existingDay],
+            config: defaultCfg
+        )
+        XCTAssertTrue(reconciledOff["2026-12-16"]?.workouts.isEmpty == true, "Default off must purge old phantom wh_ble_wk_* workouts")
+        XCTAssertGreaterThan(reconciledOff["2026-12-16"]?.hrZoneMinutes.reduce(0, +) ?? 0, 0, "Daily HR zones must still be preserved")
+
+        let optInCfg = DualSensorFusionEngine.ReconcileConfig(
+            profile: profile,
+            fusionMode: .autoBestOfBoth,
+            hrvMethod: .whoop,
+            autoWhoopWorkoutDetectionEnabled: true,
+            calendar: cal
+        )
+        let reconciledOn = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: [:],
+            whoopCacheByDate: cache,
+            existingHistory: [:],
+            config: optInCfg
+        )
+        XCTAssertEqual(reconciledOn["2026-12-16"]?.workouts.count, 1)
     }
 }

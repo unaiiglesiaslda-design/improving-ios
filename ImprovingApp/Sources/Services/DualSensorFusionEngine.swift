@@ -1528,8 +1528,9 @@ enum DualSensorFusionEngine {
         return copy
     }
 
-    /// Auto-detects sustained exercise & HIIT sessions (`>= 15 min`) recorded ONLY on the WHOOP strap,
-    /// using 1 Hz histogram Karvonen zones & 1-min HR points while guaranteeing zero overlap with Watch workouts.
+    /// Auto-detects sustained exercise & HIIT sessions (`>= 15 consecutive min`) recorded ONLY on the WHOOP strap,
+    /// using 1 Hz histogram Karvonen zones, on-wrist/signal-quality gating, accelerometer motion verification,
+    /// and simultaneous Apple Watch HR cross-validation while guaranteeing zero overlap with Watch workouts.
     static func detectStandaloneWhoopWorkouts(
         dateIso: String,
         bins: [WhoopBleFiveMinBin],
@@ -1539,38 +1540,71 @@ enum DualSensorFusionEngine {
         maxHr: Double,
         profile: UserPhysiologyProfile,
         deviceLabel: String = "WHOOP 4.0",
+        healthKitIntradayHr: [(Int64, Int, Double)] = [],
+        stepBuckets5m: [Int: Int] = [:],
         calendar: Calendar = .current
     ) -> [EffortEventItem] {
         let hrr = max(maxHr - rhrRef, 45.0)
-        let steadyThresholdHr = rhrRef + 0.48 * hrr
-        let hiitPeakThresholdHr = rhrRef + 0.68 * hrr
-        let hiitFloorAvgHr = rhrRef + 0.38 * hrr
+        // Strict exercise thresholds (eliminates brisk walking, stairs, caffeine/stress & hot showers):
+        // Steady aerobic >= 58% HRR; HIIT requires >= 45% HRR bin average + >= 60s at >= 65% HRR in 1 Hz histogram!
+        let steadyThresholdHr = rhrRef + 0.58 * hrr
+        let hiitHighZoneHr = rhrRef + 0.65 * hrr
+        let hiitFloorAvgHr = rhrRef + 0.45 * hrr
+        let hiitFallbackPeakHr = rhrRef + 0.72 * hrr
+        let hiitFallbackFloorAvgHr = rhrRef + 0.50 * hrr
 
-        let awakeBins = bins.filter { bin in
-            guard bin.avgHrBpm >= 40.0 else { return false }
-            if let sp = sleepSpan, sp.contains(bin.epochSec) { return false }
-            return true
-        }
+        let awakeBins = bins
+            .sorted { $0.epochSec < $1.epochSec }
+            .filter { bin in
+                guard bin.avgHrBpm >= 40.0 else { return false }
+                // Reject off-wrist, poor optical contact, or sparse live BLE tick bins (< 12 samples or < 60 s coverage)
+                guard (bin.offWristSec ?? 0) < 60 else { return false }
+                guard (bin.meanSignalQuality ?? 100) > 50 else { return false }
+                guard bin.hrSampleCount >= 12 else { return false }
+                if let hist = bin.hrBpm5HistogramSec, !hist.isEmpty {
+                    guard hist.values.reduce(0, +) >= 60 else { return false }
+                }
+                if let sp = sleepSpan, sp.contains(bin.epochSec) { return false }
+                return true
+            }
         guard awakeBins.count >= 3 else { return [] }
 
-        func isActiveExerciseBin(_ b: WhoopBleFiveMinBin) -> Bool {
-            b.avgHrBpm >= steadyThresholdHr
-                || (b.maxHrBpm >= hiitPeakThresholdHr && b.avgHrBpm >= hiitFloorAvgHr)
+        func highIntensitySecInBin(_ b: WhoopBleFiveMinBin) -> Int? {
+            guard let hist = b.hrBpm5HistogramSec, !hist.isEmpty else { return nil }
+            var sec = 0
+            for (bucketBpm, durSec) in hist where Double(bucketBpm) + 2.5 >= hiitHighZoneHr {
+                sec += max(durSec, 0)
+            }
+            return sec
         }
 
+        func isActiveExerciseBin(_ b: WhoopBleFiveMinBin) -> Bool {
+            if b.avgHrBpm >= steadyThresholdHr { return true }
+            if let highSec = highIntensitySecInBin(b) {
+                return highSec >= 60 && b.avgHrBpm >= hiitFloorAvgHr
+            }
+            // Fallback only when 1 Hz histogram is unavailable: require high sustained average, never a lone spike
+            return b.maxHrBpm >= hiitFallbackPeakHr && b.avgHrBpm >= hiitFallbackFloorAvgHr
+        }
+
+        // Group strictly consecutive 5-minute bins (<= 360 s step; NEVER stitch across resting 5-min gaps!)
         var bouts: [[WhoopBleFiveMinBin]] = []
         var cur: [WhoopBleFiveMinBin] = []
         var lastElevatedEpoch: Int64? = nil
 
         for b in awakeBins {
             if isActiveExerciseBin(b) {
-                if let lastEp = lastElevatedEpoch, b.epochSec - lastEp <= 600 {
+                if let lastEp = lastElevatedEpoch, b.epochSec - lastEp <= 360 {
                     cur.append(b)
                 } else {
                     if !cur.isEmpty { bouts.append(cur) }
                     cur = [b]
                 }
                 lastElevatedEpoch = b.epochSec
+            } else if !cur.isEmpty {
+                bouts.append(cur)
+                cur = []
+                lastElevatedEpoch = nil
             }
         }
         if !cur.isEmpty { bouts.append(cur) }
@@ -1584,14 +1618,53 @@ enum DualSensorFusionEngine {
             let meanHr = bout.map(\.avgHrBpm).reduce(0.0, +) / Double(bout.count)
             let peakHr = bout.map(\.maxHrBpm).max() ?? meanHr
             let meanHrrPct = (meanHr - rhrRef) / hrr
-            let peakHrrPct = (peakHr - rhrRef) / hrr
-            guard meanHrrPct >= 0.44 || (peakHrrPct >= 0.72 && meanHrrPct >= 0.38) else { continue }
+
+            let zoneSec6 = karvonenZoneSeconds6(from: bout, rhrRef: rhrRef, maxHr: maxHr)
+            let activeZ1To5Sec = zoneSec6[1] + zoneSec6[2] + zoneSec6[3] + zoneSec6[4] + zoneSec6[5]
+            let z2To5Sec = zoneSec6[2] + zoneSec6[3] + zoneSec6[4] + zoneSec6[5]
+            let z45Sec = zoneSec6[4] + zoneSec6[5]
+            guard activeZ1To5Sec >= 600 else { continue }
+            guard (z2To5Sec >= 300 && meanHrrPct >= 0.55) || (z45Sec >= 180 && meanHrrPct >= 0.48) else { continue }
+
+            // Sedentary / motionless guard: if WHOOP accelerometer telemetry is present on the bout
+            // and the wrist stayed near-still with minimal steps, reject seated stress/caffeine/optical lock
+            // unless HR is unmistakably intense (e.g. stationary indoor cycling at >= 72% HRR & >= 4 min Z4–Z5).
+            let motionValues = bout.compactMap(\.motionDeltaG)
+            let dynValues = bout.compactMap(\.dynAccelG)
+            if !motionValues.isEmpty || !dynValues.isEmpty {
+                let meanMotionG = motionValues.isEmpty ? 0.0 : (motionValues.reduce(0.0, +) / Double(motionValues.count))
+                let meanDynG = dynValues.isEmpty ? 0.0 : (dynValues.reduce(0.0, +) / Double(dynValues.count))
+                let boutSteps = bout.reduce(0) { acc, b in
+                    let binIdx = min(max(b.minuteOfDay / 5, 0), 287)
+                    return acc + max(b.stepDelta ?? 0, stepBuckets5m[binIdx] ?? 0)
+                }
+                let isSedentaryMotion = (meanMotionG < 0.08 && meanDynG < 0.08 && boutSteps < 150)
+                let isUnmistakableStationaryCardio = (meanHrrPct >= 0.72 && z45Sec >= 240)
+                if isSedentaryMotion && !isUnmistakableStationaryCardio {
+                    continue
+                }
+            }
+
+            // Cross-validate against simultaneous Apple Watch intraday HR when available:
+            // if Apple Watch clearly shows resting/light HR while WHOOP spikes >= 20 bpm higher, reject optical lock!
+            if !healthKitIntradayHr.isEmpty {
+                let overlappingWatchHrs = healthKitIntradayHr
+                    .filter { $0.0 >= startEp && $0.0 <= endEp && $0.2 >= 30.0 }
+                    .map(\.2)
+                    .sorted()
+                if overlappingWatchHrs.count >= 2 {
+                    let watchMedHr = overlappingWatchHrs[overlappingWatchHrs.count / 2]
+                    let watchHrrPct = (watchMedHr - rhrRef) / hrr
+                    if watchHrrPct < 0.42 && (meanHr - watchMedHr) >= 20.0 {
+                        continue
+                    }
+                }
+            }
 
             let startDt = Date(timeIntervalSince1970: TimeInterval(startEp))
             let endDt = Date(timeIntervalSince1970: TimeInterval(endEp))
             let rangeStr = "\(AppFormatters.hhmmString(from: startDt, calendar: calendar)) - \(AppFormatters.hhmmString(from: endDt, calendar: calendar))"
 
-            let zoneSec6 = karvonenZoneSeconds6(from: bout, rhrRef: rhrRef, maxHr: maxHr)
             let expanded1m = expandBinsToOneMinutePoints(bout)
             let hrPts = expanded1m.count >= bout.count ? expanded1m : bout.map {
                 TimedBiometricPoint(minuteOfDay: $0.minuteOfDay, value: AppleHealthExportImporter.round1($0.avgHrBpm), epochSec: $0.epochSec)
@@ -1610,7 +1683,6 @@ enum DualSensorFusionEngine {
                 hrZoneSeconds6: zoneSec6
             )
 
-            let z45Sec = zoneSec6[4] + zoneSec6[5]
             let title: String
             let category: String
             if meanHrrPct >= 0.72 || z45Sec >= 300 {
@@ -1689,7 +1761,8 @@ enum DualSensorFusionEngine {
         bypassMorningLock: Bool = false,
         nowEpoch: Double = Date().timeIntervalSince1970,
         hasRecentWatchSleepHistory: Bool = false,
-        whoopPlacement: WhoopEffectivePlacement = .wrist
+        whoopPlacement: WhoopEffectivePlacement = .wrist,
+        autoWhoopWorkoutDetectionEnabled: Bool = false
     ) -> RealBiometricDaySummary {
         let activeNightMode = nocturnalFusionMode ?? fusionMode
         let iso = inputDay.dateIso
@@ -2598,17 +2671,21 @@ enum DualSensorFusionEngine {
             var updatedWorkouts = d.workouts.map { w in
                 enrichWorkoutWithWhoop(workout: w, bins: dayBins, rhrRef: rhrRef, maxHr: maxHr, profile: profile)
             }
-            let whoopOnlyWorkouts = detectStandaloneWhoopWorkouts(
-                dateIso: iso,
-                bins: dayBins,
-                existingWorkouts: updatedWorkouts,
-                sleepSpan: sleepSpanClosed,
-                rhrRef: rhrRef,
-                maxHr: maxHr,
-                profile: profile,
-                deviceLabel: deviceLabel,
-                calendar: calendar
-            )
+            let whoopOnlyWorkouts: [EffortEventItem] = (autoWhoopWorkoutDetectionEnabled && !isWhoopOffloadInFlight)
+                ? detectStandaloneWhoopWorkouts(
+                    dateIso: iso,
+                    bins: dayBins,
+                    existingWorkouts: updatedWorkouts,
+                    sleepSpan: sleepSpanClosed,
+                    rhrRef: rhrRef,
+                    maxHr: maxHr,
+                    profile: profile,
+                    deviceLabel: deviceLabel,
+                    healthKitIntradayHr: healthKitIntradayHr,
+                    stepBuckets5m: stepBuckets5m,
+                    calendar: calendar
+                )
+                : []
             if !whoopOnlyWorkouts.isEmpty {
                 updatedWorkouts.append(contentsOf: whoopOnlyWorkouts)
                 updatedWorkouts.sort { ($0.startEpochSec ?? 0) < ($1.startEpochSec ?? 0) }
@@ -2663,7 +2740,7 @@ enum DualSensorFusionEngine {
             }
             let hrrDenom = max(maxHr - rhrRef, 40.0)
             let residualWhoopBins = dayBins.filter { b in
-                guard b.avgHrBpm >= 35.0, (b.offWristSec ?? 0) < 180 else { return false }
+                guard b.avgHrBpm >= 35.0, (b.offWristSec ?? 0) < 180, (b.meanSignalQuality ?? 100) > 50 else { return false }
                 guard !coveredSpans.contains(where: { $0.contains(b.epochSec) }) else { return false }
                 return ((b.avgHrBpm - rhrRef) / hrrDenom) >= 0.34
             }

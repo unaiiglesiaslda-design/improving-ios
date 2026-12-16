@@ -987,6 +987,7 @@ extension ImprovingStore {
             lightsOutByWakeDate: notificationSettings.bedtimeLightsOutEpochByWakeDate,
             autoNapDetectionEnabled: notificationSettings.autoNapDetectionEnabled,
             requireNapConfirmation: notificationSettings.requireNapConfirmation,
+            autoWhoopWorkoutDetectionEnabled: notificationSettings.autoWhoopWorkoutDetectionEnabled,
             todayHeatStressLevel: weatherSnapshot?.heatStressLevel ?? 0,
             clockDriftSeconds: whoopClockDriftSeconds ?? 0,
             calendar: calendar,
