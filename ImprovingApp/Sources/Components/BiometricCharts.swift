@@ -565,8 +565,8 @@ struct SleepSchedule24hDial: View {
         let bedMod = Self.minuteOfDay(from: bedtimeText, fallback: 0)
         let wakeMod = Self.minuteOfDay(from: wakeTimeText, fallback: 450)
         let startDeg = Double(bedMod) / 1440.0 * 360.0 - 90.0
-        var endDeg = Double(wakeMod) / 1440.0 * 360.0 - 90.0
-        if endDeg <= startDeg { endDeg += 360.0 }
+        let rawEndDeg = Double(wakeMod) / 1440.0 * 360.0 - 90.0
+        let endDeg = rawEndDeg <= startDeg ? rawEndDeg + 360.0 : rawEndDeg
         let startRad = startDeg * .pi / 180.0
         let endRad = endDeg * .pi / 180.0
         let badgeRadius: CGFloat = 96.0

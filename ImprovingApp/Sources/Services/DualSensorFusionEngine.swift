@@ -1810,6 +1810,7 @@ enum DualSensorFusionEngine {
             || d.spo2Percent != nil
             || d.workouts.contains(where: { !($0.sourceName?.contains("WHOOP") ?? false) })
         var usedWhoopData = false
+        var whoopContributedVital = (d.sleepSession?.sleepRespSourceLabel?.contains("WHOOP") == true)
 
         // Always evaluate WHOOP standalone sleep when nocturnal bins exist so we can:
         // 1) Respect `.whoopPrimary` (100% WHOOP stability even after opening Apple Health!)
@@ -2612,7 +2613,9 @@ enum DualSensorFusionEngine {
             }
 
             // ── C. OVERNIGHT VITALS FALLBACK (RSA Respiratory Rate & Per-Device / Watch-Calibrated Skin Temp Delta)
-            var whoopContributedVital = (d.sleepSession?.sleepRespSourceLabel?.contains("WHOOP") == true)
+            if d.sleepSession?.sleepRespSourceLabel?.contains("WHOOP") == true {
+                whoopContributedVital = true
+            }
             if d.respRateRpm == nil {
                 let rsaVals = inSleepWindowBins.compactMap(\.rsaRespRpm).filter { (8.5...24.5).contains($0) }
                 if rsaVals.count >= 3, let medRsa = WhoopPhysiologyEngine.robustMedian(rsaVals) {

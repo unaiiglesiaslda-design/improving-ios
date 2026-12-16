@@ -578,7 +578,6 @@ struct HoyScreen: View {
                             avail: avail,
                             visibleHealthKinds: visibleHealthKinds,
                             evalMap: evalMap,
-                            tempAbs: tempAbs,
                             recordedVitals: recordedVitals,
                             outOfRangeCount: outOfRangeCount,
                             cardioAnalysis: cardioAnalysis,
@@ -678,7 +677,6 @@ struct HoyScreen: View {
         avail: DataAvailabilitySnapshot,
         visibleHealthKinds: [HealthMetricKind],
         evalMap: [HealthMetricKind: VitalEvaluation],
-        tempAbs: Double,
         recordedVitals: [VitalEvaluation],
         outOfRangeCount: Int,
         cardioAnalysis: TrainingLoadAnalysis,
@@ -883,7 +881,7 @@ struct HoyScreen: View {
 
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                     ForEach(visibleHealthKinds) { kind in
-                        healthMonitorTile(kind: kind, avail: avail, eval: evalMap[kind] ?? WhoopPhysiologyEngine.evaluateVital(value: 0, bandLow: 0, bandHigh: 1, hasData: false), tempAbs: tempAbs)
+                        healthMonitorTile(kind: kind, avail: avail, eval: evalMap[kind] ?? WhoopPhysiologyEngine.evaluateVital(value: 0, bandLow: 0, bandHigh: 1, hasData: false))
                     }
                 }
 
@@ -1092,8 +1090,7 @@ struct HoyScreen: View {
     private func healthMonitorTile(
         kind: HealthMetricKind,
         avail: DataAvailabilitySnapshot,
-        eval: VitalEvaluation,
-        tempAbs: Double
+        eval: VitalEvaluation
     ) -> some View {
         switch kind {
         case .respiratoryRate:

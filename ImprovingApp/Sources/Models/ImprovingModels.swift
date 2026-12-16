@@ -1882,6 +1882,10 @@ struct NutritionMealItem: Identifiable, Codable, Hashable {
         ingredients = try c.decodeIfPresent([MealIngredientItem].self, forKey: .ingredients)
     }
 
+    var isZeroCalorieCaffeineOnlyDrink: Bool {
+        kcal <= 5 && proteinG == 0 && carbsG == 0 && fatG == 0 && (caffeineMg ?? 0) > 0
+    }
+
     var effectiveFiberG: Double {
         guard !isZeroCalorieCaffeineOnlyDrink else { return 0 }
         return fiberG ?? 0

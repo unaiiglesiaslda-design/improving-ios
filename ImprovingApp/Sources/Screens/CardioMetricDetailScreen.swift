@@ -210,6 +210,7 @@ struct CardioMetricDetailScreen: View {
                 let wCs = ws.compactMap(\.avgCadenceRpm)
                 let cs = !wCs.isEmpty ? wCs : (includeDayAggregates ? (store.activeHistory[iso]?.avgCadenceRpm.map { [$0] } ?? []) : [])
                 return cs.isEmpty ? 0 : (cs.reduce(0, +) / Double(cs.count))
+            default:
                 return Double(ws.reduce(0) { $0 + $1.durationMin }) / 60.0
             }
         }
@@ -966,7 +967,7 @@ struct CardioMetricDetailScreen: View {
                                 Text(domTitle)
                                     .font(ImprovingFont.displayLarge(26))
                                     .foregroundColor(grandTotal > 0 ? BevelColors.textPrimary : BevelColors.textMuted)
-                                Text(rec.map { formatShortDate($0.dateIso) } ?? formatShortDate(store.selectedDateIso))
+                                Text(formatShortDate(store.selectedDateIso))
                                     .font(ImprovingFont.caption(13.5))
                                     .foregroundColor(BevelColors.textSecondary)
                             }
@@ -1143,7 +1144,7 @@ struct CardioMetricDetailScreen: View {
                                 Text(totalM > 0 ? "Zona \(activeIdx)" : "Sin datos")
                                     .font(ImprovingFont.displayLarge(28))
                                     .foregroundColor(totalM > 0 ? BevelColors.textPrimary : BevelColors.textMuted)
-                                Text(rec.map { formatShortDate($0.dateIso) } ?? formatShortDate(store.selectedDateIso))
+                                Text(formatShortDate(store.selectedDateIso))
                                     .font(ImprovingFont.caption(13.5))
                                     .foregroundColor(BevelColors.textSecondary)
                             }

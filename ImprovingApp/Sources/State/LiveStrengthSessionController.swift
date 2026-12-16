@@ -1365,7 +1365,7 @@ final class LiveStrengthSessionController {
         activeSensorsBadge = coordinator.activeSensorsLabel
     }
 
-    private func updateLiveHeartRate(_ bpm: Int, zoneOverride: Int?) {
+    func updateLiveHeartRate(_ bpm: Int, zoneOverride: Int?) {
         liveHrBpm = bpm
         if bpm > sessionPeakHrBpm {
             sessionPeakHrBpm = bpm
