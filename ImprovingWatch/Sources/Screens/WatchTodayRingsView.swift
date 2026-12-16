@@ -478,7 +478,7 @@ struct WatchHomeDashboardView: View {
         let spo2Val = liveHr.latestSpo2Pct
         let slpTxt = (!isStale ? snap?.sleepDurationText : nil)
         let cleanSleep = (slpTxt == nil || slpTxt == "--") ? "—" : slpTxt!
-        let sleepHoursVal: Double? = (!isStale ? snap?.sleepDetail?.asleepMinutes.map { Double($0) / 60.0 } : nil)
+        let sleepHoursVal: Double? = (!isStale ? (snap?.sleepDetail?.asleepMinutes).flatMap { $0 > 0 ? Double($0) / 60.0 : nil } : nil)
 
         func evalBand(_ val: Double?, low: Double, high: Double, higherBetter: Bool? = nil) -> (label: String, severity: String) {
             guard let v = val else { return ("Sin datos", "nodata") }
