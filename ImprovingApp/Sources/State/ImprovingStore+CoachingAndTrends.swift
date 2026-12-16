@@ -158,6 +158,8 @@ extension ImprovingStore {
             if let t = wristTempAbsoluteC {
                 let dStr = d?.wristTempDeltaC.map { String(format: " (desviación %+.1f °C)", locale: Locale(identifier: "es_ES"), $0) } ?? ""
                 facts.append(String(format: "Temperatura muñeca %.1f °C%@", locale: Locale(identifier: "es_ES"), t, dStr))
+            } else if av.hasTempData, let td = d?.wristTempDeltaC {
+                facts.append(String(format: "Desviación térmica basal nocturna %+.1f °C", locale: Locale(identifier: "es_ES"), td))
             }
             if dayOffset == 0, let w = weatherSnapshot {
                 facts.append("Clima y recuperación (\(w.cityName)): \(w.recoveryImpactSummary)")
@@ -522,8 +524,9 @@ extension ImprovingStore {
         let window = trailingCalendarSummaries(days: 14)
         let bmr = Double(WhoopPhysiologyEngine.computeBmrKcalPerDay(profile: userProfile))
         let workoutMinToday: Double? = workoutsToday.isEmpty ? nil : Double(workoutsToday.reduce(0) { $0 + $1.durationMin })
-        let totalEnergyToday: Double? = currentDaySummary?.activeKcal.map { Double($0) + bmr }
-        let perfDeltaToday: Double? = (currentDaySummary?.strainPct != nil && currentDaySummary?.recoveryPct != nil)
+        let hasEnergyToday = currentDaySummary?.activeKcal != nil || currentDaySummary?.basalKcal != nil || !workoutsToday.isEmpty
+        let totalEnergyToday: Double? = hasEnergyToday ? Double(burnedCalories(for: selectedDateIso)) : nil
+        let perfDeltaToday: Double? = (currentDaySummary?.strainPct != nil && validRecoveryPct(for: currentDaySummary) != nil)
             ? Double(strainPercent) - (optimalEffortRange.lowerBound * 100.0 + optimalEffortRange.upperBound * 100.0) / 2.0
             : nil
 
@@ -559,7 +562,10 @@ extension ImprovingStore {
                 id: "t_kcal", title: "Energía total",
                 currentValue: totalEnergyToday,
                 valueFormatter: { "\(Int($0.rounded()))" }, unitText: "kcal",
-                series: window.map { $0.summary?.activeKcal.map { Double($0) + bmr } },
+                series: window.map { item in
+                    guard let s = item.summary, (s.activeKcal != nil || s.basalKcal != nil || !s.workouts.isEmpty) else { return nil }
+                    return Double(burnedCalories(for: item.iso))
+                },
                 bandLow: bmr + 300, bandHigh: bmr + 1100, lineColorHex: 0xEC7D42,
                 detailNote: "Suma de metabolismo basal y energía activa registrada."
             ),
@@ -576,7 +582,7 @@ extension ImprovingStore {
                 currentValue: perfDeltaToday,
                 valueFormatter: { String(format: "%+.0f", $0) }, unitText: "%",
                 series: window.map { item in
-                    guard let st = item.summary?.strainPct, item.summary?.recoveryPct != nil else { return nil }
+                    guard let st = item.summary?.strainPct, validRecoveryPct(for: item.summary) != nil else { return nil }
                     let r = personalizedEffortTarget(for: item.iso, includeCardioLoad: false).range
                     return Double(st) - (r.lowerBound + r.upperBound) * 50.0
                 },
@@ -588,21 +594,26 @@ extension ImprovingStore {
 
     /// Returns Bevel-style 60-day personal normal range for a Health Monitor vital (falling back to clinical
     /// age/sex/height/weight norms when fewer than 5 real readings exist in the trailing 60-day window).
-    func personalVitalNormalBand(for kind: HealthMetricKind) -> (low: Double, high: Double, isPersonal: Bool) {
+    func personalVitalNormalBand(for kind: HealthMetricKind, endingAtDateIso dateIso: String? = nil) -> (low: Double, high: Double, isPersonal: Bool) {
         ensureDerivedCacheFresh(observing: [.biometrics])
-        if let hit = cachedVitalBands[kind] {
+        if dateIso == nil, let hit = cachedVitalBands[kind] {
             return hit
         }
         let activeMethod = hrvCalculationMethod
-        let window = trailingCalendarSummaries(days: activeMethod.baselineWindowDays)
+        if kind == .wristTemperature && wristTempRelativeHistoryOnly {
+            let relBand = (-0.6, 0.6, false)
+            if dateIso == nil { cachedVitalBands[kind] = relBand }
+            return relBand
+        }
+        let endDate = dateIso.flatMap { isoFormatter.date(from: $0) }
+        let window = trailingCalendarSummaries(days: activeMethod.baselineWindowDays, endingAt: endDate)
         let extractor: (RealBiometricDaySummary) -> Double? = { d in
             switch kind {
             case .respiratoryRate: return d.respRateRpm
             case .restingHeartRate: return d.restingHrBpm
             case .hrv: return d.hrvMs
             case .oxygenSaturation: return d.spo2Percent
-            case .wristTemperature:
-                return d.wristTempAbsoluteC ?? d.wristTempDeltaC.map { AppleHealthExportImporter.round1(35.8 + $0) }
+            case .wristTemperature: return d.wristTempAbsoluteC
             case .sleepDuration:
                 return d.hasRecordedSleep ? d.asleepMinutes.map { Double($0) / 60.0 } : nil
             }
@@ -616,7 +627,7 @@ extension ImprovingStore {
             profile: userProfile,
             method: activeMethod
         )
-        cachedVitalBands[kind] = band
+        if dateIso == nil { cachedVitalBands[kind] = band }
         return band
     }
 
@@ -670,13 +681,18 @@ extension ImprovingStore {
             ),
             buildTrendItem(
                 id: "r_temp", title: "Temperatura de la muñeca",
-                currentValue: wristTempAbsoluteC,
-                valueFormatter: { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) }, unitText: "°C",
+                currentValue: wristTempRelativeHistoryOnly ? currentDaySummary?.wristTempDeltaC : wristTempAbsoluteC,
+                valueFormatter: { [isRel = wristTempRelativeHistoryOnly] val in
+                    String(format: isRel ? "%+.1f" : "%.1f", locale: Locale(identifier: "es_ES"), val)
+                },
+                unitText: wristTempRelativeHistoryOnly ? "°C Δ" : "°C",
                 series: window.map { item in
-                    item.summary?.wristTempAbsoluteC ?? item.summary?.wristTempDeltaC.map { 35.8 + $0 }
+                    wristTempRelativeHistoryOnly ? item.summary?.wristTempDeltaC : item.summary?.wristTempAbsoluteC
                 },
                 bandLow: tempBand.low, bandHigh: tempBand.high, lineColorHex: 0x3BD671,
-                detailNote: "Temperatura media de la piel durante la noche anterior."
+                detailNote: wristTempRelativeHistoryOnly
+                    ? "Desviación térmica relativa de la piel respecto a tu línea base nocturna."
+                    : "Temperatura media de la piel durante la noche anterior."
             )
         ]
     }
@@ -742,7 +758,10 @@ extension ImprovingStore {
                 id: "s_cons", title: "Consistencia horaria",
                 currentValue: sleepConsistencyPct.map { Double($0) },
                 valueFormatter: { "\(Int($0.rounded()))" }, unitText: "%",
-                series: window.map { _ in sleepConsistencyPct.map { Double($0) } },
+                series: window.map { item in
+                    guard let dt = isoFormatter.date(from: item.iso), item.summary?.hasRecordedSleep == true else { return nil }
+                    return sleepConsistencyPercent(on: dt).map { Double($0) }
+                },
                 bandLow: 75, bandHigh: 100, lineColorHex: 0x60A5FA,
                 detailNote: "Regularidad de tu hora de acostarte y despertarte en los últimos días (estilo WHOOP)."
             ),
@@ -789,11 +808,13 @@ extension ImprovingStore {
                         if !byEpoch.isEmpty {
                             night = byEpoch
                         } else {
-                            let sMin = Int((stEp % 86400) / 60)
-                            let eMin = Int((enEp % 86400) / 60)
-                            night = s.stressSamples5m.filter { pt in
-                                sMin <= eMin ? (pt.minuteOfDay >= sMin && pt.minuteOfDay <= eMin) : (pt.minuteOfDay >= sMin || pt.minuteOfDay <= eMin)
-                            }.map(\.value)
+                            let cal = Calendar.current
+                            let sc = cal.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(stEp)))
+                            let ec = cal.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(enEp)))
+                            let sMin = (sc.hour ?? 0) * 60 + (sc.minute ?? 0)
+                            let eMin = (ec.hour ?? 0) * 60 + (ec.minute ?? 0)
+                            let clampedS = sMin > eMin ? 0 : sMin
+                            night = s.stressSamples5m.filter { $0.minuteOfDay >= clampedS && $0.minuteOfDay <= max(eMin, clampedS + 30) }.map(\.value)
                         }
                     } else {
                         night = s.stressSamples5m.filter { $0.minuteOfDay < 480 }.map(\.value)
@@ -817,7 +838,13 @@ extension ImprovingStore {
         case "t_day_hr":
             return { $0.liveHrBpm.map { Double($0) } }
         case "t_kcal":
-            return { $0.activeKcal.map { Double($0) + bmr } }
+            return { [weak self] d in
+                guard d.activeKcal != nil || d.basalKcal != nil || !d.workouts.isEmpty else { return nil }
+                if let self {
+                    return Double(self.burnedCalories(for: d.dateIso))
+                }
+                return Double((d.basalKcal ?? Int(bmr)) + (d.activeKcal ?? 0))
+            }
         case "t_steps":
             return { $0.stepsCount.map { Double($0) } }
         case "t_perf":
@@ -840,7 +867,8 @@ extension ImprovingStore {
         case "r_spo2":
             return { $0.spo2Percent }
         case "r_temp":
-            return { $0.wristTempAbsoluteC ?? $0.wristTempDeltaC.map { AppleHealthExportImporter.round1(35.8 + $0) } }
+            let relOnly = wristTempRelativeHistoryOnly
+            return { relOnly ? $0.wristTempDeltaC : $0.wristTempAbsoluteC }
         case "s_score":
             return { [weak self] d in
                 guard let self else { return d.hasRecordedSleep ? d.sleepPct.map { Double($0) } : nil }
@@ -856,6 +884,11 @@ extension ImprovingStore {
             return { $0.hasRecordedSleep ? $0.sleepSession?.hrDipPct : nil }
         case "s_eff":
             return { $0.hasRecordedSleep ? $0.sleepSession?.efficiencyPct.map { Double($0) } : nil }
+        case "s_cons":
+            return { [weak self] d in
+                guard let self, d.hasRecordedSleep, let dt = self.isoFormatter.date(from: d.dateIso) else { return nil }
+                return self.sleepConsistencyPercent(on: dt).map { Double($0) }
+            }
         case "s_lat":
             return { $0.hasRecordedSleep ? $0.sleepSession?.latencyMinutes.map { Double($0) } : nil }
         case "st_score":
@@ -863,7 +896,26 @@ extension ImprovingStore {
         case "st_sleep":
             return { d in
                 guard !d.stressSamples5m.isEmpty else { return nil }
-                let night = d.stressSamples5m.filter { $0.minuteOfDay < 480 }.map(\.value)
+                let night: [Double]
+                if let sess = d.sleepSession, let stEp = sess.startEpochSec, let enEp = sess.endEpochSec, enEp > stEp {
+                    let byEpoch = d.stressSamples5m.filter { pt in
+                        guard let ep = pt.epochSec else { return false }
+                        return ep >= stEp && ep <= enEp
+                    }.map(\.value)
+                    if !byEpoch.isEmpty {
+                        night = byEpoch
+                    } else {
+                        let cal = Calendar.current
+                        let sc = cal.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(stEp)))
+                        let ec = cal.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(enEp)))
+                        let sMin = (sc.hour ?? 0) * 60 + (sc.minute ?? 0)
+                        let eMin = (ec.hour ?? 0) * 60 + (ec.minute ?? 0)
+                        let clampedS = sMin > eMin ? 0 : sMin
+                        night = d.stressSamples5m.filter { $0.minuteOfDay >= clampedS && $0.minuteOfDay <= max(eMin, clampedS + 30) }.map(\.value)
+                    }
+                } else {
+                    night = d.stressSamples5m.filter { $0.minuteOfDay < 480 }.map(\.value)
+                }
                 guard !night.isEmpty else { return nil }
                 return night.reduce(0, +) / Double(night.count)
             }
@@ -904,7 +956,7 @@ extension ImprovingStore {
             case .restingHeartRate: summary?.restingHrBpm
             case .hrv: summary?.hrvMs
             case .oxygenSaturation: summary?.spo2Percent
-            case .wristTemperature: summary?.wristTempAbsoluteC ?? summary?.wristTempDeltaC.map { AppleHealthExportImporter.round1(35.8 + $0) }
+            case .wristTemperature: wristTempRelativeHistoryOnly ? summary?.wristTempDeltaC : summary?.wristTempAbsoluteC
             case .sleepDuration: (summary?.hasRecordedSleep == true) ? summary?.asleepMinutes.map { Double($0) / 60.0 } : nil
             }
             values.append(v)

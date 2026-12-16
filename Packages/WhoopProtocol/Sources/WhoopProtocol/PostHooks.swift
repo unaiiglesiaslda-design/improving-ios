@@ -241,7 +241,7 @@ func registerPostHooks() {
             while o < pay.count - 3 {
                 let v = UInt32(pay[o]) | (UInt32(pay[o + 1]) << 8)
                     | (UInt32(pay[o + 2]) << 16) | (UInt32(pay[o + 3]) << 24)
-                if v >= 1_600_000_000 && v <= 1_800_000_000 {
+                if v >= 1_600_000_000 && v <= 2_200_000_000 {
                     seen.insert(v)
                 }
                 o += 1

@@ -495,20 +495,22 @@ enum OrthostaticTestEvaluator {
             return ((maxAround30 / minAround15) * 100.0).rounded() / 100.0
         }()
 
+        let roundedDelta = Int(deltaHr.rounded())
+        let deltaLabel = roundedDelta >= 0 ? "+\(roundedDelta)" : "\(roundedDelta)"
         let verdict: OrthostaticCnsVerdict
         let interp: String
         if deltaHr >= 26.0 || (ratio3015 != nil && ratio3015! < 1.00 && deltaHr >= 20.0) {
             verdict = .sympatheticOverload
-            interp = "Subida ortostática elevada (+\(Int(deltaHr.rounded())) ppm): posible sobrecarga simpática, falta de sueño o deshidratación. Prioriza volumen moderado e hidratación."
+            interp = "Subida ortostática elevada (\(deltaLabel) ppm): posible sobrecarga simpática, falta de sueño o deshidratación. Prioriza volumen moderado e hidratación."
         } else if deltaHr <= 5.0 && (supRmssd ?? 50.0) < 25.0 {
             verdict = .parasympatheticFatigue
-            interp = "Respuesta ortostática aplanada (+\(Int(deltaHr.rounded())) ppm) con VFC baja: signo clásico de fatiga acumulada del SNC. Ideal día de descarga o Zona 2 suave."
+            interp = "Respuesta ortostática aplanada (\(deltaLabel) ppm) con VFC baja: signo clásico de fatiga acumulada del SNC. Ideal día de descarga o Zona 2 suave."
         } else if deltaHr <= 19.0 && (ratio3015 ?? 1.06) >= 1.03 {
             verdict = .optimal
-            interp = "Respuesta barorrefleja limpia (+\(Int(deltaHr.rounded())) ppm): sistema nervioso autónomo equilibrado y listo para carga intensa o VBT."
+            interp = "Respuesta barorrefleja limpia (\(deltaLabel) ppm): sistema nervioso autónomo equilibrado y listo para carga intensa o VBT."
         } else {
             verdict = .moderateFatigue
-            interp = "Respuesta ortostática intermedia (+\(Int(deltaHr.rounded())) ppm): toleras entreno normal, vigilando fatiga y descansos entre series."
+            interp = "Respuesta ortostática intermedia (\(deltaLabel) ppm): toleras entreno normal, vigilando fatiga y descansos entre series."
         }
 
         return OrthostaticTestRecord(

@@ -99,10 +99,11 @@ struct DiarioScreen: View {
             AutoDiarioRow(id: "a_noise", emoji: "🔊", title: "Ruido al dormir de 50+ dB", state: store.automaticHabitState(id: "a_noise", day: curSummary)),
         ]
 
-        // Real 7-day calendar strip ending today + tomorrow preview
+        // Real 7-day calendar strip sliding cleanly with selectedDate
         let cal = Calendar.current
         let todayStart = cal.startOfDay(for: Date())
-        let stripOffsets = [-5, -4, -3, -2, -1, 0, 1]
+        let stripShift = store.dayOffset > 5 ? (store.dayOffset - 3) : 0
+        let stripOffsets = Array((-5 - stripShift)...(1 - stripShift))
         let wdFmt = AppFormatters.weekdayShortEs
         let shortDayFmt = AppFormatters.dMMM
         let prevNightDate = cal.date(byAdding: .day, value: -1, to: store.selectedDate) ?? store.selectedDate
@@ -918,7 +919,7 @@ struct JournalInsightsScreen: View {
                                             .foregroundColor(BevelColors.textMuted)
                                     }
                                 }
-                                Text("No aparece ninguna métrica calculada porque todavía no has rellenado el formulario de tu Diario. Marca ✓ en verde o ✕ en rojo en tus hábitos cada día; al completar 30 días reales calcularemos el impacto exacto de cada hábito sobre tu \(target == .sleep ? "sueño" : "recuperación").")
+                                Text("No aparece ninguna métrica calculada porque todavía no has rellenado el formulario de tu Diario. Marca ✓ en verde o ✕ en rojo en tus hábitos cada día; al completar 30 días reales calcularemos el impacto exacto de cada hábito sobre tu \(target.rawValue.lowercased()).")
                                     .font(ImprovingFont.body(13.5))
                                     .foregroundColor(BevelColors.textSecondary)
                                     .fixedSize(horizontal: false, vertical: true)

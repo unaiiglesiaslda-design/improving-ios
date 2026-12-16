@@ -1687,8 +1687,7 @@ final class AppleHealthExportImporterTests: XCTestCase {
         let shifted24 = try XCTUnwrap(resDelta.days["2026-11-24"])
         XCTAssertEqual(shifted25.wristTempDeltaC ?? 0, -0.4, accuracy: 0.05)
         XCTAssertEqual(shifted24.wristTempDeltaC ?? 0, 0.3, accuracy: 0.05)
-        XCTAssertNotNil(shifted25.wristTempAbsoluteC)
-        XCTAssertEqual(shifted25.wristTempAbsoluteC ?? 0, 35.4, accuracy: 0.1)
+        XCTAssertNil(shifted25.wristTempAbsoluteC)
     }
 
     @MainActor

@@ -76,8 +76,8 @@ enum DualSensorFusionEngine {
             let rawMod = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
             let binMod = min(max((rawMod / 5) * 5, 0), 1435)
             let offset = min(max(rawMod - binMod, 0), 4)
-            let dayStart = Int64(calendar.startOfDay(for: dt).timeIntervalSince1970)
-            return (iso, binMod, offset, dayStart + Int64(binMod * 60))
+            let binEpoch = Int64(unixSec - ((unixSec % 300 + 300) % 300))
+            return (iso, binMod, offset, binEpoch)
         }
 
         // Build historical off-wrist mask from WHOOP 4.0 `skin_contact@55` (`0 = off-wrist`) AND
@@ -270,12 +270,14 @@ enum DualSensorFusionEngine {
             tempByKey[info.iso] = dayMap
         }
 
-        // Accumulate step counter deltas (WHOOP 5 / future firmware)
+        // Accumulate step counter deltas (WHOOP 5 / future firmware, UInt16 wraparound-safe)
         let sortedSteps = streams.steps.filter { isPlausibleTs($0.ts) }.sorted { $0.ts < $1.ts }
         var stepsByKey: [String: [Int: (delta: Int, binEpoch: Int64)]] = [:]
         if sortedSteps.count >= 2 {
             for i in 1..<sortedSteps.count {
-                let diff = sortedSteps[i].counter - sortedSteps[i - 1].counter
+                let prevC = sortedSteps[i - 1].counter
+                let curC = sortedSteps[i].counter
+                let diff = curC >= prevC ? (curC - prevC) : ((65_536 - prevC) + curC)
                 guard diff > 0 && diff < 2_000 else { continue }
                 let info = dayAndBin(for: sortedSteps[i].ts)
                 var dayMap = stepsByKey[info.iso] ?? [:]
@@ -593,16 +595,23 @@ enum DualSensorFusionEngine {
                         if let ow = incomingOffWristSec {
                             existing.offWristSec = min(300, max(existing.offWristSec ?? 0, ow))
                         }
-                        if let sq = incomingMeanSigQual {
+                        if let sq = incomingMeanSigQual, let sqEntry = sigQualEntry, sqEntry.count > 0 {
                             if let oldSq = existing.meanSignalQuality {
-                                existing.meanSignalQuality = (oldSq + sq) / 2
+                                let oldW = max(existing.hrSampleCount, 1)
+                                let newW = max(sqEntry.count, 1)
+                                existing.meanSignalQuality = Int(((Double(oldSq * oldW) + Double(sq * newW)) / Double(oldW + newW)).rounded())
                             } else {
                                 existing.meanSignalQuality = sq
                             }
                         }
                         if opticalQualityDropout {
-                            existing.rmssdMs = nil
-                            existing.rrBeatCount = 0
+                            let existingWasTrustedClean = existing.rmssdMs != nil
+                                && existing.rrBeatCount >= 10
+                                && (existing.meanSignalQuality ?? 100) > 50
+                            if !existingWasTrustedClean {
+                                existing.rmssdMs = nil
+                                existing.rrBeatCount = 0
+                            }
                         }
                         if isHistoricalOffload { existing.isHistoricalAuthoritative = true }
                         bin = existing
@@ -2268,7 +2277,11 @@ enum DualSensorFusionEngine {
                     sess.sleepRespSamples = watchResp
                 }
                 if !sess.sleepRespSamples.isEmpty {
-                    sess.sleepRespSourceLabel = "Apple Watch"
+                    if let curSrc = sess.sleepRespSourceLabel, curSrc.contains("WHOOP") {
+                        // Keep WHOOP RSA label when samples already came from WHOOP
+                    } else {
+                        sess.sleepRespSourceLabel = "Apple Watch"
+                    }
                 } else {
                     let whoopRsaPts = inSleepWindowBins.compactMap { b -> TimedBiometricPoint? in
                         guard let rsa = b.rsaRespRpm, (8.5...24.5).contains(rsa) else { return nil }
@@ -2526,20 +2539,24 @@ enum DualSensorFusionEngine {
             }
 
             // ── C. OVERNIGHT VITALS FALLBACK (RSA Respiratory Rate & Per-Device / Watch-Calibrated Skin Temp Delta)
+            var whoopContributedVital = (d.sleepSession?.sleepRespSourceLabel?.contains("WHOOP") == true)
             if d.respRateRpm == nil {
                 let rsaVals = inSleepWindowBins.compactMap(\.rsaRespRpm).filter { (8.5...24.5).contains($0) }
                 if rsaVals.count >= 3, let medRsa = WhoopPhysiologyEngine.robustMedian(rsaVals) {
                     d.respRateRpm = AppleHealthExportImporter.round1(medRsa)
                     usedWhoopData = true
+                    whoopContributedVital = true
                 }
             }
 
             if d.wristTempDeltaC == nil && d.wristTempAbsoluteC == nil {
                 let tempRaws = inSleepWindowBins.compactMap(\.skinTempRawMedian)
-                if tempRaws.count >= 3 {
+                let fallbackBaseRaw: Double? = (deviceFamily == .whoop5)
+                    ? priorWhoopSkinTempRawBaseline
+                    : (priorWhoopSkinTempRawBaseline ?? whoop4AnchorRaw)
+                if tempRaws.count >= 3, let baselineRaw = fallbackBaseRaw {
                     let sortedR = tempRaws.sorted()
                     let nightRaw = Double(sortedR[sortedR.count / 2])
-                    let baselineRaw = priorWhoopSkinTempRawBaseline ?? whoop4AnchorRaw
                     let delta: Double
                     if deviceFamily == .whoop4, let calSlope = whoop4TempSlopeCPerRaw, calSlope > 0 {
                         delta = (nightRaw - baselineRaw) * calSlope
@@ -2551,22 +2568,31 @@ enum DualSensorFusionEngine {
                     if abs(delta) <= 4.0 {
                         d.wristTempDeltaC = AppleHealthExportImporter.round1(delta)
                         usedWhoopData = true
+                        whoopContributedVital = true
                     }
                 }
             }
         }
 
-        // Latest daytime HR from WHOOP if missing
-        if d.liveHrBpm == nil, let lastBin = dayBins.last(where: { $0.avgHrBpm >= 35.0 }) {
-            d.liveHrBpm = Int(lastBin.avgHrBpm.rounded())
-            usedWhoopData = true
+        let sleepSpanClosed: ClosedRange<Int64>? = (sleepStartEp != nil && sleepEndEp != nil && sleepEndEp! > sleepStartEp!)
+            ? (sleepStartEp!...sleepEndEp!)
+            : nil
+
+        // Daytime awake mean HR fallback from WHOOP if Watch daytime mean is missing
+        if d.liveHrBpm == nil {
+            let awakeHrs = dayBins.compactMap { b -> Double? in
+                guard b.avgHrBpm >= 35.0, (b.offWristSec ?? 0) < 180 else { return nil }
+                if let sp = sleepSpanClosed, sp.contains(b.epochSec) { return nil }
+                return b.avgHrBpm
+            }
+            if awakeHrs.count >= 3 {
+                d.liveHrBpm = Int((awakeHrs.reduce(0, +) / Double(awakeHrs.count)).rounded())
+                usedWhoopData = true
+            }
         }
 
         // ── D. WORKOUTS: Heal Watch Partial Dropouts + Auto-Detect WHOOP-Only Workouts (1 Hz Histogram Zones!)
         let rhrRef = d.restingHrBpm ?? restingHrHint
-        let sleepSpanClosed: ClosedRange<Int64>? = (sleepStartEp != nil && sleepEndEp != nil && sleepEndEp! > sleepStartEp!)
-            ? (sleepStartEp!...sleepEndEp!)
-            : nil
 
         if !dayBins.isEmpty {
             var updatedWorkouts = d.workouts.map { w in
@@ -2635,8 +2661,11 @@ enum DualSensorFusionEngine {
                     }
                 }
             }
+            let hrrDenom = max(maxHr - rhrRef, 40.0)
             let residualWhoopBins = dayBins.filter { b in
-                b.avgHrBpm >= 35.0 && !coveredSpans.contains(where: { $0.contains(b.epochSec) })
+                guard b.avgHrBpm >= 35.0, (b.offWristSec ?? 0) < 180 else { return false }
+                guard !coveredSpans.contains(where: { $0.contains(b.epochSec) }) else { return false }
+                return ((b.avgHrBpm - rhrRef) / hrrDenom) >= 0.34
             }
             let residualWhoopSec6 = karvonenZoneSeconds6(from: residualWhoopBins, rhrRef: rhrRef, maxHr: maxHr)
             let whoopDayBinSet = Set(dayBins.filter { $0.avgHrBpm >= 35.0 }.map { min(max($0.minuteOfDay / 5, 0), 287) })
@@ -2855,15 +2884,11 @@ enum DualSensorFusionEngine {
             }
         }
 
-        // ── F. STEPS FALLBACK (WHOOP 5 steps; daylightMinutes stays strictly real Apple Watch `timeInDaylight`!)
+        // ── F. STEPS FALLBACK (WHOOP 5 steps ONLY when Watch/HealthKit recorded 0; daylightMinutes stays Watch-only)
         let whoopStepsTotal = dayBins.compactMap(\.stepDelta).reduce(0, +)
-        if whoopStepsTotal > 0 {
-            if let existingSteps = d.stepsCount {
-                d.stepsCount = max(existingSteps, whoopStepsTotal)
-            } else {
-                d.stepsCount = whoopStepsTotal
-                usedWhoopData = true
-            }
+        if whoopStepsTotal > 0 && (d.stepsCount ?? 0) == 0 {
+            d.stepsCount = whoopStepsTotal
+            usedWhoopData = true
         }
 
         // ── G. PROVENANCE & CROSS-DEVICE CONCORDANCE DIAGNOSTICS
@@ -2892,17 +2917,24 @@ enum DualSensorFusionEngine {
             let diffStr = String(format: "%.1f", locale: Locale(identifier: "es_ES"), abs(wr - whr))
             divergenceParts.append("FCR Δ\(diffStr) ppm (Watch vs \(deviceLabel))")
         }
-        let hrvSrc = d.hrvSourceDeviceLabel ?? (whoopMeasuredOvernightHrv != nil ? "\(deviceLabel) BLE" : "Apple Watch")
+        let hrvSrc = d.hrvSourceDeviceLabel
+            ?? (whoopMeasuredOvernightHrv != nil ? "\(deviceLabel) BLE" : (d.hrvMs != nil ? "Apple Watch" : "Sin datos"))
         let rhrSrc = resolvedMorningLock?.rhrSourceLabel
             ?? ((whoopMeasuredOvernightRhr != nil && (activeNightMode != .appleWatchPrimary || d.watchBaselineRhrBpm == nil))
                 ? "\(deviceLabel) BLE"
                 : (d.watchBaselineRhrBpm != nil ? "Apple Watch" : "Sin datos"))
         let sleepSrc = d.sleepSourceLabel ?? (d.hasRecordedSleep ? "Apple Watch" : "Sin sueño")
+        let watchHadVitals = (watchRaw?.spo2Percent != nil) || (watchRaw?.wristTempAbsoluteC != nil) || (watchRaw?.respRateRpm != nil)
         let vitalsSrc: String = {
-            if d.spo2Percent != nil || d.wristTempAbsoluteC != nil {
-                return usedWhoopData ? "Apple Watch + \(deviceLabel)" : "Apple Watch"
-            }
-            return usedWhoopData ? "\(deviceLabel) BLE" : "Sin vitales"
+            if watchHadVitals && whoopContributedVital { return "Apple Watch + \(deviceLabel)" }
+            if whoopContributedVital { return "\(deviceLabel) BLE" }
+            if watchHadVitals { return "Apple Watch" }
+            return "Sin vitales"
+        }()
+        let recSrc: String = {
+            guard d.hasRecordedSleep else { return "Pendiente" }
+            if usedWhoopData && usedWatchData && d.hrvMs != nil { return "Fusión Dual (\(hrvSrc))" }
+            return hrvSrc
         }()
         let lockSummaryStr: String? = resolvedMorningLock.map { lock in
             let timeStr = AppFormatters.hhmmString(from: Date(timeIntervalSince1970: lock.lockedAtEpoch), calendar: calendar)
@@ -2921,7 +2953,7 @@ enum DualSensorFusionEngine {
             hrvSource: hrvSrc,
             hrvCascadeLevel: hrvCascadeLevel,
             rhrSource: rhrSrc,
-            recoverySource: usedWhoopData && usedWatchData ? "Fusión Dual (\(hrvSrc))" : hrvSrc,
+            recoverySource: recSrc,
             vitalsSource: vitalsSrc,
             stressSource: d.stressSourceLabel ?? (usedWhoopData ? "\(deviceLabel) BLE" : "Apple Watch"),
             whoopNightCoveragePct: d.whoopNightCoveragePct,

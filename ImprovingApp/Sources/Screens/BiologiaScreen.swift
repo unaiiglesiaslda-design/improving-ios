@@ -419,6 +419,9 @@ struct BiologiaScreen: View {
                     }
 
                     if let avgH = meanHrv, avgH > 2.0 {
+                        let hrvMin = min(20.0, floor(max(min(avgH, norms.hrvLowMs) - 5.0, 5.0) / 5.0) * 5.0)
+                        let hrvMax = max(130.0, ceil((max(avgH, norms.hrvHighMs) + 15.0) / 10.0) * 10.0)
+                        let hrvSpan = max(hrvMax - hrvMin, 20.0)
                         bioCategoryCard(
                             id: "autonomic",
                             icon: "waveform.path.ecg",
@@ -432,13 +435,13 @@ struct BiologiaScreen: View {
                             BioDotRangeSlider(
                                 title: "VFC media (30 d)",
                                 valueLabel: String(format: "%.1f ms", locale: Locale(identifier: "es_ES"), avgH),
-                                minLabel: "20 ms",
-                                maxLabel: "130 ms",
+                                minLabel: "\(Int(hrvMin)) ms",
+                                maxLabel: "\(Int(hrvMax)) ms",
                                 deltaText: sliderDeltaNumber(bioEval.autonomicDelta),
                                 deltaUnit: "años",
-                                positionFrac: min(max((avgH - 20.0) / 110.0, 0.04), 0.96),
-                                fillStartFrac: min(max((norms.hrvLowMs - 20.0) / 110.0, 0.12), 0.72),
-                                fillEndFrac: min(max((norms.hrvHighMs - 20.0) / 110.0, 0.35), 0.94),
+                                positionFrac: min(max((avgH - hrvMin) / hrvSpan, 0.04), 0.96),
+                                fillStartFrac: min(max((norms.hrvLowMs - hrvMin) / hrvSpan, 0.12), 0.72),
+                                fillEndFrac: min(max((norms.hrvHighMs - hrvMin) / hrvSpan, 0.35), 0.94),
                                 accentColor: BevelColors.greenPrimary,
                                 deltaColor: impactColor(bioEval.autonomicDelta)
                             )

@@ -205,6 +205,7 @@ private struct Circadian24hTimelineBar: View {
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width
+            let isTodayIso = snapshot.dateIso == AppFormatters.isoDayString(from: Date())
             let nowComps = Calendar.current.dateComponents([.hour, .minute], from: Date())
             let nowFrac = CGFloat((nowComps.hour ?? 12) * 60 + (nowComps.minute ?? 0)) / 1440.0
 
@@ -230,11 +231,13 @@ private struct Circadian24hTimelineBar: View {
                     .frame(width: 10, height: 10)
                     .offset(x: max(0, min(w - 10, w * CGFloat(snapshot.dlmoMinuteOfDay) / 1440.0 - 5)))
 
-                // Current time vertical cursor
-                Capsule()
-                    .fill(BevelColors.textPrimary)
-                    .frame(width: 2.5, height: 34)
-                    .offset(x: max(0, min(w - 2.5, w * nowFrac - 1.25)))
+                // Current time vertical cursor (only on today's timeline)
+                if isTodayIso {
+                    Capsule()
+                        .fill(BevelColors.textPrimary)
+                        .frame(width: 2.5, height: 34)
+                        .offset(x: max(0, min(w - 2.5, w * nowFrac - 1.25)))
+                }
             }
             .frame(maxHeight: .infinity)
         }
@@ -357,7 +360,9 @@ struct VagalResonanceBiofeedbackSheet: View {
                         // Live Beat-to-Beat RSA Heart Rate Oscillation Curve
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Text("OSCILACIÓN CARDÍACA RSA EN DIRECTO (PPG 437 Hz)")
+                                Text((telemetry.isLiveOpticalStreaming || store.preferredWhoopModel == .whoop4)
+                                     ? "OSCILACIÓN CARDÍACA RSA EN DIRECTO (PPG 437 Hz)"
+                                     : "OSCILACIÓN CARDÍACA RSA EN DIRECTO (BLE R-R)")
                                     .font(ImprovingFont.microLabel(9))
                                     .foregroundColor(BevelColors.textMuted)
                                 Spacer()
@@ -485,7 +490,9 @@ struct VagalResonanceBiofeedbackSheet: View {
                 .padding(16)
             }
             .background(BevelColors.canvas.ignoresSafeArea())
-            .navigationTitle("Resonancia Vagal 437 Hz")
+            .navigationTitle((telemetry.isLiveOpticalStreaming || store.preferredWhoopModel == .whoop4)
+                             ? "Resonancia Vagal 437 Hz"
+                             : "Resonancia Vagal BLE")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -697,7 +704,10 @@ struct OrthostaticTestSheet: View {
 
     private var phaseTitle: String {
         switch bio.orthoPhase {
-        case .idle: return "Protocolo de 2 minutos (SNC + Onda 437 Hz)"
+        case .idle:
+            return (telemetry.isLiveOpticalStreaming || store.preferredWhoopModel == .whoop4)
+                ? "Protocolo de 2 minutos (SNC + Onda 437 Hz)"
+                : "Protocolo de 2 minutos (SNC + BLE R-R)"
         case .supine: return "Fase 1 · Quédate tumbado y relajado"
         case .transition: return "¡Ponte de pie suavemente ahora!"
         case .standing: return "Fase 2 · De pie, quieto y respirando normal"
@@ -734,7 +744,9 @@ struct OrthostaticTestSheet: View {
                             .monospacedDigit()
                             .foregroundColor(BevelColors.textSecondary)
                         } else {
-                            Text("60 s tumbado en reposo → vibración en muñeca para incorporarte → 60 s de pie quieto. Mide fatiga real del SNC (ΔFC + Ratio 30:15) y onda dicrótica a 437 Hz.")
+                            Text((telemetry.isLiveOpticalStreaming || store.preferredWhoopModel == .whoop4)
+                                 ? "60 s tumbado en reposo → vibración en muñeca para incorporarte → 60 s de pie quieto. Mide fatiga real del SNC (ΔFC + Ratio 30:15) y onda dicrótica a 437 Hz."
+                                 : "60 s tumbado en reposo → vibración en muñeca para incorporarte → 60 s de pie quieto. Mide fatiga real del SNC (ΔFC + Ratio 30:15) mediante intervalos R-R en directo.")
                                 .font(ImprovingFont.caption(12))
                                 .foregroundColor(BevelColors.textSecondary)
                                 .multilineTextAlignment(.center)

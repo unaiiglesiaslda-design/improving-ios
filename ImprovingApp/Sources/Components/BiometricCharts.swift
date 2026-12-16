@@ -324,8 +324,10 @@ struct TrendSparklineWithBand: View {
         let realVals = validPairs.map(\.val)
 
         if realVals.count >= 2 {
-            let minV = min(realVals.min() ?? 0, bandLow)
-            let maxV = max(realVals.max() ?? 1, bandHigh)
+            let rawMin = realVals.min() ?? 0
+            let rawMax = realVals.max() ?? 1
+            let minV = showBand ? min(rawMin, bandLow) : rawMin
+            let maxV = showBand ? max(rawMax, bandHigh) : rawMax
             let span = max(maxV - minV, 1)
             let count = max(optionalPoints.count, 2)
 
@@ -553,7 +555,22 @@ struct SleepSchedule24hDial: View {
     let sleepNeedText: String
     let onOpenSleepNeed: () -> Void
 
+    private static func minuteOfDay(from hhmm: String, fallback: Int) -> Int {
+        let parts = hhmm.split(separator: ":").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        guard parts.count >= 2 else { return fallback }
+        return ((parts[0] * 60 + parts[1]) % 1440 + 1440) % 1440
+    }
+
     var body: some View {
+        let bedMod = Self.minuteOfDay(from: bedtimeText, fallback: 0)
+        let wakeMod = Self.minuteOfDay(from: wakeTimeText, fallback: 450)
+        let startDeg = Double(bedMod) / 1440.0 * 360.0 - 90.0
+        var endDeg = Double(wakeMod) / 1440.0 * 360.0 - 90.0
+        if endDeg <= startDeg { endDeg += 360.0 }
+        let startRad = startDeg * .pi / 180.0
+        let endRad = endDeg * .pi / 180.0
+        let badgeRadius: CGFloat = 96.0
+
         BevelCard(cornerRadius: 22, backgroundColor: BevelColors.isDarkMode ? Color(hex: 0x202741) : BevelColors.card) {
             VStack(spacing: 14) {
                 HStack {
@@ -596,7 +613,7 @@ struct SleepSchedule24hDial: View {
                         )
 
                         var sleepArc = Path()
-                        sleepArc.addArc(center: center, radius: outerR, startAngle: .degrees(-86), endAngle: .degrees(24), clockwise: false)
+                        sleepArc.addArc(center: center, radius: outerR, startAngle: .degrees(startDeg), endAngle: .degrees(endDeg), clockwise: false)
                         ctx.stroke(sleepArc, with: .color(Color(hex: 0x8294EA)), style: StrokeStyle(lineWidth: ringW, lineCap: .round))
 
                         let tickOuter = outerR - ringW / 2 - 6
@@ -617,14 +634,14 @@ struct SleepSchedule24hDial: View {
                         .foregroundColor(.white)
                         .frame(width: 24, height: 24)
                         .background(Circle().fill(Color(hex: 0x8294EA)))
-                        .offset(x: 4, y: -96)
+                        .offset(x: badgeRadius * cos(startRad), y: badgeRadius * sin(startRad))
 
                     Image(systemName: "alarm.fill")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundColor(.white)
                         .frame(width: 24, height: 24)
                         .background(Circle().fill(Color(hex: 0x9AA9F4)))
-                        .offset(x: 88, y: 39)
+                        .offset(x: badgeRadius * cos(endRad), y: badgeRadius * sin(endRad))
 
                     VStack {
                         VStack(spacing: 3) {
@@ -683,6 +700,11 @@ struct SleepSchedule24hDial: View {
                             .foregroundColor(BevelColors.textMuted)
                     }
                 }
+
+                Text("Horario habitual (media real de los últimos 30 días)")
+                    .font(ImprovingFont.caption(11))
+                    .foregroundColor(BevelColors.textMuted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(16)
         }

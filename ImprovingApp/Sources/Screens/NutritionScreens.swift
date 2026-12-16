@@ -142,10 +142,14 @@ struct NutricionScreen: View {
         let remainingCarbs = goals.carbsG - Int(todayTotals.carbsG.rounded())
         let remainingProt = goals.proteinG - Int(todayTotals.proteinG.rounded())
 
-        let totalMacroG = max(todayTotals.fatG + todayTotals.carbsG + todayTotals.proteinG, 0.001)
-        let fatPct = todayTotals.kcal > 0 || todayTotals.fatG > 0 ? Int((todayTotals.fatG / totalMacroG * 100.0).rounded()) : 0
-        let carbsPct = todayTotals.kcal > 0 || todayTotals.carbsG > 0 ? Int((todayTotals.carbsG / totalMacroG * 100.0).rounded()) : 0
-        let protPct = todayTotals.kcal > 0 || todayTotals.proteinG > 0 ? max(0, 100 - fatPct - carbsPct) : 0
+        let fatKcal = todayTotals.fatG * 9.0
+        let carbsKcal = todayTotals.carbsG * 4.0
+        let protKcal = todayTotals.proteinG * 4.0
+        let totalMacroKcal = max(fatKcal + carbsKcal + protKcal, 0.001)
+        let hasAnyMacro = (fatKcal + carbsKcal + protKcal) > 0.5
+        let fatPct = hasAnyMacro ? Int((fatKcal / totalMacroKcal * 100.0).rounded()) : 0
+        let carbsPct = hasAnyMacro ? Int((carbsKcal / totalMacroKcal * 100.0).rounded()) : 0
+        let protPct = hasAnyMacro ? max(0, 100 - fatPct - carbsPct) : 0
 
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -1274,6 +1278,7 @@ struct MultiIngredientRecipeBuilderSheet: View {
     @State private var ingProt: Int = 12
     @State private var ingCarbs: Int = 15
     @State private var ingFat: Int = 5
+    @State private var ingFiberG: Double = 0.0
 
     var body: some View {
         let draftTemplate = NutritionRecipeTemplate(
@@ -1334,7 +1339,9 @@ struct MultiIngredientRecipeBuilderSheet: View {
                                 .foregroundColor(BevelColors.textPrimary)
                                 .padding(9)
                                 .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
-                            Stepper("Peso: \(ingGrams) g · \(ingKcal) kcal", value: $ingKcal, in: 10...1500, step: 25)
+                            Stepper("Peso: \(ingGrams) g", value: $ingGrams, in: 5...2000, step: 10)
+                                .font(ImprovingFont.caption(12))
+                            Stepper("Calorías: \(ingKcal) kcal", value: $ingKcal, in: 0...1500, step: 25)
                                 .font(ImprovingFont.caption(12))
                             HStack {
                                 Stepper("P: \(ingProt)g", value: $ingProt, in: 0...150, step: 2)
@@ -1342,6 +1349,8 @@ struct MultiIngredientRecipeBuilderSheet: View {
                                 Stepper("G: \(ingFat)g", value: $ingFat, in: 0...100, step: 2)
                             }
                             .font(ImprovingFont.caption(11.5))
+                            Stepper(String(format: "Fibra: %.1f g", locale: Locale(identifier: "es_ES"), ingFiberG), value: $ingFiberG, in: 0...60, step: 0.5)
+                                .font(ImprovingFont.caption(11.5))
 
                             Button {
                                 let clean = ingName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1353,9 +1362,10 @@ struct MultiIngredientRecipeBuilderSheet: View {
                                     proteinG: ingProt,
                                     carbsG: ingCarbs,
                                     fatG: ingFat,
-                                    fiberG: Double(ingCarbs) * 0.12
+                                    fiberG: ingFiberG
                                 ))
                                 ingName = ""
+                                ingFiberG = 0.0
                                 AppHaptics.selection()
                             } label: {
                                 Text("+ Añadir ingrediente a la receta")

@@ -17,10 +17,10 @@ private struct ResolvedWidgetMacros {
     let hasData: Bool
 
     static func from(_ snap: ImprovingWatchSnapshot?) -> ResolvedWidgetMacros {
-        guard let snap else {
+        guard let snap, !snap.isStale() else {
             return ResolvedWidgetMacros(
-                consumedKcal: 0, goalKcal: 2100, weeklyKcal7d: [0, 0, 0, 0, 0, 0, 0],
-                fatG: 0, fatGoalG: 70, carbsG: 0, carbsGoalG: 210, proteinG: 0, proteinGoalG: 150,
+                consumedKcal: 0, goalKcal: max(snap?.caloriesGoal ?? 0, 0), weeklyKcal7d: [0, 0, 0, 0, 0, 0, 0],
+                fatG: 0, fatGoalG: 0, carbsG: 0, carbsGoalG: 0, proteinG: 0, proteinGoalG: 0,
                 score: nil, hasData: false
             )
         }
@@ -39,12 +39,23 @@ private struct ResolvedWidgetMacros {
                 hasData: true
             )
         }
+        guard snap.caloriesToday > 0 else {
+            return ResolvedWidgetMacros(
+                consumedKcal: 0,
+                goalKcal: max(snap.caloriesGoal, 0),
+                weeklyKcal7d: [0, 0, 0, 0, 0, 0, 0],
+                fatG: 0, fatGoalG: 0, carbsG: 0, carbsGoalG: 0, proteinG: 0, proteinGoalG: 0,
+                score: nil,
+                hasData: false
+            )
+        }
         return ResolvedWidgetMacros(
             consumedKcal: snap.caloriesToday,
             goalKcal: max(snap.caloriesGoal, 500),
             weeklyKcal7d: [0, 0, 0, 0, 0, 0, snap.caloriesToday],
             fatG: 0, fatGoalG: 70, carbsG: 0, carbsGoalG: 210, proteinG: 0, proteinGoalG: 150,
-            score: nil, hasData: true
+            score: nil,
+            hasData: true
         )
     }
 
@@ -449,7 +460,8 @@ struct ImprovingCaloriesSummaryWidget: Widget {
             RectangularWeeklyCaloriesBarView(
                 weeklyKcal7d: m.weeklyKcal7d,
                 consumedToday: m.consumedKcal,
-                goalKcal: m.goalKcal
+                goalKcal: m.goalKcal,
+                hasData: m.hasData
             )
             .widgetURL(URL(string: "improvingwatch://nutrition"))
             .watchComplicationBackground(rectangular: true)

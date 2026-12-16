@@ -222,9 +222,10 @@ struct WatchHomeDashboardView: View {
                 // 5. Nutrición (Photo 006)
                 sectionHeader("Nutrición")
 
-                let nut = snap?.nutrition
-                let consumed = nut?.consumedKcal ?? snap?.caloriesToday ?? 0
-                let goal = nut?.goalKcal ?? snap?.caloriesGoal ?? 2200
+                let nut = isStale ? nil : snap?.nutrition
+                let consumed = isStale ? 0 : (nut?.consumedKcal ?? snap?.caloriesToday ?? 0)
+                let goal = (!isStale ? (nut?.goalKcal ?? snap?.caloriesGoal) : nil) ?? 0
+                let hasNutritionToday = !isStale && (nut != nil || (snap?.caloriesToday ?? 0) > 0)
                 let diffKcal = goal - consumed
                 let nutLocked = (nut?.score == nil)
                 NavigationLink {
@@ -236,12 +237,12 @@ struct WatchHomeDashboardView: View {
                                 Image(systemName: "apple.logo")
                                     .font(.system(size: 13))
                                     .foregroundColor(.white)
-                                Text("\(abs(diffKcal))")
+                                Text(hasNutritionToday && goal > 0 ? "\(abs(diffKcal))" : "—")
                                     .font(.system(size: 18, weight: .bold, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundColor(.white)
                             }
-                            Text(diffKcal >= 0 ? "Faltan kcal" : "Exceso kcal")
+                            Text(hasNutritionToday && goal > 0 ? (diffKcal >= 0 ? "Faltan kcal" : "Exceso kcal") : "Sin registro hoy")
                                 .font(.system(size: 12, weight: .medium, design: .rounded))
                                 .foregroundColor(WatchPalette.textSecondary)
                         }
@@ -477,14 +478,32 @@ struct WatchHomeDashboardView: View {
         let spo2Val = liveHr.latestSpo2Pct
         let slpTxt = (!isStale ? snap?.sleepDurationText : nil)
         let cleanSleep = (slpTxt == nil || slpTxt == "--") ? "—" : slpTxt!
+        let sleepHoursVal: Double? = (!isStale ? snap?.sleepDetail?.asleepMinutes.map { Double($0) / 60.0 } : nil)
+
+        func evalBand(_ val: Double?, low: Double, high: Double, higherBetter: Bool? = nil) -> (label: String, severity: String) {
+            guard let v = val else { return ("Sin datos", "nodata") }
+            if v >= low && v <= high { return ("Normal", "normal") }
+            if v < low {
+                return higherBetter == false ? ("Óptimo", "normal") : ("Bajo", "warning")
+            } else {
+                return higherBetter == true ? ("Óptimo", "normal") : ("Alto", "warning")
+            }
+        }
+        let respSt = evalBand(respVal, low: 12, high: 18, higherBetter: false)
+        let rhrSt = evalBand(rhrVal, low: 48, high: 62, higherBetter: false)
+        let hrvSt = evalBand(hrvVal, low: 45, high: 90, higherBetter: true)
+        let spo2St = evalBand(spo2Val, low: 95, high: 100, higherBetter: true)
+        let sleepSt: (label: String, severity: String) = sleepHoursVal != nil
+            ? evalBand(sleepHoursVal, low: 7.0, high: 9.0, higherBetter: true)
+            : (cleanSleep == "—" ? ("Sin datos", "nodata") : ("Registrado", "normal"))
 
         return [
-            WatchHealthMetricDetail(id: "resp", shortTitle: "FR", sfSymbol: "lungs.fill", valueText: respVal.map(fmt1) ?? "—", unitText: "rpm", statusLabel: respVal == nil ? "Sin datos" : "Normal", severity: respVal == nil ? "nodata" : "normal", bandLabel: "12,0-18,0", bandLow: 12, bandHigh: 18, points: respVal.map { [$0] } ?? [], trends: []),
-            WatchHealthMetricDetail(id: "rhr", shortTitle: "FCR", sfSymbol: "heart.fill", valueText: rhrVal.map(fmt1) ?? "—", unitText: "ppm", statusLabel: rhrVal == nil ? "Sin datos" : "Normal", severity: rhrVal == nil ? "nodata" : "normal", bandLabel: "48,0-62,0", bandLow: 48, bandHigh: 62, points: rhrVal.map { [$0] } ?? [], trends: []),
-            WatchHealthMetricDetail(id: "hrv", shortTitle: "VFC", sfSymbol: "waveform.path.ecg", valueText: hrvVal.map(fmt1) ?? "—", unitText: "ms", statusLabel: hrvVal == nil ? "Sin datos" : "Normal", severity: hrvVal == nil ? "nodata" : "normal", bandLabel: "45,0-90,0", bandLow: 45, bandHigh: 90, points: hrvVal.map { [$0] } ?? [], trends: []),
-            WatchHealthMetricDetail(id: "spo2", shortTitle: "SpO₂", sfSymbol: "drop.fill", valueText: spo2Val.map(fmt1) ?? "—", unitText: "%", statusLabel: spo2Val == nil ? "Sin datos" : "Normal", severity: spo2Val == nil ? "nodata" : "normal", bandLabel: "95,0-100,0", bandLow: 95, bandHigh: 100, points: spo2Val.map { [$0] } ?? [], trends: []),
+            WatchHealthMetricDetail(id: "resp", shortTitle: "FR", sfSymbol: "lungs.fill", valueText: respVal.map(fmt1) ?? "—", unitText: "rpm", statusLabel: respSt.label, severity: respSt.severity, bandLabel: "12,0-18,0", bandLow: 12, bandHigh: 18, points: respVal.map { [$0] } ?? [], trends: []),
+            WatchHealthMetricDetail(id: "rhr", shortTitle: "FCR", sfSymbol: "heart.fill", valueText: rhrVal.map(fmt1) ?? "—", unitText: "ppm", statusLabel: rhrSt.label, severity: rhrSt.severity, bandLabel: "48,0-62,0", bandLow: 48, bandHigh: 62, points: rhrVal.map { [$0] } ?? [], trends: []),
+            WatchHealthMetricDetail(id: "hrv", shortTitle: "VFC", sfSymbol: "waveform.path.ecg", valueText: hrvVal.map(fmt1) ?? "—", unitText: "ms", statusLabel: hrvSt.label, severity: hrvSt.severity, bandLabel: "45,0-90,0", bandLow: 45, bandHigh: 90, points: hrvVal.map { [$0] } ?? [], trends: []),
+            WatchHealthMetricDetail(id: "spo2", shortTitle: "SpO₂", sfSymbol: "drop.fill", valueText: spo2Val.map(fmt1) ?? "—", unitText: "%", statusLabel: spo2St.label, severity: spo2St.severity, bandLabel: "95,0-100,0", bandLow: 95, bandHigh: 100, points: spo2Val.map { [$0] } ?? [], trends: []),
             WatchHealthMetricDetail(id: "temp", shortTitle: "Temp.", sfSymbol: "thermometer.medium", valueText: "—", unitText: "°C", statusLabel: "Sin datos", severity: "nodata", bandLabel: "35,5-36,8", bandLow: 35.5, bandHigh: 36.8, points: [], trends: []),
-            WatchHealthMetricDetail(id: "sleep", shortTitle: "Sueño", sfSymbol: "bed.double.fill", valueText: cleanSleep, unitText: "", statusLabel: cleanSleep == "—" ? "Sin datos" : "Normal", severity: cleanSleep == "—" ? "nodata" : "normal", bandLabel: "7h00-9h00", bandLow: 7.0, bandHigh: 9.0, points: [], trends: [])
+            WatchHealthMetricDetail(id: "sleep", shortTitle: "Sueño", sfSymbol: "bed.double.fill", valueText: cleanSleep, unitText: "", statusLabel: sleepSt.label, severity: sleepSt.severity, bandLabel: "7h00-9h00", bandLow: 7.0, bandHigh: 9.0, points: [], trends: [])
         ]
     }
 }

@@ -106,6 +106,9 @@ final class LiveStrengthSessionController {
     @ObservationIgnored private var aiProfileCache: [String: VbtAiExerciseProfile] = [:]
     @ObservationIgnored private var lastSetEndedAt: Date? = nil
     @ObservationIgnored private var lastSetPeakHrBpm: Int = 0
+    @ObservationIgnored private var sessionPeakHrBpm: Int = 0
+    @ObservationIgnored private var totalPausedSec: TimeInterval = 0
+    @ObservationIgnored private var pauseStartedAt: Date? = nil
     @ObservationIgnored private var lastSetVelocityLossPct: Double = 0.0
     @ObservationIgnored private var lastCompletedSetExerciseId: String? = nil
     @ObservationIgnored private var lastCompletedSetId: String? = nil
@@ -173,6 +176,9 @@ final class LiveStrengthSessionController {
         self.startedFromWatch = fromWatch
         self.startedAt = startedAt
         self.isPaused = false
+        self.totalPausedSec = 0
+        self.pauseStartedAt = nil
+        self.sessionPeakHrBpm = 0
         self.countdownTask?.cancel()
         self.countdownTask = nil
         self.countdownRemainingSec = 0
@@ -294,8 +300,19 @@ final class LiveStrengthSessionController {
                 store: store
             )
         }
-        isPaused = payload.isPaused
-        elapsedSeconds = max(payload.elapsedSec, elapsedSeconds)
+        let now = Date()
+        if payload.isPaused != isPaused {
+            if payload.isPaused {
+                pauseStartedAt = now
+            } else if let pStart = pauseStartedAt {
+                totalPausedSec += max(now.timeIntervalSince(pStart), 0)
+                pauseStartedAt = nil
+            }
+            isPaused = payload.isPaused
+        }
+        if !payload.isPaused {
+            elapsedSeconds = max(payload.elapsedSec, elapsedSeconds)
+        }
         if payload.activeKcal > liveActiveKcal {
             liveActiveKcal = payload.activeKcal
         }
@@ -341,7 +358,7 @@ final class LiveStrengthSessionController {
                 startedAtEpochSec: Int64(startedAt.timeIntervalSince1970),
                 endedAtEpochSec: Int64(Date().timeIntervalSince1970),
                 exercises: recordedExercises,
-                peakHrBpm: hrSampleCount > 0 ? avgHrBpm : (liveHrBpm > 30 ? liveHrBpm : nil),
+                peakHrBpm: sessionPeakHrBpm > 30 ? sessionPeakHrBpm : (liveHrBpm > 30 ? liveHrBpm : nil),
                 activeKcal: liveActiveKcal > 0 ? liveActiveKcal : nil
             )
             storePendingArchive(arch)
@@ -510,8 +527,23 @@ final class LiveStrengthSessionController {
         let cleanReps = max(newReps, 1)
         guard let exIdx = recordedExercises.firstIndex(where: { $0.name.lowercased() == exerciseName.lowercased() }),
               let sIdx = recordedExercises[exIdx].sets.firstIndex(where: { $0.id == setId }) else { return }
+        let prevWeightKg = recordedExercises[exIdx].sets[sIdx].weightKg
         recordedExercises[exIdx].sets[sIdx].weightKg = cleanWeight
         recordedExercises[exIdx].sets[sIdx].reps = cleanReps
+        if var telem = recordedExercises[exIdx].sets[sIdx].vbtTelemetry,
+           prevWeightKg >= 2.0, cleanWeight >= 2.0, abs(prevWeightKg - cleanWeight) > 0.01 {
+            let ratio = cleanWeight / prevWeightKg
+            telem.meanPowerW = (telem.meanPowerW * ratio).rounded()
+            telem.peakPowerW = (telem.peakPowerW * ratio).rounded()
+            telem.totalWorkJ = (telem.totalWorkJ * ratio).rounded()
+            telem.reps = telem.reps.map { rep in
+                var r = rep
+                r.peakPowerW = (r.peakPowerW * ratio).rounded()
+                r.meanPowerW = (r.meanPowerW * ratio).rounded()
+                return r
+            }
+            recordedExercises[exIdx].sets[sIdx].vbtTelemetry = telem
+        }
         recomputeDaily1RmEstimate(store: store)
 
         persistLiveDraftArchive(store: store)
@@ -1051,7 +1083,11 @@ final class LiveStrengthSessionController {
         stopTicker()
 
         let endDate = Date()
-        let durMin = max(Int((endDate.timeIntervalSince(startedAt) / 60.0).rounded()), 1)
+        let openPause = pauseStartedAt.map { max(endDate.timeIntervalSince($0), 0) } ?? 0
+        let finalPaused = totalPausedSec + openPause
+        let wallSec = max(Int(endDate.timeIntervalSince(startedAt).rounded()), 60)
+        let activeSec = max(Int((endDate.timeIntervalSince(startedAt) - finalPaused).rounded()), elapsedSeconds, 60)
+        let durMin = max(Int((Double(activeSec) / 60.0).rounded()), 1)
         let estKcal = liveActiveKcal > 15 ? liveActiveKcal : max(durMin * 6, totalCompletedSetsCount * 14)
         let exercisesToSave = recordedExercises
         let attachId = targetWorkoutIdToAttach
@@ -1116,8 +1152,8 @@ final class LiveStrengthSessionController {
             dateIso: iso,
             startEpochSec: startEp,
             rpe: derivedRpe,
-            activeDurationSec: max(Int(endDate.timeIntervalSince(startDateCopy)), 60),
-            totalDurationSec: max(Int(endDate.timeIntervalSince(startDateCopy)), 60),
+            activeDurationSec: activeSec,
+            totalDurationSec: wallSec,
             sourceName: startedFromWatch ? "Apple Watch + WHOOP VBT" : "WHOOP VBT"
         )
         store.updateWorkout(newWk, originalDateIso: iso)
@@ -1331,6 +1367,9 @@ final class LiveStrengthSessionController {
 
     private func updateLiveHeartRate(_ bpm: Int, zoneOverride: Int?) {
         liveHrBpm = bpm
+        if bpm > sessionPeakHrBpm {
+            sessionPeakHrBpm = bpm
+        }
         hrSumBpm += Double(bpm)
         hrSampleCount += 1
         coordinator.updateLiveHr(bpm)
@@ -1360,7 +1399,8 @@ final class LiveStrengthSessionController {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let self, self.isSessionActive else { break }
                 if !self.isPaused {
-                    self.elapsedSeconds = max(Int(Date().timeIntervalSince(self.startedAt)), self.elapsedSeconds + 1)
+                    let activeEl = Int((Date().timeIntervalSince(self.startedAt) - self.totalPausedSec).rounded())
+                    self.elapsedSeconds = max(activeEl, self.elapsedSeconds + 1)
                 }
                 if let store {
                     if store.whoopConnected && !store.whoopBleReader.isLiveImuStreaming {
@@ -1536,7 +1576,7 @@ final class LiveStrengthSessionController {
             startedAtEpochSec: Int64(startedAt.timeIntervalSince1970),
             endedAtEpochSec: Int64(Date().timeIntervalSince1970),
             exercises: recordedExercises,
-            peakHrBpm: liveHrBpm > 30 ? liveHrBpm : nil,
+            peakHrBpm: sessionPeakHrBpm > 30 ? sessionPeakHrBpm : (liveHrBpm > 30 ? liveHrBpm : nil),
             activeKcal: liveActiveKcal > 0 ? liveActiveKcal : nil
         )
         storePendingArchive(arch)

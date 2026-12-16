@@ -1694,7 +1694,6 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             sendCommandOnQueue(.getDataRange, payload: [0x00], withResponse: true)
         case .whoop5:
             sendCommandOnQueue(.getBatteryLevel, payload: [0x00], withResponse: true)
-            sendCommandOnQueue(.getClock, payload: [], withResponse: true)
             sendCommandOnQueue(.getDataRange, payload: [0x00], withResponse: true)
         }
 
@@ -1723,7 +1722,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
 
     private func triggerGatedHistoricalOffloadIfReady() {
         guard connectHandshakeDone, !autoOffloadDispatchedThisLink, !isOffloadingHistory, !liveImuStreamingEnabled else { return }
-        guard gotClockReplyThisLink && gotDataRangeReplyThisLink else { return }
+        // WHOOP 5.0/MG does not serve GET_CLOCK (realtime + historical carry real unix), so only gate on clock for 4.0.
+        guard (activeFamily == .whoop5 || gotClockReplyThisLink) && gotDataRangeReplyThisLink else { return }
         // Brief 0.25s post-bond settle floor so notify channels are open before SEND_HISTORICAL_DATA.
         let sinceBond = bondedAt.map { Date().timeIntervalSince1970 - $0 } ?? 0
         if sinceBond < 0.25 {
@@ -1880,7 +1880,9 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             clockCorrectionAttemptedThisLink = false
             emit(.log("Solicitando historial almacenado en WHOOP…"))
         }
-        sendCommandOnQueue(.getClock, payload: [0x00], withResponse: true)
+        if activeFamily == .whoop4 {
+            sendCommandOnQueue(.getClock, payload: [0x00], withResponse: true)
+        }
         sendCommandOnQueue(.getDataRange, payload: [0x00], withResponse: true)
         // Gate offload behind fresh GET_CLOCK + GET_DATA_RANGE replies (2.5s safety fallback)
         pendingAutoOffloadWorkItem?.cancel()
@@ -2328,7 +2330,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
 
     private func handleCompleteFrame(_ raw: [UInt8]) {
         if liveImuStreamingEnabled {
-            if let imuBatch = WhoopRawImuDecoder.decode(rawFrame: raw, family: activeFamily) {
+            if verifyFrame(raw, family: activeFamily).ok,
+               let imuBatch = WhoopRawImuDecoder.decode(rawFrame: raw, family: activeFamily) {
                 if let hr = imuBatch.hrBpm {
                     publishThrottledHr(hr, rrMs: imuBatch.rrMs)
                 }
@@ -2340,7 +2343,10 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 emit(.log("IMU raw type=\(raw[4]) bytes=\(raw.count) dataLen=\(declLen - 7) (esperado 1917)"))
             }
         }
-        if liveOpticalStreamingEnabled, activeFamily == .whoop4, let opticalBatch = Whoop4RawOptical.decode(raw) {
+        if liveOpticalStreamingEnabled,
+           activeFamily == .whoop4,
+           verifyFrame(raw, family: .whoop4).ok,
+           let opticalBatch = Whoop4RawOptical.decode(raw) {
             emit(.rawOptical(batch: opticalBatch, timestamp: Date()))
             return
         }
@@ -2348,7 +2354,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         let nowUnix = Int(Date().timeIntervalSince1970)
 
         // ZERO-PARSE HOT PATH on `bleQueue`: during active historical offload, peek the 1-byte packet type via
-        // `frameTypeName` (< 1 µs, zero CRC32, zero dictionary allocation) and buffer raw HISTORICAL_DATA/EVENT bytes
+        // `frameTypeName` (< 1 µs, zero CRC32, zero dictionary allocation) and buffer raw HISTORICAL_DATA bytes
         // so CoreBluetooth's delegate queue stays 100% unblocked and decoding+SQLite WAL persist run on `chunkPersistQueue`!
         if isOffloadingHistory, let fastType = frameTypeName(raw, family: activeFamily) {
             if fastType == "HISTORICAL_DATA" {
@@ -2364,12 +2370,17 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 }
                 return
             }
-            if fastType == "EVENT" || fastType == "CONSOLE_LOGS" {
-                // CRITICAL: NEVER cancel `ackRetryWorkItem` or reset `armOffloadStallWatchdog()` on background
-                // CONSOLE_LOGS/EVENT chatter — only real HISTORICAL_DATA/METADATA proves the offload is advancing!
-                if fastType == "EVENT" {
-                    pendingRawHistoryFrames.append(raw)
+            if fastType == "EVENT" {
+                // CRITICAL: Process live EVENT state changes (charging / battery pack / wrist-off) WITHOUT
+                // cancelling `ackRetryWorkItem`, resetting `armOffloadStallWatchdog()`, or triggering backfill!
+                let evParsed = parseFrame(raw, family: activeFamily)
+                if evParsed.ok {
+                    handleLiveEventPacket(raw: raw, parsed: evParsed, allowBackfillTrigger: false)
                 }
+                pendingRawHistoryFrames.append(raw)
+                return
+            }
+            if fastType == "CONSOLE_LOGS" {
                 return
             }
             if fastType == "REALTIME_DATA" || fastType == "REALTIME_RAW_DATA" {
@@ -2717,31 +2728,9 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             if hasDiff { pushDiff(diff) }
         }
 
-        // Live strap-originated EVENT packet (only outside active historical offload!)
+        // Live strap-originated EVENT packet
         if parsed.typeName == "EVENT" {
-            let evKind = parsed.parsed["event"]?.stringValue ?? ""
-            if let transition = WhoopBLEReader.interpretChargingTransition(eventKind: evKind) {
-                var diff = BleStateDiff()
-                diff.isCharging = transition
-                if !transition {
-                    diff.updateBatteryPackPercent = true
-                    diff.batteryPackPercent = nil
-                }
-                pushDiff(diff)
-                emit(.chargingState(isCharging: transition, packPercent: nil, timestamp: Date()))
-            } else if activeFamily == .whoop5,
-                      (evKind.contains("(\(BatteryPackInfo.packInfoEvent))")
-                        || (raw.count > 10 && Int(raw[10]) == BatteryPackInfo.packInfoEvent)),
-                      let pack = BatteryPackInfo.decodeEventFrame(raw) {
-                let packPct = pack.socPct.map { Int($0.rounded()) }
-                var diff = BleStateDiff()
-                diff.isCharging = pack.present
-                diff.updateBatteryPackPercent = true
-                diff.batteryPackPercent = pack.present ? packPct : nil
-                pushDiff(diff)
-                emit(.chargingState(isCharging: pack.present, packPercent: pack.present ? packPct : nil, timestamp: Date()))
-            }
-            triggerBackfillOnQueue(trigger: .strap)
+            handleLiveEventPacket(raw: raw, parsed: parsed, allowBackfillTrigger: true)
         }
 
         var sanitizedStreams = extractStreams(
@@ -2777,6 +2766,36 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         }
         if !sanitizedStreams.hr.isEmpty || !sanitizedStreams.rr.isEmpty || !sanitizedStreams.skinTemp.isEmpty || !sanitizedStreams.battery.isEmpty || !sanitizedStreams.events.isEmpty {
             emit(.liveFrame(frame: parsed, streams: sanitizedStreams))
+        }
+    }
+
+    private func handleLiveEventPacket(raw: [UInt8], parsed: ParsedFrame, allowBackfillTrigger: Bool) {
+        let evKind = parsed.parsed["event"]?.stringValue ?? ""
+        if let transition = WhoopBLEReader.interpretChargingTransition(eventKind: evKind) {
+            var diff = BleStateDiff()
+            diff.isCharging = transition
+            if !transition {
+                diff.updateBatteryPackPercent = true
+                diff.batteryPackPercent = nil
+            }
+            pushDiff(diff)
+            emit(.chargingState(isCharging: transition, packPercent: nil, timestamp: Date()))
+        } else if evKind.hasPrefix("WRIST_OFF") {
+            clearPublishedHrOnQueue(resetSanitizer: true)
+        } else if activeFamily == .whoop5,
+                  (evKind.contains("(\(BatteryPackInfo.packInfoEvent))")
+                    || (raw.count > 10 && Int(raw[10]) == BatteryPackInfo.packInfoEvent)),
+                  let pack = BatteryPackInfo.decodeEventFrame(raw) {
+            let packPct = pack.displayable ? pack.socPct.map { Int($0.rounded()) } : nil
+            var diff = BleStateDiff()
+            diff.isCharging = pack.present
+            diff.updateBatteryPackPercent = true
+            diff.batteryPackPercent = packPct
+            pushDiff(diff)
+            emit(.chargingState(isCharging: pack.present, packPercent: packPct, timestamp: Date()))
+        }
+        if allowBackfillTrigger {
+            triggerBackfillOnQueue(trigger: .strap)
         }
     }
 

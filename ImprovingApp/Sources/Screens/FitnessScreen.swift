@@ -32,7 +32,8 @@ struct FitnessScreen: View {
     var body: some View {
         let cal = Calendar.current
         let todayStart = cal.startOfDay(for: Date())
-        let stripOffsets = [-3, -2, -1, 0, 1, 2, 3]
+        let stripCenterOffset = max(0, store.dayOffset - 3)
+        let stripOffsets = Array((-3 - stripCenterOffset)...(3 - stripCenterOffset))
         let wdFmt = AppFormatters.weekdaySingleEs
 
         // 1. Real 30-day current & previous period cumulative series (Zero Fabricated Numbers!)
@@ -461,7 +462,7 @@ struct FitnessScreen: View {
                                 .font(ImprovingFont.sectionTitle(18))
                                 .foregroundColor(BevelColors.textPrimary)
                             Spacer()
-                            Button("Editar") { onOpenCardioMetric(.activitiesDuration) }
+                            Button("Ver todo") { onOpenCardioMetric(.activitiesDuration) }
                                 .font(ImprovingFont.caption(13.5))
                                 .underline()
                                 .foregroundColor(BevelColors.textSecondary)
@@ -629,7 +630,7 @@ struct FitnessScreen: View {
                                 .font(ImprovingFont.sectionTitle(18))
                                 .foregroundColor(BevelColors.textPrimary)
                             Spacer()
-                            Button("Editar") { showWorkoutLoggerSheet = true }
+                            Button("+ Registrar") { showWorkoutLoggerSheet = true }
                                 .font(ImprovingFont.caption(13.5))
                                 .underline()
                                 .foregroundColor(BevelColors.textSecondary)
@@ -898,7 +899,7 @@ struct StrengthSessionLoggerSheet: View {
 
     @State private var sessionTitle: String = "Entrenamiento de fuerza tradicional"
     @State private var durationMin: Int = 45
-    @State private var kcalEstimate: Int = 260
+    @State private var kcalEstimate: Int = 0
     @State private var setsDraft: [StrengthLoggedSet] = []
     @State private var newExerciseName: String = "Press banca con barra"
     @State private var newReps: Int = 8
@@ -935,7 +936,7 @@ struct StrengthSessionLoggerSheet: View {
                                     .font(ImprovingFont.caption(12.5))
                                     .foregroundColor(BevelColors.textPrimary)
                             }
-                            Stepper("Energía est.: \(kcalEstimate) kcal", value: $kcalEstimate, in: 20...2000, step: 20)
+                            Stepper("Energía est.: \(kcalEstimate) kcal", value: $kcalEstimate, in: 0...2000, step: 20)
                                 .font(ImprovingFont.caption(12.5))
                                 .foregroundColor(BevelColors.textPrimary)
 
@@ -1554,7 +1555,9 @@ struct OvertrainingAutoDeloadCard: View {
                     HStack(spacing: 14) {
                         Label(String(format: "ACWR %.2f", locale: Locale(identifier: "es_ES"), assess.acwr), systemImage: "gauge.with.dots.needle.67percent")
                         Label(String(format: "VFC 3d %+.1f ms", locale: Locale(identifier: "es_ES"), assess.hrv3DaySlopeMs), systemImage: "waveform.path.ecg")
-                        Label(String(format: "RPE %.1f", locale: Locale(identifier: "es_ES"), assess.recentAvgRpe), systemImage: "flame.fill")
+                        if let rpe = assess.recentAvgRpe {
+                            Label(String(format: "RPE %.1f", locale: Locale(identifier: "es_ES"), rpe), systemImage: "flame.fill")
+                        }
                     }
                     .font(ImprovingFont.caption(11.5))
                     .monospacedDigit()

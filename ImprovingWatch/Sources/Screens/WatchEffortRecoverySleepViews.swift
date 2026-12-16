@@ -10,7 +10,7 @@ struct WatchEffortDetailView: View {
     @EnvironmentObject var liveHr: WatchLiveHRMonitor
 
     var body: some View {
-        let snap = store.snapshot
+        let snap = (store.snapshot?.isStale() == true) ? nil : store.snapshot
         let strain = snap?.strainPct
         let totalDurMin = snap?.totalActiveDurationMin ?? (snap?.activities ?? []).reduce(0) { $0 + $1.durationMin }
         let snapKcal = snap?.totalBurnedKcal ?? 0
@@ -662,7 +662,7 @@ struct WatchRecoveryDetailView: View {
     @EnvironmentObject var liveHr: WatchLiveHRMonitor
 
     var body: some View {
-        let snap = store.snapshot
+        let snap = (store.snapshot?.isStale() == true) ? nil : store.snapshot
         let rec = snap?.recoveryPct
         let hrv = snap?.hrvMs ?? liveHr.latestHrvMs
         let rhr = snap?.restingHrBpm ?? liveHr.latestRestingHrBpm
@@ -820,7 +820,7 @@ struct WatchSleepDetailView: View {
     @EnvironmentObject var store: WatchStore
 
     var body: some View {
-        let snap = store.snapshot
+        let snap = (store.snapshot?.isStale() == true) ? nil : store.snapshot
         let slpPct = snap?.sleepPct
         let sd = snap?.sleepDetail
         let totalCount = (sd != nil ? 1 : 0) + (sd?.naps.count ?? 0)
@@ -1045,7 +1045,8 @@ struct WatchCardioLoadDetailView: View {
     @EnvironmentObject var store: WatchStore
 
     var body: some View {
-        let cardio = store.snapshot?.cardioLoad
+        let snap = (store.snapshot?.isStale() == true) ? nil : store.snapshot
+        let cardio = snap?.cardioLoad
 
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {

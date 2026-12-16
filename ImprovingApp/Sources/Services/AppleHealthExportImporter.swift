@@ -632,8 +632,7 @@ enum AppleHealthExportImporter {
             }()
             let dayTempAbs: Double? = {
                 if let d = rawTempAbs { return d }
-                if let td = directTempDelta {
-                    let base = medianTemp ?? 35.8
+                if let td = directTempDelta, let base = medianTemp {
                     return round1(base + td)
                 }
                 return nil

@@ -146,7 +146,8 @@ extension DualSensorFusionEngine {
         var priorRhrWatch: [Double] = []
         var priorResp: [Double] = []
         var priorTempWatch: [Double] = []
-        var priorWhoopTempRaw: [Double] = []
+        var priorWhoop4TempRaw: [Double] = []
+        var priorWhoop5TempRaw: [Double] = []
         var priorDaytimeHr: [Double] = []
         var priorDaytimeLnRmssdWhoop: [Double] = []
         var priorDaytimeLnHrvWatch: [Double] = []
@@ -424,7 +425,9 @@ extension DualSensorFusionEngine {
 
             // 2. Run Dual-Sensor Fusion when WHOOP cache exists for today/overnight; otherwise run pure-Watch M1 + M3 Stress!
             if hasWhoopTodayOrOvernight {
-                let priorWhoopTempMed = WhoopPhysiologyEngine.robustMedian(Array(priorWhoopTempRaw.suffix(30)))
+                let isWhoop5Day = (whoopCacheByDate[iso]?.deviceFamilyRaw == "whoop5") || (prevIso.flatMap { whoopCacheByDate[$0]?.deviceFamilyRaw } == "whoop5")
+                let tempPool = isWhoop5Day ? priorWhoop5TempRaw : priorWhoop4TempRaw
+                let priorWhoopTempMed = WhoopPhysiologyEngine.robustMedian(Array(tempPool.suffix(30)))
                 d = fuseDayWithWhoopCache(
                     day: d,
                     cache: whoopCacheByDate,
@@ -684,6 +687,7 @@ extension DualSensorFusionEngine {
                     asleepMinutes: asleep,
                     sleepNeedMinutes: sleepNeedToday.totalMin
                 )
+                d.sleepNeedMinutes = sleepNeedToday.totalMin
                 d.sleepPct = WhoopPhysiologyEngine.computeBevelSleepScore(
                     asleepMinutes: asleep,
                     inBedMinutes: d.inBedMinutes,
@@ -715,6 +719,7 @@ extension DualSensorFusionEngine {
                 d.sleepPct = nil
                 d.sleepPerformancePct = nil
                 d.sleepDebtMinutes = nil
+                d.sleepNeedMinutes = nil
                 d.sleepSession = nil
                 d.recoveryPct = nil
                 let decayedDebt = WhoopPhysiologyEngine.decaySleepDebtAcrossUnrecordedDays(
@@ -938,7 +943,7 @@ extension DualSensorFusionEngine {
             }
 
             // 7. Advance isolated causal baselines AFTER computing today
-            if let h = d.hrvMs, h > 2.0 {
+            if d.hasRecordedSleep, let h = d.hrvMs, h > 2.0 {
                 if finalIsMindful {
                     priorLnHrvMindful.append(log(h))
                 } else if finalIsWhoopBle {
@@ -956,7 +961,7 @@ extension DualSensorFusionEngine {
                     }
                 }
             }
-            if let r = d.restingHrBpm {
+            if d.hasRecordedSleep, let r = d.restingHrBpm {
                 if rhrIsWhoopBle {
                     priorRhrWhoopBle.append(r)
                 } else {
@@ -966,12 +971,29 @@ extension DualSensorFusionEngine {
             if let rr = d.respRateRpm { priorResp.append(rr) }
             if let t = d.wristTempAbsoluteC { priorTempWatch.append(t) }
             if let l = d.liveHrBpm, l > 35 { priorDaytimeHr.append(Double(l)) }
-            if !whoopDayBins.isEmpty {
-                let raws = whoopDayBins.compactMap(\.skinTempRawMedian)
+            let overnightBins = overnightBins(forWakeDateIso: iso, cache: whoopCacheByDate, calendar: cal)
+            if !overnightBins.isEmpty {
+                let sEp = d.sleepSession?.startEpochSec
+                let eEp = d.sleepSession?.endEpochSec
+                let sleepTempBins: [WhoopBleFiveMinBin] = {
+                    if let sEp, let eEp, eEp > sEp {
+                        return overnightBins.filter { $0.epochSec >= sEp && $0.epochSec <= eEp && ($0.offWristSec ?? 0) < 180 }
+                    }
+                    return overnightBins.filter { $0.minuteOfDay < 480 && ($0.offWristSec ?? 0) < 180 }
+                }()
+                let raws = sleepTempBins.compactMap(\.skinTempRawMedian)
                 if raws.count >= 3 {
                     let s = raws.sorted()
-                    priorWhoopTempRaw.append(Double(s[s.count / 2]))
+                    let nightMed = Double(s[s.count / 2])
+                    let devFam = whoopCacheByDate[iso]?.deviceFamilyRaw ?? prevIso.flatMap { whoopCacheByDate[$0]?.deviceFamilyRaw } ?? "whoop4"
+                    if devFam == "whoop5" {
+                        priorWhoop5TempRaw.append(nightMed)
+                    } else {
+                        priorWhoop4TempRaw.append(nightMed)
+                    }
                 }
+            }
+            if !whoopDayBins.isEmpty {
                 let sEp = d.sleepSession?.startEpochSec
                 let eEp = d.sleepSession?.endEpochSec
                 let awakeWhoopRmssd = whoopDayBins.compactMap { b -> Double? in

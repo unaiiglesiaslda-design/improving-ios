@@ -143,10 +143,19 @@ struct CardioMetricDetailScreen: View {
         let prevDur = prevWorkoutsDated.reduce(0) { $0 + $1.workout.durationMin }
         let curDist = curWorkoutsDated.compactMap(\.workout.distanceKm).reduce(0, +)
         let prevDist = prevWorkoutsDated.compactMap(\.workout.distanceKm).reduce(0, +)
-        let curElev = win.isos.compactMap { store.activeHistory[$0]?.elevationM }.reduce(0, +)
-            + curWorkoutsDated.compactMap(\.workout.elevationM).reduce(0, +)
-        let prevElev = win.prevIsos.compactMap { store.activeHistory[$0]?.elevationM }.reduce(0, +)
-            + prevWorkoutsDated.compactMap(\.workout.elevationM).reduce(0, +)
+        let includeDayAggregates = (selectedActivityFilter == "Todas")
+        let curElev: Double = win.isos.reduce(0.0) { acc, iso in
+            let ws = filterWorkouts(store.activeHistory[iso]?.workouts ?? [])
+            let wElev = ws.compactMap(\.elevationM).reduce(0, +)
+            if wElev > 0 { return acc + wElev }
+            return acc + (includeDayAggregates ? (store.activeHistory[iso]?.elevationM ?? 0) : 0)
+        }
+        let prevElev: Double = win.prevIsos.reduce(0.0) { acc, iso in
+            let ws = filterWorkouts(store.activeHistory[iso]?.workouts ?? [])
+            let wElev = ws.compactMap(\.elevationM).reduce(0, +)
+            if wElev > 0 { return acc + wElev }
+            return acc + (includeDayAggregates ? (store.activeHistory[iso]?.elevationM ?? 0) : 0)
+        }
         let curKcal = curWorkoutsDated.reduce(0) { $0 + $1.workout.kcal }
         let prevKcal = prevWorkoutsDated.reduce(0) { $0 + $1.workout.kcal }
 
@@ -159,9 +168,11 @@ struct CardioMetricDetailScreen: View {
 
         let hrVals = curWorkoutsDated.map(\.workout.avgHrBpm).filter { $0 > 0 }
         let avgWorkoutHr: Int? = hrVals.isEmpty ? nil : Int((Double(hrVals.reduce(0, +)) / Double(hrVals.count)).rounded())
-        let powerVals = curWorkoutsDated.compactMap(\.workout.avgPowerW) + win.isos.compactMap { store.activeHistory[$0]?.avgPowerW }
+        let wPowerVals = curWorkoutsDated.compactMap(\.workout.avgPowerW)
+        let powerVals = !wPowerVals.isEmpty ? wPowerVals : (includeDayAggregates ? win.isos.compactMap { store.activeHistory[$0]?.avgPowerW } : [])
         let avgPower: Double? = powerVals.isEmpty ? nil : (powerVals.reduce(0, +) / Double(powerVals.count))
-        let cadVals = curWorkoutsDated.compactMap(\.workout.avgCadenceRpm) + win.isos.compactMap { store.activeHistory[$0]?.avgCadenceRpm }
+        let wCadVals = curWorkoutsDated.compactMap(\.workout.avgCadenceRpm)
+        let cadVals = !wCadVals.isEmpty ? wCadVals : (includeDayAggregates ? win.isos.compactMap { store.activeHistory[$0]?.avgCadenceRpm } : [])
         let avgCadence: Double? = cadVals.isEmpty ? nil : (cadVals.reduce(0, +) / Double(cadVals.count))
 
         // Daily series for ALL 9 KPI cards (0: Duración, 1: Distancia, 2: Elevación, 3: Calorías, 4: Ritmo, 5: Velocidad, 6: FC media, 7: Potencia, 8: Cadencia)
@@ -173,7 +184,9 @@ struct CardioMetricDetailScreen: View {
             case 1:
                 return ws.compactMap(\.distanceKm).reduce(0, +)
             case 2:
-                return (store.activeHistory[iso]?.elevationM ?? 0) + ws.compactMap(\.elevationM).reduce(0, +)
+                let wEl = ws.compactMap(\.elevationM).reduce(0, +)
+                if wEl > 0 { return wEl }
+                return includeDayAggregates ? (store.activeHistory[iso]?.elevationM ?? 0) : 0
             case 3:
                 return Double(ws.reduce(0) { $0 + $1.kcal })
             case 4:
@@ -190,12 +203,13 @@ struct CardioMetricDetailScreen: View {
                 let hs = ws.map(\.avgHrBpm).filter { $0 > 0 }
                 return hs.isEmpty ? 0 : Double(hs.reduce(0, +)) / Double(hs.count)
             case 7:
-                let ps = ws.compactMap(\.avgPowerW) + (store.activeHistory[iso]?.avgPowerW.map { [$0] } ?? [])
+                let wPs = ws.compactMap(\.avgPowerW)
+                let ps = !wPs.isEmpty ? wPs : (includeDayAggregates ? (store.activeHistory[iso]?.avgPowerW.map { [$0] } ?? []) : [])
                 return ps.isEmpty ? 0 : (ps.reduce(0, +) / Double(ps.count))
             case 8:
-                let cs = ws.compactMap(\.avgCadenceRpm) + (store.activeHistory[iso]?.avgCadenceRpm.map { [$0] } ?? [])
+                let wCs = ws.compactMap(\.avgCadenceRpm)
+                let cs = !wCs.isEmpty ? wCs : (includeDayAggregates ? (store.activeHistory[iso]?.avgCadenceRpm.map { [$0] } ?? []) : [])
                 return cs.isEmpty ? 0 : (cs.reduce(0, +) / Double(cs.count))
-            default:
                 return Double(ws.reduce(0) { $0 + $1.durationMin }) / 60.0
             }
         }
@@ -398,7 +412,8 @@ struct CardioMetricDetailScreen: View {
                             isBarMode: isBarMode,
                             accentStart: Color(hex: 0x3AC4E8),
                             accentEnd: BevelColors.cyanBright,
-                            valueFormatter: chartFormatter
+                            valueFormatter: chartFormatter,
+                            isCumulativeInLineMode: selectedActivityKpi < 4
                         )
                         .padding(.horizontal, 14)
 
@@ -412,7 +427,9 @@ struct CardioMetricDetailScreen: View {
                         )
                         .padding(.horizontal, 16)
 
-                        Text(isBarMode ? "Total diario en el período seleccionado." : "Total acumulado en el período seleccionado, por días.")
+                        Text(isBarMode
+                             ? "Total diario en el período seleccionado."
+                             : (selectedActivityKpi < 4 ? "Total acumulado en el período seleccionado, por días." : "Comparativa diaria en el período seleccionado."))
                             .font(ImprovingFont.caption(12))
                             .foregroundColor(BevelColors.textMuted)
                             .frame(maxWidth: .infinity, alignment: .center)
@@ -570,7 +587,7 @@ struct CardioMetricDetailScreen: View {
                                     .font(ImprovingFont.displayLarge(rec != nil ? 36 : 26))
                                     .monospacedDigit()
                                     .foregroundColor(rec != nil ? BevelColors.textPrimary : BevelColors.textMuted)
-                                Text(formatShortDate(store.selectedDateIso))
+                                Text(rec.map { formatShortDate($0.dateIso) } ?? formatShortDate(store.selectedDateIso))
                                     .font(ImprovingFont.caption(13.5))
                                     .foregroundColor(BevelColors.textSecondary)
                             }
@@ -793,7 +810,7 @@ struct CardioMetricDetailScreen: View {
                                     .font(ImprovingFont.displayLarge(rec != nil ? 36 : 26))
                                     .monospacedDigit()
                                     .foregroundColor(rec != nil ? BevelColors.textPrimary : BevelColors.textMuted)
-                                Text(formatShortDate(store.selectedDateIso))
+                                Text(rec.map { formatShortDate($0.dateIso) } ?? formatShortDate(store.selectedDateIso))
                                     .font(ImprovingFont.caption(13.5))
                                     .foregroundColor(BevelColors.textSecondary)
                             }
@@ -902,7 +919,9 @@ struct CardioMetricDetailScreen: View {
             if selectedActivityFilter != "Todas" {
                 let ws = day.workouts.filter { $0.title == selectedActivityFilter }
                 let z6 = ws.reduce([0, 0, 0, 0, 0, 0]) { acc, w in
-                    let arr = w.hrZoneMinutes6 ?? [0, 0, 0, 0, 0, 0]
+                    let arr = w.hrZoneMinutes6
+                        ?? w.hrZoneSeconds6.map { $0.map { Int((Double($0) / 60.0).rounded()) } }
+                        ?? [0, 0, 0, 0, 0, 0]
                     return (0..<6).map { acc[$0] + ($0 < arr.count ? arr[$0] : 0) }
                 }
                 return (z6[0] + z6[1] + z6[2], z6[3] + z6[4], z6[5])
@@ -947,7 +966,7 @@ struct CardioMetricDetailScreen: View {
                                 Text(domTitle)
                                     .font(ImprovingFont.displayLarge(26))
                                     .foregroundColor(grandTotal > 0 ? BevelColors.textPrimary : BevelColors.textMuted)
-                                Text(formatShortDate(store.selectedDateIso))
+                                Text(rec.map { formatShortDate($0.dateIso) } ?? formatShortDate(store.selectedDateIso))
                                     .font(ImprovingFont.caption(13.5))
                                     .foregroundColor(BevelColors.textSecondary)
                             }
@@ -1077,7 +1096,7 @@ struct CardioMetricDetailScreen: View {
                 guard let day = store.activeHistory[iso] else { continue }
                 if selectedActivityFilter != "Todas" {
                     for w in day.workouts where w.title == selectedActivityFilter {
-                        if let z6 = w.hrZoneMinutes6 {
+                        if let z6 = w.hrZoneMinutes6 ?? w.hrZoneSeconds6.map({ $0.map { Int((Double($0) / 60.0).rounded()) } }) {
                             for i in 0..<min(6, z6.count) { sums[i] += z6[i] }
                         }
                     }
@@ -1124,7 +1143,7 @@ struct CardioMetricDetailScreen: View {
                                 Text(totalM > 0 ? "Zona \(activeIdx)" : "Sin datos")
                                     .font(ImprovingFont.displayLarge(28))
                                     .foregroundColor(totalM > 0 ? BevelColors.textPrimary : BevelColors.textMuted)
-                                Text(formatShortDate(store.selectedDateIso))
+                                Text(rec.map { formatShortDate($0.dateIso) } ?? formatShortDate(store.selectedDateIso))
                                     .font(ImprovingFont.caption(13.5))
                                     .foregroundColor(BevelColors.textSecondary)
                             }
@@ -1228,24 +1247,25 @@ struct CardioMetricDetailScreen: View {
                 || s.secondaryMuscles.contains(where: { $0.rawValue == selectedMuscleDropdown })
         }, by: \.dateIso)
 
+        let includeAllMuscles = (selectedMuscleDropdown == "Todos los músculos")
         let dailySetsCur: [Double] = win.isos.map { iso in
             let logged = setsCurByDay[iso]?.count ?? 0
-            let wkSets = (store.activeHistory[iso]?.workouts ?? []).compactMap(\.totalSets).reduce(0, +)
+            let wkSets = includeAllMuscles ? (store.activeHistory[iso]?.workouts ?? []).compactMap(\.totalSets).reduce(0, +) : 0
             return Double(max(logged, wkSets))
         }
         let dailySetsPrev: [Double] = win.prevIsos.map { iso in
             let logged = setsCurByDay[iso]?.count ?? 0
-            let wkSets = (store.activeHistory[iso]?.workouts ?? []).compactMap(\.totalSets).reduce(0, +)
+            let wkSets = includeAllMuscles ? (store.activeHistory[iso]?.workouts ?? []).compactMap(\.totalSets).reduce(0, +) : 0
             return Double(max(logged, wkSets))
         }
         let dailyVolCur: [Double] = win.isos.map { iso in
             let logged = (setsCurByDay[iso] ?? []).reduce(0.0) { $0 + Double($1.reps) * $1.weightKg }
-            let wkVol = (store.activeHistory[iso]?.workouts ?? []).compactMap(\.totalVolumeKg).reduce(0, +)
+            let wkVol = includeAllMuscles ? (store.activeHistory[iso]?.workouts ?? []).compactMap(\.totalVolumeKg).reduce(0, +) : 0
             return max(logged, wkVol)
         }
         let dailyVolPrev: [Double] = win.prevIsos.map { iso in
             let logged = (setsCurByDay[iso] ?? []).reduce(0.0) { $0 + Double($1.reps) * $1.weightKg }
-            let wkVol = (store.activeHistory[iso]?.workouts ?? []).compactMap(\.totalVolumeKg).reduce(0, +)
+            let wkVol = includeAllMuscles ? (store.activeHistory[iso]?.workouts ?? []).compactMap(\.totalVolumeKg).reduce(0, +) : 0
             return max(logged, wkVol)
         }
 
@@ -1254,6 +1274,7 @@ struct CardioMetricDetailScreen: View {
         let totVolCur = Int(dailyVolCur.reduce(0, +).rounded())
         let totVolPrev = Int(dailyVolPrev.reduce(0, +).rounded())
         let muscAnalysis = store.trainingLoadAnalysis(tab: .muscular, spanDays: spanDays, windowPageOffset: windowPageOffset)
+        let prevMuscAnalysis = store.trainingLoadAnalysis(tab: .muscular, spanDays: spanDays, windowPageOffset: windowPageOffset + 1)
 
         let curWorkoutsDated: [(iso: String, workout: EffortEventItem)] = win.isos.flatMap { iso in
             (store.activeHistory[iso]?.workouts ?? []).map { (iso, $0) }
@@ -1261,7 +1282,7 @@ struct CardioMetricDetailScreen: View {
         let groupedHistory = groupWorkoutsByMonth(curWorkoutsDated)
 
         let chartCur = selectedStrengthKpi == 1 ? dailyVolCur : (selectedStrengthKpi == 2 ? muscAnalysis.points.map(\.load) : dailySetsCur)
-        let chartPrev = selectedStrengthKpi == 1 ? dailyVolPrev : (selectedStrengthKpi == 2 ? Array(repeating: 0.0, count: chartCur.count) : dailySetsPrev)
+        let chartPrev = selectedStrengthKpi == 1 ? dailyVolPrev : (selectedStrengthKpi == 2 ? prevMuscAnalysis.points.map(\.load) : dailySetsPrev)
         let fmt: (Double) -> String = { v in
             if selectedStrengthKpi == 1 {
                 return v >= 1000 ? String(format: "%.2fk", locale: Locale(identifier: "es_ES"), v / 1000.0) : "\(Int(v.rounded()))"
@@ -1376,7 +1397,8 @@ struct CardioMetricDetailScreen: View {
                             isBarMode: isBarMode,
                             accentStart: Color(hex: 0xEE7A5A),
                             accentEnd: BevelColors.strengthPink,
-                            valueFormatter: fmt
+                            valueFormatter: fmt,
+                            isCumulativeInLineMode: selectedStrengthKpi != 2
                         )
                         .padding(.horizontal, 14)
 
@@ -1390,7 +1412,7 @@ struct CardioMetricDetailScreen: View {
                         )
                         .padding(.horizontal, 16)
 
-                        Text("Total acumulado en el período seleccionado, por días.")
+                        Text(isBarMode ? "Total diario en el período seleccionado." : (selectedStrengthKpi == 2 ? "Evolución de carga muscular EWMA en el período seleccionado." : "Total acumulado en el período seleccionado, por días."))
                             .font(ImprovingFont.caption(12))
                             .foregroundColor(BevelColors.textMuted)
                             .frame(maxWidth: .infinity, alignment: .center)
@@ -1519,11 +1541,25 @@ struct CardioMetricDetailScreen: View {
                 }
             }
             return list.sorted { a, b in
-                if sortNewestFirst {
-                    if rank(a.state) != rank(b.state) { return rank(a.state) < rank(b.state) }
-                    return a.freshnessPct > b.freshnessPct
-                } else {
+                switch muscleModeTab {
+                case 0:
+                    if a.recentVolumeKg != b.recentVolumeKg {
+                        return sortNewestFirst ? (a.recentVolumeKg > b.recentVolumeKg) : (a.recentVolumeKg < b.recentVolumeKg)
+                    }
+                    return sortNewestFirst ? (a.recentSets > b.recentSets) : (a.recentSets < b.recentSets)
+                case 1:
+                    if a.loadScore != b.loadScore {
+                        return sortNewestFirst ? (a.loadScore > b.loadScore) : (a.loadScore < b.loadScore)
+                    }
                     return a.freshnessPct < b.freshnessPct
+                default:
+                    if sortNewestFirst {
+                        if rank(a.state) != rank(b.state) { return rank(a.state) < rank(b.state) }
+                        return a.freshnessPct > b.freshnessPct
+                    } else {
+                        if rank(a.state) != rank(b.state) { return rank(a.state) > rank(b.state) }
+                        return a.freshnessPct < b.freshnessPct
+                    }
                 }
             }
         }()

@@ -1619,8 +1619,9 @@ struct WorkoutDetailScreen: View {
 
     private func heartRateRecoveryCard(hrrVal: Double?) -> some View {
         let eval = hrrVal.map { WhoopPhysiologyEngine.standardizeHrRecovery($0, profile: store.userProfile) }
+        let refEval = eval ?? WhoopPhysiologyEngine.standardizeHrRecovery(25.0, profile: store.userProfile)
         let labels = ["Deficiente", "Aceptable", "Bien", "Excelente", "Superior"]
-        let ticks = ["0", "15", "32", "40", "49+"]
+        let ticks = refEval.labels
         let segColors: [Color] = [
             Color(hex: 0xEF4444),
             Color(hex: 0xF59E0B),

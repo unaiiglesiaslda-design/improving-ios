@@ -418,8 +418,23 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
         hrAnchoredQuery = anchored
         healthStore.execute(anchored)
 
-        // 3. Optional sleep duration lookup for WHOOP-style Sleep Goal mode
-        if mode == .sleepGoal, let sleepType = HKCategoryType.categoryType(forIdentifier: .sleepAnalysis) {
+        // 3. Optional sleep duration lookup for WHOOP-style Sleep Goal mode (authorized + periodic refresh + WCSession fallback)
+        if mode == .sleepGoal {
+            refreshSleepGoalMinutesFromHealthKit(requestAuthIfNeeded: true)
+        }
+    }
+
+    private func refreshSleepGoalMinutesFromHealthKit(requestAuthIfNeeded: Bool = false) {
+        if let snap = watchStore?.snapshot, !snap.isStale(), let snapSleepMin = snap.sleepDetail?.asleepMinutes, snapSleepMin >= 60 {
+            if latestAsleepMinutes == nil || snapSleepMin > (latestAsleepMinutes ?? 0) {
+                latestAsleepMinutes = snapSleepMin
+            }
+        }
+        guard HKHealthStore.isHealthDataAvailable(),
+              let sleepType = HKCategoryType.categoryType(forIdentifier: .sleepAnalysis) else { return }
+
+        let runQuery = { [weak self] in
+            guard let self else { return }
             let startOfNight = Date().addingTimeInterval(-12 * 3600)
             let sPred = HKQuery.predicateForSamples(withStart: startOfNight, end: nil, options: [])
             let sQuery = HKSampleQuery(sampleType: sleepType, predicate: sPred, limit: HKObjectQueryNoLimit, sortDescriptors: nil) { [weak self] _, samples, _ in
@@ -430,7 +445,6 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
                     HKCategoryValueSleepAnalysis.asleepDeep.rawValue,
                     HKCategoryValueSleepAnalysis.asleepREM.rawValue
                 ]
-                // Merge overlapping intervals across HealthKit sleep sources so duration is never double-counted
                 let spans: [(start: Date, end: Date)] = cats.compactMap { c in
                     guard asleepValues.contains(c.value), c.endDate > c.startDate else { return nil }
                     return (c.startDate, c.endDate)
@@ -448,11 +462,21 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
                 let mins = Int((totalSec / 60.0).rounded())
                 if mins >= 60 {
                     Task { @MainActor [weak self] in
-                        self?.latestAsleepMinutes = mins
+                        self?.latestAsleepMinutes = max(self?.latestAsleepMinutes ?? 0, mins)
                     }
                 }
             }
-            healthStore.execute(sQuery)
+            self.healthStore.execute(sQuery)
+        }
+
+        if requestAuthIfNeeded {
+            healthStore.requestAuthorization(toShare: nil, read: [sleepType]) { _, _ in
+                Task { @MainActor in
+                    runQuery()
+                }
+            }
+        } else {
+            runQuery()
         }
     }
 
@@ -497,6 +521,9 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
     private func evaluateEpochTick() {
         guard !triggerFlag.isTriggered else { return }
         let now = Date()
+        if activeConfig?.mode == .sleepGoal, Int(now.timeIntervalSinceReferenceDate) % 60 < 15 {
+            refreshSleepGoalMinutesFromHealthKit(requestAuthIfNeeded: false)
+        }
         let epoch = motionAccumulator.drainAndSummarize(now: now)
         let hrAge = latestHrDate.map { now.timeIntervalSince($0) }
 

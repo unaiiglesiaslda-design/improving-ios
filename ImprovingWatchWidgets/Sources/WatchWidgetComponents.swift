@@ -698,16 +698,17 @@ struct RectangularTimelineChartView: View {
         let sortedAll = points.sorted { $0.minuteOfDay < $1.minuteOfDay }
 
         let windowEndMin: Int = {
-            if let lastM = sortedAll.last?.minuteOfDay {
-                return max(lastM, windowHours == 6 ? min(nowMin, 1439) : lastM)
+            if windowHours >= 24 {
+                return 1440
             }
-            return max(nowMin, windowHours * 60)
+            let baseEnd = min(max(nowMin, sortedAll.last?.minuteOfDay ?? nowMin), 1440)
+            return max(baseEnd, 360)
         }()
         let windowStartMin: Int = {
-            if windowHours == 6 {
-                return max(windowEndMin - 360, 0)
+            if windowHours >= 24 {
+                return 0
             }
-            return sortedAll.first.map { min($0.minuteOfDay, 0) } ?? 0
+            return max(windowEndMin - 360, 0)
         }()
         let filtered: [WatchSeriesPoint] = {
             if windowHours == 6 {
@@ -885,6 +886,7 @@ struct RectangularWeeklyCaloriesBarView: View {
     let weeklyKcal7d: [Int]
     let consumedToday: Int
     let goalKcal: Int
+    var hasData: Bool = true
 
     @Environment(\.widgetRenderingMode) private var renderingMode
 
@@ -945,13 +947,22 @@ struct RectangularWeeklyCaloriesBarView: View {
 
                 // Bottom-left bold overlay ("225 kcal de más" or "450 faltan kcal")
                 VStack(alignment: .leading, spacing: -1) {
-                    Text("\(abs(diff))")
-                        .font(.system(size: 16, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundColor(.white)
-                    Text(diff > 0 ? "kcal de más" : "faltan kcal")
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .foregroundColor(Color.white.opacity(0.78))
+                    if hasData {
+                        Text("\(abs(diff))")
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(.white)
+                        Text(diff > 0 ? "kcal de más" : "faltan kcal")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(Color.white.opacity(0.78))
+                    } else {
+                        Text("—")
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                            .foregroundColor(.white.opacity(0.7))
+                        Text("Sin registro")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(Color.white.opacity(0.68))
+                    }
                 }
                 .padding(.leading, 2)
                 .padding(.bottom, 2)

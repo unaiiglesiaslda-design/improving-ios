@@ -584,6 +584,7 @@ final class SingleWristVbtProcessor {
         savedSetWave.removeAll()
         setPeakHrBpm = 0
         setStartHrBpm = nil
+        totalWorkJ = 0.0
         if !keepWaveHistory {
             liveWaveBuffer.removeAll()
             lastLiveWaveTs = 0.0
@@ -609,7 +610,6 @@ final class SingleWristVbtProcessor {
         turnaroundPeakG = 0.0
         totalPowerSumW = 0.0
         totalPowerCount = 0
-        totalWorkJ = 0.0
     }
 
     /// Processes a single 6-axis IMU sample and returns any newly completed rep + whether the set auto-closed.
@@ -919,12 +919,14 @@ final class SingleWristVbtProcessor {
                 if signedPhase == .concentric {
                     conDurSec += dt
                     let absV = abs(velocityMs)
+                    let posAccelMs2 = max(filtAccelMs2, 0.0)
+                    let effGravityMs2 = (lockedUseHorizontal == true) ? 0.0 : 9.80665
                     conVelSum += absV
                     conVelCount += 1
                     conPeakVelMs = max(conPeakVelMs, absV)
-                    conPeakAccelMs2 = max(conPeakAccelMs2, abs(filtAccelMs2))
+                    conPeakAccelMs2 = max(conPeakAccelMs2, posAccelMs2)
                     let effMass = effectiveMovedMassKg()
-                    let instPower = effMass * max(9.80665 + filtAccelMs2, 1.0) * absV
+                    let instPower = effMass * max(effGravityMs2 + filtAccelMs2, 1.0) * absV
                     totalPowerSumW += instPower
                     totalPowerCount += 1
                     totalWorkJ += instPower * dt
@@ -1020,7 +1022,8 @@ final class SingleWristVbtProcessor {
         let meanConVel = max(conVelSum / Double(conVelCount), 0.06)
         let peakConVel = max(conPeakVelMs, meanConVel)
         let effMass = effectiveMovedMassKg()
-        let peakPower = effMass * max(9.80665 + conPeakAccelMs2, 9.80665) * peakConVel
+        let effGravityMs2 = (lockedUseHorizontal == true) ? 0.0 : 9.80665
+        let peakPower = effMass * max(effGravityMs2 + conPeakAccelMs2, effGravityMs2, 1.0) * peakConVel
         let meanPower = totalPowerCount > 0 ? (totalPowerSumW / Double(totalPowerCount)) : (effMass * 9.80665 * meanConVel)
         let bounce = (eccDurSec < 0.65 && turnaroundPeakG > 1.35)
         let repNum = currentSetReps.count + 1
@@ -1309,24 +1312,35 @@ final class DualWristVbtCoordinator {
     var whoopPlacement: WhoopEffectivePlacement = .wrist
     var whoopWristSide: WhoopWristSide = .left
 
+    private static let sensorActiveTimeoutSec: Double = 5.0
+
     var isWhoopActive: Bool {
-        lastWhoopReceivedWallAt > 0 && (Date().timeIntervalSince1970 - lastWhoopReceivedWallAt < 5.0)
+        lastWhoopReceivedWallAt > 0 && (Date().timeIntervalSince1970 - lastWhoopReceivedWallAt < Self.sensorActiveTimeoutSec)
     }
 
     var isWatchActive: Bool {
-        lastWatchReceivedWallAt > 0 && (Date().timeIntervalSince1970 - lastWatchReceivedWallAt < 5.0)
+        lastWatchReceivedWallAt > 0 && (Date().timeIntervalSince1970 - lastWatchReceivedWallAt < Self.sensorActiveTimeoutSec)
     }
 
     var isDualWristActive: Bool {
         isWhoopActive && isWatchActive
     }
 
-    /// Uses WHOOP 4.0 (100 Hz) as primary whenever present; seamlessly falls back to Apple Watch when WHOOP isn't streaming!
+    /// Uses WHOOP (100 Hz) as primary whenever active or carrying captured reps; falls back at 5.0 s to Apple Watch without losing bilateral reps!
     var primaryProcessor: SingleWristVbtProcessor {
-        if lastWhoopReceivedWallAt > 0 && (Date().timeIntervalSince1970 - lastWhoopReceivedWallAt < 6.0 || lastWatchReceivedWallAt == 0) {
+        if isWhoopActive {
             return whoopProcessor
         }
-        return watchProcessor
+        if isWatchActive && !watchProcessor.currentSetReps.isEmpty {
+            return watchProcessor
+        }
+        if !whoopProcessor.currentSetReps.isEmpty {
+            return whoopProcessor
+        }
+        if isWatchActive || lastWhoopReceivedWallAt == 0 {
+            return watchProcessor
+        }
+        return whoopProcessor
     }
 
     /// Live instantaneous anatomical left & right velocities (m/s) for real-time 200 Hz bilateral gauges.

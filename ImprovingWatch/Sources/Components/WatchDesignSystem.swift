@@ -46,14 +46,14 @@ enum WatchPalette {
         guard let v = pct else { return textMuted }
         if v >= 67 { return recoveryGreen }
         if v >= 34 { return recoveryAmber }
-        return recoveryLime
+        return recoveryRed
     }
 
     static func recoveryRingColors(for pct: Int?) -> [Color] {
         guard let v = pct else { return [textMuted, textMuted] }
         if v >= 67 { return [recoveryLime, recoveryGreen] }
         if v >= 34 { return [recoveryAmber, recoveryLime] }
-        return [Color(red: 0.88, green: 0.92, blue: 0.34), Color(red: 0.54, green: 0.86, blue: 0.16)]
+        return [recoveryRed, strainCoral]
     }
 
     static func stressColor(for score: Int?) -> Color {
@@ -115,6 +115,7 @@ enum WatchPalette {
         case "excellent": return Color(red: 0.42, green: 0.62, blue: 1.0)
         case "good": return recoveryGreen
         case "fair": return recoveryAmber
+        case "muted": return textMuted
         default: return strainAmber
         }
     }

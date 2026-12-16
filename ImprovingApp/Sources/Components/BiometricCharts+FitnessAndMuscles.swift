@@ -290,6 +290,7 @@ struct ActivityComparisonBarOrLineChart: View {
     let accentEnd: Color
     let valueFormatter: (Double) -> String
     var height: CGFloat = 176
+    var isCumulativeInLineMode: Bool = true
 
     @State private var selectedIdx: Int? = nil
 
@@ -304,8 +305,8 @@ struct ActivityComparisonBarOrLineChart: View {
     }
 
     var body: some View {
-        let curSeries = isBarMode ? dailyCurrent : cumulativeCurrent
-        let prevSeries = isBarMode ? dailyPrevious : cumulativePrevious
+        let curSeries = (isBarMode || !isCumulativeInLineMode) ? dailyCurrent : cumulativeCurrent
+        let prevSeries = (isBarMode || !isCumulativeInLineMode) ? dailyPrevious : cumulativePrevious
         let maxVal = max(max(curSeries.max() ?? 0, prevSeries.max() ?? 0), 1.0)
         let yMax = maxVal * 1.15
         let count = max(curSeries.count, 2)

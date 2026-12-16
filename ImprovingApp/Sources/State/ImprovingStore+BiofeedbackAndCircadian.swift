@@ -19,12 +19,19 @@ extension ImprovingStore {
             if snap.tomorrowBrief.dateIso == iso { return snap.tomorrowBrief }
             return snap.upcomingDays.first(where: { $0.dateIso == iso })
         }()
+        let targetDayDt: Date = {
+            if iso == todayIso { return now }
+            if let dt = AppFormatters.parseIsoDay(iso) {
+                return Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: dt) ?? dt
+            }
+            return now
+        }()
         return CircadianDigitalTwinEngine.evaluate(
             dateIso: iso,
             history: realHistory,
             whoopCache: whoopSensorCacheByDate,
             calendarBrief: calBrief,
-            now: (iso == todayIso) ? now : (AppFormatters.parseIsoDay(iso) ?? now)
+            now: targetDayDt
         )
     }
 
@@ -96,6 +103,10 @@ extension ImprovingStore {
     }
 
     func handleBodyLocationCalibration(_ reading: WhoopBodyLocationReading) {
+        guard (reading.confidenceRaw ?? 0) >= 50 else {
+            appendBleLog("⚠️ Ubicación WHOOP (\(reading.spanishLabel)) con baja confianza (\(reading.confidenceRaw ?? 0)%), ignorando cambio automático")
+            return
+        }
         if reading.locationRawLabel == "BICEP" {
             if whoopAutoDetectedPlacement != .bicep {
                 whoopAutoDetectedPlacement = .bicep
@@ -428,9 +439,13 @@ extension ImprovingStore {
         guard (liveBiofeedback.vagalActive || liveBiofeedback.orthoActive), !liveBleTelemetry.isLiveOpticalStreaming else { return }
         let valid = rrMs.filter { (320...1800).contains($0) }
         guard !valid.isEmpty else { return }
-        let baseT = timestamp.timeIntervalSince1970
-        let beats = valid.enumerated().map { idx, ms in
-            PpgDetectedBeat(timeSec: baseT + Double(idx) * 0.01, ibiMs: Double(ms))
+        let totalSpanSec = valid.reduce(0.0) { $0 + Double($1) / 1000.0 }
+        var cursor = timestamp.timeIntervalSince1970 - totalSpanSec
+        var beats: [PpgDetectedBeat] = []
+        beats.reserveCapacity(valid.count)
+        for ms in valid {
+            cursor += Double(ms) / 1000.0
+            beats.append(PpgDetectedBeat(timeSec: cursor, ibiMs: Double(ms)))
         }
         appendBiofeedbackBeats(beats)
     }

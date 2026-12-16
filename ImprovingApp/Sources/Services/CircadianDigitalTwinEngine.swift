@@ -147,6 +147,7 @@ enum CircadianDigitalTwinEngine {
 
         // Collect real physiological phase markers (HR nadir & sleep wake/midpoint)
         var tMinAnchorCandidates: [Int] = []
+        var realNadirCount = 0
         var weekdayMidpoints: [Double] = []
         var weekendMidpoints: [Double] = []
 
@@ -171,6 +172,7 @@ enum CircadianDigitalTwinEngine {
             if trailIsos7.contains(iso) {
                 if let nadirMod = sess.nadirMinuteOfDay {
                     tMinAnchorCandidates.append(nadirMod)
+                    realNadirCount += 1
                 } else {
                     // Physiologically T_min sits ~2.0 h prior to natural wake
                     let wakeDate = Date(timeIntervalSince1970: TimeInterval(eEp))
@@ -254,9 +256,16 @@ enum CircadianDigitalTwinEngine {
         let minsFromDlmo = signedCircularMinuteDiff(from: dlmoMod, to: nowMod)
         let shouldHapticDlmo = (dateIso == todayIso) && (-15...20).contains(minsFromDlmo)
 
-        let confidenceLabel = watchDaylightMin != nil
-            ? "Sueño real + Nadir FC + Luz solar Watch"
-            : "Sueño real + Nadir FC nocturna"
+        let confidenceLabel: String = {
+            if realNadirCount > 0 {
+                return watchDaylightMin != nil
+                    ? "Sueño + Nadir FC + Luz solar Watch"
+                    : "Sueño + Nadir FC nocturna"
+            }
+            return watchDaylightMin != nil
+                ? "Sueño real (nadir estimado) + Luz Watch"
+                : "Sueño real (nadir estimado por despertar)"
+        }()
 
         return CircadianDigitalTwinSnapshot(
             dateIso: dateIso,

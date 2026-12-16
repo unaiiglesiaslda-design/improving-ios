@@ -381,14 +381,16 @@ enum CalendarContextAnalyzer {
 
         let isToday = calendar.isDate(date, inSameDayAs: now)
         let nowHour = isToday ? max(7, calendar.component(.hour, from: now)) : 7
-        let freeWindows = findFreeWindows(
-            for: dayStart,
-            timedEvents: timed,
-            searchStartHour: min(20, nowHour),
-            searchEndHour: 22,
-            minWindowMinutes: 45,
-            calendar: calendar
-        )
+        let freeWindows: [CalendarFreeWindow] = (isToday && nowHour >= 22)
+            ? []
+            : findFreeWindows(
+                for: dayStart,
+                timedEvents: timed,
+                searchStartHour: nowHour,
+                searchEndHour: 22,
+                minWindowMinutes: 45,
+                calendar: calendar
+            )
 
         // Pick a realistic workout slot (prefer >= 60 min before 20:30, fallback >= 45 min)
         let bestWorkout = freeWindows.first(where: { win in

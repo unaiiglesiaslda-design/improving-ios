@@ -10,7 +10,7 @@ struct WatchStressDetailView: View {
     var liveBpm: Int? = nil
 
     var body: some View {
-        let snap = store.snapshot
+        let snap = (store.snapshot?.isStale() == true) ? nil : store.snapshot
         let score = snap?.stressScore
         let dateTxt = snap?.shortDateLabel ?? snap?.dateLabel ?? "Hoy"
         let lastHrv = snap?.lastDaytimeHrvMs ?? snap?.hrvMs ?? liveHr.latestHrvMs
@@ -120,7 +120,7 @@ struct WatchEnergyDetailView: View {
     @EnvironmentObject var store: WatchStore
 
     var body: some View {
-        let snap = store.snapshot
+        let snap = (store.snapshot?.isStale() == true) ? nil : store.snapshot
         let energy = snap?.energyPct
         let dateTxt = snap?.shortDateLabel ?? snap?.dateLabel ?? "Hoy"
         let charged = snap?.energyChargedPct ?? 0

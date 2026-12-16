@@ -226,4 +226,25 @@ final class DataRangeTests: XCTestCase {
         XCTAssertTrue(parseFrame(other, family: .whoop4).ok)
         XCTAssertFalse(DataRange.acceptsReply(other, cmdOff: 6, opcode: getDataRangeOpcode, verdictOK: true))
     }
+
+    func testPost2027GetDataRangeTimestampAccepted() {
+        let oldest2029 = 1_890_000_000
+        let newest2030 = 1_900_000_000
+        let rangeFrame = dataRangeReply(oldest: oldest2029, newest: newest2030)
+        XCTAssertEqual(
+            DataRange.newestUnix(from: rangeFrame, wallNowUnix: 1_900_000_100, futureSkewSeconds: skew48h),
+            newest2030
+        )
+        XCTAssertEqual(DataRange.oldestUnix(from: rangeFrame), oldest2029)
+
+        var hookPayload: [UInt8] = [0x01, 0x01, 0x00]
+        for v in [oldest2029, newest2030] {
+            for k in 0..<4 { hookPayload.append(UInt8((v >> (8 * k)) & 0xFF)) }
+        }
+        let hookFrame = frameFromPayload(hookPayload, type: 0x24, seq: 2, cmd: getDataRangeOpcode)
+        let parsed = parseFrame(hookFrame, family: .whoop4)
+        XCTAssertTrue(parsed.ok)
+        XCTAssertNotNil(parsed.parsed["history_oldest"]?.stringValue)
+        XCTAssertNotNil(parsed.parsed["history_newest"]?.stringValue)
+    }
 }

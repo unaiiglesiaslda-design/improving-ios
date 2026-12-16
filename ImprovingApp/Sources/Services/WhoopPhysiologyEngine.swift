@@ -984,7 +984,7 @@ enum WhoopPhysiologyEngine {
             autonomicDelta = min(max(lnDiff * 2.2, -1.8), 2.2)
         }
 
-        let hasBody = latestWeightKg != nil || latestBodyFatPct != nil || profile.profileSetupVersion >= 2
+        let hasBody = latestWeightKg != nil || latestBodyFatPct != nil || (profile.profileSetupVersion >= 2 && profile.weightKg > 25 && profile.heightCm > 100)
         var bodyDelta = 0.0
         if let bf = latestBodyFatPct {
             if bf > norms.optimalBodyFatHighPct {
@@ -2684,7 +2684,8 @@ enum WhoopPhysiologyEngine {
             gaugeMax: gaugeMax,
             points: windowPoints,
             breakdown: breakdown,
-            hasAnyData: anyDataFound
+            hasAnyData: anyDataFound,
+            chronicLoad: AppleHealthExportImporter.round1(chronic)
         )
     }
 
@@ -2693,12 +2694,17 @@ enum WhoopPhysiologyEngine {
     static func standardizeVo2Max(_ value: Double, profile: UserPhysiologyProfile) -> StandardizedBandEvaluation {
         let age = profile.effectiveAgeYears
         let isFemale = profile.sex == .female
+        let isNonBinary = profile.sex == .nonBinary
         let decadeShift = (max(0.0, age - 24.0) / 10.0) * 3.2
-        // FRIEND / ACSM / Bevel 5-band thresholds (20-29 Male baseline: 40.1 / 48.0 / 55.2 / 61.8)
-        let t1 = AppleHealthExportImporter.round1(max((isFemale ? 33.0 : 40.1) - decadeShift, 18.0))
-        let t2 = AppleHealthExportImporter.round1(max((isFemale ? 39.5 : 48.0) - decadeShift, 22.0))
-        let t3 = AppleHealthExportImporter.round1(max((isFemale ? 45.2 : 55.2) - decadeShift, 26.0))
-        let t4 = AppleHealthExportImporter.round1(max((isFemale ? 51.0 : 61.8) - decadeShift, 30.0))
+        // FRIEND / ACSM / Bevel 5-band thresholds (20-29 Male 40.1..61.8, Female 33.0..51.0, NonBinary midpoint)
+        let b1 = isNonBinary ? 36.55 : (isFemale ? 33.0 : 40.1)
+        let b2 = isNonBinary ? 43.75 : (isFemale ? 39.5 : 48.0)
+        let b3 = isNonBinary ? 50.20 : (isFemale ? 45.2 : 55.2)
+        let b4 = isNonBinary ? 56.40 : (isFemale ? 51.0 : 61.8)
+        let t1 = AppleHealthExportImporter.round1(max(b1 - decadeShift, 18.0))
+        let t2 = AppleHealthExportImporter.round1(max(b2 - decadeShift, 22.0))
+        let t3 = AppleHealthExportImporter.round1(max(b3 - decadeShift, 26.0))
+        let t4 = AppleHealthExportImporter.round1(max(b4 - decadeShift, 30.0))
 
         let fmt: (Double) -> String = { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) }
         let labels = ["<\(fmt(t1))", fmt(t1), fmt(t2), fmt(t3), ">\(fmt(t4))"]
@@ -3169,10 +3175,11 @@ enum WhoopPhysiologyEngine {
         meals: [NutritionMealItem],
         bedtimeMinutesOfDay: Int = 23 * 60,
         manualCaffeineMg: Double? = nil,
-        manualCaffeineTime: String? = nil
+        manualCaffeineTime: String? = nil,
+        halfLifeHours: Double = 5.0
     ) -> CaffeineAndMealTimingSnapshot {
-        // Half-life T_1/2 = 5.0 hours (300 minutes)
-        let halfLifeMin = 300.0
+        // Pharmacokinetic half-life (defaults to 5.0h, aligned with personalSensitivityTwinSnapshot)
+        let halfLifeMin = max(halfLifeHours, 1.5) * 60.0
         let bedAdj = bedtimeMinutesOfDay < 360 ? bedtimeMinutesOfDay + 1440 : bedtimeMinutesOfDay
 
         var totalCaff = 0.0
@@ -3256,16 +3263,8 @@ enum WhoopPhysiologyEngine {
     ) -> CircadianAndLatencySnapshot {
         let sess = currentDay?.sleepSession
         let latencyOpt: Int? = {
-            guard let d = currentDay, let inBed = d.inBedMinutes, let asleep = d.asleepMinutes, inBed > asleep else {
-                if let awake = sess?.awakeSeconds, awake > 120 {
-                    return min(max(Int((Double(awake) / 60.0 * 0.38).rounded()), 5), 45)
-                }
-                return nil
-            }
-            let totalGap = max(inBed - asleep, 4)
-            let awakeMin = (sess?.awakeSeconds ?? 0) / 60
-            let onset = awakeMin > 0 && totalGap > awakeMin ? (totalGap - awakeMin / 2) : Int((Double(totalGap) * 0.45).rounded())
-            return min(max(onset, 4), 75)
+            guard let lat = sess?.latencyMinutes, lat > 0 else { return nil }
+            return min(max(lat, 1), 180)
         }()
 
         let latStatus: String = {
@@ -3410,7 +3409,7 @@ enum WhoopPhysiologyEngine {
 
         let recentWorkouts = sorted.suffix(7).flatMap(\.workouts)
         let rpeValues = recentWorkouts.compactMap(\.rpe)
-        let avgRpe = rpeValues.isEmpty ? 7.0 : AppleHealthExportImporter.round1(Double(rpeValues.reduce(0, +)) / Double(rpeValues.count))
+        let avgRpe: Double? = rpeValues.isEmpty ? nil : AppleHealthExportImporter.round1(Double(rpeValues.reduce(0, +)) / Double(rpeValues.count))
         let latestDebt = sorted.last?.sleepDebtMinutes ?? 0
 
         var triggers: [String] = []
@@ -3429,7 +3428,7 @@ enum WhoopPhysiologyEngine {
             triggers.append(String(format: "VFC descendente 3 noches (%+.1f ms/día)", locale: Locale(identifier: "es_ES"), hrvSlope))
         }
 
-        if avgRpe >= 8.4 && rpeValues.count >= 2 {
+        if let avgRpe, avgRpe >= 8.4, rpeValues.count >= 2 {
             score += 1
             triggers.append(String(format: "RPE medio exigente (%.1f/10)", locale: Locale(identifier: "es_ES"), avgRpe))
         }

@@ -226,6 +226,14 @@ struct LiveStrengthVbtScreen: View {
                             newReps: newR,
                             store: store
                         )
+                        if let updatedEx = live.recordedExercises.first(where: { $0.name.lowercased() == ctx.exerciseName.lowercased() }),
+                           let updatedSet = updatedEx.sets.first(where: { $0.id == ctx.setEntry.id }) {
+                            inspectedSet = InspectedFinishedSetContext(
+                                exerciseName: updatedEx.name,
+                                setNumber: ctx.setNumber,
+                                setEntry: updatedSet
+                            )
+                        }
                     },
                     onClose: { inspectedSet = nil }
                 )
@@ -1466,9 +1474,9 @@ private struct LiveVbtPhaseCanvas: View {
                 var seg = Path()
                 seg.move(to: p0)
                 seg.addLine(to: p1)
-                let isCalm = abs(points[i].velocityMs) < 0.06 && abs(points[i].displacementCm) < 1.5
+                let isResting = (points[i].phase == .rest)
                 let col: Color = {
-                    if isCalm { return BevelColors.textMuted.opacity(0.45) }
+                    if isResting { return BevelColors.textMuted.opacity(0.45) }
                     switch points[i].phase {
                     case .eccentric: return BevelColors.skyBlue
                     case .concentric:

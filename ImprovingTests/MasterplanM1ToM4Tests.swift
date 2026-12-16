@@ -2378,7 +2378,7 @@ final class MasterplanM1ToM4Tests: XCTestCase {
     func testWhoopBicepPlacementCalibrationAndBioLabPersistence() throws {
         XCTAssertEqual(WhoopEffectivePlacement.wrist.sleepStillnessMotionThresholdG, 0.025, accuracy: 0.0001)
         XCTAssertEqual(WhoopEffectivePlacement.bicep.sleepStillnessMotionThresholdG, 0.020, accuracy: 0.0001)
-        XCTAssertEqual(WhoopEffectivePlacement.bicep.vbtVelocityScale, 1.18, accuracy: 0.001)
+        XCTAssertEqual(WhoopEffectivePlacement.bicep.vbtVelocityScale, 1.0, accuracy: 0.001)
 
         let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("improving_biolab_persist_\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
@@ -3260,5 +3260,125 @@ final class MasterplanM1ToM4Tests: XCTestCase {
             lastSyncedTrimCursor: 100,
             ringCapacity: 131_072
         ))
+    }
+
+    @MainActor
+    func testAntiFabricationAndAuditRegressions() throws {
+        // 1. Unmeasured micronutrients stay 0 (never estimated/fabricated)
+        let plainMeal = NutritionMealItem(
+            id: "m_nomicro",
+            title: "Pollo con arroz",
+            timeLabel: "13:00",
+            kcal: 480,
+            proteinG: 42,
+            carbsG: 50,
+            fatG: 8,
+            qualityScore: 90
+        )
+        XCTAssertEqual(plainMeal.effectiveFiberG, 0, accuracy: 0.001)
+        XCTAssertEqual(plainMeal.effectiveSugarG, 0, accuracy: 0.001)
+        XCTAssertEqual(plainMeal.effectiveSodiumMg, 0, accuracy: 0.001)
+        XCTAssertEqual(plainMeal.effectivePotassiumMg, 0, accuracy: 0.001)
+        XCTAssertEqual(plainMeal.effectiveMagnesiumMg, 0, accuracy: 0.001)
+        XCTAssertEqual(plainMeal.effectiveIronMg, 0, accuracy: 0.001)
+        XCTAssertEqual(plainMeal.effectiveVitaminDMcg, 0, accuracy: 0.001)
+        XCTAssertEqual(plainMeal.effectiveOmega3G, 0, accuracy: 0.001)
+
+        // 2. Overtraining assessment leaves recentAvgRpe nil when no RPE was logged
+        let overtrain = WhoopPhysiologyEngine.computeOvertrainingDeloadAssessment(
+            recentDays: [],
+            acwr: 1.0,
+            deloadModeActive: false
+        )
+        XCTAssertNil(overtrain.recentAvgRpe)
+
+        // 3. Body location raw code 0 resolves cleanly to UNKNOWN / Desconocida
+        let loc0 = WhoopBodyLocationReading.spanishName(forRawLocation: 0)
+        XCTAssertEqual(loc0.rawLabel, "UNKNOWN")
+        XCTAssertEqual(loc0.spanish, "Desconocida")
+
+        // 4. Negative orthostatic delta formats "-N ppm" without "+-"
+        let negOrtho = try XCTUnwrap(OrthostaticTestEvaluator.evaluate(
+            dateIso: "2026-12-10",
+            supineIbIs: Array(repeating: 800.0, count: 25),
+            standingIbIs: Array(repeating: 900.0, count: 25),
+            arterialWaveform: nil
+        ))
+        XCTAssertFalse(negOrtho.interpretation.contains("+-"))
+        XCTAssertTrue(negOrtho.interpretation.contains("-8 ppm"))
+
+        // 5. Post-midnight notifyHour (< 5 AM) personalizes next day's 00:15 bedtime as tonight
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let latePlan = LocalNotificationManager.computeSleepNotificationPlan(
+            wakeHour: 8,
+            wakeMinute: 30,
+            sleepNeedMinutes: 480,
+            leadMinutes: 15
+        )
+        XCTAssertEqual(latePlan.notifyHour, 0)
+        XCTAssertEqual(latePlan.notifyMinute, 15)
+        let afternoon = try XCTUnwrap(utc.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 14, minute: 0)))
+        let schedule = LocalNotificationManager.buildRollingBedtimeSchedule(
+            now: afternoon,
+            calendar: utc,
+            plan: latePlan,
+            sleepDebtMinutes: 30,
+            strainPercent: 65,
+            hasStrainData: true,
+            userName: "Aitor",
+            daysAhead: 3
+        )
+        XCTAssertEqual(schedule.count, 3)
+        XCTAssertEqual(schedule[0].identifier, "com.improving.notif.sleep.bedtime.today")
+        XCTAssertTrue(schedule[0].isPersonalizedTonight)
+        XCTAssertFalse(schedule[1].isPersonalizedTonight)
+
+        // 6. SingleWristVbtProcessor preserves cumulative totalWorkJ across multiple reps
+        let vbt = SingleWristVbtProcessor()
+        vbt.configure(exerciseName: "Press banca", weightKg: 80.0, userBodyMassKg: 78.0, patternOverride: .pushFromTop, dominantAxis: .vertical)
+        func driveRep(_ p: SingleWristVbtProcessor, startSec: inout Double) {
+            let dur = 1.5
+            let steps = 150
+            let omega = 2.0 * Double.pi / dur
+            for _ in 0..<40 {
+                _ = p.process(.init(timestampSec: startSec, ax: 0, ay: 0, az: 1.0, gx: 0, gy: 0, gz: 0))
+                startSec += 0.01
+            }
+            for i in 0..<steps {
+                let u = Double(i) * 0.01
+                let aUpMs2 = -(0.44 * 0.5) * omega * omega * cos(omega * u)
+                let az = 1.0 + (aUpMs2 / 9.80665)
+                _ = p.process(.init(timestampSec: startSec, ax: 0, ay: 0, az: az, gx: 30.0 * sin(omega * u), gy: 0, gz: 0))
+                startSec += 0.01
+            }
+            for _ in 0..<45 {
+                _ = p.process(.init(timestampSec: startSec, ax: 0, ay: 0, az: 1.0, gx: 0, gy: 0, gz: 0))
+                startSec += 0.01
+            }
+        }
+        var ts = 1_765_403_000.0
+        driveRep(vbt, startSec: &ts)
+        let oneRepWork = try XCTUnwrap(vbt.buildTelemetrySnapshot(sensorsUsedLabel: "WHOOP", restBeforeSec: nil)?.telemetry.totalWorkJ)
+        driveRep(vbt, startSec: &ts)
+        let twoRepWork = try XCTUnwrap(vbt.buildTelemetrySnapshot(sensorsUsedLabel: "WHOOP", restBeforeSec: nil)?.telemetry.totalWorkJ)
+        XCTAssertGreaterThan(twoRepWork, oneRepWork)
+
+        // 7. Cloud backup mergeSnapshots combines local-only and remote-only biometric days non-destructively
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("merge_audit_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let localStore = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("local.json"))
+        let remoteStore = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("remote.json"))
+        localStore.hasImportedOrPairedRealData = true
+        remoteStore.hasImportedOrPairedRealData = true
+        localStore.realHistory["2026-12-09"] = RealBiometricDaySummary(dateIso: "2026-12-09", hrvMs: 70)
+        remoteStore.realHistory["2026-12-10"] = RealBiometricDaySummary(dateIso: "2026-12-10", hrvMs: 82)
+        let merged = ImprovingCloudBackupService.mergeSnapshots(
+            local: localStore.buildPersistedSnapshot(),
+            remote: remoteStore.buildPersistedSnapshot()
+        )
+        XCTAssertEqual(merged.realHistory["2026-12-09"]?.hrvMs, 70)
+        XCTAssertEqual(merged.realHistory["2026-12-10"]?.hrvMs, 82)
     }
 }

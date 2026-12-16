@@ -539,22 +539,30 @@ final class WatchStore: NSObject, ObservableObject {
     }
 
     private func applySnapshot(_ snap: ImprovingWatchSnapshot) {
-        self.snapshot = snap
+        var outSnap = snap
         let preserveLocalEdits = snap.updatedAt < lastLocalMutationAt
-        if !preserveLocalEdits, let sa = snap.smartAlarm {
-            self.localSmartAlarmConfig = sa
-            if let data = try? JSONEncoder().encode(sa) {
-                UserDefaults.standard.set(data, forKey: Self.alarmDefaultsKey)
+        if preserveLocalEdits {
+            outSnap.smartAlarm = self.localSmartAlarmConfig
+            if snap.dateIso == currentIsoDay() {
+                outSnap.waterGlassesToday = self.localWaterGlasses
+                outSnap.checkedHabitIds = Array(self.localCheckedHabitIds)
             }
-        }
-        if !preserveLocalEdits && snap.dateIso == currentIsoDay() {
-            self.localWaterGlasses = snap.waterGlassesToday
-            self.localCheckedHabitIds = Set(snap.checkedHabitIds)
-        }
-        if !preserveLocalEdits {
+            outSnap.activeLightsOutEpoch = self.localActiveLightsOutEpoch
+        } else {
+            if let sa = snap.smartAlarm {
+                self.localSmartAlarmConfig = sa
+                if let data = try? JSONEncoder().encode(sa) {
+                    UserDefaults.standard.set(data, forKey: Self.alarmDefaultsKey)
+                }
+            }
+            if snap.dateIso == currentIsoDay() {
+                self.localWaterGlasses = snap.waterGlassesToday
+                self.localCheckedHabitIds = Set(snap.checkedHabitIds)
+            }
             self.localActiveLightsOutEpoch = snap.activeLightsOutEpoch
         }
-        WatchSnapshotStore.save(snap, reloadWidgets: true)
+        self.snapshot = outSnap
+        WatchSnapshotStore.save(outSnap, reloadWidgets: true)
     }
 
     private func showToast(_ text: String) {

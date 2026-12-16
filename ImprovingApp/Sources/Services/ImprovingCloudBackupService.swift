@@ -209,14 +209,34 @@ enum ImprovingCloudBackupService {
         }
     }
 
+    static func remoteVaultExistsOrIsUbiquitous() -> Bool {
+        guard let resolved = resolveActiveVaultURL() else { return false }
+        defer { resolved.stopScope() }
+        if FileManager.default.fileExists(atPath: resolved.url.path) { return true }
+        let evictedURL = resolved.url
+            .deletingLastPathComponent()
+            .appendingPathComponent(".\(vaultFileName).icloud")
+        if FileManager.default.fileExists(atPath: evictedURL.path) { return true }
+        return FileManager.default.isUbiquitousItem(at: resolved.url)
+    }
+
     static func downloadEncryptedSnapshot() -> Result<ImprovingStore.PersistedSnapshot, Error> {
         guard let resolved = resolveActiveVaultURL() else {
             return .failure(ImprovingCloudBackupError.cloudUnavailable)
         }
         defer { resolved.stopScope() }
 
-        guard FileManager.default.fileExists(atPath: resolved.url.path) else {
+        let fileExistsLocally = FileManager.default.fileExists(atPath: resolved.url.path)
+        let evictedURL = resolved.url
+            .deletingLastPathComponent()
+            .appendingPathComponent(".\(vaultFileName).icloud")
+        let hasEvictedPlaceholder = FileManager.default.fileExists(atPath: evictedURL.path)
+        let isUbiquitous = FileManager.default.isUbiquitousItem(at: resolved.url)
+        guard fileExistsLocally || hasEvictedPlaceholder || isUbiquitous else {
             return .failure(ImprovingCloudBackupError.remoteVaultNotFound)
+        }
+        if !fileExistsLocally || hasEvictedPlaceholder || isUbiquitous {
+            try? FileManager.default.startDownloadingUbiquitousItem(at: resolved.url)
         }
 
         do {
@@ -297,7 +317,22 @@ enum ImprovingCloudBackupService {
         }
         merged.mealsByDate = meals
 
-        // 4. Merge journal checkins, moods, notes, quantities & naps
+        // 3b. Merge hydration & manual nutrients per date
+        var hyd = local.hydrationGlassesByDate
+        for (iso, g) in remote.hydrationGlassesByDate {
+            hyd[iso] = max(hyd[iso] ?? 0, g)
+        }
+        merged.hydrationGlassesByDate = hyd
+
+        var manNut = local.manualNutrientsByDate ?? [:]
+        for (iso, rMap) in (remote.manualNutrientsByDate ?? [:]) {
+            var cur = manNut[iso] ?? [:]
+            for (k, v) in rMap where cur[k] == nil { cur[k] = v }
+            manNut[iso] = cur
+        }
+        merged.manualNutrientsByDate = manNut.isEmpty ? nil : manNut
+
+        // 4. Merge journal checkins, moods, notes, quantities, event times, custom/hidden habits & naps
         var jCheck = local.journalCheckins
         for (iso, rMap) in remote.journalCheckins {
             var cur = jCheck[iso] ?? [:]
@@ -316,18 +351,51 @@ enum ImprovingCloudBackupService {
         }
         merged.journalNotesByDate = jNotes
 
+        var jQty = local.journalQuantitiesByDate ?? [:]
+        for (iso, rMap) in (remote.journalQuantitiesByDate ?? [:]) {
+            var cur = jQty[iso] ?? [:]
+            for (k, v) in rMap where cur[k] == nil { cur[k] = v }
+            jQty[iso] = cur
+        }
+        merged.journalQuantitiesByDate = jQty.isEmpty ? nil : jQty
+
+        var jTimes = local.journalEventTimesByDate ?? [:]
+        for (iso, rMap) in (remote.journalEventTimesByDate ?? [:]) {
+            var cur = jTimes[iso] ?? [:]
+            for (k, v) in rMap where (cur[k]?.isEmpty ?? true) { cur[k] = v }
+            jTimes[iso] = cur
+        }
+        merged.journalEventTimesByDate = jTimes.isEmpty ? nil : jTimes
+
+        merged.customJournalHabits = unionById(local.customJournalHabits ?? [], remote.customJournalHabits ?? [], id: \.id)
+        let hiddenSet = Set(local.hiddenJournalHabitIds ?? []).union(remote.hiddenJournalHabitIds ?? [])
+        merged.hiddenJournalHabitIds = hiddenSet.isEmpty ? nil : Array(hiddenSet).sorted()
+
+        let deletedIds = Set(local.deletedWorkoutIds ?? []).union(remote.deletedWorkoutIds ?? [])
+        merged.deletedWorkoutIds = deletedIds.isEmpty ? nil : Array(deletedIds).sorted()
+        if !deletedIds.isEmpty {
+            for iso in merged.realHistory.keys {
+                merged.realHistory[iso]?.workouts.removeAll { deletedIds.contains($0.id) }
+            }
+        }
+
         var naps = local.napMinutesByDate ?? [:]
         for (iso, m) in (remote.napMinutesByDate ?? [:]) {
             naps[iso] = max(naps[iso] ?? 0, m)
         }
         merged.napMinutesByDate = naps
 
-        // 5. Merge strength logs, routines, lab reports, saved foods, recipes & memories deduplicated by id
+        // 5. Merge strength logs, routines, lab reports, saved foods, recipes, biofeedback & memories deduplicated by id
         merged.strengthLogs = unionById(local.strengthLogs ?? [], remote.strengthLogs ?? [], id: \.id)
         merged.workoutRoutines = unionById(local.workoutRoutines ?? [], remote.workoutRoutines ?? [], id: \.id)
         merged.labReports = unionById(local.labReports ?? [], remote.labReports ?? [], id: \.id)
         merged.savedFoodsLibrary = unionById(local.savedFoodsLibrary ?? [], remote.savedFoodsLibrary ?? [], id: \.id)
         merged.nutritionRecipes = unionById(local.nutritionRecipes ?? [], remote.nutritionRecipes ?? [], id: \.id)
+        merged.orthostaticTestHistory = unionById(local.orthostaticTestHistory ?? [], remote.orthostaticTestHistory ?? [], id: \.id)
+        merged.archivedAiInsights = unionById(local.archivedAiInsights ?? [], remote.archivedAiInsights ?? [], id: \.id)
+        if merged.personalVagalResonanceRpm == nil {
+            merged.personalVagalResonanceRpm = remote.personalVagalResonanceRpm
+        }
         merged.coachThreads = Array(unionById(local.coachThreads ?? [], remote.coachThreads ?? [], id: \.id).prefix(30))
 
         var memSet = Set(local.coachMemoryNotes ?? [])
@@ -391,26 +459,65 @@ enum ImprovingCloudBackupService {
 
     private static func mergeBiometricDay(local: RealBiometricDaySummary, remote: RealBiometricDaySummary) -> RealBiometricDaySummary {
         var out = local
+        if out.liveHrBpm == nil { out.liveHrBpm = remote.liveHrBpm }
         if out.hrvMs == nil { out.hrvMs = remote.hrvMs }
+        if out.hrvMethodLabel == nil { out.hrvMethodLabel = remote.hrvMethodLabel }
         if out.restingHrBpm == nil { out.restingHrBpm = remote.restingHrBpm }
         if out.respRateRpm == nil { out.respRateRpm = remote.respRateRpm }
         if out.spo2Percent == nil { out.spo2Percent = remote.spo2Percent }
         if out.wristTempAbsoluteC == nil { out.wristTempAbsoluteC = remote.wristTempAbsoluteC }
         if out.wristTempDeltaC == nil { out.wristTempDeltaC = remote.wristTempDeltaC }
         if out.asleepMinutes == nil { out.asleepMinutes = remote.asleepMinutes }
+        if out.inBedMinutes == nil { out.inBedMinutes = remote.inBedMinutes }
+        if out.deepMinutes == nil { out.deepMinutes = remote.deepMinutes }
+        if out.remMinutes == nil { out.remMinutes = remote.remMinutes }
+        if out.coreMinutes == nil { out.coreMinutes = remote.coreMinutes }
+        if out.awakeMinutes == nil { out.awakeMinutes = remote.awakeMinutes }
         if out.sleepPct == nil { out.sleepPct = remote.sleepPct }
+        if out.sleepPerformancePct == nil { out.sleepPerformancePct = remote.sleepPerformancePct }
+        if out.sleepNeedMinutes == nil { out.sleepNeedMinutes = remote.sleepNeedMinutes }
+        if out.sleepDebtMinutes == nil { out.sleepDebtMinutes = remote.sleepDebtMinutes }
         if out.sleepSession == nil { out.sleepSession = remote.sleepSession }
         if out.recoveryPct == nil { out.recoveryPct = remote.recoveryPct }
         if out.strainPct == nil { out.strainPct = remote.strainPct }
         if out.strain21 == nil { out.strain21 = remote.strain21 }
+        if out.stressScore == nil { out.stressScore = remote.stressScore }
+        if out.energyBankPercent == nil { out.energyBankPercent = remote.energyBankPercent }
+        if out.daylightMinutes == nil { out.daylightMinutes = remote.daylightMinutes }
+        if out.sleepNoiseOver50Db == nil { out.sleepNoiseOver50Db = remote.sleepNoiseOver50Db }
+        if out.vo2MaxMlKgMin == nil { out.vo2MaxMlKgMin = remote.vo2MaxMlKgMin }
+        if out.hrRecoveryBpm == nil { out.hrRecoveryBpm = remote.hrRecoveryBpm }
+        if out.glucoseMgDl == nil { out.glucoseMgDl = remote.glucoseMgDl }
+        if out.bodyWeightKg == nil { out.bodyWeightKg = remote.bodyWeightKg }
+        if out.bodyFatPct == nil { out.bodyFatPct = remote.bodyFatPct }
+        if out.leanMassKg == nil { out.leanMassKg = remote.leanMassKg }
+        if out.systolicBp == nil { out.systolicBp = remote.systolicBp }
+        if out.diastolicBp == nil { out.diastolicBp = remote.diastolicBp }
+        if let rBasal = remote.basalKcal {
+            out.basalKcal = max(out.basalKcal ?? 0, rBasal)
+        }
         if let rSteps = remote.stepsCount {
             out.stepsCount = max(out.stepsCount ?? 0, rSteps)
         }
         if let rKcal = remote.activeKcal {
             out.activeKcal = max(out.activeKcal ?? 0, rKcal)
         }
+        if out.distanceKm == nil, let rDist = remote.distanceKm { out.distanceKm = rDist }
+        if out.elevationM == nil, let rElev = remote.elevationM { out.elevationM = rElev }
+        if out.avgPowerW == nil, let rPow = remote.avgPowerW { out.avgPowerW = rPow }
+        if out.avgCadenceRpm == nil, let rCad = remote.avgCadenceRpm { out.avgCadenceRpm = rCad }
+        if out.hrZoneMinutes.isEmpty && !remote.hrZoneMinutes.isEmpty { out.hrZoneMinutes = remote.hrZoneMinutes }
+        if out.hrZone0Minutes == nil { out.hrZone0Minutes = remote.hrZone0Minutes }
+        if out.strengthMinutes == 0 && remote.strengthMinutes > 0 { out.strengthMinutes = remote.strengthMinutes }
+        if out.stressSeries24h.count < remote.stressSeries24h.count { out.stressSeries24h = remote.stressSeries24h }
+        if out.energySeries24h.count < remote.energySeries24h.count { out.energySeries24h = remote.energySeries24h }
         if out.stressSamples5m.count < remote.stressSamples5m.count { out.stressSamples5m = remote.stressSamples5m }
         if out.energySamples5m.count < remote.energySamples5m.count { out.energySamples5m = remote.energySamples5m }
+        if out.sleepSourceLabel == nil { out.sleepSourceLabel = remote.sleepSourceLabel }
+        if out.stressSourceLabel == nil { out.stressSourceLabel = remote.stressSourceLabel }
+        if out.hrvSourceDeviceLabel == nil { out.hrvSourceDeviceLabel = remote.hrvSourceDeviceLabel }
+        if out.dualSensorFusionLabel == nil { out.dualSensorFusionLabel = remote.dualSensorFusionLabel }
+        if out.fusionProvenance == nil { out.fusionProvenance = remote.fusionProvenance }
         out.workouts = unionById(out.workouts, remote.workouts, id: \.id)
         // Merge automatic/manual nap sessions honoring explicit user `.dismissed` and `.confirmed` states
         let localNaps = out.napSessions ?? []

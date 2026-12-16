@@ -390,7 +390,10 @@ struct HealthMetricDetailScreen: View {
         case .restingHeartRate: store.dataAvailability.hasRestingHrData ? store.restingHrBpm : nil
         case .hrv: store.dataAvailability.hasHrvData ? store.hrvMs : nil
         case .oxygenSaturation: store.spo2Value
-        case .wristTemperature: store.wristTempAbsoluteC
+        case .wristTemperature:
+            store.wristTempRelativeHistoryOnly
+                ? (store.dataAvailability.hasTempData ? store.wristTempDeltaC : nil)
+                : store.wristTempAbsoluteC
         case .sleepDuration: store.currentDaySummary?.asleepMinutes.map { Double($0) / 60.0 }
         }
         let avgVal: Double? = realPoints.isEmpty ? nil : (realPoints.reduce(0, +) / Double(realPoints.count))
@@ -432,16 +435,26 @@ struct HealthMetricDetailScreen: View {
                                             .foregroundColor(BevelColors.textPrimary)
                                     } else {
                                         HStack(alignment: .firstTextBaseline, spacing: 5) {
-                                            EmptyView().animatableNumber(
-                                                val,
-                                                decimals: 1,
-                                                font: ImprovingFont.displayLarge(33),
-                                                color: BevelColors.textPrimary
-                                            )
-                                            if !kind.unit.isEmpty {
-                                                Text(kind.unit)
+                                            if kind == .wristTemperature && store.wristTempRelativeHistoryOnly {
+                                                Text(String(format: "%+.1f", locale: Locale(identifier: "es_ES"), val))
+                                                    .font(ImprovingFont.displayLarge(33))
+                                                    .monospacedDigit()
+                                                    .foregroundColor(BevelColors.textPrimary)
+                                                Text("°C Δ")
                                                     .font(ImprovingFont.sectionTitle(19))
                                                     .foregroundColor(BevelColors.textPrimary)
+                                            } else {
+                                                EmptyView().animatableNumber(
+                                                    val,
+                                                    decimals: 1,
+                                                    font: ImprovingFont.displayLarge(33),
+                                                    color: BevelColors.textPrimary
+                                                )
+                                                if !kind.unit.isEmpty {
+                                                    Text(kind.unit)
+                                                        .font(ImprovingFont.sectionTitle(19))
+                                                        .foregroundColor(BevelColors.textPrimary)
+                                                }
                                             }
                                         }
                                     }
@@ -459,9 +472,17 @@ struct HealthMetricDetailScreen: View {
                                 Text("Rango referencia")
                                     .font(ImprovingFont.cardTitle(13.5))
                                     .foregroundColor(BevelColors.greenPrimary)
-                                Text(kind == .sleepDuration
-                                     ? "7 h 00 min – 9 h 00 min"
-                                     : String(format: "%.1f – %.1f %@", locale: Locale(identifier: "es_ES"), bandLow, bandHigh, kind.unit))
+                                Text({
+                                    if kind == .sleepDuration {
+                                        let lowMin = Int((bandLow * 60.0).rounded())
+                                        let highMin = Int((bandHigh * 60.0).rounded())
+                                        return "\(lowMin / 60) h \(String(format: "%02d", lowMin % 60)) min – \(highMin / 60) h \(String(format: "%02d", highMin % 60)) min"
+                                    } else if kind == .wristTemperature && store.wristTempRelativeHistoryOnly {
+                                        return String(format: "%+.1f – %+.1f °C Δ", locale: Locale(identifier: "es_ES"), bandLow, bandHigh)
+                                    } else {
+                                        return String(format: "%.1f – %.1f %@", locale: Locale(identifier: "es_ES"), bandLow, bandHigh, kind.unit)
+                                    }
+                                }())
                                     .font(ImprovingFont.caption(12.5))
                                     .fontWeight(.semibold)
                                     .monospacedDigit()
@@ -501,15 +522,23 @@ struct HealthMetricDetailScreen: View {
                             bandLow: bandLow,
                             bandHigh: bandHigh,
                             averageText: avgVal.map { a in
-                                kind == .sleepDuration
-                                    ? "Prom. \(Int(a)) h \(Int((a - floor(a)) * 60)) min"
-                                    : String(format: "Prom. %.1f %@", locale: Locale(identifier: "es_ES"), a, kind.unit)
+                                if kind == .sleepDuration {
+                                    return "Prom. \(Int(a)) h \(Int((a - floor(a)) * 60)) min"
+                                } else if kind == .wristTemperature && store.wristTempRelativeHistoryOnly {
+                                    return String(format: "Prom. %+.1f °C Δ", locale: Locale(identifier: "es_ES"), a)
+                                } else {
+                                    return String(format: "Prom. %.1f %@", locale: Locale(identifier: "es_ES"), a, kind.unit)
+                                }
                             } ?? "",
                             accentColor: BevelColors.greenPrimary,
                             valueFormatter: { v in
-                                kind == .sleepDuration
-                                    ? "\(Int(v)) h \(Int((v - floor(v)) * 60)) min"
-                                    : String(format: "%.1f %@", locale: Locale(identifier: "es_ES"), v, kind.unit)
+                                if kind == .sleepDuration {
+                                    return "\(Int(v)) h \(Int((v - floor(v)) * 60)) min"
+                                } else if kind == .wristTemperature && store.wristTempRelativeHistoryOnly {
+                                    return String(format: "%+.1f °C Δ", locale: Locale(identifier: "es_ES"), v)
+                                } else {
+                                    return String(format: "%.1f %@", locale: Locale(identifier: "es_ES"), v, kind.unit)
+                                }
                             },
                             onPointSelected: { _, v, d in
                                 withAnimation(.easeOut(duration: 0.18)) {

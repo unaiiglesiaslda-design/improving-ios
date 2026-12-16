@@ -715,11 +715,7 @@ extension WhoopPhysiologyEngine {
         let priorLnHrv = priorSummaries.compactMap { ($0.hrvMs ?? 0) > 2.0 ? log($0.hrvMs!) : nil }
         let priorRhr = priorSummaries.compactMap(\.restingHrBpm).filter { $0 > 25.0 }
         let priorResp = priorSummaries.compactMap(\.respRateRpm).filter { $0 > 5.0 }
-        let priorTemp: [Double] = priorSummaries.compactMap { s in
-            if let a = s.wristTempAbsoluteC { return a }
-            if let d = s.wristTempDeltaC { return 35.8 + d }
-            return nil
-        }
+        let priorTemp: [Double] = priorSummaries.compactMap(\.wristTempAbsoluteC)
 
         let lutealLnHrvShift = lutealPhaseActive ? log(0.92) : 0.0
         let lutealRhrShift = lutealPhaseActive ? 2.0 : 0.0
@@ -761,7 +757,7 @@ extension WhoopPhysiologyEngine {
         }()
 
         let zTemp: Double? = {
-            let curT: Double? = cur.wristTempAbsoluteC ?? cur.wristTempDeltaC.map { 35.8 + $0 }
+            let curT: Double? = cur.wristTempAbsoluteC
             if let ct = curT, let st = robustMeanSigma(priorTemp, floorSigma: 0.22) {
                 let adjDelta = (ct - st.mean) - lutealTempShift
                 let z = adjDelta / st.sigma
@@ -881,7 +877,15 @@ extension WhoopPhysiologyEngine {
         for (iso, day) in history {
             guard let watchC = day.wristTempAbsoluteC, (32.0...39.5).contains(watchC) else { continue }
             guard let c = cache[iso], c.deviceFamilyRaw == "whoop4" else { continue }
-            let raws = c.sortedBins.compactMap(\.skinTempRawMedian).map { Double($0) }
+            let sEp = day.sleepSession?.startEpochSec
+            let eEp = day.sleepSession?.endEpochSec
+            let nightBins: [WhoopBleFiveMinBin] = {
+                if let sEp, let eEp, eEp > sEp {
+                    return c.sortedBins.filter { $0.epochSec >= sEp && $0.epochSec <= eEp }
+                }
+                return c.sortedBins.filter { $0.minuteOfDay < 480 }
+            }()
+            let raws = nightBins.compactMap(\.skinTempRawMedian).map { Double($0) }
             guard raws.count >= 6, let medRaw = robustMedian(raws) else { continue }
             pairs.append((medRaw, watchC))
         }

@@ -115,7 +115,12 @@ public enum WhoopHapticPattern: UInt8, CaseIterable, Identifiable, Sendable {
 
     /// Loop count mapped for WHOOP 5.0 / MG `MaverickHaptics.notificationBuzz(loops:)`.
     public func maverickLoops(loops: Int? = nil) -> Int {
-        min(max(loops ?? defaultLoops, 1), 3)
+        if let loops { return min(max(loops, 1), 3) }
+        switch self {
+        case .pulseSoft, .zoneAlert: return 1
+        case .doubleTap, .restReady: return 2
+        case .velocityLossAlert, .longCue, .strongAlarm: return 3
+        }
     }
 }
 
@@ -153,6 +158,7 @@ public struct WhoopBodyLocationReading: Equatable, Sendable {
 
     public static func spanishName(forRawLocation code: Int) -> (rawLabel: String, spanish: String) {
         switch code {
+        case 0: return ("UNKNOWN", "Desconocida")
         case 1: return ("WRIST", "Muñeca")
         case 2: return ("BICEP", "Bíceps")
         case 3: return ("CALF", "Gemelo")

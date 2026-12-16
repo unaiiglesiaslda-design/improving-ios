@@ -859,16 +859,22 @@ extension ImprovingStore {
             }
             let durPct = Double(asleepM) / Double(max(needMin, 300)) * 100.0
             let durR = rate(durPct, exc: 92, good: 80, fair: 68)
-            let dipPct = sess?.hrDipPct ?? 8.0
-            let dipR = rate(dipPct, exc: 12.0, good: 8.5, fair: 5.0)
+            let dipR: (String, String) = sess?.hrDipPct.map { rate($0, exc: 12.0, good: 8.5, fair: 5.0) } ?? ("Sin datos", "muted")
             let remPct = Double(remM) / Double(max(asleepM, 1)) * 100.0
             let remR = rate(remPct, exc: 20.0, good: 16.0, fair: 12.0)
             let deepPct = Double(deepM) / Double(max(asleepM, 1)) * 100.0
             let deepR = rate(deepPct, exc: 15.0, good: 12.0, fair: 8.0)
             let effPct = Double(sess?.efficiencyPct ?? Int((Double(asleepM) / Double(max(inBedM, 1)) * 100.0).rounded()))
             let effR = rate(effPct, exc: 90.0, good: 84.0, fair: 75.0)
-            let contPct = Double(sess?.continuityPct ?? max(100 - awakeM * 2, 50))
-            let contR = rate(contPct, exc: 88.0, good: 76.0, fair: 64.0)
+            let contR: (String, String) = {
+                if let cp = sess?.continuityPct {
+                    return rate(Double(cp), exc: 88.0, good: 76.0, fair: 64.0)
+                }
+                if d.awakeMinutes != nil || sess?.awakeSeconds != nil {
+                    return rate(Double(max(100 - awakeM * 2, 50)), exc: 88.0, good: 76.0, fair: 64.0)
+                }
+                return ("Sin datos", "muted")
+            }()
             let ratings: [WatchSleepRatingRow] = [
                 WatchSleepRatingRow(id: "dur", title: "Duración del sueño", valueLabel: durR.0, tone: durR.1),
                 WatchSleepRatingRow(id: "dip", title: "Disminución de la FC", valueLabel: dipR.0, tone: dipR.1),
@@ -1179,8 +1185,8 @@ extension ImprovingStore {
             makeHealthMetric(id: "rhr", kind: .restingHeartRate, shortTitle: "FCR", sfSymbol: "heart.fill", unitText: "ppm", lowerIsBetter: true, higherIsBetter: false) { $0.restingHrBpm },
             makeHealthMetric(id: "hrv", kind: .hrv, shortTitle: "VFC", sfSymbol: "waveform.path.ecg", unitText: "ms", lowerIsBetter: false, higherIsBetter: true) { $0.hrvMs },
             makeHealthMetric(id: "spo2", kind: .oxygenSaturation, shortTitle: "SpO₂", sfSymbol: "drop.fill", unitText: "%", lowerIsBetter: false, higherIsBetter: true) { $0.spo2Percent },
-            makeHealthMetric(id: "temp", kind: .wristTemperature, shortTitle: "Temp.", sfSymbol: "thermometer.medium", unitText: "°C", lowerIsBetter: false, higherIsBetter: false) { d in
-                d.wristTempAbsoluteC ?? d.wristTempDeltaC.map { AppleHealthExportImporter.round1(35.8 + $0) }
+            makeHealthMetric(id: "temp", kind: .wristTemperature, shortTitle: "Temp.", sfSymbol: "thermometer.medium", unitText: wristTempRelativeHistoryOnly ? "°C Δ" : "°C", lowerIsBetter: false, higherIsBetter: false) { [relOnly = wristTempRelativeHistoryOnly] d in
+                relOnly ? d.wristTempDeltaC : d.wristTempAbsoluteC
             },
             makeHealthMetric(id: "sleep", kind: .sleepDuration, shortTitle: "Sueño", sfSymbol: "bed.double.fill", unitText: "", lowerIsBetter: false, higherIsBetter: true, isSleepDuration: true) { d in
                 d.hasRecordedSleep ? d.asleepMinutes.map { Double($0) / 60.0 } : nil
@@ -1949,8 +1955,13 @@ extension ImprovingStore {
         switch res {
         case .success(let folderName):
             refreshStorageAndCloudStatus()
-            syncEncryptedCloudBackupNow(force: true)
-            return .success("Carpeta «\(folderName)» vinculada con cifrado AES-256-GCM.")
+            if ImprovingCloudBackupService.remoteVaultExistsOrIsUbiquitous() {
+                restoreAndMergeFromEncryptedCloudNow()
+                return .success("Carpeta «\(folderName)» vinculada · restaurando y fusionando bóveda existente.")
+            } else {
+                syncEncryptedCloudBackupNow(force: true)
+                return .success("Carpeta «\(folderName)» vinculada con cifrado AES-256-GCM.")
+            }
         case .failure(let err):
             cloudSyncStatus.statusMessage = "No se pudo vincular la carpeta: \(err.localizedDescription)"
             return .failure(err)
@@ -1976,6 +1987,10 @@ extension ImprovingStore {
     func syncEncryptedCloudBackupNow(force: Bool = true) {
         guard ImprovingCloudBackupService.currentTransportMode().isConfigured else {
             refreshStorageAndCloudStatus()
+            return
+        }
+        if !hasImportedOrPairedRealData && realHistory.isEmpty && ImprovingCloudBackupService.remoteVaultExistsOrIsUbiquitous() {
+            restoreAndMergeFromEncryptedCloudNow()
             return
         }
         if cloudSyncStatus.isSyncing && !force { return }

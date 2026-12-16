@@ -1127,10 +1127,11 @@ final class ImprovingStore {
     var spo2Value: Double? { currentDaySummary?.spo2Percent }
     var spo2DisplayDouble: Double { currentDaySummary?.spo2Percent ?? 0 }
     var wristTempDeltaC: Double { currentDaySummary?.wristTempDeltaC ?? 0 }
-    var wristTempAbsoluteC: Double? {
-        if let abs = currentDaySummary?.wristTempAbsoluteC { return abs }
-        if let delta = currentDaySummary?.wristTempDeltaC { return AppleHealthExportImporter.round1(35.8 + delta) }
-        return nil
+    var wristTempAbsoluteC: Double? { currentDaySummary?.wristTempAbsoluteC }
+
+    var wristTempRelativeHistoryOnly: Bool {
+        !activeHistory.values.contains { $0.wristTempAbsoluteC != nil }
+            && activeHistory.values.contains { $0.wristTempDeltaC != nil }
     }
 
     var stressSamplesToday: [TimedBiometricPoint] {
@@ -1373,10 +1374,13 @@ final class ImprovingStore {
             ? dateIso!
             : selectedDateIso
         let completedOnly = sets.filter(\.completed)
-        for s in completedOnly {
-            strengthLogs.append(s)
-        }
         let totalSets = completedOnly.count
+        let evId = (customWorkoutId?.isEmpty == false) ? customWorkoutId! : UUID().uuidString
+        for s in completedOnly {
+            var enriched = s
+            enriched.workoutId = evId
+            strengthLogs.append(enriched)
+        }
         let totalVol = completedOnly.reduce(0.0) { $0 + Double($1.reps) * $1.weightKg }
         let muscleNames = Array(Set(completedOnly.flatMap { $0.primaryMuscles.map(\.rawValue) }))
         let estKcal = kcal > 0 ? kcal : max(durationMin * 5, totalSets * 12)
@@ -1416,20 +1420,27 @@ final class ImprovingStore {
             return order.map { name in
                 let group = byName[name] ?? []
                 let primaryMuscles = Array(Set(group.flatMap(\.primaryMuscles)))
-                let shares: [MuscleShareEntry] = {
-                    guard !primaryMuscles.isEmpty else { return [] }
-                    let pct = max(1, 100 / primaryMuscles.count)
-                    return primaryMuscles.map { MuscleShareEntry(muscle: $0, sharePct: pct, isPrimary: true) }
-                }()
+                let primarySet = Set(primaryMuscles)
+                let secondaryMuscles = Array(Set(group.flatMap(\.secondaryMuscles))).filter { !primarySet.contains($0) }
+                var shares: [MuscleShareEntry] = []
+                if !primaryMuscles.isEmpty {
+                    let primaryPool = secondaryMuscles.isEmpty ? 100 : 72
+                    let pct = max(1, primaryPool / primaryMuscles.count)
+                    shares.append(contentsOf: primaryMuscles.map { MuscleShareEntry(muscle: $0, sharePct: pct, isPrimary: true) })
+                }
+                if !secondaryMuscles.isEmpty {
+                    let secPool = primaryMuscles.isEmpty ? 100 : 28
+                    let pct = max(1, secPool / secondaryMuscles.count)
+                    shares.append(contentsOf: secondaryMuscles.map { MuscleShareEntry(muscle: $0, sharePct: pct, isPrimary: false) })
+                }
                 let setEntries = group.map { s in
-                    WorkoutExerciseSetEntry(weightKg: s.weightKg, reps: s.reps, completed: true)
+                    WorkoutExerciseSetEntry(weightKg: s.weightKg, reps: s.reps, setKind: s.setKind, completed: true)
                 }
                 return WorkoutExerciseEntry(name: name, sets: setEntries, muscleBreakdown: shares)
             }
         }()
 
         var d = realHistory[targetIso] ?? activeHistory[targetIso] ?? RealBiometricDaySummary(dateIso: targetIso)
-        let evId = (customWorkoutId?.isEmpty == false) ? customWorkoutId! : UUID().uuidString
         let ev = EffortEventItem(
             id: evId,
             title: title,
@@ -2014,15 +2025,20 @@ final class ImprovingStore {
     }
 
     var sleepWindowMinutes: ClosedRange<Int>? {
-        guard let sess = currentDaySummary?.sleepSession,
-              let sStr = sess.startTimeLabel,
-              let eStr = sess.endTimeLabel else { return nil }
+        guard let sess = currentDaySummary?.sleepSession else { return nil }
+        let cal = Calendar.current
         let parseMin: (String) -> Int? = { txt in
             let parts = txt.split(separator: ":")
             guard parts.count == 2, let h = Int(parts[0]), let m = Int(parts[1]) else { return nil }
             return h * 60 + m
         }
-        guard let sm = parseMin(sStr), let em = parseMin(eStr) else { return nil }
+        let minuteFromEpoch: (Int64) -> Int = { ep in
+            let c = cal.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(ep)))
+            return (c.hour ?? 0) * 60 + (c.minute ?? 0)
+        }
+        let sm = sess.startTimeLabel.flatMap(parseMin) ?? sess.startEpochSec.map(minuteFromEpoch)
+        let em = sess.endTimeLabel.flatMap(parseMin) ?? sess.endEpochSec.map(minuteFromEpoch)
+        guard let sm, let em else { return nil }
         let clampedStart = sm > em ? 0 : sm
         return clampedStart...max(em, clampedStart + 30)
     }
@@ -2301,41 +2317,51 @@ final class ImprovingStore {
             return empty
         }
         var flagged: [String] = []
-        let lutealCalibrated = currentCyclePhaseSnapshot?.isLutealCalibrationActive == true
+        let anchorDt = isoFormatter.date(from: iso) ?? selectedDate
+        let cycleAtDate: CyclePhaseSnapshot? = {
+            let cfg = cycleTrackingSettings
+            guard cfg.isEnabled && userProfile.sex == .female else { return nil }
+            return WhoopPhysiologyEngine.computeCyclePhase(settings: cfg, referenceDate: anchorDt)
+        }()
+        let lutealCalibrated = cycleAtDate?.isLutealCalibrationActive == true
         let lutealTempAllowance = lutealCalibrated ? 0.38 : 0.0
 
         if let hrv = d.hrvMs, hrv > 2.0 {
-            let b = personalVitalNormalBand(for: .hrv)
+            let b = personalVitalNormalBand(for: .hrv, endingAtDateIso: iso)
             let ev = WhoopPhysiologyEngine.evaluateVital(value: hrv, bandLow: b.low, bandHigh: b.high, higherIsBetter: true, hasData: true)
             if ev.isBelowBand && (ev.severity == .borderlineWarning || ev.severity == .alertOutOfRange) {
                 flagged.append("VFC baja")
             }
         }
         if let rhr = d.restingHrBpm, rhr > 25.0 {
-            let b = personalVitalNormalBand(for: .restingHeartRate)
+            let b = personalVitalNormalBand(for: .restingHeartRate, endingAtDateIso: iso)
             let ev = WhoopPhysiologyEngine.evaluateVital(value: rhr, bandLow: b.low, bandHigh: b.high, lowerIsBetter: true, hasData: true)
             if ev.isAboveBand && (ev.severity == .borderlineWarning || ev.severity == .alertOutOfRange) {
                 flagged.append("FCR elevada")
             }
         }
         if let rr = d.respRateRpm, rr > 5.0 {
-            let b = personalVitalNormalBand(for: .respiratoryRate)
+            let b = personalVitalNormalBand(for: .respiratoryRate, endingAtDateIso: iso)
             let ev = WhoopPhysiologyEngine.evaluateVital(value: rr, bandLow: b.low, bandHigh: b.high, lowerIsBetter: true, hasData: true)
             if ev.isAboveBand && (ev.severity == .borderlineWarning || ev.severity == .alertOutOfRange) {
                 flagged.append("FR elevada")
             }
         }
         if let spo2 = d.spo2Percent, spo2 > 60.0 {
-            let b = personalVitalNormalBand(for: .oxygenSaturation)
+            let b = personalVitalNormalBand(for: .oxygenSaturation, endingAtDateIso: iso)
             let ev = WhoopPhysiologyEngine.evaluateVital(value: spo2, bandLow: b.low, bandHigh: b.high, higherIsBetter: true, hasData: true)
             if ev.isBelowBand && (ev.severity == .borderlineWarning || ev.severity == .alertOutOfRange) {
                 flagged.append("SpO₂ baja")
             }
         }
-        let tempAbs: Double? = d.wristTempAbsoluteC ?? d.wristTempDeltaC.map { AppleHealthExportImporter.round1(35.8 + $0) }
-        if let t = tempAbs {
-            let b = personalVitalNormalBand(for: .wristTemperature)
-            let ev = WhoopPhysiologyEngine.evaluateVital(value: t, bandLow: b.low, bandHigh: b.high + lutealTempAllowance, hasData: true)
+        if let tAbs = d.wristTempAbsoluteC {
+            let b = personalVitalNormalBand(for: .wristTemperature, endingAtDateIso: iso)
+            let ev = WhoopPhysiologyEngine.evaluateVital(value: tAbs, bandLow: b.low, bandHigh: b.high + lutealTempAllowance, hasData: true)
+            if (ev.isAboveBand || ev.isBelowBand) && (ev.severity == .borderlineWarning || ev.severity == .alertOutOfRange) {
+                flagged.append(ev.isAboveBand ? "Temp. elevada" : "Temp. baja")
+            }
+        } else if let tDelta = d.wristTempDeltaC {
+            let ev = WhoopPhysiologyEngine.evaluateVital(value: tDelta, bandLow: -0.6, bandHigh: 0.6 + lutealTempAllowance, hasData: true)
             if (ev.isAboveBand || ev.isBelowBand) && (ev.severity == .borderlineWarning || ev.severity == .alertOutOfRange) {
                 flagged.append(ev.isAboveBand ? "Temp. elevada" : "Temp. baja")
             }
@@ -2362,8 +2388,8 @@ final class ImprovingStore {
         return result
     }
 
-    var sleepConsistencyPct: Int? {
-        let recent = trailingCalendarSummaries(days: max(hrvCalculationMethod.sleepConsistencyWindowDays + 2, 6))
+    func sleepConsistencyPercent(on endDate: Date) -> Int? {
+        let recent = trailingCalendarSummaries(days: max(hrvCalculationMethod.sleepConsistencyWindowDays + 2, 6), endingAt: endDate)
         let parseMin: (String) -> Int? = { txt in
             let parts = txt.split(separator: ":")
             guard parts.count == 2, let h = Int(parts[0]), let m = Int(parts[1]) else { return nil }
@@ -2376,6 +2402,10 @@ final class ImprovingStore {
             return (s, e)
         }
         return WhoopPhysiologyEngine.computeSleepConsistencyPercent(sessions: pairs, method: hrvCalculationMethod)
+    }
+
+    var sleepConsistencyPct: Int? {
+        sleepConsistencyPercent(on: selectedDate)
     }
 
     var optimalEffortRange: ClosedRange<Double> {
@@ -2452,7 +2482,7 @@ final class ImprovingStore {
         if let hit = cachedOvertrainingAssessment { return hit }
         let recent = trailingCalendarSummaries(days: 10).compactMap(\.summary)
         let cardioAnalysis = trainingLoadAnalysis(tab: .cardio, spanDays: 30, windowPageOffset: 0)
-        let chronic = max(Double(cardioAnalysis.optimalLow + cardioAnalysis.optimalHigh) / 2.0, 15.0)
+        let chronic = max(cardioAnalysis.chronicLoad ?? Double(cardioAnalysis.optimalLow + cardioAnalysis.optimalHigh) / 2.0, 1.0)
         let acute = Double(cardioAnalysis.currentLoad)
         let acwr = cardioAnalysis.hasAnyData ? (acute / chronic) : 1.0
         let result = WhoopPhysiologyEngine.computeOvertrainingDeloadAssessment(

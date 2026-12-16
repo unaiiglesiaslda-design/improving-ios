@@ -2419,9 +2419,12 @@ struct EstresScreen: View {
                                 ? (store.lastStressSampleTimeLabel.map { "Actual \($0)" } ?? "Actual")
                                 : "Media del día"
                             let avgTxt = store.formatStressScore(store.stressAvg ?? store.stressScore)
-                            let maxTxt = store.formatStressScore(store.stressMax ?? 0)
-                            let minTxt = store.formatStressScore(store.stressMin ?? 0)
-                            Text("\(labelPrefix) · Media \(avgTxt) · Máx \(maxTxt) · Mín \(minTxt)")
+                            let rangeParts: [String] = [
+                                "\(labelPrefix) · Media \(avgTxt)",
+                                store.stressMax.map { "Máx \(store.formatStressScore($0))" },
+                                store.stressMin.map { "Mín \(store.formatStressScore($0))" }
+                            ].compactMap { $0 }
+                            Text(rangeParts.joined(separator: " · "))
                                 .font(ImprovingFont.caption(12))
                                 .monospacedDigit()
                                 .foregroundColor(BevelColors.textSecondary)

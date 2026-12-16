@@ -120,6 +120,7 @@ final class WeatherContextService: NSObject, CLLocationManagerDelegate {
     private let session: URLSession
     @MainActor private var locationManager: CLLocationManager?
     @MainActor private var locationContinuation: CheckedContinuation<(Double, Double)?, Never>?
+    @MainActor private var authContinuation: CheckedContinuation<CLAuthorizationStatus, Never>?
 
     override init() {
         let cfg = URLSessionConfiguration.default
@@ -238,15 +239,28 @@ final class WeatherContextService: NSObject, CLLocationManagerDelegate {
             locationManager = mgr
         }
         guard let mgr = locationManager else { return nil }
-        let status = mgr.authorizationStatus
+        var status = mgr.authorizationStatus
         if status == .denied || status == .restricted {
             return nil
         }
         if status == .notDetermined {
-            mgr.requestWhenInUseAuthorization()
-            try? await Task.sleep(nanoseconds: 1_400_000_000)
+            status = await withCheckedContinuation { cont in
+                if let prev = self.authContinuation {
+                    self.authContinuation = nil
+                    prev.resume(returning: .notDetermined)
+                }
+                self.authContinuation = cont
+                mgr.requestWhenInUseAuthorization()
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 15_000_000_000)
+                    if let pending = self?.authContinuation {
+                        self?.authContinuation = nil
+                        pending.resume(returning: self?.locationManager?.authorizationStatus ?? .notDetermined)
+                    }
+                }
+            }
         }
-        let postStatus = mgr.authorizationStatus
+        let postStatus = status == .notDetermined ? mgr.authorizationStatus : status
         guard postStatus == .authorizedWhenInUse || postStatus == .authorizedAlways else {
             return nil
         }
@@ -283,6 +297,17 @@ final class WeatherContextService: NSObject, CLLocationManagerDelegate {
             if let pending = self?.locationContinuation {
                 self?.locationContinuation = nil
                 pending.resume(returning: coord)
+            }
+        }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let status = manager.authorizationStatus
+        guard status != .notDetermined else { return }
+        Task { @MainActor [weak self] in
+            if let pending = self?.authContinuation {
+                self?.authContinuation = nil
+                pending.resume(returning: status)
             }
         }
     }

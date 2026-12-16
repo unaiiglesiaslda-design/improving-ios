@@ -288,7 +288,7 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         content.sound = .default
         content.interruptionLevel = .timeSensitive
         content.title = "🏋️ Entreno iniciado · \(label)"
-        content.subtitle = "Actividad en directo lista (WHOOP 4.0 + Apple Watch)"
+        content.subtitle = "Actividad en directo lista (Sensores en vivo)"
         content.body = "\(lead)tu sesión de \(label) ha comenzado. Toca para abrir métricas en vivo, gráfico de fases, reps y descanso inteligente."
         content.userInfo = [
             "route": "liveworkout"
@@ -486,6 +486,7 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         let horizon = max(daysAhead, 1)
         var entries: [ScheduledBedtimeEntry] = []
         entries.reserveCapacity(horizon + 1)
+        var didScheduleTonight = false
 
         for dayOffset in 0...horizon {
             guard let targetDay = calendar.date(byAdding: .day, value: dayOffset, to: todayStart) else { continue }
@@ -496,7 +497,9 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
             guard let fireDate = calendar.date(from: comps), fireDate > now else { continue }
 
             let title = "🌙 Hora recomendada de dormir: \(plan.bedtimeLabel)"
-            if dayOffset == 0 {
+            let isTonight = !didScheduleTonight && (dayOffset == 0 || (dayOffset == 1 && plan.notifyHour < 5))
+            if isTonight {
+                didScheduleTonight = true
                 entries.append(ScheduledBedtimeEntry(
                     identifier: "com.improving.notif.sleep.bedtime.today",
                     fireDate: fireDate,

@@ -35,7 +35,7 @@ extension ImprovingStore {
         }
         let noHabits = allManualSpecs.filter { dayJournal[$0.id] == .no }.map(\.title)
         let noteToday = journalNote(for: selectedDateIso)
-        if !noteToday.isEmpty {
+        if !noteToday.isEmpty && !redactPIIFromAI {
             highlights.append("nota del diario: «\(noteToday)»")
         }
         if totalCaloriesToday > 0 {
@@ -97,6 +97,9 @@ extension ImprovingStore {
         metricas["frecuencia_respiratoria_rpm"] = av.hasRespData ? (respRateRpm as Any) : "NO_DISPONIBLE"
         metricas["spo2_pct"] = spo2Value.map { $0 as Any } ?? "NO_DISPONIBLE"
         metricas["temperatura_muneca_c"] = wristTempAbsoluteC.map { $0 as Any } ?? "NO_DISPONIBLE"
+        if let td = d?.wristTempDeltaC {
+            metricas["temperatura_muneca_desviacion_c"] = td
+        }
         metricas["estres_actual"] = av.hasStressData ? (displayStressScore as Any) : "NO_DISPONIBLE"
         metricas["estres_medio"] = av.hasStressData ? ((stressAvg ?? stressScore) as Any) : "NO_DISPONIBLE"
         metricas["energia_pct"] = av.hasEnergyData ? (energyPercent as Any) : "NO_DISPONIBLE"
@@ -409,7 +412,7 @@ extension ImprovingStore {
         }
         if let w = weatherSnapshot {
             payload["contexto_meteorologico_hoy"] = [
-                "ciudad": w.cityName,
+                "ciudad": redactPIIFromAI ? "OMITIDA_POR_PRIVACIDAD" : w.cityName,
                 "temperatura_c": w.temperatureC,
                 "sensacion_termica_c": w.apparentTempC,
                 "humedad_pct": w.humidityPct,
@@ -1543,6 +1546,40 @@ extension ImprovingStore {
             }
             let prevMemories = coachMemoryNotes
             let matchFold = fold(match)
+            if let memIdx = coachMemories.firstIndex(where: { !$0.isArchived && (fold($0.content).contains(matchFold) || matchFold.contains(fold($0.content))) }) {
+                let oldNote = coachMemories[memIdx].content
+                if actType == "replace", let newNote = str("new_note"), !newNote.isEmpty {
+                    let cleanNew = String(newNote.trimmingCharacters(in: .whitespacesAndNewlines).prefix(140))
+                    coachMemories[memIdx].content = cleanNew
+                    coachMemories[memIdx].updatedAtEpoch = Date().timeIntervalSince1970
+                    syncLegacyCoachMemoryNotes()
+                    persistState()
+                    let action = CoachAppliedAction(
+                        id: UUID().uuidString,
+                        icon: "brain.head.profile",
+                        badgeColorHex: 0x60A5FA,
+                        title: "Recuerdo actualizado",
+                        detail: "\(oldNote) → \(cleanNew)",
+                        undoPayload: .restoreCoachMemories(notes: prevMemories)
+                    )
+                    return (encodeToolResponse(["ok": true, "updated_from": oldNote, "updated_to": cleanNew]), action)
+                } else {
+                    coachMemories[memIdx].isArchived = true
+                    coachMemories[memIdx].archivedReason = "Eliminado por Coach"
+                    coachMemories[memIdx].updatedAtEpoch = Date().timeIntervalSince1970
+                    syncLegacyCoachMemoryNotes()
+                    persistState()
+                    let action = CoachAppliedAction(
+                        id: UUID().uuidString,
+                        icon: "trash.fill",
+                        badgeColorHex: 0xF97316,
+                        title: "Recuerdo eliminado",
+                        detail: oldNote,
+                        undoPayload: .restoreCoachMemories(notes: prevMemories)
+                    )
+                    return (encodeToolResponse(["ok": true, "deleted_memory": oldNote]), action)
+                }
+            }
             guard let targetIdx = coachMemoryNotes.firstIndex(where: { fold($0).contains(matchFold) || matchFold.contains(fold($0)) }) else {
                 return (encodeToolResponse(["ok": false, "error": "No encontré ningún recuerdo que coincida con «\(match)»."]), nil)
             }
@@ -1640,6 +1677,7 @@ extension ImprovingStore {
         case "set_goal_and_sleep_mode":
             let prevMode = globalGoalMode
             let prevSleep = sleepGoalPct
+            let prevDeload = autoDeloadModeActive
             var bits: [String] = []
             if let gmRaw = str("goal_mode"), !gmRaw.isEmpty {
                 let gmFold = fold(gmRaw)
@@ -1666,7 +1704,7 @@ extension ImprovingStore {
                 badgeColorHex: 0x38D9B5,
                 title: "Configuración fisiológica ajustada",
                 detail: bits.joined(separator: " · "),
-                undoPayload: .restoreGoalAndSleepMode(goalMode: prevMode, sleepGoalPct: prevSleep)
+                undoPayload: .restoreGoalAndSleepMode(goalMode: prevMode, sleepGoalPct: prevSleep, autoDeload: prevDeload)
             )
             return (encodeToolResponse(["ok": true, "applied": bits.joined(separator: ", ")]), action)
 
@@ -2104,12 +2142,23 @@ extension ImprovingStore {
             removeCoachMemoryNote(note)
 
         case .restoreCoachMemories(let notes):
-            coachMemoryNotes = notes
+            let noteSet = Set(notes)
+            for idx in coachMemories.indices {
+                if noteSet.contains(coachMemories[idx].content) {
+                    coachMemories[idx].isArchived = false
+                    coachMemories[idx].archivedReason = nil
+                }
+            }
+            for note in notes where !coachMemories.contains(where: { !$0.isArchived && $0.content == note }) {
+                _ = addStructuredCoachMemory(content: note, origin: .userManual, threadId: activeCoachThreadId)
+            }
+            syncLegacyCoachMemoryNotes()
             persistState()
 
-        case .restoreGoalAndSleepMode(let gMode, let sleepPct):
+        case .restoreGoalAndSleepMode(let gMode, let sleepPct, let autoDeload):
             setGlobalGoalMode(gMode)
             sleepGoalPct = sleepPct
+            if let autoDeload { toggleAutoDeloadMode(autoDeload) }
             persistState()
 
         case .restoreGoalEventPlan(let previous):

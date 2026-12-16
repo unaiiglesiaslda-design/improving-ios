@@ -487,9 +487,13 @@ struct NutritionTrendsDetailScreen: View {
                         let cH: CGFloat
                         let pH: CGFloat
                         if macroPercentMode {
-                            fH = chartH * CGFloat(pt.fatG / tot)
-                            cH = chartH * CGFloat(pt.carbsG / tot)
-                            pH = chartH * CGFloat(pt.proteinG / tot)
+                            let fK = pt.fatG * 9.0
+                            let cK = pt.carbsG * 4.0
+                            let pK = pt.proteinG * 4.0
+                            let totK = max(fK + cK + pK, 0.001)
+                            fH = chartH * CGFloat(fK / totK)
+                            cH = chartH * CGFloat(cK / totK)
+                            pH = chartH * CGFloat(pK / totK)
                         } else {
                             let scale = chartH / CGFloat(max(yTop, 1))
                             fH = CGFloat(pt.fatG) * scale
@@ -1041,10 +1045,19 @@ struct NutritionTrendsDetailScreen: View {
     private func trailingScores(days: Int) -> [Double?] {
         let cal = Calendar.current
         let anchor = cal.startOfDay(for: store.selectedDate)
-        return (0..<days).reversed().compactMap { back -> Double? in
-            guard let d = cal.date(byAdding: .day, value: -back, to: anchor) else { return nil }
-            let iso = store.isoFormatter.string(from: d)
-            return store.nutritionScore(for: iso).map { Double($0) }
+        return (0..<days).reversed().map { back -> Double? in
+            guard let endDt = cal.date(byAdding: .day, value: -back, to: anchor) else { return nil }
+            var maVals: [Double] = []
+            maVals.reserveCapacity(7)
+            for wBack in 0..<7 {
+                guard let wDt = cal.date(byAdding: .day, value: -wBack, to: endDt) else { continue }
+                let iso = store.isoFormatter.string(from: wDt)
+                if let sc = store.nutritionScore(for: iso) {
+                    maVals.append(Double(sc))
+                }
+            }
+            guard !maVals.isEmpty else { return nil }
+            return maVals.reduce(0, +) / Double(maVals.count)
         }
     }
 
@@ -1091,17 +1104,18 @@ struct NutritionTrendsDetailScreen: View {
             var fatSum = 0.0
             var carbsSum = 0.0
             var protSum = 0.0
-            var activeDays = 0
+            var loggedDays = 0
             for dOff in 0..<7 {
                 guard let day = cal.date(byAdding: .day, value: dOff, to: monday), day <= anchor else { continue }
                 let iso = store.isoFormatter.string(from: day)
                 let t = store.nutritionDayTotals(for: iso)
+                guard t.kcal > 0 || t.fatG > 0 || t.carbsG > 0 || t.proteinG > 0 else { continue }
                 fatSum += t.fatG
                 carbsSum += t.carbsG
                 protSum += t.proteinG
-                activeDays += 1
+                loggedDays += 1
             }
-            let divisor = showTotalInsteadOfAvg ? 1.0 : Double(max(activeDays, 1))
+            let divisor = showTotalInsteadOfAvg ? 1.0 : Double(max(loggedDays, 1))
             let row = MacroWeekRow(
                 id: store.isoFormatter.string(from: monday),
                 weekLabel: weekFmt.string(from: monday).replacingOccurrences(of: ".", with: ""),

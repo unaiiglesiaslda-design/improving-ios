@@ -1271,15 +1271,16 @@ extension ImprovingStore {
 
         // Compact intraday HR (including workout HR) into 5-min averages (<= 288 points/day) for lossless offline Stress & Energy v3!
         let dayStartEp = Int64(cal.startOfDay(for: snap.day).timeIntervalSince1970)
-        var hrBinSums: [Int: (sum: Double, count: Int, ep: Int64)] = [:]
+        var hrBinSums: [Int: (sum: Double, count: Int, maxEp: Int64)] = [:]
         for s in snap.intradayHrSamples where (30.0...235.0).contains(s.value) {
             let c = cal.dateComponents([.hour, .minute], from: s.date)
             let mod = (c.hour ?? 0) * 60 + (c.minute ?? 0)
             let bin = min(max(mod / 5, 0), 287)
-            let ep = dayStartEp + Int64(bin * 5 * 60)
+            let ep = Int64(s.date.timeIntervalSince1970)
             if var ex = hrBinSums[bin] {
                 ex.sum += s.value
                 ex.count += 1
+                ex.maxEp = max(ex.maxEp, ep)
                 hrBinSums[bin] = ex
             } else {
                 hrBinSums[bin] = (s.value, 1, ep)
@@ -1288,10 +1289,11 @@ extension ImprovingStore {
         for wk in workouts {
             for pt in (wk.hrSamples ?? []) where (30.0...235.0).contains(pt.value) {
                 let bin = min(max(pt.minuteOfDay / 5, 0), 287)
-                let ep = dayStartEp + Int64(bin * 5 * 60)
+                let ep = pt.epochSec ?? (dayStartEp + Int64(bin * 5 * 60))
                 if var ex = hrBinSums[bin] {
                     ex.sum += pt.value
                     ex.count += 1
+                    ex.maxEp = max(ex.maxEp, ep)
                     hrBinSums[bin] = ex
                 } else {
                     hrBinSums[bin] = (pt.value, 1, ep)
@@ -1303,7 +1305,7 @@ extension ImprovingStore {
             return TimedBiometricPoint(
                 minuteOfDay: bin * 5,
                 value: AppleHealthExportImporter.round1(item.sum / Double(item.count)),
-                epochSec: item.ep
+                epochSec: item.maxEp
             )
         }
 
@@ -1406,14 +1408,16 @@ extension ImprovingStore {
             }
         }
 
+        let nowEp = Date().timeIntervalSince1970
         let todayIso = isoFormatter.string(from: Date())
         let latestTodayWatchEp: Double? = {
             guard let rawToday = updatedRaw[todayIso] else { return nil }
-            let hrEp = rawToday.intradayHr5m.compactMap(\.epochSec).map(Double.init).max()
-            return [rawToday.latestWatchWearEpoch, hrEp].compactMap { $0 }.max()
+            let hrEp = rawToday.intradayHr5m.compactMap(\.epochSec).map(Double.init).filter { $0 <= nowEp + 300.0 }.max()
+            let wearEp = rawToday.latestWatchWearEpoch.flatMap { $0 <= nowEp + 300.0 ? $0 : nil }
+            return [wearEp, hrEp].compactMap { $0 }.max()
         }()
         if let ep = latestTodayWatchEp {
-            lastWatchWornSignalEpoch = max(lastWatchWornSignalEpoch ?? 0, ep)
+            lastWatchWornSignalEpoch = max(min(lastWatchWornSignalEpoch ?? 0, nowEp + 300.0), ep)
             if ep > watchReportedStatusAtEpoch + 120.0 {
                 watchReportedIsCharging = false
             }
@@ -1534,11 +1538,11 @@ extension ImprovingStore {
         // Strictly Apple Watch-verified HR & activeEnergyBurned timestamps!
         // NEVER use `stepBuckets5m` (iPhone M-series pedometer writes steps even when Apple Watch is dead at 0%!)
         // and NEVER use unfiltered `activeKcalBuckets5m`.
-        var bestWatchHrEp = lastWatchWornSignalEpoch
+        var bestWatchHrEp = lastWatchWornSignalEpoch.flatMap { $0 <= nowEp + 300.0 ? $0 : nil }
         var bestWatchActEp: Double? = nil
         for iso in [todayIso, yesterdayIso].compactMap({ $0 }) {
             if let snap = watchRawByDate[iso] {
-                if let ep = snap.intradayHr5m.compactMap(\.epochSec).map(Double.init).max() {
+                if let ep = snap.intradayHr5m.compactMap(\.epochSec).map(Double.init).filter({ $0 <= nowEp + 300.0 }).max() {
                     bestWatchHrEp = max(bestWatchHrEp ?? 0, ep)
                 }
                 if let wearEp = snap.latestWatchWearEpoch, wearEp <= nowEp + 300.0 {
@@ -2164,20 +2168,10 @@ extension ImprovingStore {
                             self.clearPreviewSeededArtifactsOnRealData()
                         }
                     }
-                    // Commit liveHrBpm into `@Published realHistory` only when meaningfully changed (>= 2 bpm) AND >= 30s elapsed
-                    // so connecting WHOOP NEVER triggers 1 Hz or 10 s whole-app redraw storms across all 4 tabs!
-                    let hrChangedEnough = self.lastCommittedLiveHrBpm.map { abs($0 - bpm) >= 2 } ?? true
-                    let timeElapsed = self.lastWhoopLiveHrRealHistoryCommitAt == nil || now.timeIntervalSince(self.lastWhoopLiveHrRealHistoryCommitAt!) >= 30.0
-                    if hrChangedEnough && timeElapsed {
-                        self.lastWhoopLiveHrRealHistoryCommitAt = now
-                        self.lastCommittedLiveHrBpm = bpm
-                        let iso = self.isoFormatter.string(from: ts)
-                        var d = self.realHistory[iso] ?? RealBiometricDaySummary(dateIso: iso)
-                        if d.liveHrBpm != bpm {
-                            d.liveHrBpm = bpm
-                            self.realHistory[iso] = d
-                        }
-                    }
+                    // Track live HR pulse in memory (`liveBleTelemetry.liveHrBpm`) without overwriting
+                    // `realHistory[iso].liveHrBpm` (which represents the awake daytime mean HR from sensor fusion).
+                    self.lastCommittedLiveHrBpm = bpm
+                    self.lastWhoopLiveHrRealHistoryCommitAt = now
                 case .liveFrame(_, let streams):
                     if let lastHr = streams.hr.last, (28...235).contains(lastHr.bpm) {
                         let realHr = lastHr.bpm

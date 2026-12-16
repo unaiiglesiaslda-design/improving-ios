@@ -492,6 +492,7 @@ public final class HealthKitReader: ObservableObject {
     private var pendingObserverIncludesSleep: Bool = false
     private var pendingObserverIncludesWorkout: Bool = false
     private var pendingObserverResyncNeeded: Bool = false
+    private var pendingObserverCompletions: [HKObserverQueryCompletionHandler] = []
 
     public init() {}
 
@@ -575,7 +576,16 @@ public final class HealthKitReader: ObservableObject {
         }
         enableBackgroundDelivery(for: HKObjectType.workoutType(), frequency: .immediate)
         enableBackgroundDelivery(for: HKSeriesType.heartbeat(), frequency: .hourly)
-        for id: HKQuantityTypeIdentifier in [.heartRateVariabilitySDNN, .restingHeartRate, .heartRate] {
+        for id: HKQuantityTypeIdentifier in [
+            .heartRateVariabilitySDNN,
+            .restingHeartRate,
+            .heartRate,
+            .appleSleepingWristTemperature,
+            .respiratoryRate,
+            .oxygenSaturation,
+            .activeEnergyBurned,
+            .stepCount
+        ] {
             if let t = HKQuantityType.quantityType(forIdentifier: id) {
                 enableBackgroundDelivery(for: t, frequency: .hourly)
             }
@@ -587,6 +597,14 @@ public final class HealthKitReader: ObservableObject {
         healthStore.enableBackgroundDelivery(for: type, frequency: frequency) { _, _ in }
     }
 
+    private func drainObserverCompletions() {
+        let handlers = pendingObserverCompletions
+        pendingObserverCompletions.removeAll(keepingCapacity: false)
+        for handler in handlers {
+            handler()
+        }
+    }
+
     private func registerObservers() {
         guard activeObserverQueries.isEmpty else { return }
         var observedTypes: [HKSampleType] = [
@@ -594,7 +612,16 @@ public final class HealthKitReader: ObservableObject {
             HKSeriesType.heartbeat()
         ]
         if let s = HKCategoryType.categoryType(forIdentifier: .sleepAnalysis) { observedTypes.append(s) }
-        for id: HKQuantityTypeIdentifier in [.heartRateVariabilitySDNN, .restingHeartRate, .heartRate, .activeEnergyBurned, .stepCount] {
+        for id: HKQuantityTypeIdentifier in [
+            .heartRateVariabilitySDNN,
+            .restingHeartRate,
+            .heartRate,
+            .appleSleepingWristTemperature,
+            .respiratoryRate,
+            .oxygenSaturation,
+            .activeEnergyBurned,
+            .stepCount
+        ] {
             if let t = HKQuantityType.quantityType(forIdentifier: id) { observedTypes.append(t) }
         }
 
@@ -611,16 +638,16 @@ public final class HealthKitReader: ObservableObject {
                         completionHandler()
                         return
                     }
-                    // M2: Trailing debounce coalesces multi-type watchOS flushes (fast 0.45s for finished workouts,
-                    // 2.5s for general vitals) without ever dropping updates while a sync is in flight!
+                    // M2: Retain completionHandler until the debounced sync actually finishes so background
+                    // watchOS wakes keep HealthKit background execution budget until data is persisted!
                     if isSleepTrigger {
                         self.pendingObserverIncludesSleep = true
                     }
                     if isWorkoutTrigger {
                         self.pendingObserverIncludesWorkout = true
                     }
+                    self.pendingObserverCompletions.append(completionHandler)
                     self.scheduleTrailingObserverSync()
-                    completionHandler()
                 }
             }
             healthStore.execute(query)
@@ -659,13 +686,17 @@ public final class HealthKitReader: ObservableObject {
                     self.latestObserverBatch = [snap]
                 }
             }
+            self.drainObserverCompletions()
         }
     }
 
     private func flushPendingObserverResyncIfNeeded() {
-        guard pendingObserverResyncNeeded else { return }
-        pendingObserverResyncNeeded = false
-        scheduleTrailingObserverSync()
+        if pendingObserverResyncNeeded {
+            pendingObserverResyncNeeded = false
+            scheduleTrailingObserverSync()
+        } else {
+            drainObserverCompletions()
+        }
     }
 
     // MARK: - 3. Single-Day, Incremental & Multi-Day History Sync (Zero Fabricated Defaults!)
@@ -1419,9 +1450,11 @@ public final class HealthKitReader: ObservableObject {
                 }
                 var out: [Int: Int] = [:]
                 results.enumerateStatistics(from: dayStart, to: dayEnd) { stats, _ in
+                    guard stats.startDate < dayEnd else { return }
                     if let sum = stats.sumQuantity()?.doubleValue(for: .count()), sum > 0 {
-                        let mins = Int(stats.startDate.timeIntervalSince(dayStart) / 60.0)
-                        let bin = min(max(mins / 5, 0), 287)
+                        let c = cal.dateComponents([.hour, .minute], from: stats.startDate)
+                        let mod = (c.hour ?? 0) * 60 + (c.minute ?? 0)
+                        let bin = min(max(mod / 5, 0), 287)
                         out[bin] = Int(sum.rounded())
                     }
                 }
@@ -1457,9 +1490,11 @@ public final class HealthKitReader: ObservableObject {
                 }
                 var out: [Int: Double] = [:]
                 results.enumerateStatistics(from: dayStart, to: dayEnd) { stats, _ in
+                    guard stats.startDate < dayEnd else { return }
                     if let sum = stats.sumQuantity()?.doubleValue(for: .kilocalorie()), sum > 0.5 {
-                        let mins = Int(stats.startDate.timeIntervalSince(dayStart) / 60.0)
-                        let bin = min(max(mins / 5, 0), 287)
+                        let c = cal.dateComponents([.hour, .minute], from: stats.startDate)
+                        let mod = (c.hour ?? 0) * 60 + (c.minute ?? 0)
+                        let bin = min(max(mod / 5, 0), 287)
                         out[bin] = sum
                     }
                 }
@@ -1555,8 +1590,12 @@ public final class HealthKitReader: ObservableObject {
             if anchorSamples.isEmpty && !isTodayPreSleepMadrugada {
                 let dayStart = cal.startOfDay(for: targetDay)
                 let noctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart
-                let noctEnd = cal.date(byAdding: .hour, value: 11, to: dayStart) ?? dayStart
-                let noctSdnn = await querySdnn(from: noctStart, to: noctEnd)
+                let noctEnd = cal.date(byAdding: .minute, value: 390, to: dayStart) ?? dayStart
+                let fallbackMindful = prefetchedMindfulSpans?.filter { $0.1 >= noctStart && $0.0 <= noctEnd }
+                    ?? (await queryMindfulIntervals(from: noctStart, to: noctEnd))
+                let noctSdnn = (await querySdnn(from: noctStart, to: noctEnd)).filter { s in
+                    !fallbackMindful.contains { s.date >= $0.0 && s.date <= $0.1 }
+                }
                 if !noctSdnn.isEmpty {
                     anchorSamples = noctSdnn
                     sleepChartSamples = noctSdnn
@@ -1645,14 +1684,20 @@ public final class HealthKitReader: ObservableObject {
             if anchorSamples.isEmpty && !isTodayPreSleepMadrugada {
                 let dayStart = cal.startOfDay(for: targetDay)
                 let noctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart
-                let noctEnd = cal.date(byAdding: .hour, value: 11, to: dayStart) ?? dayStart
-                let noctRmssd = await getRmssd(from: noctStart, to: noctEnd)
+                let noctEnd = cal.date(byAdding: .minute, value: 390, to: dayStart) ?? dayStart
+                let fallbackMindful = prefetchedMindfulSpans?.filter { $0.1 >= noctStart && $0.0 <= noctEnd }
+                    ?? (await queryMindfulIntervals(from: noctStart, to: noctEnd))
+                let noctRmssd = (await getRmssd(from: noctStart, to: noctEnd)).filter { s in
+                    !fallbackMindful.contains { s.date >= $0.0 && s.date <= $0.1 }
+                }
                 if !noctRmssd.isEmpty {
                     anchorSamples = Array(noctRmssd.suffix(max(1, noctRmssd.count / 2)))
                     sleepChartSamples = noctRmssd
                     methodLabel = "RMSSD · WHOOP (Nocturna)"
                 } else {
-                    let noctSdnn = await querySdnn(from: noctStart, to: noctEnd)
+                    let noctSdnn = (await querySdnn(from: noctStart, to: noctEnd)).filter { s in
+                        !fallbackMindful.contains { s.date >= $0.0 && s.date <= $0.1 }
+                    }
                     if !noctSdnn.isEmpty {
                         anchorSamples = noctSdnn
                         sleepChartSamples = noctSdnn
@@ -1704,17 +1749,23 @@ public final class HealthKitReader: ObservableObject {
                 }
             }
             if anchorSamples.isEmpty && !isTodayPreSleepMadrugada {
-                // Nocturnal-only fallback (22:00–11:00); strictly NEVER pollute resting nocturnal HRV baseline with daytime readings!
+                // Strictly nocturnal fallback (22:00–06:30) excluding Mindfulness — never pollute nocturnal baseline with daytime readings!
                 let dayStart = cal.startOfDay(for: targetDay)
                 let noctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart
-                let noctEnd = cal.date(byAdding: .hour, value: 11, to: dayStart) ?? dayStart
-                let noctRmssd = await getRmssd(from: noctStart, to: noctEnd)
+                let noctEnd = cal.date(byAdding: .minute, value: 390, to: dayStart) ?? dayStart
+                let fallbackMindful = prefetchedMindfulSpans?.filter { $0.1 >= noctStart && $0.0 <= noctEnd }
+                    ?? (await queryMindfulIntervals(from: noctStart, to: noctEnd))
+                let noctRmssd = (await getRmssd(from: noctStart, to: noctEnd)).filter { s in
+                    !fallbackMindful.contains { s.date >= $0.0 && s.date <= $0.1 }
+                }
                 if !noctRmssd.isEmpty {
                     anchorSamples = noctRmssd
                     sleepChartSamples = noctRmssd
                     methodLabel = "RMSSD · Bevel (Nocturna)"
                 } else {
-                    let noctSdnn = await querySdnn(from: noctStart, to: noctEnd)
+                    let noctSdnn = (await querySdnn(from: noctStart, to: noctEnd)).filter { s in
+                        !fallbackMindful.contains { s.date >= $0.0 && s.date <= $0.1 }
+                    }
                     if !noctSdnn.isEmpty {
                         anchorSamples = noctSdnn
                         sleepChartSamples = noctSdnn
@@ -1952,6 +2003,25 @@ public final class HealthKitReader: ObservableObject {
         return await queryTimedSamples(id, unit: unit, from: s, to: e, scale: scale)
     }
 
+    private func querySleepingWristTempSamples(from s: Date, to e: Date, dayStart: Date, dayEnd: Date) async -> [TimedHealthSample] {
+        guard let t = HKQuantityType.quantityType(forIdentifier: .appleSleepingWristTemperature) else { return [] }
+        let sortAsc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
+        let pred = HKQuery.predicateForSamples(withStart: s, end: e, options: [])
+        let raw: [HKQuantitySample] = await withCheckedContinuation { continuation in
+            let q = HKSampleQuery(sampleType: t, predicate: pred, limit: HKObjectQueryNoLimit, sortDescriptors: [sortAsc]) { _, res, _ in
+                continuation.resume(returning: (res as? [HKQuantitySample]) ?? [])
+            }
+            healthStore.execute(q)
+        }
+        return raw.compactMap { sample in
+            guard !Self.isWhoopHealthKitSource(sample) else { return nil }
+            // Assign sleeping wrist temp exclusively to its wake-up calendar day (`endDate` inside `[dayStart, dayEnd)`)
+            guard sample.endDate >= dayStart && sample.endDate < dayEnd else { return nil }
+            let val = sample.quantity.doubleValue(for: .degreeCelsius())
+            return (28.0...42.0).contains(val) ? TimedHealthSample(date: sample.endDate, value: val) : nil
+        }
+    }
+
     private func extractNocturnalVitals(
         sleepSession: NightlySleepSession?,
         targetDay: Date
@@ -1963,11 +2033,11 @@ public final class HealthKitReader: ObservableObject {
         let winEnd = sleepSession?.endDate.addingTimeInterval(300) ?? dayEnd
 
         // Sleeping wrist temperature often starts before midnight at bedtime and ends on wake-up morning
-        let tempWinStart = min(dayStart, sleepSession?.startDate.addingTimeInterval(-3600) ?? dayStart)
+        let tempWinStart = cal.date(byAdding: .hour, value: -10, to: dayStart) ?? dayStart
         let respUnit = HKUnit.count().unitDivided(by: .minute())
         let dbUnit = HKUnit.decibelAWeightedSoundPressureLevel()
 
-        async let tempTask = queryTimedSamples(.appleSleepingWristTemperature, unit: .degreeCelsius(), from: tempWinStart, to: dayEnd)
+        async let tempTask = querySleepingWristTempSamples(from: tempWinStart, to: dayEnd, dayStart: dayStart, dayEnd: dayEnd)
         async let respSleepTask = queryTimedSamples(.respiratoryRate, unit: respUnit, from: winStart, to: winEnd)
         async let spo2SleepTask = queryTimedSamples(.oxygenSaturation, unit: .percent(), from: winStart, to: winEnd, scale: 100.0)
         async let audioTask = queryTimedSamplesIf(sleepSession != nil, .environmentalAudioExposure, unit: dbUnit, from: winStart, to: winEnd)
@@ -2276,9 +2346,10 @@ public final class HealthKitReader: ObservableObject {
             }
             healthStore.execute(q)
         }
-        let atEnd = postSamples.filter { abs($0.startDate.timeIntervalSince(workout.endDate)) <= 20 }
+        let cleanPostSamples = postSamples.filter { !Self.isWhoopHealthKitSource($0) }
+        let atEnd = cleanPostSamples.filter { abs($0.startDate.timeIntervalSince(workout.endDate)) <= 20 }
             .map { $0.quantity.doubleValue(for: bpmUnit) }
-        let atOneMin = postSamples.filter {
+        let atOneMin = cleanPostSamples.filter {
             let dt = $0.startDate.timeIntervalSince(workout.endDate)
             return dt >= 48 && dt <= 78
         }.map { $0.quantity.doubleValue(for: bpmUnit) }
@@ -2592,21 +2663,22 @@ public final class HealthKitReader: ObservableObject {
             healthStore.execute(q)
         }
 
-        // Prevent third-party / external HR writers (e.g. WHOOP or chest straps writing duplicate HealthKit rows)
-        // from contaminating an Apple Watch workout's HR curve and Karvonen zones!
+        // Exclude WHOOP HealthKit rows so external WHOOP syncs never contaminate Watch workouts;
+        // still allow genuine chest-strap / 3rd-party HR sensors cleanly!
+        let nonWhoopSamples = rawSamples.filter { !Self.isWhoopHealthKitSource($0) }
         let workoutIsWatch = (workout.sourceRevision.productType?.hasPrefix("Watch") == true)
             || (workout.device?.model?.localizedCaseInsensitiveContains("Watch") == true)
         let filteredRawSamples: [HKQuantitySample] = {
-            guard workoutIsWatch, !rawSamples.isEmpty else { return rawSamples }
+            guard workoutIsWatch, !nonWhoopSamples.isEmpty else { return nonWhoopSamples }
             if let dev = workout.device {
-                let sameDevice = rawSamples.filter { $0.device == dev }
+                let sameDevice = nonWhoopSamples.filter { $0.device == dev }
                 if sameDevice.count >= 3 { return sameDevice }
             }
-            let watchOnly = rawSamples.filter {
+            let watchOnly = nonWhoopSamples.filter {
                 ($0.sourceRevision.productType?.hasPrefix("Watch") == true)
                     || ($0.device?.model?.localizedCaseInsensitiveContains("Watch") == true)
             }
-            return watchOnly.count >= 3 ? watchOnly : rawSamples
+            return watchOnly.count >= 3 ? watchOnly : nonWhoopSamples
         }()
 
         let timedSamples: [TimedHealthSample] = filteredRawSamples.compactMap { s in
@@ -2713,8 +2785,9 @@ public final class HealthKitReader: ObservableObject {
             }
             healthStore.execute(q)
         }
-        guard !samples.isEmpty else { return nil }
-        let vals = samples.map { $0.quantity.doubleValue(for: unit) }
+        let cleanSamples = samples.filter { !Self.isWhoopHealthKitSource($0) }
+        guard !cleanSamples.isEmpty else { return nil }
+        let vals = cleanSamples.map { $0.quantity.doubleValue(for: unit) }
         return vals.reduce(0, +) / Double(vals.count)
     }
 

@@ -2837,7 +2837,7 @@ private struct WhoopDualSensorHubCard: View {
                         .font(ImprovingFont.caption(12))
                         .fontWeight(.semibold)
                         .foregroundColor(BevelColors.textPrimary)
-                    Text("Replica tu hora de despertar en el firmware de la WHOOP 4.0 si duermes sin Apple Watch.")
+                    Text("Replica tu hora de despertar en el firmware de tu \(store.preferredWhoopModel.displayName) si duermes sin Apple Watch.")
                         .font(ImprovingFont.caption(10.5))
                         .foregroundColor(BevelColors.textMuted)
                 }
@@ -2855,7 +2855,7 @@ private struct WhoopDualSensorHubCard: View {
                         .font(ImprovingFont.caption(12))
                         .fontWeight(.semibold)
                         .foregroundColor(BevelColors.textPrimary)
-                    Text("Permite usar tu WHOOP 4.0 como sensor de pulso en cintas, ciclocomputadores o relojes.")
+                    Text("Permite usar tu \(store.preferredWhoopModel.displayName) como sensor de pulso en cintas, ciclocomputadores o relojes.")
                         .font(ImprovingFont.caption(10.5))
                         .foregroundColor(BevelColors.textMuted)
                 }
@@ -3337,7 +3337,7 @@ private struct WhoopBleConnectedRowView: View {
                 HStack(spacing: 3) {
                     Image(systemName: "bolt.fill")
                         .font(.system(size: 9.5, weight: .bold))
-                    Text(telemetry.batteryPackPercent.map { "Cargando (\($0)%)" } ?? "Cargando")
+                    Text(telemetry.batteryPackPercent.map { "Cargando (Pack \($0)%)" } ?? "Cargando")
                         .font(ImprovingFont.caption(10.5))
                         .fontWeight(.bold)
                         .monospacedDigit()
@@ -3654,7 +3654,7 @@ private struct WhoopHardwareToolsPanel: View {
                 Image(systemName: "waveform.path.ecg.rectangle.fill")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(BevelColors.emeraldEnd)
-                Text("HERRAMIENTAS AVANZADAS WHOOP 4.0")
+                Text("HERRAMIENTAS AVANZADAS \(store.preferredWhoopModel.displayName.uppercased())")
                     .font(ImprovingFont.microLabel(10))
                     .foregroundColor(BevelColors.textMuted)
                 Spacer()
@@ -3815,7 +3815,7 @@ private struct WhoopHardwareToolsPanel: View {
                 }
                 .pickerStyle(.segmented)
                 Text(store.effectiveWhoopPlacement == .bicep
-                    ? "Modo Bíceps activo: umbral de quietud 0,020 g y compensación de brazo de palanca 1,18× en VBT."
+                    ? "Modo Bíceps activo: umbral de quietud 0,020 g y cinemática lineal VBT 1,00×."
                     : "Modo Muñeca activo: calibración estándar de quietud (0,025 g) y cinemática VBT 1,00×.")
                     .font(ImprovingFont.caption(10))
                     .foregroundColor(BevelColors.textMuted)
@@ -3833,7 +3833,7 @@ private struct WhoopHardwareToolsPanel: View {
                         .font(ImprovingFont.caption(11.5))
                         .fontWeight(.semibold)
                         .foregroundColor(BevelColors.textPrimary)
-                    Text("Pulso suave en tu WHOOP si sigues con luz brillante al arrancar tu ventana de melatonina.")
+                    Text("Pulso suave en tu WHOOP al entrar en tu ventana circadiana de atenuación de luz (DLMO).")
                         .font(ImprovingFont.caption(10))
                         .foregroundColor(BevelColors.textMuted)
                 }
@@ -3931,8 +3931,8 @@ private struct WhoopHardwareToolsPanel: View {
                     .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.skySoftBg))
                 }
                 .buttonStyle(.plain)
-                .disabled(!canRunBleCommand)
-                .opacity(canRunBleCommand ? 1.0 : 0.5)
+                .disabled(!canRunBleCommand || store.preferredWhoopModel == .whoop5mg)
+                .opacity((canRunBleCommand && store.preferredWhoopModel != .whoop5mg) ? 1.0 : 0.5)
 
                 Button(action: onOpenRename) {
                     HStack(spacing: 5) {

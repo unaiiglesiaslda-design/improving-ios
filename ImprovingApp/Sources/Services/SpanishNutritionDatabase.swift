@@ -276,7 +276,7 @@ enum SpanishNutritionDatabase {
         )
     }
 
-    private static func computeQualityScore(
+    static func computeQualityScore(
         items: [MealIngredientItem],
         proteinG: Double,
         fiberG: Double,

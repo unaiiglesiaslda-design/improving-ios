@@ -1883,67 +1883,43 @@ struct NutritionMealItem: Identifiable, Codable, Hashable {
     }
 
     var effectiveFiberG: Double {
-        if let f = fiberG { return f }
-        let veg = qualityFactors?.vegetables ?? 0
-        let wg = qualityFactors?.wholeGrains ?? 0
-        let fr = qualityFactors?.fruit ?? 0
-        let base = Double(carbsG) * (qualityScore >= 80 ? 0.14 : 0.07)
-        let vegBonus = (veg + wg + fr) * 3.2
-        return max(0, (base + vegBonus * 0.5).rounded())
+        guard !isZeroCalorieCaffeineOnlyDrink else { return 0 }
+        return fiberG ?? 0
     }
 
     var effectiveSugarG: Double {
-        if let s = sugarG { return s }
-        let excess = (qualityFactors?.excessSugar ?? 0) * 14.0
-        let fr = (qualityFactors?.fruit ?? 0) * 8.0
-        return max(0, (Double(carbsG) * (qualityScore < 65 ? 0.28 : 0.11) + excess + fr * 0.4).rounded())
+        guard !isZeroCalorieCaffeineOnlyDrink else { return 0 }
+        return sugarG ?? 0
     }
 
     var effectiveSodiumMg: Double {
-        if let na = sodiumMg { return na }
-        let exNa = qualityFactors?.excessSodium ?? 0
-        let pm = qualityFactors?.processedMeat ?? 0
-        let excess = (exNa + pm) * 420.0
-        return max(0, (Double(kcal) * 0.85 + excess).rounded())
+        guard !isZeroCalorieCaffeineOnlyDrink else { return 0 }
+        return sodiumMg ?? 0
     }
 
     var effectivePotassiumMg: Double {
-        if let k = potassiumMg { return k }
-        let veg = qualityFactors?.vegetables ?? 0
-        let fr = qualityFactors?.fruit ?? 0
-        let vegFruit = (veg + fr) * 340.0
-        return max(0, (Double(kcal) * 1.15 + vegFruit).rounded())
+        guard !isZeroCalorieCaffeineOnlyDrink else { return 0 }
+        return potassiumMg ?? 0
     }
 
     var effectiveMagnesiumMg: Double {
-        if let mg = magnesiumMg { return mg }
-        let wg = qualityFactors?.wholeGrains ?? 0
-        let veg = qualityFactors?.vegetables ?? 0
-        let hf = qualityFactors?.healthyFats ?? 0
-        let whole = (wg + veg + hf) * 42.0
-        return max(0, (Double(kcal) * 0.14 + whole).rounded())
+        guard !isZeroCalorieCaffeineOnlyDrink else { return 0 }
+        return magnesiumMg ?? 0
     }
 
     var effectiveIronMg: Double {
-        if let fe = ironMg { return fe }
-        let veg = qualityFactors?.vegetables ?? 0
-        return max(0, (Double(proteinG) * 0.11) + veg * 1.1)
+        guard !isZeroCalorieCaffeineOnlyDrink else { return 0 }
+        return ironMg ?? 0
     }
 
     var effectiveVitaminDMcg: Double {
-        if let vd = vitaminDMcg { return vd }
-        let low = title.lowercased()
-        let rich = (low.contains("salmón") || low.contains("huevo") || low.contains("atún") || low.contains("lácteo") || low.contains("leche")) ? 4.5 : 0.8
-        let om3 = qualityFactors?.omega3 ?? 0
-        return rich + om3 * 3.2
+        guard !isZeroCalorieCaffeineOnlyDrink else { return 0 }
+        return vitaminDMcg ?? 0
     }
 
     var effectiveOmega3G: Double {
-        if let o3 = omega3G { return o3 }
-        let low = title.lowercased()
-        let fishBonus = (low.contains("salmón") || low.contains("sardina") || low.contains("atún") || low.contains("nueces") || low.contains("chía")) ? 1.4 : 0.15
-        let om3 = qualityFactors?.omega3 ?? 0
-        return fishBonus + om3 * 0.9
+        guard !isZeroCalorieCaffeineOnlyDrink else { return 0 }
+        return omega3G ?? 0
     }
 }
 
@@ -2386,7 +2362,7 @@ enum CoachUndoPayload: Codable, Equatable, Hashable {
     case restoreRoutine(routine: WorkoutRoutineTemplate)
     case deleteCoachMemory(note: String)
     case restoreCoachMemories(notes: [String])
-    case restoreGoalAndSleepMode(goalMode: GlobalGoalMode, sleepGoalPct: Int)
+    case restoreGoalAndSleepMode(goalMode: GlobalGoalMode, sleepGoalPct: Int, autoDeload: Bool? = nil)
     case restoreGoalEventPlan(previous: GoalEventPlan?)
     case deleteCalendarEvent(eventId: String, title: String)
 }
@@ -2780,6 +2756,7 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
     var awakeMinutes: Int?
     var sleepPct: Int?
     var sleepDebtMinutes: Int?
+    var sleepNeedMinutes: Int? = nil
     var sleepSession: SleepSessionDetail?
     var strain21: Double?
     var strainPct: Int?
@@ -2865,7 +2842,7 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         case dateIso, liveHrBpm, restingHrBpm, hrvMs, hrvMethodLabel, syncDiagnosticLine
         case respRateRpm, wristTempDeltaC, wristTempAbsoluteC, spo2Percent
         case asleepMinutes, inBedMinutes, deepMinutes, remMinutes, coreMinutes, awakeMinutes
-        case sleepPct, sleepDebtMinutes, sleepSession
+        case sleepPct, sleepDebtMinutes, sleepNeedMinutes, sleepSession
         case strain21, strainPct, recoveryPct, stressScore, energyBankPercent
         case stepsCount, vo2MaxMlKgMin, hrRecoveryBpm, glucoseMgDl, activeKcal, basalKcal
         case daylightMinutes, sleepNoiseOver50Db, bodyWeightKg, bodyFatPct, leanMassKg
@@ -2901,6 +2878,7 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         awakeMinutes: Int? = nil,
         sleepPct: Int? = nil,
         sleepDebtMinutes: Int? = nil,
+        sleepNeedMinutes: Int? = nil,
         sleepSession: SleepSessionDetail? = nil,
         strain21: Double? = nil,
         strainPct: Int? = nil,
@@ -2974,6 +2952,7 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         self.awakeMinutes = awakeMinutes
         self.sleepPct = sleepPct
         self.sleepDebtMinutes = sleepDebtMinutes
+        self.sleepNeedMinutes = sleepNeedMinutes
         self.sleepSession = sleepSession
         self.strain21 = strain21
         self.strainPct = strainPct
@@ -3050,6 +3029,7 @@ struct RealBiometricDaySummary: Codable, Equatable, Identifiable {
         awakeMinutes = try c.decodeIfPresent(Int.self, forKey: .awakeMinutes)
         sleepPct = try c.decodeIfPresent(Int.self, forKey: .sleepPct)
         sleepDebtMinutes = try c.decodeIfPresent(Int.self, forKey: .sleepDebtMinutes)
+        sleepNeedMinutes = try c.decodeIfPresent(Int.self, forKey: .sleepNeedMinutes)
         sleepSession = try c.decodeIfPresent(SleepSessionDetail.self, forKey: .sleepSession)
         strain21 = try c.decodeIfPresent(Double.self, forKey: .strain21)
         strainPct = try c.decodeIfPresent(Int.self, forKey: .strainPct)
@@ -3318,9 +3298,9 @@ enum WhoopEffectivePlacement: String, Codable, Equatable, Sendable {
         self == .bicep ? 0.020 : 0.025
     }
 
-    /// Compensates shorter lever-arm path on upper arm compared to wrist during presses, rows, and curls.
+    /// Keep 1.0x unscaled velocity until geometry-calibrated upper-arm scaling per exercise exists.
     var vbtVelocityScale: Double {
-        self == .bicep ? 1.18 : 1.0
+        1.0
     }
 }
 
@@ -3478,6 +3458,7 @@ struct TrainingLoadAnalysis: Equatable {
     let points: [TrainingLoadDayPoint]
     let breakdown: [TrainingLoadBreakdownRow]
     let hasAnyData: Bool
+    var chronicLoad: Double? = nil
 }
 
 struct StandardizedBandEvaluation: Equatable {
@@ -4090,7 +4071,7 @@ struct OvertrainingDeloadAssessment: Equatable {
     let statusTitle: String
     let acwr: Double
     let hrv3DaySlopeMs: Double
-    let recentAvgRpe: Double
+    let recentAvgRpe: Double?
     let triggers: [String]
     let recommendation: String
     let deloadWeightFactor: Double

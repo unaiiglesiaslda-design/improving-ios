@@ -41,6 +41,9 @@ final class WatchLiveHRMonitor: ObservableObject {
                     readTypes.insert(qt)
                 }
             }
+            if let sleepType = HKCategoryType.categoryType(forIdentifier: .sleepAnalysis) {
+                readTypes.insert(sleepType)
+            }
             didRequestAuth = true
             healthStore.requestAuthorization(toShare: nil, read: readTypes) { [weak self] ok, _ in
                 Task { @MainActor [weak self] in

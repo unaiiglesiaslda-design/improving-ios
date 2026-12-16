@@ -295,7 +295,7 @@ extension ImprovingStore {
 
             let yCount = yesVals.count
             let nCount = noVals.count
-            let reachedThreshold = hasUserFilledForm && (spanDays >= Self.diarioRequiredTrackingDays || totalExplicitDays >= Self.diarioRequiredTrackingDays)
+            let reachedThreshold = hasUserFilledForm && totalExplicitDays >= 4 && (spanDays >= Self.diarioRequiredTrackingDays || totalExplicitDays >= Self.diarioRequiredTrackingDays)
 
             // Prefer confounder-adjusted rolling deviations when both groups have >= 4 observations
             let useAdjusted = (useRollingDetrend || didAdjustConfounders) && yesDevs.count >= 4 && noDevs.count >= 4
@@ -317,7 +317,7 @@ extension ImprovingStore {
                 sig95 = welch?.isSignificant95 ?? false
                 statBadge = welch?.confidenceBadge
                 if let pv = pVal { fdrInput.append((id: entry.id, pValue: pv)) }
-            } else if reachedThreshold && yCount >= 1 && nCount >= 1 {
+            } else if reachedThreshold && yCount >= 2 && nCount >= 2 {
                 tier = .low
                 let diffVal = welch?.meanDifference
                     ?? ((activeYes.reduce(0, +) / Double(activeYes.count)) - (activeNo.reduce(0, +) / Double(activeNo.count)))
@@ -550,6 +550,7 @@ extension ImprovingStore {
                         asleepMinutes: asleep,
                         sleepNeedMinutes: sleepNeedToday.totalMin
                     )
+                    day.sleepNeedMinutes = sleepNeedToday.totalMin
                     day.sleepPct = WhoopPhysiologyEngine.computeBevelSleepScore(
                         asleepMinutes: asleep,
                         inBedMinutes: day.inBedMinutes,
@@ -580,6 +581,7 @@ extension ImprovingStore {
                     day.awakeMinutes = nil
                     day.sleepPct = nil
                     day.sleepPerformancePct = nil
+                    day.sleepNeedMinutes = nil
                     day.sleepDebtMinutes = nil
                     day.sleepSession = nil
                     day.recoveryPct = nil
@@ -2562,7 +2564,7 @@ extension ImprovingStore {
 
         let deletedHadCaffeine = deletedMeals.isEmpty || deletedMeals.contains { ($0.caffeineMg ?? 0) > 0 || $0.title.localizedCaseInsensitiveContains("cafe") || $0.title.localizedCaseInsensitiveContains("espresso") || $0.title.localizedCaseInsensitiveContains("matcha") }
         let deletedHadAlcohol = deletedMeals.isEmpty || deletedMeals.contains { ($0.alcoholDrinks ?? 0) > 0 }
-        let deletedHadSugar = deletedMeals.isEmpty || deletedMeals.contains { $0.effectiveSugarG > 0 || ($0.qualityFactors?.excessSugar ?? 0) > 0 }
+        let deletedHadSugar = deletedMeals.isEmpty || deletedMeals.contains { $0.effectiveSugarG > 0 || abs($0.qualityFactors?.excessSugar ?? 0) > 0 }
         let deletedWasLate = deletedMeals.isEmpty || deletedMeals.contains { m in
             guard let mins = WhoopPhysiologyEngine.parseTimeLabelToMinutes(m.timeLabel) else { return false }
             let bedMin = computedSleepPlan.bedtimeHour * 60 + computedSleepPlan.bedtimeMinute
@@ -2615,7 +2617,7 @@ extension ImprovingStore {
 
         // 4. Added sugar auto-sync
         let totalSugar = meals.reduce(0.0) { $0 + $1.effectiveSugarG }
-        let hasExcessSugarFactor = meals.contains { ($0.qualityFactors?.excessSugar ?? 0) > 0 }
+        let hasExcessSugarFactor = meals.contains { abs($0.qualityFactors?.excessSugar ?? 0) > 0 }
         if hasExcessSugarFactor || totalSugar >= 40 {
             checkMap["added_sugar"] = .yes
         } else if clearMissingFromDeletedMeal && deletedHadSugar {
@@ -2627,18 +2629,24 @@ extension ImprovingStore {
         if timeMap.isEmpty { journalEventTimesByDate.removeValue(forKey: iso) } else { journalEventTimesByDate[iso] = timeMap }
     }
 
+    private func resolvedManualCaffeine(for dateIso: String) -> (mg: Double?, time: String?) {
+        let mg = journalQuantitiesByDate[dateIso]?["caffeine"] ?? (journalCheckinsByDate[dateIso]?["caffeine"] == .yes ? 95.0 : nil)
+        let tm = journalEventTimesByDate[dateIso]?["caffeine"]
+        return (mg, tm)
+    }
+
     var caffeineAndMealTimingToday: CaffeineAndMealTimingSnapshot {
         let iso = selectedDateIso
         let meals = mealsByDate[iso] ?? []
         let plan = computedSleepPlan
         let bedMin = plan.bedtimeHour * 60 + plan.bedtimeMinute
-        let manCaff = journalQuantitiesByDate[iso]?["caffeine"] ?? (journalCheckinsByDate[iso]?["caffeine"] == .yes ? 120.0 : nil)
-        let manTime = journalEventTimesByDate[iso]?["caffeine"]
+        let man = resolvedManualCaffeine(for: iso)
         return WhoopPhysiologyEngine.computeCaffeineAndMealTiming(
             meals: meals,
             bedtimeMinutesOfDay: bedMin,
-            manualCaffeineMg: manCaff,
-            manualCaffeineTime: manTime
+            manualCaffeineMg: man.mg,
+            manualCaffeineTime: man.time,
+            halfLifeHours: personalSensitivityTwinSnapshot.caffeineHalfLifeHours
         )
     }
 
@@ -2700,6 +2708,28 @@ extension ImprovingStore {
         return prevMeals.count
     }
 
+    private func recipeQualityScore(_ recipe: NutritionRecipeTemplate) -> Int {
+        let items: [MealIngredientItem] = recipe.ingredients.map { ing in
+            MealIngredientItem.fromAbsoluteTotals(
+                name: ing.name,
+                grams: Double(max(ing.grams, 1)),
+                kcal: Double(ing.kcal),
+                proteinG: Double(ing.proteinG),
+                carbsG: Double(ing.carbsG),
+                fatG: Double(ing.fatG),
+                fiberG: ing.fiberG
+            )
+        }
+        return SpanishNutritionDatabase.computeQualityScore(
+            items: items,
+            proteinG: Double(recipe.proteinPerServing),
+            fiberG: recipe.fiberPerServing,
+            sugarG: 0,
+            sodiumMg: 0,
+            alcoholDrinks: 0
+        )
+    }
+
     func saveNutritionRecipe(_ recipe: NutritionRecipeTemplate) {
         if let idx = nutritionRecipes.firstIndex(where: { $0.id == recipe.id }) {
             nutritionRecipes[idx] = recipe
@@ -2707,6 +2737,7 @@ extension ImprovingStore {
             nutritionRecipes.insert(recipe, at: 0)
         }
         // Mirror into savedFoodsLibrary so it appears in Favorites / Library tabs too
+        let qScore = recipeQualityScore(recipe)
         let libItem = SavedFoodLibraryItem(
             id: "recipe_\(recipe.id)",
             kind: .recipe,
@@ -2716,7 +2747,7 @@ extension ImprovingStore {
             proteinG: recipe.proteinPerServing,
             carbsG: recipe.carbsPerServing,
             fatG: recipe.fatPerServing,
-            qualityScore: 88
+            qualityScore: qScore
         )
         savedFoodsLibrary.removeAll { $0.id == libItem.id }
         savedFoodsLibrary.insert(libItem, at: 0)
@@ -2741,7 +2772,7 @@ extension ImprovingStore {
             proteinG: Int((Double(recipe.proteinPerServing) * mult).rounded()),
             carbsG: Int((Double(recipe.carbsPerServing) * mult).rounded()),
             fatG: Int((Double(recipe.fatPerServing) * mult).rounded()),
-            qualityScore: 88,
+            qualityScore: recipeQualityScore(recipe),
             fiberG: AppleHealthExportImporter.round1(recipe.fiberPerServing * mult),
             emoji: recipe.emoji
         )
@@ -2749,7 +2780,7 @@ extension ImprovingStore {
     }
 
     var dailyMicronutrientsSnapshot: [MicronutrientDailySnapshot] {
-        let meals = mealsToday
+        let meals = mealsToday.filter { !$0.isZeroCalorieCaffeineOnlyDrink }
         let fiber = meals.reduce(0.0) { $0 + $1.effectiveFiberG }
         let sugar = meals.reduce(0.0) { $0 + $1.effectiveSugarG }
         let sodium = meals.reduce(0.0) { $0 + $1.effectiveSodiumMg }
@@ -2802,17 +2833,15 @@ extension ImprovingStore {
         let cal = Calendar.current
         let nowComps = cal.dateComponents([.hour, .minute], from: Date())
         let nowMin = (nowComps.hour ?? 12) * 60 + (nowComps.minute ?? 0)
-        let manCaff = journalQuantitiesByDate[iso]?["caffeine"] ?? (journalCheckinsByDate[iso]?["caffeine"] == .yes ? 95.0 : nil)
-        let manTime = journalEventTimesByDate[iso]?["caffeine"]
-
+        let man = resolvedManualCaffeine(for: iso)
         let twinHalfLife = personalSensitivityTwinSnapshot.caffeineHalfLifeHours
         return WhoopPhysiologyEngine.computeCaffeineWindowTimeline(
             meals: meals,
             wakeMinuteOfDay: wakeMin,
             bedtimeMinuteOfDay: bedMin,
             nowMinuteOfDay: nowMin,
-            manualCaffeineMg: manCaff,
-            manualCaffeineTime: manTime,
+            manualCaffeineMg: man.mg,
+            manualCaffeineTime: man.time,
             halfLifeHours: twinHalfLife
         )
     }

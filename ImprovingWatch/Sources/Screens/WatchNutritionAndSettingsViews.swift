@@ -9,7 +9,7 @@ struct WatchNutritionDetailView: View {
     @State private var pageIndex: Int = 0
 
     var body: some View {
-        let snap = store.snapshot
+        let snap = (store.snapshot?.isStale() == true) ? nil : store.snapshot
         let nut = resolvedNutrition(from: snap)
 
         TabView(selection: $pageIndex) {
