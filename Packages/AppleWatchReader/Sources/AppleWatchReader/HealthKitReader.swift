@@ -212,6 +212,11 @@ public struct DailyHealthSnapshot: Sendable {
     public let sleepNoiseOver50Db: Bool?
     /// Most recent Apple Watch-verified physiological/activity timestamp (`productType: Watch*` HR or active energy, NEVER iPhone pedometer or WHOOP HealthKit writes).
     public let latestWatchWearEpoch: Double?
+    /// Most recent Zepp / Amazfit Helio Strap HealthKit HR or sleep timestamp when synced via Zepp → Apple Health.
+    public let latestHelioHealthKitEpoch: Double?
+    /// Human-readable HealthKit wearable attribution when data originates from a non-Watch band (e.g. `"Amazfit Helio Strap"`).
+    /// `nil` means default Apple Watch attribution.
+    public let primaryWearableSourceLabel: String?
 
     public init(
         day: Date,
@@ -243,7 +248,9 @@ public struct DailyHealthSnapshot: Sendable {
         diastolicBp: Int?,
         daylightMinutes: Int?,
         sleepNoiseOver50Db: Bool?,
-        latestWatchWearEpoch: Double? = nil
+        latestWatchWearEpoch: Double? = nil,
+        latestHelioHealthKitEpoch: Double? = nil,
+        primaryWearableSourceLabel: String? = nil
     ) {
         self.day = day
         self.sleep = sleep
@@ -275,6 +282,8 @@ public struct DailyHealthSnapshot: Sendable {
         self.daylightMinutes = daylightMinutes
         self.sleepNoiseOver50Db = sleepNoiseOver50Db
         self.latestWatchWearEpoch = latestWatchWearEpoch
+        self.latestHelioHealthKitEpoch = latestHelioHealthKitEpoch
+        self.primaryWearableSourceLabel = primaryWearableSourceLabel
     }
 }
 
@@ -513,6 +522,7 @@ public final class HealthKitReader: ObservableObject {
             .restingHeartRate,
             .heartRate,
             .appleSleepingWristTemperature,
+            .bodyTemperature,
             .respiratoryRate,
             .oxygenSaturation,
             .activeEnergyBurned,
@@ -581,6 +591,7 @@ public final class HealthKitReader: ObservableObject {
             .restingHeartRate,
             .heartRate,
             .appleSleepingWristTemperature,
+            .bodyTemperature,
             .respiratoryRate,
             .oxygenSaturation,
             .activeEnergyBurned,
@@ -617,6 +628,7 @@ public final class HealthKitReader: ObservableObject {
             .restingHeartRate,
             .heartRate,
             .appleSleepingWristTemperature,
+            .bodyTemperature,
             .respiratoryRate,
             .oxygenSaturation,
             .activeEnergyBurned,
@@ -825,7 +837,7 @@ public final class HealthKitReader: ObservableObject {
 
         // 2. Fetch HR first so every historical workout uses THAT SPECIFIC DAY's resting HR for Karvonen zones!
         let hrBundle = await extractHeartRates(sleepSession: sleepSession, targetDay: dayStart)
-        let (hrData, sleepHrSamples, intradayHrSamples, daytimeMeanHr, latestWatchHrEpoch) = hrBundle
+        let (hrData, sleepHrSamples, intradayHrSamples, daytimeMeanHr, latestWatchHrEpoch, latestHelioHrEpoch) = hrBundle
         let dayRestingHr: Double = {
             if hrData.restingHR > 25.0 { return hrData.restingHR }
             if hrData.sleepingMeanHR > 25.0 { return hrData.sleepingMeanHR }
@@ -849,6 +861,20 @@ public final class HealthKitReader: ObservableObject {
         let (vitalsData, sleepRespSamples, sleepSpo2Samples, sleepNoiseOver50) = vitalsBundle
         let (steps, cals, workouts) = activityBundle
         let latestWatchWearEpoch = [latestWatchHrEpoch, latestWatchActiveEpoch].compactMap { $0 }.max()
+        let sleepFromHelio = (sleepSession?.sourceName == "Amazfit Helio Strap")
+        let workoutFromHelio = workouts.contains { w in
+            let s = (w.sourceName ?? "").lowercased()
+            return s.contains("zepp") || s.contains("helio") || s.contains("amazfit") || s.contains("huami")
+        }
+        let helioSleepEndEpoch: Double? = sleepFromHelio ? sleepSession?.endDate.timeIntervalSince1970 : nil
+        let latestHelioHealthKitEpoch = [latestHelioHrEpoch, helioSleepEndEpoch].compactMap { $0 }.max()
+        let primaryWearableSourceLabel: String? = {
+            if latestWatchWearEpoch != nil { return nil }
+            if latestHelioHealthKitEpoch != nil || sleepFromHelio || workoutFromHelio {
+                return "Amazfit Helio Strap"
+            }
+            return nil
+        }()
 
         return DailyHealthSnapshot(
             day: dayStart,
@@ -880,7 +906,9 @@ public final class HealthKitReader: ObservableObject {
             diastolicBp: scalars.diaBp,
             daylightMinutes: scalars.daylight,
             sleepNoiseOver50Db: sleepNoiseOver50,
-            latestWatchWearEpoch: latestWatchWearEpoch
+            latestWatchWearEpoch: latestWatchWearEpoch,
+            latestHelioHealthKitEpoch: latestHelioHealthKitEpoch,
+            primaryWearableSourceLabel: primaryWearableSourceLabel
         )
     }
 
@@ -1022,7 +1050,9 @@ public final class HealthKitReader: ObservableObject {
         var sourceName: String? = nil
 
         for s in cleanSamples where s.endDate > s.startDate {
-            if sourceName == nil { sourceName = s.sourceRevision.source.name }
+            if sourceName == nil {
+                sourceName = Self.isZeppOrHelioSource(s) ? "Amazfit Helio Strap" : s.sourceRevision.source.name
+            }
             switch s.value {
             case HKCategoryValueSleepAnalysis.inBed.rawValue:
                 inBedRanges.append((s.startDate, s.endDate))
@@ -1817,6 +1847,23 @@ public final class HealthKitReader: ObservableObject {
         return bundle.contains("whoop") || srcName.contains("whoop")
     }
 
+    public static func isZeppOrHelioSource(_ sample: HKSample) -> Bool {
+        let bundle = sample.sourceRevision.source.bundleIdentifier.lowercased()
+        let srcName = sample.sourceRevision.source.name.lowercased()
+        let devName = (sample.device?.name ?? "").lowercased()
+        let devModel = (sample.device?.model ?? "").lowercased()
+        return bundle.contains("huami")
+            || bundle.contains("zepp")
+            || bundle.contains("amazfit")
+            || srcName.contains("zepp")
+            || srcName.contains("helio")
+            || srcName.contains("amazfit")
+            || srcName.contains("huami")
+            || devName.contains("helio")
+            || devName.contains("amazfit")
+            || devModel.contains("a2445")
+    }
+
     private static func isAppleWatchSample(_ sample: HKSample) -> Bool {
         guard !isWhoopHealthKitSource(sample) else { return false }
         if sample.sourceRevision.productType?.hasPrefix("Watch") == true { return true }
@@ -1858,7 +1905,7 @@ public final class HealthKitReader: ObservableObject {
     private func extractHeartRates(
         sleepSession: NightlySleepSession?,
         targetDay: Date
-    ) async -> (ProcessedNightlyHeartRate, [TimedHealthSample], [TimedHealthSample], Double?, Double?) {
+    ) async -> (ProcessedNightlyHeartRate, [TimedHealthSample], [TimedHealthSample], Double?, Double?, Double?) {
         let cal = Calendar.current
         let dayStart = cal.startOfDay(for: targetDay)
         let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart)!
@@ -1886,6 +1933,7 @@ public final class HealthKitReader: ObservableObject {
         var intraday: [TimedHealthSample] = []
         var sleepHr: [TimedHealthSample] = []
         var latestWatchHrEpoch: Double? = nil
+        var latestHelioHrEpoch: Double? = nil
         if let hrType = HKQuantityType.quantityType(forIdentifier: .heartRate) {
             let queryStart = min(dayStart, sleepSession?.startDate.addingTimeInterval(-300) ?? dayStart)
             let pred = HKQuery.predicateForSamples(withStart: queryStart, end: dayEnd, options: [])
@@ -1905,6 +1953,13 @@ public final class HealthKitReader: ObservableObject {
                         if ep > prev { latestWatchHrEpoch = ep }
                     } else {
                         latestWatchHrEpoch = ep
+                    }
+                } else if Self.isZeppOrHelioSource(s) {
+                    let ep = s.endDate.timeIntervalSince1970
+                    if let prev = latestHelioHrEpoch {
+                        if ep > prev { latestHelioHrEpoch = ep }
+                    } else {
+                        latestHelioHrEpoch = ep
                     }
                 }
                 let sample = TimedHealthSample(date: s.startDate, value: bpm)
@@ -1977,7 +2032,7 @@ public final class HealthKitReader: ObservableObject {
             sleepingMinHRTimestamp: minHrDate,
             nadirElapsedFraction: 0.5
         )
-        return (processed, sleepHr, intraday, daytimeMean, latestWatchHrEpoch)
+        return (processed, sleepHr, intraday, daytimeMean, latestWatchHrEpoch, latestHelioHrEpoch)
     }
 
     // MARK: - 7. Nocturnal Vitals (STRICT ZERO FAKE DEFAULTS: nil if not measured!)
@@ -2057,7 +2112,26 @@ public final class HealthKitReader: ObservableObject {
         let (rawTemp, rawRespSleep, rawSpo2Sleep, audio) = await (tempTask, respSleepTask, spo2SleepTask, audioTask)
 
         let tempSamples = rawTemp.filter { (28.0...42.0).contains($0.value) }
-        let tempAbs: Double? = tempSamples.isEmpty ? nil : (tempSamples.map(\.value).reduce(0, +) / Double(tempSamples.count))
+        var tempAbs: Double? = tempSamples.isEmpty ? nil : (tempSamples.map(\.value).reduce(0, +) / Double(tempSamples.count))
+        if tempAbs == nil, let bodyTempType = HKQuantityType.quantityType(forIdentifier: .bodyTemperature) {
+            let pred = HKQuery.predicateForSamples(withStart: tempWinStart, end: dayEnd, options: [])
+            let sortAsc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
+            let bodySamples: [HKQuantitySample] = await withCheckedContinuation { continuation in
+                let q = HKSampleQuery(sampleType: bodyTempType, predicate: pred, limit: HKObjectQueryNoLimit, sortDescriptors: [sortAsc]) { _, res, _ in
+                    continuation.resume(returning: (res as? [HKQuantitySample]) ?? [])
+                }
+                healthStore.execute(q)
+            }
+            let zeppBodyTemps = bodySamples.compactMap { sample -> Double? in
+                guard Self.isZeppOrHelioSource(sample) else { return nil }
+                guard sample.endDate >= dayStart && sample.endDate < dayEnd else { return nil }
+                let val = sample.quantity.doubleValue(for: .degreeCelsius())
+                return (34.0...40.5).contains(val) ? val : nil
+            }
+            if !zeppBodyTemps.isEmpty {
+                tempAbs = zeppBodyTemps.reduce(0, +) / Double(zeppBodyTemps.count)
+            }
+        }
 
         let respSleep = rawRespSleep.filter { (5.0...45.0).contains($0.value) }
         let spo2Sleep = rawSpo2Sleep.filter { (60.0...100.0).contains($0.value) }

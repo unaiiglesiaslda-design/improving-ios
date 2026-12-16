@@ -5303,4 +5303,93 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         )
         XCTAssertEqual(reconciledOn["2026-12-16"]?.workouts.count, 1)
     }
+
+    @MainActor
+    func testAmazfitHelioStrapBleClassifierHealthKitAttributionAndReconciler() throws {
+        // 1. Amazfit Helio Strap / Zepp BLE device classification
+        XCTAssertTrue(HelioStrapBleClassifier.isLikelyHelioOrAmazfit(name: "Amazfit Helio Strap"))
+        XCTAssertTrue(HelioStrapBleClassifier.isLikelyHelioOrAmazfit(name: "Helio Strap 4A12"))
+        XCTAssertTrue(HelioStrapBleClassifier.isLikelyHelioOrAmazfit(name: "Sensor", manufacturerName: "Zepp Health", modelNumber: "A2445"))
+        XCTAssertFalse(HelioStrapBleClassifier.isLikelyHelioOrAmazfit(name: "Polar H10"))
+
+        // 2. Standard 0x2A37 BLE Heart Rate + R-R + Contact sanitization
+        // Flags: 0x16 = 8-bit HR (bit0=0), contact supported & detected (bits1-2=11), no EE (bit3=0), RR present (bit4=1)
+        // HR = 72 bpm, RR raw = 853 (853/1024*1000 = 833 ms)
+        let packetOnWrist: [UInt8] = [0x16, 72, 0x55, 0x03]
+        let parsed = try XCTUnwrap(StandardHeartRate.parse(packetOnWrist))
+        XCTAssertEqual(parsed.hr, 72)
+        XCTAssertEqual(parsed.contact, .supportedDetected)
+        XCTAssertEqual(HelioStrapBleClassifier.sanitizeLiveHr(bpm: parsed.hr, contact: parsed.contact), 72)
+        let validRr = HelioStrapBleClassifier.filterValidRrIntervals(parsed.rr)
+        XCTAssertEqual(validRr.count, 1)
+        XCTAssertTrue((830...836).contains(validRr[0]))
+
+        // Contact supported but NOT detected (off-wrist) must reject live HR
+        XCTAssertNil(HelioStrapBleClassifier.sanitizeLiveHr(bpm: 145, contact: .supportedNotDetected))
+        XCTAssertNil(HelioStrapBleClassifier.sanitizeLiveHr(bpm: 20, contact: .supportedDetected))
+        XCTAssertEqual(HelioStrapBleClassifier.filterValidRrIntervals([120, 820, 2600, 910]), [820, 910])
+
+        // 3. WatchRawDaySnapshot Codable round-trip & merge preserves Amazfit Helio Strap HealthKit attribution
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let day = try XCTUnwrap(AppFormatters.parseIsoDay("2026-12-16", calendar: cal))
+        let dayStart = Int64(cal.startOfDay(for: day).timeIntervalSince1970)
+        let sleepSess = SleepSessionDetail(
+            startEpochSec: dayStart - 3600,
+            endEpochSec: dayStart + 6 * 3600 + 30 * 60,
+            sourceName: "Amazfit Helio Strap",
+            stages: [
+                SleepStageBlock(id: "s1", stage: .core, startEpochSec: dayStart - 3600, endEpochSec: dayStart + 2 * 3600),
+                SleepStageBlock(id: "s2", stage: .deep, startEpochSec: dayStart + 2 * 3600, endEpochSec: dayStart + 4 * 3600),
+                SleepStageBlock(id: "s3", stage: .rem, startEpochSec: dayStart + 4 * 3600, endEpochSec: dayStart + 6 * 3600 + 30 * 60)
+            ],
+            sleepHrSamples: [TimedBiometricPoint(minuteOfDay: 120, value: 52.0, epochSec: dayStart + 2 * 3600)],
+            sleepHrvSamples: [TimedBiometricPoint(minuteOfDay: 180, value: 78.0, epochSec: dayStart + 3 * 3600)]
+        )
+        let helioRaw = WatchRawDaySnapshot(
+            dateIso: "2026-12-16",
+            asleepMinutes: 450,
+            inBedMinutes: 460,
+            deepMinutes: 120,
+            remMinutes: 150,
+            coreMinutes: 180,
+            awakeMinutes: 10,
+            sleepSession: sleepSess,
+            hrvMs: 78.0,
+            hrvMethodLabel: "SDNN · Zepp",
+            hrvSampleCount: 12,
+            restingHrBpm: 52.0,
+            intradayHr5m: [
+                TimedBiometricPoint(minuteOfDay: 600, value: 68.0, epochSec: dayStart + 600 * 60),
+                TimedBiometricPoint(minuteOfDay: 605, value: 70.0, epochSec: dayStart + 605 * 60)
+            ],
+            latestWatchWearEpoch: nil,
+            latestHelioHealthKitEpoch: Double(dayStart + 605 * 60),
+            primaryWearableSourceLabel: "Amazfit Helio Strap"
+        )
+        let encoded = try JSONEncoder().encode(helioRaw)
+        let decoded = try JSONDecoder().decode(WatchRawDaySnapshot.self, from: encoded)
+        XCTAssertEqual(decoded.primaryWearableSourceLabel, "Amazfit Helio Strap")
+        XCTAssertEqual(decoded.latestHelioHealthKitEpoch, Double(dayStart + 605 * 60))
+
+        // 4. Reconciler attributes Helio HealthKit days accurately as "Amazfit Helio Strap" (not "Apple Watch")
+        let cfg = DualSensorFusionEngine.ReconcileConfig(
+            profile: UserPhysiologyProfile(ageYears: 28, sex: .male, weightKg: 74, heightCm: 178),
+            fusionMode: .autoBestOfBoth,
+            hrvMethod: .bevel,
+            calendar: cal
+        )
+        let reconciled = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: ["2026-12-16": decoded],
+            whoopCacheByDate: [:],
+            existingHistory: [:],
+            config: cfg
+        )
+        let resDay = try XCTUnwrap(reconciled["2026-12-16"])
+        XCTAssertEqual(resDay.hrvSourceDeviceLabel, "Amazfit Helio Strap")
+        XCTAssertEqual(resDay.sleepSession?.sleepHrSourceLabel, "Amazfit Helio Strap")
+        XCTAssertEqual(resDay.sleepSession?.sleepHrvSourceLabel, "Amazfit Helio Strap")
+        XCTAssertEqual(resDay.fusionProvenance?.sleepSource, "Amazfit Helio Strap")
+        XCTAssertEqual(resDay.fusionProvenance?.hrvSource, "Amazfit Helio Strap")
+    }
 }

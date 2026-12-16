@@ -157,7 +157,7 @@ extension ImprovingStore {
             coherencePct: 0,
             rsaSwingBpm: 0,
             liveRmssdMs: nil,
-            liveBeatHrBpm: whoopLiveHrBpm,
+            liveBeatHrBpm: activeLiveBandHrBpm,
             beatCount: 0
         )
 
@@ -190,12 +190,19 @@ extension ImprovingStore {
                     self.vagalLastHapticPhaseKey = phaseKey
                     let nowEp = now.timeIntervalSince1970
                     if self.liveBiofeedback.vagalHapticPacingEnabled,
-                       self.whoopConnected,
-                       !self.whoopOffloadingHistory,
                        (nowEp - self.vagalLastHapticEpoch) >= 3.5 {
-                        self.vagalLastHapticEpoch = nowEp
-                        let pat: WhoopHapticPattern = (bState.phase == .inhale) ? .pulseSoft : .doubleTap
-                        self.whoopBleReader.sendHapticPattern(pat, loops: 1)
+                        if self.whoopConnected && !self.whoopOffloadingHistory {
+                            self.vagalLastHapticEpoch = nowEp
+                            let pat: WhoopHapticPattern = (bState.phase == .inhale) ? .pulseSoft : .doubleTap
+                            self.whoopBleReader.sendHapticPattern(pat, loops: 1)
+                        } else if self.helioConnected {
+                            self.vagalLastHapticEpoch = nowEp
+                            if bState.phase == .inhale {
+                                AppHaptics.lightImpact()
+                            } else {
+                                AppHaptics.selection()
+                            }
+                        }
                     }
                 }
 
@@ -259,7 +266,7 @@ extension ImprovingStore {
         liveBiofeedback.cardioCuesSent = 0
         liveBiofeedback.cardioLastCueText = "Monitorizando pulso en vivo (\(lo)–\(hi) ppm)…"
 
-        if let hr = whoopLiveHrBpm, hr > 30 {
+        if let hr = activeLiveBandHrBpm, hr > 30 {
             ingestLiveHrIntoCardioCoach(hr, now: Date())
         }
 
@@ -269,7 +276,7 @@ extension ImprovingStore {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let self, self.liveBiofeedback.cardioActive, let started = self.cardioStartedAt else { break }
                 self.liveBiofeedback.cardioElapsedSec = max(0, Int(Date().timeIntervalSince(started)))
-                if let hr = self.whoopLiveHrBpm, hr > 30 {
+                if let hr = self.activeLiveBandHrBpm, hr > 30 {
                     self.ingestLiveHrIntoCardioCoach(hr, now: Date())
                 }
             }
@@ -302,6 +309,15 @@ extension ImprovingStore {
                     whoopBleReader.sendHapticPattern(.velocityLossAlert, loops: 3)
                 case .backInZone:
                     whoopBleReader.sendHapticPattern(.doubleTap, loops: 1)
+                }
+            } else if helioConnected {
+                switch cue {
+                case .pushFaster:
+                    AppHaptics.lightImpact()
+                case .easeOff:
+                    AppHaptics.warning()
+                case .backInZone:
+                    AppHaptics.success()
                 }
             }
         }
@@ -400,7 +416,9 @@ extension ImprovingStore {
             cycleDurationsMs: orthoSupineCycleDurs
         )
         let todayIso = isoFormatter.string(from: Date())
-        let source = orthoUsed437HzOptical ? "WHOOP 4.0 PPG 437 Hz" : "WHOOP BLE R-R"
+        let source = orthoUsed437HzOptical
+            ? "WHOOP 4.0 PPG 437 Hz"
+            : (whoopConnected ? "WHOOP BLE R-R" : "Amazfit Helio BLE R-R")
 
         if let record = OrthostaticTestEvaluator.evaluate(
             dateIso: todayIso,

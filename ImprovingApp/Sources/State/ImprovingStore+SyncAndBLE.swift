@@ -1352,7 +1352,9 @@ extension ImprovingStore {
             daytimeHrvSamples: compactDayHrv,
             hrZoneMinutes: Array(dailyZones6.dropFirst()),
             hrZone0Minutes: dailyZones6[0] > 0 ? dailyZones6[0] : nil,
-            latestWatchWearEpoch: snap.latestWatchWearEpoch
+            latestWatchWearEpoch: snap.latestWatchWearEpoch,
+            latestHelioHealthKitEpoch: snap.latestHelioHealthKitEpoch,
+            primaryWearableSourceLabel: snap.primaryWearableSourceLabel
         )
     }
 
@@ -2677,6 +2679,105 @@ extension ImprovingStore {
     func fuseWhoopCacheIntoHistory(forDates subset: Set<String>? = nil) {
         guard !whoopSensorCacheByDate.isEmpty || !watchRawByDate.isEmpty else { return }
         reconcileAllHistoryFromRawLayers(triggerNapNotifications: true, persist: false)
+    }
+
+    // MARK: - Amazfit Helio Strap Standard BLE (0x180D / 0x180F / 0x180A)
+
+    func bindHelioBle() {
+        helioTelemetry.deviceName = helioBleReader.savedDeviceName
+
+        helioBleReader.onConnectionStateChanged = { [weak self] state in
+            guard let self else { return }
+            self.helioTelemetry.connectionState = state
+            self.helioTelemetry.deviceName = self.helioBleReader.savedDeviceName
+            let isNowConnected = (state == .connected)
+            if self.helioConnected != isNowConnected {
+                self.helioConnected = isNowConnected
+            }
+            if !isNowConnected {
+                self.helioTelemetry.liveHrBpm = nil
+                self.helioTelemetry.skinContactLost = false
+            }
+        }
+
+        helioBleReader.onDiscoveredDevicesChanged = { [weak self] devices in
+            self?.helioTelemetry.discoveredDevices = devices
+        }
+
+        helioBleReader.onLiveHeartRate = { [weak self] bpm, rrMs, contact, ts in
+            guard let self else { return }
+            self.helioTelemetry.skinContactLost = (contact == .supportedNotDetected)
+            if let bpm {
+                self.helioTelemetry.liveHrBpm = bpm
+                self.helioTelemetry.packetsReceived += 1
+                self.helioTelemetry.lastLiveHrEpoch = ts.timeIntervalSince1970
+
+                if !self.whoopConnected {
+                    if self.liveStrengthSession.isSessionActive {
+                        self.liveStrengthSession.updateLiveHeartRate(bpm, zoneOverride: nil)
+                    }
+                    if self.liveBiofeedback.cardioActive {
+                        self.ingestLiveHrIntoCardioCoach(bpm, now: ts)
+                    }
+                }
+            } else {
+                self.helioTelemetry.liveHrBpm = nil
+            }
+            if !self.whoopConnected && !rrMs.isEmpty && (self.liveBiofeedback.vagalActive || self.liveBiofeedback.orthoActive) {
+                self.ingestLiveRrIntoBiofeedback(rrMs, timestamp: ts)
+            }
+        }
+
+        helioBleReader.onBatteryPercent = { [weak self] pct in
+            self?.helioTelemetry.batteryPercent = pct
+        }
+
+        helioBleReader.onHardwareMetadata = { [weak self] model, fw, hw, mfg in
+            guard let self else { return }
+            self.helioTelemetry.modelNumber = model
+            self.helioTelemetry.firmwareRevision = fw
+            self.helioTelemetry.hardwareRevision = hw
+            self.helioTelemetry.manufacturerName = mfg
+        }
+
+        helioBleReader.onLog = { [weak self] text in
+            self?.appendHelioBleLog(text)
+        }
+
+        if customPersistenceURL == nil && helioBleReader.hasSavedStrap {
+            helioBleReader.connectToSavedStrapIfAvailable()
+        }
+    }
+
+    func scanForHelioStrap() {
+        helioBleReader.startScanning()
+    }
+
+    func stopHelioScan() {
+        helioBleReader.stopScanning()
+    }
+
+    func connectHelioStrap(id: UUID) {
+        helioBleReader.connect(peripheralId: id)
+    }
+
+    func disconnectHelioStrap() {
+        helioBleReader.disconnect()
+    }
+
+    func forgetHelioStrap() {
+        helioBleReader.forgetSavedStrap()
+        helioTelemetry.batteryPercent = nil
+        helioTelemetry.liveHrBpm = nil
+        helioTelemetry.deviceName = "Amazfit Helio Strap"
+    }
+
+    func appendHelioBleLog(_ text: String) {
+        let stamp = AppFormatters.hhmmssString(from: Date())
+        helioTelemetry.bleLogs.insert("[\(stamp)] \(text)", at: 0)
+        if helioTelemetry.bleLogs.count > 40 {
+            helioTelemetry.bleLogs.removeLast(helioTelemetry.bleLogs.count - 40)
+        }
     }
 
 }

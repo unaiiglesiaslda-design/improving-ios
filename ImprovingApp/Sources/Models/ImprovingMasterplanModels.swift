@@ -186,6 +186,10 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
     var hrZone0Minutes: Int? = nil
     /// Most recent Apple Watch-verified HR or activeEnergyBurned epoch (`productType: Watch*`, NEVER iPhone pedometer or WHOOP HK writes).
     var latestWatchWearEpoch: Double? = nil
+    /// Most recent Zepp / Amazfit Helio Strap HealthKit HR or sleep timestamp.
+    var latestHelioHealthKitEpoch: Double? = nil
+    /// Non-Watch HealthKit wearable attribution (e.g. `"Amazfit Helio Strap"`). `nil` defaults to `"Apple Watch"`.
+    var primaryWearableSourceLabel: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case dateIso, capturedAtEpoch
@@ -199,6 +203,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         case bodyWeightKg, bodyFatPct, leanMassKg, systolicBp, diastolicBp
         case workouts, intradayHr5m, stepBuckets5m, activeKcalBuckets5m, daytimeHrvSamples
         case hrZoneMinutes, hrZone0Minutes, latestWatchWearEpoch
+        case latestHelioHealthKitEpoch, primaryWearableSourceLabel
     }
 
     init(
@@ -241,7 +246,9 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         daytimeHrvSamples: [TimedBiometricPoint] = [],
         hrZoneMinutes: [Int] = [0, 0, 0, 0, 0],
         hrZone0Minutes: Int? = nil,
-        latestWatchWearEpoch: Double? = nil
+        latestWatchWearEpoch: Double? = nil,
+        latestHelioHealthKitEpoch: Double? = nil,
+        primaryWearableSourceLabel: String? = nil
     ) {
         self.dateIso = dateIso
         self.capturedAtEpoch = capturedAtEpoch
@@ -283,6 +290,8 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         self.hrZoneMinutes = hrZoneMinutes
         self.hrZone0Minutes = hrZone0Minutes
         self.latestWatchWearEpoch = latestWatchWearEpoch
+        self.latestHelioHealthKitEpoch = latestHelioHealthKitEpoch
+        self.primaryWearableSourceLabel = primaryWearableSourceLabel
     }
 
     init(from decoder: Decoder) throws {
@@ -327,6 +336,8 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         hrZoneMinutes = try c.decodeIfPresent([Int].self, forKey: .hrZoneMinutes) ?? [0, 0, 0, 0, 0]
         hrZone0Minutes = try c.decodeIfPresent(Int.self, forKey: .hrZone0Minutes)
         latestWatchWearEpoch = try c.decodeIfPresent(Double.self, forKey: .latestWatchWearEpoch)
+        latestHelioHealthKitEpoch = try c.decodeIfPresent(Double.self, forKey: .latestHelioHealthKitEpoch)
+        primaryWearableSourceLabel = try c.decodeIfPresent(String.self, forKey: .primaryWearableSourceLabel)
     }
 
     var hasPrimaryWatchSleep: Bool {
@@ -462,6 +473,14 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         }
         if let wearEp = incoming.latestWatchWearEpoch, wearEp > 0 {
             out.latestWatchWearEpoch = max(out.latestWatchWearEpoch ?? 0, wearEp)
+        }
+        if let helioEp = incoming.latestHelioHealthKitEpoch, helioEp > 0 {
+            out.latestHelioHealthKitEpoch = max(out.latestHelioHealthKitEpoch ?? 0, helioEp)
+        }
+        if out.latestWatchWearEpoch != nil {
+            out.primaryWearableSourceLabel = nil
+        } else if let srcLabel = incoming.primaryWearableSourceLabel, !srcLabel.isEmpty {
+            out.primaryWearableSourceLabel = srcLabel
         }
         return out
     }

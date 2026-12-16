@@ -107,7 +107,7 @@ struct HoyScreen: View {
                 // 1. Top Bar with Calendar + Briefing + < Date > (+ compact WHOOP live HR/charging pill) + Share & Avatar
                 let vitalAlert = store.healthMonitorAlert(for: store.selectedDateIso)
                 let hasBriefingAlert = vitalAlert.isCritical || store.overtrainingAssessment.riskLevel >= 2
-                let whoopOn = store.whoopConnected
+                let whoopOn = store.whoopConnected || store.helioConnected
                 let navBtnSize: CGFloat = whoopOn ? 34 : 40
                 let chevronSize: CGFloat = whoopOn ? 24 : 28
                 let headerDateText: String = {
@@ -195,9 +195,18 @@ struct HoyScreen: View {
                         }
                         .disabled(store.dayOffset == 0)
 
-                        if whoopOn {
+                        if store.whoopConnected {
                             WhoopLiveHeaderPill(
                                 telemetry: store.liveBleTelemetry,
+                                onTap: {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    onNavigate(.dispositivos)
+                                }
+                            )
+                            .transition(.scale(scale: 0.85).combined(with: .opacity))
+                        } else if store.helioConnected {
+                            HelioLiveHeaderPill(
+                                telemetry: store.helioTelemetry,
                                 onTap: {
                                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                     onNavigate(.dispositivos)
@@ -1686,6 +1695,83 @@ private struct WhoopLiveHeaderPill: View {
                 startChargePulse()
             } else {
                 chargeGlow = false
+            }
+        }
+    }
+}
+
+/// Observes ONLY `HelioLiveTelemetryState` so 1 Hz Amazfit Helio Strap HR ticks NEVER redraw `HoyScreen`.
+private struct HelioLiveHeaderPill: View {
+    var telemetry: HelioLiveTelemetryState
+    let onTap: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var beatExpanded: Bool = false
+    @State private var activeBeatBucket: Int = 64
+
+    private var beatBucket: Int {
+        guard let bpm = telemetry.liveHrBpm else { return 64 }
+        return max(40, min(192, (bpm / 8) * 8))
+    }
+
+    private func startHeartPulse(for bucketBpm: Int) {
+        guard !reduceMotion else {
+            beatExpanded = false
+            return
+        }
+        let halfBeat = max(0.20, min(0.62, 30.0 / Double(max(bucketBpm, 40))))
+        beatExpanded = false
+        withAnimation(.easeInOut(duration: halfBeat).repeatForever(autoreverses: true)) {
+            beatExpanded = true
+        }
+    }
+
+    var body: some View {
+        let bpm = telemetry.liveHrBpm
+        Button(action: onTap) {
+            HStack(spacing: 4) {
+                Image(systemName: "waveform.path.ecg")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundColor(BevelColors.skyBlue)
+
+                if let bpm {
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundColor(BevelColors.coralHigh)
+                        .scaleEffect(beatExpanded ? 1.24 : 0.88)
+                        .shadow(color: BevelColors.coralHigh.opacity(beatExpanded ? 0.55 : 0.12), radius: 2.5)
+
+                    Text("\(bpm)")
+                        .font(ImprovingFont.caption(11.5))
+                        .fontWeight(.bold)
+                        .monospacedDigit()
+                        .foregroundColor(BevelColors.textPrimary)
+                        .contentTransition(.numericText())
+                } else {
+                    Text("Helio")
+                        .font(ImprovingFont.caption(10.5))
+                        .fontWeight(.semibold)
+                        .foregroundColor(BevelColors.textSecondary)
+                }
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 26)
+            .background(Capsule().fill(BevelColors.glassChromeFill))
+            .overlay(Capsule().strokeBorder(BevelColors.skyBlue.opacity(0.42), lineWidth: 0.8))
+        }
+        .buttonStyle(.plain)
+        .layoutPriority(1)
+        .accessibilityLabel(
+            "Amazfit Helio Strap conectada\(bpm.map { ", \($0) pulsaciones por minuto en tiempo real" } ?? "")"
+        )
+        .onAppear {
+            activeBeatBucket = beatBucket
+            startHeartPulse(for: activeBeatBucket)
+        }
+        .onChange(of: beatBucket) { _, newBucket in
+            if newBucket != activeBeatBucket {
+                activeBeatBucket = newBucket
+                startHeartPulse(for: newBucket)
             }
         }
     }

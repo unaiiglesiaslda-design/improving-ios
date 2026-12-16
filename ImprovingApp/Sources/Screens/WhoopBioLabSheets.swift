@@ -360,7 +360,7 @@ struct VagalResonanceBiofeedbackSheet: View {
                         // Live Beat-to-Beat RSA Heart Rate Oscillation Curve
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Text((telemetry.isLiveOpticalStreaming || store.preferredWhoopModel == .whoop4)
+                                Text((telemetry.isLiveOpticalStreaming || (store.whoopConnected && store.preferredWhoopModel == .whoop4))
                                      ? "OSCILACIÓN CARDÍACA RSA EN DIRECTO (PPG 437 Hz)"
                                      : "OSCILACIÓN CARDÍACA RSA EN DIRECTO (BLE R-R)")
                                     .font(ImprovingFont.microLabel(9))
@@ -485,12 +485,12 @@ struct VagalResonanceBiofeedbackSheet: View {
                         .background(Capsule().fill(bio.vagalActive ? BevelColors.coralHigh : BevelColors.emeraldEnd))
                     }
                     .buttonStyle(.plain)
-                    .disabled(!store.whoopConnected || telemetry.isOffloadingHistory)
+                    .disabled(!store.hasAnyLiveBandConnected || (store.whoopConnected && telemetry.isOffloadingHistory))
                 }
                 .padding(16)
             }
             .background(BevelColors.canvas.ignoresSafeArea())
-            .navigationTitle((telemetry.isLiveOpticalStreaming || store.preferredWhoopModel == .whoop4)
+            .navigationTitle((telemetry.isLiveOpticalStreaming || (store.whoopConnected && store.preferredWhoopModel == .whoop4))
                              ? "Resonancia Vagal 437 Hz"
                              : "Resonancia Vagal BLE")
             .navigationBarTitleDisplayMode(.inline)
@@ -675,7 +675,7 @@ struct CardioZoneHapticCoachSheet: View {
                         .background(Capsule().fill(bio.cardioActive ? BevelColors.coralHigh : BevelColors.emeraldEnd))
                     }
                     .buttonStyle(.plain)
-                    .disabled(!store.whoopConnected)
+                    .disabled(!store.hasAnyLiveBandConnected)
                 }
                 .padding(16)
             }
@@ -705,7 +705,7 @@ struct OrthostaticTestSheet: View {
     private var phaseTitle: String {
         switch bio.orthoPhase {
         case .idle:
-            return (telemetry.isLiveOpticalStreaming || store.preferredWhoopModel == .whoop4)
+            return (telemetry.isLiveOpticalStreaming || (store.whoopConnected && store.preferredWhoopModel == .whoop4))
                 ? "Protocolo de 2 minutos (SNC + Onda 437 Hz)"
                 : "Protocolo de 2 minutos (SNC + BLE R-R)"
         case .supine: return "Fase 1 · Quédate tumbado y relajado"
@@ -744,9 +744,9 @@ struct OrthostaticTestSheet: View {
                             .monospacedDigit()
                             .foregroundColor(BevelColors.textSecondary)
                         } else {
-                            Text((telemetry.isLiveOpticalStreaming || store.preferredWhoopModel == .whoop4)
+                            Text((telemetry.isLiveOpticalStreaming || (store.whoopConnected && store.preferredWhoopModel == .whoop4))
                                  ? "60 s tumbado en reposo → vibración en muñeca para incorporarte → 60 s de pie quieto. Mide fatiga real del SNC (ΔFC + Ratio 30:15) y onda dicrótica a 437 Hz."
-                                 : "60 s tumbado en reposo → vibración en muñeca para incorporarte → 60 s de pie quieto. Mide fatiga real del SNC (ΔFC + Ratio 30:15) mediante intervalos R-R en directo.")
+                                 : "60 s tumbado en reposo → vibración para incorporarte → 60 s de pie quieto. Mide fatiga real del SNC (ΔFC + Ratio 30:15) mediante intervalos R-R en directo.")
                                 .font(ImprovingFont.caption(12))
                                 .foregroundColor(BevelColors.textSecondary)
                                 .multilineTextAlignment(.center)
@@ -784,7 +784,7 @@ struct OrthostaticTestSheet: View {
                         .background(Capsule().fill(bio.orthoActive ? BevelColors.coralHigh : BevelColors.skyBlue))
                     }
                     .buttonStyle(.plain)
-                    .disabled(!store.whoopConnected || telemetry.isOffloadingHistory)
+                    .disabled(!store.hasAnyLiveBandConnected || (store.whoopConnected && telemetry.isOffloadingHistory))
 
                     // Latest Result (or most recent persisted record)
                     if let res = bio.orthoLatestResult ?? store.orthostaticTestHistory.first {

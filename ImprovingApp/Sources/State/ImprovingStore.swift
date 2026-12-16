@@ -258,9 +258,11 @@ final class ImprovingStore {
     // Isolated high-frequency observables (1 Hz timer / BLE stream / 20 Hz VBT motion / 8 Hz biofeedback)
     let restTimer = RestTimerState()
     let liveBleTelemetry = LiveBleTelemetryState()
+    let helioTelemetry = HelioLiveTelemetryState()
     let liveStrengthSession = LiveStrengthSessionController()
     let liveBiofeedback = LiveBiofeedbackState()
     var showLiveWorkoutModal: Bool = false
+    var helioConnected: Bool = false
 
     func openLiveWorkout(attachTo workout: EffortEventItem? = nil) {
         if let w = workout {
@@ -291,6 +293,16 @@ final class ImprovingStore {
                 liveBleTelemetry.liveHrBpm = newValue
             }
         }
+    }
+    var helioLiveHrBpm: Int? { helioTelemetry.liveHrBpm }
+    var helioBatteryPct: Int? { helioTelemetry.batteryPercent }
+    var helioHasSavedStrap: Bool { helioBleReader.hasSavedStrap }
+    /// Real-time heart rate from whichever wrist strap is connected (WHOOP takes precedence if both connected).
+    var activeLiveBandHrBpm: Int? { whoopLiveHrBpm ?? helioLiveHrBpm }
+    var hasAnyLiveBandConnected: Bool { whoopConnected || helioConnected }
+    var latestHelioHealthKitSyncDate: Date? {
+        let latestEp = watchRawByDate.values.compactMap(\.latestHelioHealthKitEpoch).max()
+        return latestEp.map { Date(timeIntervalSince1970: $0) }
     }
     var whoopIsCharging: Bool {
         get { liveBleTelemetry.isCharging }
@@ -871,6 +883,7 @@ final class ImprovingStore {
     @ObservationIgnored var restTimerEndDate: Date? = nil
 
     let whoopBleReader: WhoopBLEReader
+    let helioBleReader: HelioStrapBLEReader
     @ObservationIgnored var cancellables: Set<AnyCancellable> = []
     @ObservationIgnored var bleStreamTask: Task<Void, Never>?
     @ObservationIgnored var timerTask: Task<Void, Never>?
@@ -901,6 +914,9 @@ final class ImprovingStore {
         self.whoopBleReader = (persistenceURL == nil && !headlessBackground)
             ? WhoopBLEReader.shared
             : WhoopBLEReader(startCentralManager: false)
+        self.helioBleReader = (persistenceURL == nil && !headlessBackground)
+            ? HelioStrapBLEReader.shared
+            : HelioStrapBLEReader(startCentralManager: false)
         loadPersistedState()
         if headlessBackground {
             return
@@ -914,6 +930,7 @@ final class ImprovingStore {
         // Strict zero-fabrication policy: NEVER generate fake simulatedHistory or fake meals/strength sets!
         lastActiveCalendarDayIso = isoFormatter.string(from: Date())
         bindWhoopBle()
+        bindHelioBle()
         bindHealthKit()
         if persistenceURL == nil {
             NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)

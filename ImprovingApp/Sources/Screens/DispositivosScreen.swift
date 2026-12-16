@@ -94,6 +94,8 @@ struct DispositivosScreen: View {
                     case .sensores:
                         WhoopDualSensorHubCard(store: store)
                             .padding(.horizontal, 16)
+                        HelioStrapHubCard(store: store, telemetry: store.helioTelemetry)
+                            .padding(.horizontal, 16)
                         appleHealthLiveCard()
                         shortcutsAutoSyncCard()
                     case .inteligencia:
@@ -320,11 +322,19 @@ struct DispositivosScreen: View {
                     }
                     .buttonStyle(.plain)
 
-                    WhoopSettingsSummaryChip(
-                        telemetry: store.liveBleTelemetry,
-                        isConnected: store.whoopConnected,
-                        onTap: { openSection(.sensores) }
-                    )
+                    if !store.whoopConnected && (store.helioConnected || store.latestHelioHealthKitSyncDate != nil) {
+                        HelioSettingsSummaryChip(
+                            telemetry: store.helioTelemetry,
+                            isConnected: store.helioConnected,
+                            onTap: { openSection(.sensores) }
+                        )
+                    } else {
+                        WhoopSettingsSummaryChip(
+                            telemetry: store.liveBleTelemetry,
+                            isConnected: store.whoopConnected,
+                            onTap: { openSection(.sensores) }
+                        )
+                    }
 
                     Button { openSection(.datosCopias) } label: {
                         HStack(spacing: 4) {
@@ -4320,5 +4330,340 @@ private struct WhoopRenameStrapSheet: View {
                 Text("La WHOOP 4.0 aplicará el nombre mediante el comando 77, se reiniciará brevemente y reconectará sola.")
             }
         }
+    }
+}
+
+// MARK: - Amazfit Helio Strap Hub Card & Summary Chip
+
+private struct HelioSettingsSummaryChip: View {
+    var telemetry: HelioLiveTelemetryState
+    let isConnected: Bool
+    let onTap: () -> Void
+
+    var body: some View {
+        let bpm = telemetry.liveHrBpm
+        Button(action: onTap) {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(isConnected ? BevelColors.emeraldEnd : BevelColors.skyBlue)
+                    .frame(width: 6.5, height: 6.5)
+                if isConnected, let bpm {
+                    Text("Helio \(bpm)♥")
+                        .font(ImprovingFont.caption(11))
+                        .fontWeight(.semibold)
+                        .monospacedDigit()
+                        .foregroundColor(BevelColors.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                } else {
+                    Text(isConnected ? "Helio ✓" : "Helio Salud")
+                        .font(ImprovingFont.caption(11))
+                        .fontWeight(.semibold)
+                        .foregroundColor(BevelColors.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+            .background(RoundedRectangle(cornerRadius: 9).fill(BevelColors.cardSubtle))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct HelioStrapHubCard: View {
+    var store: ImprovingStore
+    var telemetry: HelioLiveTelemetryState
+
+    @State private var showSetupGuide: Bool = false
+    @State private var showBleLogs: Bool = false
+
+    private var statusBadgeColor: Color {
+        switch telemetry.connectionState {
+        case .connected: return BevelColors.emeraldEnd
+        case .scanning, .connecting, .reconnecting: return BevelColors.skyBlue
+        case .bluetoothOff, .unauthorized: return BevelColors.coralHigh
+        case .idle:
+            return store.latestHelioHealthKitSyncDate != nil ? BevelColors.emeraldEnd : BevelColors.textMuted
+        }
+    }
+
+    private var statusBadgeText: String {
+        if telemetry.connectionState == .idle, store.latestHelioHealthKitSyncDate != nil {
+            return "Zepp / Salud ✓"
+        }
+        return telemetry.connectionState.spanishLabel
+    }
+
+    var body: some View {
+        let isScanning = (telemetry.connectionState == .scanning)
+        let isConnected = (telemetry.connectionState == .connected)
+
+        BevelCard {
+            VStack(alignment: .leading, spacing: 12) {
+                // Header
+                HStack(spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(BevelColors.skyBlue.opacity(0.16))
+                            .frame(width: 38, height: 38)
+                        Image(systemName: "waveform.path.ecg")
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundColor(BevelColors.skyBlue)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(telemetry.deviceName)
+                            .font(ImprovingFont.cardTitle(15))
+                            .foregroundColor(BevelColors.textPrimary)
+                            .lineLimit(1)
+                        Text("BLE estándar 0x180D + sincronización Zepp → Apple Salud")
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(BevelColors.textSecondary)
+                            .lineLimit(2)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(statusBadgeColor)
+                            .frame(width: 7, height: 7)
+                        Text(statusBadgeText)
+                            .font(ImprovingFont.caption(11))
+                            .fontWeight(.semibold)
+                            .foregroundColor(statusBadgeColor)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(statusBadgeColor.opacity(0.13)))
+                }
+
+                // Live Telemetry Strip (when connected via BLE or synced via Zepp HealthKit)
+                if isConnected || store.latestHelioHealthKitSyncDate != nil {
+                    HStack(spacing: 8) {
+                        helioStatPill(
+                            title: "FC EN DIRECTO",
+                            value: telemetry.liveHrBpm.map { "\($0) ppm" } ?? (telemetry.skinContactLost ? "Sin contacto" : "--"),
+                            icon: "heart.fill",
+                            tint: telemetry.liveHrBpm != nil ? BevelColors.coralHigh : BevelColors.textMuted
+                        )
+                        helioStatPill(
+                            title: "BATERÍA BLE",
+                            value: telemetry.batteryPercent.map { "\($0)%" } ?? "--",
+                            icon: "battery.75",
+                            tint: (telemetry.batteryPercent ?? 100) <= 20 ? BevelColors.coralHigh : BevelColors.emeraldEnd
+                        )
+                        helioStatPill(
+                            title: "APPLE SALUD",
+                            value: store.latestHelioHealthKitSyncDate.map { AppFormatters.hhmm.string(from: $0) } ?? "Sin Zepp",
+                            icon: "heart.text.square.fill",
+                            tint: store.latestHelioHealthKitSyncDate != nil ? BevelColors.skyBlue : BevelColors.textMuted
+                        )
+                    }
+                }
+
+                if telemetry.modelNumber != nil || telemetry.firmwareRevision != nil || telemetry.manufacturerName != nil {
+                    HStack(spacing: 8) {
+                        if let m = telemetry.modelNumber {
+                            Text("Modelo: \(m)")
+                        }
+                        if let fw = telemetry.firmwareRevision {
+                            Text("FW: \(fw)")
+                        }
+                        if let mfg = telemetry.manufacturerName {
+                            Text(mfg)
+                        }
+                    }
+                    .font(ImprovingFont.caption(10.5))
+                    .foregroundColor(BevelColors.textMuted)
+                }
+
+                // Action Buttons
+                HStack(spacing: 8) {
+                    if isConnected {
+                        Button {
+                            AppHaptics.lightImpact()
+                            store.disconnectHelioStrap()
+                        } label: {
+                            Label("Desconectar", systemImage: "bolt.slash.fill")
+                                .font(ImprovingFont.caption(12.5))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.textPrimary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.cardSubtle))
+                        }
+                        .buttonStyle(.plain)
+                    } else if isScanning {
+                        Button {
+                            AppHaptics.lightImpact()
+                            store.stopHelioScan()
+                        } label: {
+                            HStack(spacing: 6) {
+                                ProgressView().scaleEffect(0.75)
+                                Text("Detener búsqueda")
+                                    .font(ImprovingFont.caption(12.5))
+                                    .fontWeight(.semibold)
+                            }
+                            .foregroundColor(BevelColors.skyBlue)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.skyBlue.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Button {
+                            AppHaptics.lightImpact()
+                            store.scanForHelioStrap()
+                        } label: {
+                            Label("Buscar Helio Strap", systemImage: "dot.radiowaves.left.and.right")
+                                .font(ImprovingFont.caption(12.5))
+                                .fontWeight(.bold)
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.skyBlue))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if store.helioHasSavedStrap {
+                        Button {
+                            AppHaptics.lightImpact()
+                            store.forgetHelioStrap()
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(BevelColors.coralHigh)
+                                .frame(width: 40, height: 38)
+                                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.coralHigh.opacity(0.12)))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Olvidar Helio Strap guardada")
+                    }
+                }
+
+                // Discovered Peripherals Picker
+                if !isConnected && !telemetry.discoveredDevices.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("DISPOSITIVOS DETECTADOS")
+                            .font(ImprovingFont.microLabel(9.5))
+                            .foregroundColor(BevelColors.textMuted)
+                        ForEach(telemetry.discoveredDevices) { dev in
+                            Button {
+                                AppHaptics.lightImpact()
+                                store.connectHelioStrap(id: dev.id)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: dev.isLikelyHelio ? "waveform.path.ecg.rectangle.fill" : "heart.circle.fill")
+                                        .font(.system(size: 15))
+                                        .foregroundColor(dev.isLikelyHelio ? BevelColors.emeraldEnd : BevelColors.skyBlue)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(dev.name)
+                                            .font(ImprovingFont.caption(12.5))
+                                            .fontWeight(.semibold)
+                                            .foregroundColor(BevelColors.textPrimary)
+                                        Text(dev.isSystemConnected ? "Ya enlazada con iOS · tocar para conectar" : "Señal \(dev.rssi) dBm")
+                                            .font(ImprovingFont.caption(10.5))
+                                            .foregroundColor(BevelColors.textSecondary)
+                                    }
+                                    Spacer()
+                                    Text("Conectar")
+                                        .font(ImprovingFont.caption(11))
+                                        .fontWeight(.bold)
+                                        .foregroundColor(BevelColors.skyBlue)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.cardSubtle))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                // Collapsible 3-step Setup Guide + BLE Logs
+                HStack(spacing: 12) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) { showSetupGuide.toggle() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "questionmark.circle")
+                            Text(showSetupGuide ? "Ocultar guía" : "Cómo configurar Zepp + Helio")
+                        }
+                        .font(ImprovingFont.caption(11))
+                        .foregroundColor(BevelColors.skyBlue)
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) { showBleLogs.toggle() }
+                    } label: {
+                        Text(showBleLogs ? "Ocultar registro" : "Registro BLE")
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(BevelColors.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if showSetupGuide {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("1. En la app Zepp → Perfil → Amazfit Helio Strap → Monitorización de salud, activa «Empuje de frecuencia cardíaca» (Heart Rate Push).")
+                        Text("2. En Zepp → Perfil → Añadir cuentas → Apple Salud, activa Sueño, Frecuencia cardíaca, VFC, Energía y Entrenamientos.")
+                        Text("3. Pulsa «Buscar Helio Strap» aquí para recibir FC y R-R en directo en Hoy, Entrenos y Biofeedback.")
+                    }
+                    .font(ImprovingFont.caption(11))
+                    .foregroundColor(BevelColors.textSecondary)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.cardSubtle))
+                }
+
+                if showBleLogs {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(Array(telemetry.bleLogs.prefix(8).enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundColor(BevelColors.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.cardSubtle))
+                }
+            }
+            .padding(14)
+        }
+    }
+
+    private func helioStatPill(title: String, value: String, icon: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundColor(tint)
+                Text(title)
+                    .font(ImprovingFont.microLabel(8.5))
+                    .foregroundColor(BevelColors.textMuted)
+                    .lineLimit(1)
+            }
+            Text(value)
+                .font(ImprovingFont.caption(12.5))
+                .fontWeight(.bold)
+                .monospacedDigit()
+                .foregroundColor(BevelColors.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.cardSubtle))
     }
 }

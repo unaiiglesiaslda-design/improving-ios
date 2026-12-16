@@ -244,13 +244,15 @@ extension DualSensorFusionEngine {
             }
             let existingById = Dictionary(uniqueKeysWithValues: (existing?.workouts ?? []).map { ($0.id, $0) })
 
+            let hkDeviceLabel = watchRaw?.primaryWearableSourceLabel ?? "Apple Watch"
+
             if let wr = watchRaw {
                 d.liveHrBpm = wr.liveHrBpm
                 if let h = wr.hrvMs, h > 2.0 {
                     d.hrvMs = h
                     d.hrvMethodLabel = wr.hrvMethodLabel
                     d.hrvSampleCount = wr.hrvSampleCount
-                    d.hrvSourceDeviceLabel = "Apple Watch"
+                    d.hrvSourceDeviceLabel = hkDeviceLabel
                     d.watchBaselineHrvMs = h
                     d.watchBaselineHrvLabel = wr.hrvMethodLabel
                     d.watchBaselineHrvSampleCount = wr.hrvSampleCount
@@ -468,13 +470,13 @@ extension DualSensorFusionEngine {
                     autoWhoopWorkoutDetectionEnabled: config.autoWhoopWorkoutDetectionEnabled
                 )
             } else {
-                // Watch-only day: annotate Apple Watch per-vital labels, honor Morning Lock (still upgradable if WHOOP arrives later!),
+                // HealthKit-only day (Apple Watch or Amazfit Helio Strap via Zepp): annotate per-vital labels, honor Morning Lock,
                 // and run M1 NapDetectionEngine (Tier 1 + Tier 3) & M3 Stress v3.
                 if var sess = d.sleepSession {
-                    if !sess.sleepHrSamples.isEmpty { sess.sleepHrSourceLabel = "Apple Watch" }
-                    if !sess.sleepHrvSamples.isEmpty { sess.sleepHrvSourceLabel = "Apple Watch" }
-                    if !sess.sleepRespSamples.isEmpty { sess.sleepRespSourceLabel = "Apple Watch" }
-                    if !sess.sleepSpo2Samples.isEmpty { sess.sleepSpo2SourceLabel = "Apple Watch" }
+                    if !sess.sleepHrSamples.isEmpty { sess.sleepHrSourceLabel = hkDeviceLabel }
+                    if !sess.sleepHrvSamples.isEmpty { sess.sleepHrvSourceLabel = hkDeviceLabel }
+                    if !sess.sleepRespSamples.isEmpty { sess.sleepRespSourceLabel = hkDeviceLabel }
+                    if !sess.sleepSpo2Samples.isEmpty { sess.sleepSpo2SourceLabel = hkDeviceLabel }
                     d.sleepSession = sess
                 }
                 var watchAuditTrail = existing?.hrvAuditEvents ?? []
@@ -616,7 +618,7 @@ extension DualSensorFusionEngine {
                     )
                     if !stress5m.isEmpty {
                         d.stressSamples5m = stress5m
-                        d.stressSourceLabel = "Apple Watch"
+                        d.stressSourceLabel = hkDeviceLabel
                         d.stressScore = WhoopPhysiologyEngine.computeAwakeDailyStressScore(
                             stressSamples5m: stress5m,
                             sleepStartEpoch: d.sleepSession?.startEpochSec,
@@ -626,13 +628,13 @@ extension DualSensorFusionEngine {
                 }
                 d.fusionProvenance = DayFusionProvenance(
                     fusionModeRaw: effectiveNocturnalMode.rawValue,
-                    sleepSource: d.hasRecordedSleep ? "Apple Watch" : "Sin sueño",
-                    hrvSource: d.hrvMs != nil ? "Apple Watch" : "Sin datos",
+                    sleepSource: d.hasRecordedSleep ? hkDeviceLabel : "Sin sueño",
+                    hrvSource: d.hrvMs != nil ? hkDeviceLabel : "Sin datos",
                     hrvCascadeLevel: d.hrvMs != nil ? 5 : nil,
-                    rhrSource: d.restingHrBpm != nil ? "Apple Watch" : "Sin datos",
-                    recoverySource: d.hasRecordedSleep ? "Apple Watch" : "Pendiente",
-                    vitalsSource: (d.spo2Percent != nil || d.wristTempAbsoluteC != nil || d.respRateRpm != nil) ? "Apple Watch" : "Sin vitales",
-                    stressSource: d.stressSourceLabel ?? "Apple Watch",
+                    rhrSource: d.restingHrBpm != nil ? hkDeviceLabel : "Sin datos",
+                    recoverySource: d.hasRecordedSleep ? hkDeviceLabel : "Pendiente",
+                    vitalsSource: (d.spo2Percent != nil || d.wristTempAbsoluteC != nil || d.respRateRpm != nil) ? hkDeviceLabel : "Sin vitales",
+                    stressSource: d.stressSourceLabel ?? hkDeviceLabel,
                     whoopNightCoveragePct: nil,
                     whoopOvernightRrBins: 0,
                     watchSleepMinutes: d.asleepMinutes,

@@ -227,7 +227,7 @@ final class LiveStrengthSessionController {
         self.hrSumBpm = 0
         self.hrSampleCount = 0
         self.liveActiveKcal = 0
-        self.liveHrBpm = store.whoopLiveHrBpm ?? store.currentDaySummary?.liveHrBpm ?? 0
+        self.liveHrBpm = store.activeLiveBandHrBpm ?? store.currentDaySummary?.liveHrBpm ?? 0
 
         let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: store.userProfile, observedPeakHrBpm: store.observedPeakHrBpm90d)
         self.restingHrRef = store.restingHrBpm > 30 ? store.restingHrBpm : norms.restingHrExpected
@@ -1406,7 +1406,7 @@ final class LiveStrengthSessionController {
                     if store.whoopConnected && !store.whoopBleReader.isLiveImuStreaming {
                         self.ensureWhoopImuStreamingIfConnected(store: store)
                     }
-                    if let liveHr = store.whoopLiveHrBpm, liveHr > 30, self.liveHrBpm != liveHr {
+                    if let liveHr = store.activeLiveBandHrBpm, liveHr > 30, self.liveHrBpm != liveHr {
                         self.updateLiveHeartRate(liveHr, zoneOverride: nil)
                     }
                 }

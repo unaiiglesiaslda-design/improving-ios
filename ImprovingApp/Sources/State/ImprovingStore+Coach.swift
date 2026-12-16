@@ -441,6 +441,20 @@ extension ImprovingStore {
             if let wRhr = d?.watchBaselineRhrBpm { dualInfo["fcr_referencia_watch_ppm"] = wRhr }
             payload["fusion_sensores_dual"] = dualInfo
         }
+        if helioConnected || latestHelioHealthKitSyncDate != nil || d?.hrvSourceDeviceLabel == "Amazfit Helio Strap" || d?.sleepSourceLabel == "Amazfit Helio Strap" {
+            var helioInfo: [String: Any] = [
+                "dispositivo": helioTelemetry.deviceName,
+                "conectada_ble_directo": helioConnected
+            ]
+            if let bpm = helioLiveHrBpm { helioInfo["fc_directo_ppm"] = bpm }
+            if let batt = helioBatteryPct { helioInfo["bateria_pct"] = batt }
+            if let model = helioTelemetry.modelNumber { helioInfo["modelo"] = model }
+            if let fw = helioTelemetry.firmwareRevision { helioInfo["firmware"] = fw }
+            if let hkDt = latestHelioHealthKitSyncDate {
+                helioInfo["ultimo_dato_zepp_apple_salud"] = AppFormatters.hhmm.string(from: hkDt)
+            }
+            payload["amazfit_helio_strap"] = helioInfo
+        }
         // Strict Precision & Confidence Grounding (prevents overclaiming when calibrating or FDR q >= 0.10!)
         let confEval = todayConfidenceEvaluation
         let drivers = todayRecoveryDriversBreakdown
