@@ -218,6 +218,7 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
         case liveWorkoutStarted
         case liveWorkoutTelemetry
         case liveWorkoutEnded
+        case watchDeviceStatus
     }
 
     var eventId: String
@@ -241,6 +242,8 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
     var wakeRecord: WatchSmartAlarmWakeRecord?
     var lightsOutDate: Date?
     var liveWorkout: WatchLiveWorkoutPayload?
+    var watchBatteryPct: Int?
+    var watchIsCharging: Bool?
 
     init(
         eventId: String = UUID().uuidString,
@@ -263,7 +266,9 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
         alarmTargetDate: Date? = nil,
         wakeRecord: WatchSmartAlarmWakeRecord? = nil,
         lightsOutDate: Date? = nil,
-        liveWorkout: WatchLiveWorkoutPayload? = nil
+        liveWorkout: WatchLiveWorkoutPayload? = nil,
+        watchBatteryPct: Int? = nil,
+        watchIsCharging: Bool? = nil
     ) {
         self.eventId = eventId
         self.kind = kind
@@ -286,6 +291,8 @@ struct WatchInboundEvent: Codable, Equatable, Sendable {
         self.wakeRecord = wakeRecord
         self.lightsOutDate = lightsOutDate
         self.liveWorkout = liveWorkout
+        self.watchBatteryPct = watchBatteryPct
+        self.watchIsCharging = watchIsCharging
     }
 
     func encodedUserInfo() -> [String: Any]? {

@@ -72,12 +72,20 @@ final class WatchConnectivityBridge: NSObject {
     func handleInboundEvent(_ event: WatchInboundEvent, into targetStore: ImprovingStore? = nil) -> Bool {
         guard let activeStore = targetStore ?? store ?? ImprovingStore.activeSharedStore else { return false }
 
-        // Fast-path high-rate 2 Hz live telemetry so it NEVER evicts durable action IDs from `processedEventIds`!
+        // Fast-path high-rate 2 Hz live telemetry & device status heartbeats so they NEVER evict durable action IDs!
         if event.kind == .liveWorkoutTelemetry {
             if let live = event.liveWorkout {
                 activeStore.recordWatchWornSignal(at: event.createdAt)
                 activeStore.liveStrengthSession.handleWatchLiveTelemetry(live, store: activeStore)
             }
+            return true
+        }
+        if event.kind == .watchDeviceStatus {
+            activeStore.recordWatchDeviceStatus(
+                batteryPct: event.watchBatteryPct,
+                isCharging: event.watchIsCharging,
+                at: event.createdAt
+            )
             return true
         }
 
@@ -264,6 +272,14 @@ final class WatchConnectivityBridge: NSObject {
                 activeStore.liveStrengthSession.handleWatchLiveEnded(live, store: activeStore)
             }
             return true
+
+        case .watchDeviceStatus:
+            activeStore.recordWatchDeviceStatus(
+                batteryPct: event.watchBatteryPct,
+                isCharging: event.watchIsCharging,
+                at: event.createdAt
+            )
+            return true
         }
     }
 
@@ -281,18 +297,27 @@ extension WatchConnectivityBridge: WCSessionDelegate {
         error: Error?
     ) {
         guard activationState == .activated else { return }
+        let paired = session.isPaired
+        let installed = session.isWatchAppInstalled
+        let reachable = session.isReachable
         Task { @MainActor in
             if let st = self.store ?? ImprovingStore.activeSharedStore {
+                st.updateWatchConnectivityState(isPaired: paired, isAppInstalled: installed, isReachable: reachable)
                 st.pushWatchSnapshotNow(force: true)
             }
         }
     }
 
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
-        guard session.isReachable else { return }
+        let paired = session.isPaired
+        let installed = session.isWatchAppInstalled
+        let reachable = session.isReachable
         Task { @MainActor in
             if let st = self.store ?? ImprovingStore.activeSharedStore {
-                st.pushWatchSnapshotNow(force: true)
+                st.updateWatchConnectivityState(isPaired: paired, isAppInstalled: installed, isReachable: reachable)
+                if reachable {
+                    st.pushWatchSnapshotNow(force: true)
+                }
             }
         }
     }

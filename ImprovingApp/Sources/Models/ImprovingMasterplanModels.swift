@@ -184,6 +184,8 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
     /// Preserved Apple Watch native 5-zone active minutes (`[Z1..Z5]`) and Z0 minutes.
     var hrZoneMinutes: [Int] = [0, 0, 0, 0, 0]
     var hrZone0Minutes: Int? = nil
+    /// Most recent Apple Watch-verified HR or activeEnergyBurned epoch (`productType: Watch*`, NEVER iPhone pedometer or WHOOP HK writes).
+    var latestWatchWearEpoch: Double? = nil
 
     enum CodingKeys: String, CodingKey {
         case dateIso, capturedAtEpoch
@@ -196,7 +198,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         case vo2MaxMlKgMin, hrRecoveryBpm
         case bodyWeightKg, bodyFatPct, leanMassKg, systolicBp, diastolicBp
         case workouts, intradayHr5m, stepBuckets5m, activeKcalBuckets5m, daytimeHrvSamples
-        case hrZoneMinutes, hrZone0Minutes
+        case hrZoneMinutes, hrZone0Minutes, latestWatchWearEpoch
     }
 
     init(
@@ -238,7 +240,8 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         activeKcalBuckets5m: [Int: Double] = [:],
         daytimeHrvSamples: [TimedBiometricPoint] = [],
         hrZoneMinutes: [Int] = [0, 0, 0, 0, 0],
-        hrZone0Minutes: Int? = nil
+        hrZone0Minutes: Int? = nil,
+        latestWatchWearEpoch: Double? = nil
     ) {
         self.dateIso = dateIso
         self.capturedAtEpoch = capturedAtEpoch
@@ -279,6 +282,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         self.daytimeHrvSamples = daytimeHrvSamples
         self.hrZoneMinutes = hrZoneMinutes
         self.hrZone0Minutes = hrZone0Minutes
+        self.latestWatchWearEpoch = latestWatchWearEpoch
     }
 
     init(from decoder: Decoder) throws {
@@ -322,6 +326,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         daytimeHrvSamples = try c.decodeIfPresent([TimedBiometricPoint].self, forKey: .daytimeHrvSamples) ?? []
         hrZoneMinutes = try c.decodeIfPresent([Int].self, forKey: .hrZoneMinutes) ?? [0, 0, 0, 0, 0]
         hrZone0Minutes = try c.decodeIfPresent(Int.self, forKey: .hrZone0Minutes)
+        latestWatchWearEpoch = try c.decodeIfPresent(Double.self, forKey: .latestWatchWearEpoch)
     }
 
     var hasPrimaryWatchSleep: Bool {
@@ -454,6 +459,9 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         if incoming.hrZoneMinutes.reduce(0, +) > 0 {
             out.hrZoneMinutes = incoming.hrZoneMinutes
             out.hrZone0Minutes = incoming.hrZone0Minutes ?? out.hrZone0Minutes
+        }
+        if let wearEp = incoming.latestWatchWearEpoch, wearEp > 0 {
+            out.latestWatchWearEpoch = max(out.latestWatchWearEpoch ?? 0, wearEp)
         }
         return out
     }
@@ -860,8 +868,16 @@ struct SensorWearEvaluationInput: Equatable, Sendable {
     let whoopLastWornEpoch: Double?
     let whoopHasTodayPrimarySleep: Bool
     let currentMode: DualSensorFusionMode
-    /// Optional latest Apple Watch activity bucket epoch (steps / active kcal) to prevent false off-wrist flags between hourly HR deliveries.
+    /// Optional latest Apple Watch-verified activity epoch (strictly Watch activeEnergyBurned, NEVER iPhone pedometer steps).
     let watchLastActivityEpoch: Double?
+    /// Live WatchConnectivity foreground reachability (`true` = Watch app active & awake; `false` is neutral because watch face isn't reachable).
+    let watchIsReachable: Bool?
+    /// Live charging state reported by `ImprovingWatch` (`true` = on charger / full on puck -> immediately off-wrist).
+    let watchIsCharging: Bool?
+    /// Latest battery percentage (0...100) reported by `ImprovingWatch` (`<= 1` -> dead/off-wrist).
+    let watchBatteryPct: Int?
+    /// `false` while initial HealthKit sync hasn't completed yet (prevents premature false `.offWrist` on cold launch / midnight rollover).
+    let hasRecentHealthKitSync: Bool
 
     init(
         nowEpoch: Double,
@@ -875,7 +891,11 @@ struct SensorWearEvaluationInput: Equatable, Sendable {
         whoopLastWornEpoch: Double?,
         whoopHasTodayPrimarySleep: Bool,
         currentMode: DualSensorFusionMode,
-        watchLastActivityEpoch: Double? = nil
+        watchLastActivityEpoch: Double? = nil,
+        watchIsReachable: Bool? = nil,
+        watchIsCharging: Bool? = nil,
+        watchBatteryPct: Int? = nil,
+        hasRecentHealthKitSync: Bool = true
     ) {
         self.nowEpoch = nowEpoch
         self.hasWatchConfigured = hasWatchConfigured
@@ -889,6 +909,10 @@ struct SensorWearEvaluationInput: Equatable, Sendable {
         self.whoopHasTodayPrimarySleep = whoopHasTodayPrimarySleep
         self.currentMode = currentMode
         self.watchLastActivityEpoch = watchLastActivityEpoch
+        self.watchIsReachable = watchIsReachable
+        self.watchIsCharging = watchIsCharging
+        self.watchBatteryPct = watchBatteryPct
+        self.hasRecentHealthKitSync = hasRecentHealthKitSync
     }
 }
 
@@ -909,15 +933,15 @@ struct SensorWearStateSnapshot: Equatable, Sendable {
 }
 
 /// Pure deterministic wear-detection engine with anti-flap hysteresis.
-/// Automatically switches daytime live tracking between `.autoBestOfBoth` (both worn), `.whoopPrimary` (Watch off-wrist),
-/// and `.appleWatchPrimary` (WHOOP off-wrist/disconnected) without flickering on Apple Health `.hourly` HR delivery intervals.
+/// Automatically switches daytime live tracking between `.autoBestOfBoth` (both worn), `.whoopPrimary` (Watch off-wrist/charging/dead),
+/// and `.appleWatchPrimary` (WHOOP off-wrist/disconnected) using strictly Apple Watch-verified HR/activeEnergy (never iPhone steps).
 enum DeviceWearModeEngine {
     /// Minimum sustained off-wrist skin contact duration on WHOOP BLE before switching away (2 minutes).
     static let whoopOffWristHysteresisSec: Double = 120.0
-    /// Maximum age of a Watch HR/activity reading to treat Apple Watch as actively worn (75 minutes, aligned with HealthKit `.hourly` delivery).
-    static let watchWornFreshnessSec: Double = 75.0 * 60.0
-    /// Minimum silence duration on Apple Watch HR/activity before treating Watch as off-wrist (120 minutes).
-    static let watchOffWristThresholdSec: Double = 120.0 * 60.0
+    /// Maximum age of an Apple Watch-only HR/activeEnergy reading to treat Apple Watch as actively worn (45 minutes).
+    static let watchWornFreshnessSec: Double = 45.0 * 60.0
+    /// Minimum silence duration on Apple Watch-only HR/activeEnergy before treating Watch as off-wrist/dead (70 minutes).
+    static let watchOffWristThresholdSec: Double = 70.0 * 60.0
     /// Maximum age of a WHOOP bin/HR reading to treat WHOOP as worn while BLE is momentarily disconnected (45 minutes).
     static let whoopDisconnectedWornGraceSec: Double = 45.0 * 60.0
     /// Disconnected WHOOP silence duration before treating WHOOP as off-wrist/inactive (90 minutes).
@@ -959,7 +983,7 @@ enum DeviceWearModeEngine {
             }
         }
 
-        // 2. Resolve Apple Watch wear status (combining latest HR + steps/kcal activity signal)
+        // 2. Resolve Apple Watch wear status (strictly Watch-verified HR + activeEnergy + Watch charging/battery state)
         let effectiveWatchEpoch: Double? = {
             switch (input.watchLastHrEpoch, input.watchLastActivityEpoch) {
             case let (h?, a?): return max(h, a)
@@ -969,22 +993,33 @@ enum DeviceWearModeEngine {
             }
         }()
         let watchStatus: DeviceWearStatus
+        var watchOffReasonPrefix = "Apple Watch quitado"
         if !input.hasWatchConfigured {
             watchStatus = .unknown
+        } else if input.watchIsCharging == true {
+            watchStatus = .offWrist
+            watchOffReasonPrefix = "Apple Watch cargando"
+        } else if let batt = input.watchBatteryPct, batt <= 1 {
+            watchStatus = .offWrist
+            watchOffReasonPrefix = "Apple Watch sin batería"
         } else if let lastWatch = effectiveWatchEpoch {
             let age = input.nowEpoch - lastWatch
             if age <= watchWornFreshnessSec {
                 watchStatus = .worn
             } else if age >= watchOffWristThresholdSec {
-                watchStatus = .offWrist
+                // If HealthKit hasn't finished syncing on cold start yet, avoid false off-wrist until sync lands
+                watchStatus = input.hasRecentHealthKitSync ? .offWrist : .unknown
+                watchOffReasonPrefix = "Apple Watch quitado o sin batería"
             } else {
                 watchStatus = .unknown
             }
         } else {
-            if input.whoopHasTodayPrimarySleep && !input.watchHasTodayPrimarySleep {
+            // No Watch sample epoch yet: NEVER blindly mark .offWrist while HealthKit is syncing or Watch is reachable!
+            if !input.hasRecentHealthKitSync || input.watchIsReachable == true {
+                watchStatus = .unknown
+            } else if input.whoopHasTodayPrimarySleep && !input.watchHasTodayPrimarySleep {
                 watchStatus = .offWrist
-            } else if whoopStatus == .worn {
-                watchStatus = .offWrist
+                watchOffReasonPrefix = "Apple Watch sin registro hoy"
             } else {
                 watchStatus = .unknown
             }
@@ -1001,7 +1036,7 @@ enum DeviceWearModeEngine {
             reason = "Apple Watch y WHOOP puestos · Fusión Dual activa."
         case (.offWrist, .worn):
             recommended = .whoopPrimary
-            reason = "Apple Watch quitado y WHOOP puesta · Modo Solo WHOOP automático."
+            reason = "\(watchOffReasonPrefix) y WHOOP puesta · Modo Solo WHOOP automático."
         case (.worn, .offWrist):
             recommended = .appleWatchPrimary
             reason = "WHOOP quitada y Apple Watch puesto · Modo Solo Apple Watch automático."

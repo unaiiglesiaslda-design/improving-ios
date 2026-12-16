@@ -210,6 +210,8 @@ public struct DailyHealthSnapshot: Sendable {
     public let diastolicBp: Int?
     public let daylightMinutes: Int?
     public let sleepNoiseOver50Db: Bool?
+    /// Most recent Apple Watch-verified physiological/activity timestamp (`productType: Watch*` HR or active energy, NEVER iPhone pedometer or WHOOP HealthKit writes).
+    public let latestWatchWearEpoch: Double?
 
     public init(
         day: Date,
@@ -240,7 +242,8 @@ public struct DailyHealthSnapshot: Sendable {
         systolicBp: Int?,
         diastolicBp: Int?,
         daylightMinutes: Int?,
-        sleepNoiseOver50Db: Bool?
+        sleepNoiseOver50Db: Bool?,
+        latestWatchWearEpoch: Double? = nil
     ) {
         self.day = day
         self.sleep = sleep
@@ -271,6 +274,7 @@ public struct DailyHealthSnapshot: Sendable {
         self.diastolicBp = diastolicBp
         self.daylightMinutes = daylightMinutes
         self.sleepNoiseOver50Db = sleepNoiseOver50Db
+        self.latestWatchWearEpoch = latestWatchWearEpoch
     }
 }
 
@@ -790,28 +794,30 @@ public final class HealthKitReader: ObservableObject {
 
         // 2. Fetch HR first so every historical workout uses THAT SPECIFIC DAY's resting HR for Karvonen zones!
         let hrBundle = await extractHeartRates(sleepSession: sleepSession, targetDay: dayStart)
-        let (hrData, sleepHrSamples, intradayHrSamples, daytimeMeanHr) = hrBundle
+        let (hrData, sleepHrSamples, intradayHrSamples, daytimeMeanHr, latestWatchHrEpoch) = hrBundle
         let dayRestingHr: Double = {
             if hrData.restingHR > 25.0 { return hrData.restingHR }
             if hrData.sleepingMeanHR > 25.0 { return hrData.sleepingMeanHR }
             return configuredRestingHrBpm
         }()
 
-        // 3. Run remaining 6 independent physiological domain queries concurrently in parallel!
+        // 3. Run remaining independent physiological domain queries concurrently in parallel!
         async let hrvBundleTask = extractCombinedDayAndNightHRV(sleepSession: sleepSession, targetDay: dayStart)
         async let vitalsBundleTask = extractNocturnalVitals(sleepSession: sleepSession, targetDay: dayStart)
         async let activityBundleTask = extractDailyActivity(targetDay: dayStart, includeRoute: includeWorkoutRoutes, dayRestingHr: dayRestingHr)
         async let stepBucketsTask = extractFiveMinuteStepBuckets(for: dayStart)
         async let activeKcalBucketsTask = extractFiveMinuteActiveKcalBuckets(for: dayStart)
+        async let watchActiveWearTask = extractLatestAppleWatchActiveEnergyEpoch(for: dayStart)
         async let scalarsTask = extractDailyScalarMetrics(dayStart: dayStart, dayEnd: dayEnd)
 
-        let (hrvBundle, vitalsBundle, activityBundle, stepBuckets5m, activeKcalBuckets5m, scalars) = await (
-            hrvBundleTask, vitalsBundleTask, activityBundleTask, stepBucketsTask, activeKcalBucketsTask, scalarsTask
+        let (hrvBundle, vitalsBundle, activityBundle, stepBuckets5m, activeKcalBuckets5m, latestWatchActiveEpoch, scalars) = await (
+            hrvBundleTask, vitalsBundleTask, activityBundleTask, stepBucketsTask, activeKcalBucketsTask, watchActiveWearTask, scalarsTask
         )
 
         let (hrvData, sleepHrvSamples, daytimeHrvSamples, morningMindfulHrv) = hrvBundle
         let (vitalsData, sleepRespSamples, sleepSpo2Samples, sleepNoiseOver50) = vitalsBundle
         let (steps, cals, workouts) = activityBundle
+        let latestWatchWearEpoch = [latestWatchHrEpoch, latestWatchActiveEpoch].compactMap { $0 }.max()
 
         return DailyHealthSnapshot(
             day: dayStart,
@@ -842,7 +848,8 @@ public final class HealthKitReader: ObservableObject {
             systolicBp: scalars.sysBp,
             diastolicBp: scalars.diaBp,
             daylightMinutes: scalars.daylight,
-            sleepNoiseOver50Db: sleepNoiseOver50
+            sleepNoiseOver50Db: sleepNoiseOver50,
+            latestWatchWearEpoch: latestWatchWearEpoch
         )
     }
 
@@ -1738,19 +1745,61 @@ public final class HealthKitReader: ObservableObject {
         )
     }
 
+    private static func isWhoopHealthKitSource(_ sample: HKSample) -> Bool {
+        let bundle = sample.sourceRevision.source.bundleIdentifier.lowercased()
+        let srcName = sample.sourceRevision.source.name.lowercased()
+        return bundle.contains("whoop") || srcName.contains("whoop")
+    }
+
+    private static func isAppleWatchSample(_ sample: HKSample) -> Bool {
+        guard !isWhoopHealthKitSource(sample) else { return false }
+        if sample.sourceRevision.productType?.hasPrefix("Watch") == true { return true }
+        if sample.device?.model?.localizedCaseInsensitiveContains("Watch") == true { return true }
+        if sample.device?.name?.localizedCaseInsensitiveContains("Watch") == true { return true }
+        return false
+    }
+
+    /// Queries the single most recent Apple Watch-verified `activeEnergyBurned` sample for `targetDay`.
+    /// Strictly ignores iPhone pedometer, WHOOP HealthKit writes, and third-party apps so a dead/off-wrist Watch
+    /// is NEVER fooled by carrying the iPhone in a pocket.
+    private func extractLatestAppleWatchActiveEnergyEpoch(for targetDay: Date) async -> Double? {
+        guard let activeType = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned) else { return nil }
+        let cal = Calendar.current
+        let dayStart = cal.startOfDay(for: targetDay)
+        let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart)!
+        let pred = HKQuery.predicateForSamples(withStart: dayStart, end: dayEnd, options: .strictStartDate)
+        let sortDesc = NSSortDescriptor(key: HKSampleSortIdentifierEndDate, ascending: false)
+
+        let samples: [HKQuantitySample] = await withCheckedContinuation { continuation in
+            let q = HKSampleQuery(sampleType: activeType, predicate: pred, limit: 30, sortDescriptors: [sortDesc]) { _, res, _ in
+                continuation.resume(returning: (res as? [HKQuantitySample]) ?? [])
+            }
+            healthStore.execute(q)
+        }
+        let kcalUnit = HKUnit.kilocalorie()
+        for s in samples {
+            guard Self.isAppleWatchSample(s) else { continue }
+            let val = s.quantity.doubleValue(for: kcalUnit)
+            if val > 0.05 {
+                return s.endDate.timeIntervalSince1970
+            }
+        }
+        return nil
+    }
+
     // MARK: - 6. Bevel-Aligned Sleeping HR, RHR & Full-Day Intraday HR (Zero Fake 50.0!)
 
     private func extractHeartRates(
         sleepSession: NightlySleepSession?,
         targetDay: Date
-    ) async -> (ProcessedNightlyHeartRate, [TimedHealthSample], [TimedHealthSample], Double?) {
+    ) async -> (ProcessedNightlyHeartRate, [TimedHealthSample], [TimedHealthSample], Double?, Double?) {
         let cal = Calendar.current
         let dayStart = cal.startOfDay(for: targetDay)
         let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart)!
         let bpmUnit = HKUnit.count().unitDivided(by: .minute())
         let sortAsc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
 
-        // 1. Apple Health Resting HR for this exact day
+        // 1. Apple Health Resting HR for this exact day (excluding indirect WHOOP-via-HealthKit writes)
         var appleRhr: Double = 0
         if let rhrType = HKQuantityType.quantityType(forIdentifier: .restingHeartRate) {
             let pred = HKQuery.predicateForSamples(withStart: dayStart, end: dayEnd, options: .strictStartDate)
@@ -1760,15 +1809,17 @@ public final class HealthKitReader: ObservableObject {
                 }
                 healthStore.execute(q)
             }
-            let vals = samples.map { $0.quantity.doubleValue(for: bpmUnit) }.filter { (28...130).contains($0) }
+            let cleanSamples = samples.filter { !Self.isWhoopHealthKitSource($0) }
+            let vals = cleanSamples.map { $0.quantity.doubleValue(for: bpmUnit) }.filter { (28...130).contains($0) }
             if !vals.isEmpty {
                 appleRhr = vals.reduce(0, +) / Double(vals.count)
             }
         }
 
-        // 2. All HR samples for intraday stress/energy (and sleep window HR if sleep started before midnight)
+        // 2. All HR samples for intraday stress/energy (excluding indirect WHOOP-via-HealthKit writes!)
         var intraday: [TimedHealthSample] = []
         var sleepHr: [TimedHealthSample] = []
+        var latestWatchHrEpoch: Double? = nil
         if let hrType = HKQuantityType.quantityType(forIdentifier: .heartRate) {
             let queryStart = min(dayStart, sleepSession?.startDate.addingTimeInterval(-300) ?? dayStart)
             let pred = HKQuery.predicateForSamples(withStart: queryStart, end: dayEnd, options: [])
@@ -1779,8 +1830,17 @@ public final class HealthKitReader: ObservableObject {
                 healthStore.execute(q)
             }
             for s in rawHr {
+                guard !Self.isWhoopHealthKitSource(s) else { continue }
                 let bpm = s.quantity.doubleValue(for: bpmUnit)
                 guard (28...235).contains(bpm) else { continue }
+                if Self.isAppleWatchSample(s) {
+                    let ep = s.endDate.timeIntervalSince1970
+                    if let prev = latestWatchHrEpoch {
+                        if ep > prev { latestWatchHrEpoch = ep }
+                    } else {
+                        latestWatchHrEpoch = ep
+                    }
+                }
                 let sample = TimedHealthSample(date: s.startDate, value: bpm)
                 if s.startDate >= dayStart && s.startDate < dayEnd {
                     intraday.append(sample)
@@ -1851,7 +1911,7 @@ public final class HealthKitReader: ObservableObject {
             sleepingMinHRTimestamp: minHrDate,
             nadirElapsedFraction: 0.5
         )
-        return (processed, sleepHr, intraday, daytimeMean)
+        return (processed, sleepHr, intraday, daytimeMean, latestWatchHrEpoch)
     }
 
     // MARK: - 7. Nocturnal Vitals (STRICT ZERO FAKE DEFAULTS: nil if not measured!)

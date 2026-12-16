@@ -570,6 +570,10 @@ final class ImprovingStore {
     @ObservationIgnored var whoopOffWristSinceEpoch: Double? = nil
     @ObservationIgnored var whoopLastWornSignalEpoch: Double? = nil
     @ObservationIgnored var lastWatchWornSignalEpoch: Double? = nil
+    @ObservationIgnored var watchConnectivityIsReachable: Bool? = nil
+    @ObservationIgnored var watchReportedIsCharging: Bool? = nil
+    @ObservationIgnored var watchReportedBatteryPct: Int? = nil
+    @ObservationIgnored var watchReportedStatusAtEpoch: Double = 0
     @ObservationIgnored var manualFusionOverrideCombinationKey: String? = nil
     @ObservationIgnored var lastWearEvaluationAtEpoch: Double = 0
     var whoopBroadcastHrEnabled: Bool = false

@@ -1333,7 +1333,8 @@ extension ImprovingStore {
             activeKcalBuckets5m: snap.intradayActiveKcalBuckets5m,
             daytimeHrvSamples: compactDayHrv,
             hrZoneMinutes: Array(dailyZones6.dropFirst()),
-            hrZone0Minutes: dailyZones6[0] > 0 ? dailyZones6[0] : nil
+            hrZone0Minutes: dailyZones6[0] > 0 ? dailyZones6[0] : nil,
+            latestWatchWearEpoch: snap.latestWatchWearEpoch
         )
     }
 
@@ -1390,16 +1391,25 @@ extension ImprovingStore {
             }
         }
 
+        let todayIso = isoFormatter.string(from: Date())
+        let latestTodayWatchEp: Double? = {
+            guard let rawToday = updatedRaw[todayIso] else { return nil }
+            let hrEp = rawToday.intradayHr5m.compactMap(\.epochSec).map(Double.init).max()
+            return [rawToday.latestWatchWearEpoch, hrEp].compactMap { $0 }.max()
+        }()
+        if let ep = latestTodayWatchEp {
+            lastWatchWornSignalEpoch = max(lastWatchWornSignalEpoch ?? 0, ep)
+            if ep > watchReportedStatusAtEpoch + 120.0 {
+                watchReportedIsCharging = false
+            }
+        }
+
         if touchedAny {
             watchRawByDate = updatedRaw
             healthKitAuthorized = true
-            let todayIso = isoFormatter.string(from: Date())
-            if let latestWatchEp = updatedRaw[todayIso]?.intradayHr5m.compactMap(\.epochSec).map(Double.init).max() {
-                lastWatchWornSignalEpoch = max(lastWatchWornSignalEpoch ?? 0, latestWatchEp)
-            }
             reconcileAllHistoryFromRawLayers(triggerNapNotifications: true, persist: true)
-            evaluateAutoSensorFusionModeIfNeeded(force: true)
         }
+        evaluateAutoSensorFusionModeIfNeeded(force: true)
     }
 
     /// Identifies workouts originating from live Apple HealthKit (UUID identifier + non-empty HealthKit source name),
@@ -1460,12 +1470,41 @@ extension ImprovingStore {
     func recordWatchWornSignal(at date: Date = Date()) {
         let ep = date.timeIntervalSince1970
         lastWatchWornSignalEpoch = max(lastWatchWornSignalEpoch ?? 0, ep)
+        if ep >= watchReportedStatusAtEpoch {
+            watchReportedIsCharging = false
+        }
+        evaluateAutoSensorFusionModeIfNeeded(now: date, force: true)
+    }
+
+    func updateWatchConnectivityState(isPaired: Bool, isAppInstalled: Bool, isReachable: Bool) {
+        if isPaired && isAppInstalled {
+            watchConnectivityIsReachable = isReachable
+        } else {
+            watchConnectivityIsReachable = nil
+        }
+        evaluateAutoSensorFusionModeIfNeeded(force: true)
+    }
+
+    func recordWatchDeviceStatus(batteryPct: Int?, isCharging: Bool?, at date: Date = Date()) {
+        let ep = date.timeIntervalSince1970
+        guard ep >= watchReportedStatusAtEpoch - 5.0 else { return }
+        watchReportedStatusAtEpoch = ep
+        if let pct = batteryPct, (0...100).contains(pct) {
+            watchReportedBatteryPct = pct
+        }
+        if let charging = isCharging {
+            watchReportedIsCharging = charging
+            if !charging && (batteryPct ?? 100) > 1 {
+                // Watch app actively opened while unplugged -> positive signal Watch is alive & powered on
+                lastWatchWornSignalEpoch = max(lastWatchWornSignalEpoch ?? 0, ep)
+            }
+        }
         evaluateAutoSensorFusionModeIfNeeded(now: date, force: true)
     }
 
     /// Evaluates current wear state of Apple Watch and WHOOP BLE with anti-flap hysteresis and,
     /// when `autoSensorModeSwitchingEnabled` is ON, switches `dualSensorFusionMode` losslessly between
-    /// `.autoBestOfBoth` (both worn), `.whoopPrimary` (Watch off-wrist), and `.appleWatchPrimary` (WHOOP off-wrist).
+    /// `.autoBestOfBoth` (both worn), `.whoopPrimary` (Watch off-wrist/charging/dead), and `.appleWatchPrimary` (WHOOP off-wrist).
     func evaluateAutoSensorFusionModeIfNeeded(now: Date = Date(), force: Bool = false) {
         let nowEp = now.timeIntervalSince1970
         if !force && (nowEp - lastWearEvaluationAtEpoch) < 15.0 {
@@ -1477,6 +1516,9 @@ extension ImprovingStore {
         let todayIso = isoFormatter.string(from: now)
         let yesterdayIso = cal.date(byAdding: .day, value: -1, to: now).map { isoFormatter.string(from: $0) }
 
+        // Strictly Apple Watch-verified HR & activeEnergyBurned timestamps!
+        // NEVER use `stepBuckets5m` (iPhone M-series pedometer writes steps even when Apple Watch is dead at 0%!)
+        // and NEVER use unfiltered `activeKcalBuckets5m`.
         var bestWatchHrEp = lastWatchWornSignalEpoch
         var bestWatchActEp: Double? = nil
         for iso in [todayIso, yesterdayIso].compactMap({ $0 }) {
@@ -1484,19 +1526,27 @@ extension ImprovingStore {
                 if let ep = snap.intradayHr5m.compactMap(\.epochSec).map(Double.init).max() {
                     bestWatchHrEp = max(bestWatchHrEp ?? 0, ep)
                 }
-                if let dt = AppFormatters.parseIsoDay(iso, calendar: cal) {
-                    let dayStartEp = cal.startOfDay(for: dt).timeIntervalSince1970
-                    let latestStepBin = snap.stepBuckets5m.filter { $0.value > 0 }.keys.max()
-                    let latestKcalBin = snap.activeKcalBuckets5m.filter { $0.value > 0.5 }.keys.max()
-                    if let maxBin = [latestStepBin, latestKcalBin].compactMap({ $0 }).max() {
-                        let actEp = dayStartEp + Double(maxBin * 300)
-                        if actEp <= nowEp + 300.0 {
-                            bestWatchActEp = max(bestWatchActEp ?? 0, actEp)
-                        }
-                    }
+                if let wearEp = snap.latestWatchWearEpoch, wearEp <= nowEp + 300.0 {
+                    bestWatchActEp = max(bestWatchActEp ?? 0, wearEp)
                 }
             }
         }
+
+        let effectiveLatestWatchSignal = [bestWatchHrEp, bestWatchActEp].compactMap { $0 }.max()
+        let statusAge = nowEp - watchReportedStatusAtEpoch
+        let statusFresh = watchReportedStatusAtEpoch > 0 && statusAge <= 45.0 * 60.0
+        let newerWristSignalOverridesCharging: Bool = {
+            guard let sig = effectiveLatestWatchSignal, watchReportedStatusAtEpoch > 0 else { return false }
+            return sig > watchReportedStatusAtEpoch + 120.0
+        }()
+        let effectiveWatchCharging: Bool? = (statusFresh && !newerWristSignalOverridesCharging) ? watchReportedIsCharging : nil
+        let effectiveWatchBattery: Int? = statusFresh ? watchReportedBatteryPct : nil
+        let hasRecentHkSync: Bool = {
+            if healthKitSyncing { return false }
+            if customPersistenceURL != nil { return true }
+            return lastHealthKitPersistedSyncEpoch > 0 || !watchRawByDate.isEmpty
+        }()
+
         var bestWhoopEp = whoopLastWornSignalEpoch
         for iso in [todayIso, yesterdayIso].compactMap({ $0 }) {
             if let ep = whoopSensorCacheByDate[iso]?.binsByMinute.values
@@ -1525,7 +1575,11 @@ extension ImprovingStore {
             whoopLastWornEpoch: bestWhoopEp,
             whoopHasTodayPrimarySleep: whoopHasTodaySleep,
             currentMode: dualSensorFusionMode,
-            watchLastActivityEpoch: bestWatchActEp
+            watchLastActivityEpoch: bestWatchActEp,
+            watchIsReachable: watchConnectivityIsReachable,
+            watchIsCharging: effectiveWatchCharging,
+            watchBatteryPct: effectiveWatchBattery,
+            hasRecentHealthKitSync: hasRecentHkSync
         )
 
         let snap = DeviceWearModeEngine.evaluate(input)
@@ -1764,6 +1818,8 @@ extension ImprovingStore {
                     self.whoopDeferredSetupTask?.cancel()
                     self.whoopDeferredSetupTask = nil
                     self.whoopLiveHrBpm = nil
+                    self.whoopSkinContactDetected = nil
+                    self.whoopOffWristSinceEpoch = nil
                     self.whoopIsCharging = false
                     self.whoopBatteryPackPct = nil
                     self.liveBleTelemetry.isLiveOpticalStreaming = false

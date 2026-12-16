@@ -919,8 +919,25 @@ final class MasterplanM1ToM4Tests: XCTestCase {
         XCTAssertEqual(bothWorn.whoopStatus, .worn)
         XCTAssertEqual(bothWorn.recommendedMode, .autoBestOfBoth)
 
-        // 2a. Watch quiet for 55 min (normal HealthKit .hourly background delivery) -> MUST remain .worn (NO false off-wrist!)
-        let watchHourlyGap = DeviceWearModeEngine.evaluate(SensorWearEvaluationInput(
+        // 2a. Watch quiet for 35 min (normal HealthKit delivery gap) -> MUST remain .worn (NO false off-wrist!)
+        let watchNormalGap = DeviceWearModeEngine.evaluate(SensorWearEvaluationInput(
+            nowEpoch: nowEp,
+            hasWatchConfigured: true,
+            watchLastHrEpoch: nowEp - 35 * 60,
+            watchHasTodayPrimarySleep: true,
+            whoopHasStrapOrData: true,
+            whoopConnected: true,
+            whoopSkinContactDetected: true,
+            whoopOffWristSinceEpoch: nil,
+            whoopLastWornEpoch: nowEp - 3,
+            whoopHasTodayPrimarySleep: true,
+            currentMode: .autoBestOfBoth
+        ))
+        XCTAssertEqual(watchNormalGap.watchStatus, .worn, "35-min HealthKit gap must NOT mark Apple Watch as off-wrist")
+        XCTAssertEqual(watchNormalGap.recommendedMode, .autoBestOfBoth)
+
+        // 2a-bis. Watch quiet for 55 min -> .unknown hysteresis (NEVER premature flip!)
+        let watchHysteresisGap = DeviceWearModeEngine.evaluate(SensorWearEvaluationInput(
             nowEpoch: nowEp,
             hasWatchConfigured: true,
             watchLastHrEpoch: nowEp - 55 * 60,
@@ -933,14 +950,14 @@ final class MasterplanM1ToM4Tests: XCTestCase {
             whoopHasTodayPrimarySleep: true,
             currentMode: .autoBestOfBoth
         ))
-        XCTAssertEqual(watchHourlyGap.watchStatus, .worn, "55-min HealthKit .hourly HR gap must NOT mark Apple Watch as off-wrist")
-        XCTAssertEqual(watchHourlyGap.recommendedMode, .autoBestOfBoth)
+        XCTAssertEqual(watchHysteresisGap.watchStatus, .unknown)
+        XCTAssertNil(watchHysteresisGap.recommendedMode, "Hysteresis gap between 45-70 min must not prematurely switch mode")
 
-        // 2b. Watch removed (>120 min silence) + WHOOP worn -> .whoopPrimary
+        // 2b. Watch removed or dead (>70 min silence) + WHOOP worn -> .whoopPrimary
         let watchRemoved = DeviceWearModeEngine.evaluate(SensorWearEvaluationInput(
             nowEpoch: nowEp,
             hasWatchConfigured: true,
-            watchLastHrEpoch: nowEp - 135 * 60,
+            watchLastHrEpoch: nowEp - 80 * 60,
             watchHasTodayPrimarySleep: false,
             whoopHasStrapOrData: true,
             whoopConnected: true,
@@ -953,6 +970,62 @@ final class MasterplanM1ToM4Tests: XCTestCase {
         XCTAssertEqual(watchRemoved.watchStatus, .offWrist)
         XCTAssertEqual(watchRemoved.whoopStatus, .worn)
         XCTAssertEqual(watchRemoved.recommendedMode, .whoopPrimary)
+
+        // 2c. Watch charging on puck or 0% battery -> IMMEDIATE .offWrist even if last HR was 2 min ago!
+        let watchCharging = DeviceWearModeEngine.evaluate(SensorWearEvaluationInput(
+            nowEpoch: nowEp,
+            hasWatchConfigured: true,
+            watchLastHrEpoch: nowEp - 120,
+            watchHasTodayPrimarySleep: true,
+            whoopHasStrapOrData: true,
+            whoopConnected: true,
+            whoopSkinContactDetected: true,
+            whoopOffWristSinceEpoch: nil,
+            whoopLastWornEpoch: nowEp - 3,
+            whoopHasTodayPrimarySleep: true,
+            currentMode: .autoBestOfBoth,
+            watchIsCharging: true,
+            watchBatteryPct: 45
+        ))
+        XCTAssertEqual(watchCharging.watchStatus, .offWrist, "Charging Apple Watch must immediately be marked off-wrist")
+        XCTAssertEqual(watchCharging.recommendedMode, .whoopPrimary)
+
+        let watchDeadBattery = DeviceWearModeEngine.evaluate(SensorWearEvaluationInput(
+            nowEpoch: nowEp,
+            hasWatchConfigured: true,
+            watchLastHrEpoch: nowEp - 180,
+            watchHasTodayPrimarySleep: true,
+            whoopHasStrapOrData: true,
+            whoopConnected: true,
+            whoopSkinContactDetected: true,
+            whoopOffWristSinceEpoch: nil,
+            whoopLastWornEpoch: nowEp - 3,
+            whoopHasTodayPrimarySleep: true,
+            currentMode: .autoBestOfBoth,
+            watchIsCharging: false,
+            watchBatteryPct: 0
+        ))
+        XCTAssertEqual(watchDeadBattery.watchStatus, .offWrist, "0% battery Apple Watch must immediately be marked off-wrist")
+        XCTAssertEqual(watchDeadBattery.recommendedMode, .whoopPrimary)
+
+        // 2d. No Watch signal yet (cold start / midnight rollover) with WHOOP worn -> .unknown, NEVER false .offWrist!
+        let watchNoSignalYet = DeviceWearModeEngine.evaluate(SensorWearEvaluationInput(
+            nowEpoch: nowEp,
+            hasWatchConfigured: true,
+            watchLastHrEpoch: nil,
+            watchHasTodayPrimarySleep: false,
+            whoopHasStrapOrData: true,
+            whoopConnected: true,
+            whoopSkinContactDetected: true,
+            whoopOffWristSinceEpoch: nil,
+            whoopLastWornEpoch: nowEp - 3,
+            whoopHasTodayPrimarySleep: false,
+            currentMode: .autoBestOfBoth,
+            watchIsReachable: true,
+            hasRecentHealthKitSync: false
+        ))
+        XCTAssertEqual(watchNoSignalYet.watchStatus, .unknown, "Missing signal before HealthKit sync must NOT falsely mark worn Watch as off-wrist")
+        XCTAssertNil(watchNoSignalYet.recommendedMode)
 
         // 3. WHOOP briefly lifted for 60s (< 120s hysteresis) -> nil (NO premature flip!)
         let whoopBriefLift = DeviceWearModeEngine.evaluate(SensorWearEvaluationInput(
@@ -1004,11 +1077,37 @@ final class MasterplanM1ToM4Tests: XCTestCase {
         store.autoSensorModeSwitchingEnabled = true
 
         store.evaluateAutoSensorFusionModeIfNeeded(now: Date(timeIntervalSince1970: nowEp), force: true)
-        XCTAssertEqual(store.dualSensorFusionMode, .whoopPrimary, "Store must auto-switch to Solo WHOOP when Watch is off-wrist > 120 min")
+        XCTAssertEqual(store.dualSensorFusionMode, .whoopPrimary, "Store must auto-switch to Solo WHOOP when Watch is off-wrist > 70 min")
+
+        // iPhone pedometer steps in stepBuckets5m MUST NOT trick a dead/off-wrist Watch into appearing worn!
+        let todayIso = store.isoFormatter.string(from: Date(timeIntervalSince1970: nowEp))
+        let cal = Calendar.current
+        let nowDate = Date(timeIntervalSince1970: nowEp)
+        let currentBin = min(max((cal.component(.hour, from: nowDate) * 60 + cal.component(.minute, from: nowDate)) / 5, 0), 287)
+        store.watchRawByDate[todayIso] = WatchRawDaySnapshot(
+            dateIso: todayIso,
+            capturedAtEpoch: nowEp,
+            stepBuckets5m: [currentBin: 140],
+            activeKcalBuckets5m: [currentBin: 8.5],
+            latestWatchWearEpoch: nowEp - 90 * 60
+        )
+        store.evaluateAutoSensorFusionModeIfNeeded(now: Date(timeIntervalSince1970: nowEp + 10), force: true)
+        XCTAssertEqual(store.currentSensorWearSnapshot.watchStatus, .offWrist, "iPhone-only steps/unfiltered kcal must NEVER keep a dead Apple Watch marked as worn")
+        XCTAssertEqual(store.dualSensorFusionMode, .whoopPrimary)
 
         // User puts Apple Watch back on -> automatically returns to Fusión Dual!
         store.recordWatchWornSignal(at: Date(timeIntervalSince1970: nowEp + 30))
         XCTAssertEqual(store.dualSensorFusionMode, .autoBestOfBoth, "Store must return to Fusión Dual when both devices are worn again")
+
+        // Watch placed on charger -> immediately switches to Solo WHOOP!
+        store.recordWatchDeviceStatus(batteryPct: 62, isCharging: true, at: Date(timeIntervalSince1970: nowEp + 45))
+        XCTAssertEqual(store.currentSensorWearSnapshot.watchStatus, .offWrist)
+        XCTAssertEqual(store.dualSensorFusionMode, .whoopPrimary)
+
+        // Watch taken off charger & worn again -> returns to Fusión Dual!
+        store.recordWatchDeviceStatus(batteryPct: 98, isCharging: false, at: Date(timeIntervalSince1970: nowEp + 50))
+        XCTAssertEqual(store.currentSensorWearSnapshot.watchStatus, .worn)
+        XCTAssertEqual(store.dualSensorFusionMode, .autoBestOfBoth)
 
         // Manual override in same wear state must be respected
         store.setDualSensorFusionMode(.whoopPrimary, userInitiated: true)

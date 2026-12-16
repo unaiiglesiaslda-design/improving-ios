@@ -38,6 +38,8 @@ final class WatchStore: NSObject, ObservableObject {
 
     private var toastClearTask: Task<Void, Never>? = nil
     private var lastAutoPullAttempt: Date = .distantPast
+    private var lastDeviceStatusPushAt: Date = .distantPast
+    private var lastPushedChargingState: Bool? = nil
     private var pendingOutboundEvents: [WatchInboundEvent] = []
 
     private static let alarmDefaultsKey = "improving.watch.local_alarm_cfg.v1"
@@ -91,10 +93,47 @@ final class WatchStore: NSObject, ObservableObject {
     }
 
     private func activateConnectivity() {
+        WKInterfaceDevice.current().isBatteryMonitoringEnabled = true
         guard WCSession.isSupported() else { return }
         let session = WCSession.default
         session.delegate = self
         session.activate()
+    }
+
+    /// Sends lightweight Apple Watch battery & charging state to iPhone so `DeviceWearModeEngine`
+    /// detects charging puck / dead battery immediately without waiting for HealthKit silence.
+    func reportWatchDeviceStatusIfNeeded(force: Bool = false) {
+        guard WCSession.isSupported() else { return }
+        let session = WCSession.default
+        guard session.activationState == .activated, session.isReachable else { return }
+        let dev = WKInterfaceDevice.current()
+        dev.isBatteryMonitoringEnabled = true
+        let rawLevel = dev.batteryLevel
+        let pct: Int? = rawLevel >= 0 ? Int((rawLevel * 100.0).rounded()) : nil
+        let isCharging: Bool? = {
+            switch dev.batteryState {
+            case .charging, .full: return true
+            case .unplugged: return false
+            case .unknown: return nil
+            @unknown default: return nil
+            }
+        }()
+        let now = Date()
+        let chargingChanged = (isCharging != lastPushedChargingState)
+        guard force || chargingChanged || now.timeIntervalSince(lastDeviceStatusPushAt) >= 60.0 else { return }
+        lastDeviceStatusPushAt = now
+        lastPushedChargingState = isCharging
+
+        let event = WatchInboundEvent(
+            kind: .watchDeviceStatus,
+            dateIso: currentIsoDay(),
+            createdAt: now,
+            watchBatteryPct: pct,
+            watchIsCharging: isCharging
+        )
+        if let payload = event.encodedUserInfo() {
+            session.sendMessage(payload, replyHandler: nil, errorHandler: nil)
+        }
     }
 
     /// Called automatically when the Watch app opens or returns to `.active` foreground.
@@ -106,6 +145,7 @@ final class WatchStore: NSObject, ObservableObject {
             return
         }
         isPhoneReachable = session.isReachable
+        reportWatchDeviceStatusIfNeeded(force: false)
         if !session.receivedApplicationContext.isEmpty {
             ingestContextPayload(session.receivedApplicationContext, onlyIfNewerOrRicher: true)
         }
@@ -575,6 +615,7 @@ extension WatchStore: WCSessionDelegate {
             }
             self.flushPendingOutboundEvents()
             if reachable {
+                self.reportWatchDeviceStatusIfNeeded(force: true)
                 self.requestLatestFromPhone(userInitiated: false)
             }
         }
@@ -585,6 +626,7 @@ extension WatchStore: WCSessionDelegate {
         Task { @MainActor in
             self.isPhoneReachable = reachable
             if reachable {
+                self.reportWatchDeviceStatusIfNeeded(force: true)
                 self.requestLatestFromPhone(userInitiated: false)
             }
         }
