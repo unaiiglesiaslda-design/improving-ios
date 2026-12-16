@@ -1591,8 +1591,12 @@ public final class HealthKitReader: ObservableObject {
                 let dayStart = cal.startOfDay(for: targetDay)
                 let noctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart
                 let noctEnd = cal.date(byAdding: .minute, value: 390, to: dayStart) ?? dayStart
-                let fallbackMindful = prefetchedMindfulSpans?.filter { $0.1 >= noctStart && $0.0 <= noctEnd }
-                    ?? (await queryMindfulIntervals(from: noctStart, to: noctEnd))
+                let fallbackMindful: [(Date, Date)]
+                if let prefetchedMindfulSpans {
+                    fallbackMindful = prefetchedMindfulSpans.filter { $0.1 >= noctStart && $0.0 <= noctEnd }
+                } else {
+                    fallbackMindful = await queryMindfulIntervals(from: noctStart, to: noctEnd)
+                }
                 let noctSdnn = (await querySdnn(from: noctStart, to: noctEnd)).filter { s in
                     !fallbackMindful.contains { s.date >= $0.0 && s.date <= $0.1 }
                 }
@@ -1685,8 +1689,12 @@ public final class HealthKitReader: ObservableObject {
                 let dayStart = cal.startOfDay(for: targetDay)
                 let noctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart
                 let noctEnd = cal.date(byAdding: .minute, value: 390, to: dayStart) ?? dayStart
-                let fallbackMindful = prefetchedMindfulSpans?.filter { $0.1 >= noctStart && $0.0 <= noctEnd }
-                    ?? (await queryMindfulIntervals(from: noctStart, to: noctEnd))
+                let fallbackMindful: [(Date, Date)]
+                if let prefetchedMindfulSpans {
+                    fallbackMindful = prefetchedMindfulSpans.filter { $0.1 >= noctStart && $0.0 <= noctEnd }
+                } else {
+                    fallbackMindful = await queryMindfulIntervals(from: noctStart, to: noctEnd)
+                }
                 let noctRmssd = (await getRmssd(from: noctStart, to: noctEnd)).filter { s in
                     !fallbackMindful.contains { s.date >= $0.0 && s.date <= $0.1 }
                 }
@@ -1753,8 +1761,12 @@ public final class HealthKitReader: ObservableObject {
                 let dayStart = cal.startOfDay(for: targetDay)
                 let noctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart
                 let noctEnd = cal.date(byAdding: .minute, value: 390, to: dayStart) ?? dayStart
-                let fallbackMindful = prefetchedMindfulSpans?.filter { $0.1 >= noctStart && $0.0 <= noctEnd }
-                    ?? (await queryMindfulIntervals(from: noctStart, to: noctEnd))
+                let fallbackMindful: [(Date, Date)]
+                if let prefetchedMindfulSpans {
+                    fallbackMindful = prefetchedMindfulSpans.filter { $0.1 >= noctStart && $0.0 <= noctEnd }
+                } else {
+                    fallbackMindful = await queryMindfulIntervals(from: noctStart, to: noctEnd)
+                }
                 let noctRmssd = (await getRmssd(from: noctStart, to: noctEnd)).filter { s in
                     !fallbackMindful.contains { s.date >= $0.0 && s.date <= $0.1 }
                 }
