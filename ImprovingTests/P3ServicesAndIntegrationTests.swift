@@ -2,6 +2,7 @@ import XCTest
 import Observation
 import CryptoKit
 import Combine
+import AVFoundation
 import AppleWatchReader
 import WhoopProtocol
 import WhoopBLE
@@ -5803,5 +5804,139 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         )
         XCTAssertLessThan(bioNoLabs.deltaYears, -2.5, "Fit user without blood tests must see genuine biological youth")
         XCTAssertEqual(bioNoLabs.bioAgeYears, bioWithNormalLabs.bioAgeYears, accuracy: 0.2, "Uploading average normal labs must not create a fake 3-year cliff")
+    }
+
+    @MainActor
+    func testLiveVoiceCallProtocolRankingPcmAndChatTranscriptPersistence() throws {
+        // 1. Gemini Live Audio model discovery ranking prioritizes gemini-4-live and excludes translate/transcribe
+        let rawModels: [(name: String, methods: [String])] = [
+            ("models/gemini-2.5-flash", ["generateContent"]),
+            ("models/gemini-2.5-flash-native-audio-preview-12-2025", ["bidiGenerateContent"]),
+            ("models/gemini-4-live-translate", ["bidiGenerateContent"]),
+            ("models/gemini-4-live-transcribe", ["bidiGenerateContent"]),
+            ("models/gemini-4-live-extended-thinking", ["bidiGenerateContent"]),
+            ("models/gemini-3.1-flash-live-preview", ["bidiGenerateContent"]),
+            ("models/gemini-4-live", ["bidiGenerateContent"])
+        ]
+        let ranked = GeminiCoachService.rankLiveAudioModels(rawModels)
+        XCTAssertEqual(ranked.first, "gemini-4-live")
+        XCTAssertEqual(ranked.count, 3)
+        XCTAssertEqual(ranked[1], "gemini-3.1-flash-live-preview")
+        XCTAssertEqual(ranked[2], "gemini-2.5-flash-native-audio-preview-12-2025")
+
+        // 2. WebSocket URL sanitization & v1beta endpoint
+        XCTAssertNil(LiveVoiceCallProtocol.buildWebSocketURL(apiKey: "   "))
+        let wsUrl = try XCTUnwrap(LiveVoiceCallProtocol.buildWebSocketURL(apiKey: "  AIzaTestKey123 \n"))
+        XCTAssertTrue(wsUrl.absoluteString.contains("v1beta.GenerativeService.BidiGenerateContent"))
+        XCTAssertTrue(wsUrl.absoluteString.contains("key=AIzaTestKey123"))
+
+        // 3. Setup, realtime audio (16kHz PCM), audioStreamEnd & toolResponse JSON wire contract
+        let setupWithTools = LiveVoiceCallProtocol.buildSetupMessage(
+            model: "gemini-4-live",
+            voiceName: LiveCoachVoicePreset.aoede.rawValue,
+            systemInstruction: "Eres Improving IA.",
+            includeTools: true
+        )
+        let setupDict = try XCTUnwrap(setupWithTools["setup"] as? [String: Any])
+        XCTAssertEqual(setupDict["model"] as? String, "models/gemini-4-live")
+        let genCfg = try XCTUnwrap(setupDict["generationConfig"] as? [String: Any])
+        XCTAssertEqual(genCfg["responseModalities"] as? [String], ["AUDIO"])
+        XCTAssertNotNil(setupDict["inputAudioTranscription"])
+        XCTAssertNotNil(setupDict["outputAudioTranscription"])
+        let toolsArr = try XCTUnwrap(setupDict["tools"] as? [[String: Any]])
+        XCTAssertFalse((toolsArr.first?["functionDeclarations"] as? [[String: Any]] ?? []).isEmpty)
+
+        let setupNoTools = LiveVoiceCallProtocol.buildSetupMessage(
+            model: "models/gemini-4-live",
+            voiceName: "Kore",
+            systemInstruction: "Hola",
+            includeTools: false
+        )
+        XCTAssertNil((setupNoTools["setup"] as? [String: Any])?["tools"])
+
+        let pcmSampleBytes = Data([0x00, 0x20, 0x00, 0x40, 0x00, 0x60, 0x00, 0x20])
+        let audioMsg = LiveVoiceCallProtocol.buildRealtimeAudioMessage(pcm16kData: pcmSampleBytes)
+        let rtInput = try XCTUnwrap(audioMsg["realtimeInput"] as? [String: Any])
+        let audioObj = try XCTUnwrap(rtInput["audio"] as? [String: Any])
+        XCTAssertEqual(audioObj["mimeType"] as? String, "audio/pcm;rate=16000")
+        XCTAssertEqual(audioObj["data"] as? String, pcmSampleBytes.base64EncodedString())
+
+        let toolReply = LiveVoiceCallProtocol.buildToolResponseMessage(
+            id: "call_1",
+            name: "log_workout",
+            responseDict: ["ok": true]
+        )
+        let toolRespObj = try XCTUnwrap(toolReply["toolResponse"] as? [String: Any])
+        let fnResps = try XCTUnwrap(toolRespObj["functionResponses"] as? [[String: Any]])
+        XCTAssertEqual(fnResps.first?["id"] as? String, "call_1")
+        XCTAssertEqual(fnResps.first?["name"] as? String, "log_workout")
+
+        // 4. Multi-part server event parser handles setupComplete + audio + transcripts + toolCalls + turnComplete + interrupted
+        let complexFrame: [String: Any] = [
+            "setupComplete": [String: Any](),
+            "goAway": ["timeLeft": "45s"],
+            "serverContent": [
+                "interrupted": true,
+                "turnComplete": true,
+                "inputTranscription": ["text": "Apúntame press banca"],
+                "outputTranscription": ["text": "Listo, registrado."],
+                "modelTurn": [
+                    "parts": [
+                        ["inlineData": ["mimeType": "audio/pcm;rate=24000", "data": pcmSampleBytes.base64EncodedString()]]
+                    ]
+                ]
+            ],
+            "toolCall": [
+                "functionCalls": [
+                    ["id": "tc_42", "name": "log_workout", "args": ["title": "Press banca", "duration_min": 40]]
+                ]
+            ]
+        ]
+        let parsed = LiveVoiceCallProtocol.parseServerEvent(from: complexFrame)
+        XCTAssertTrue(parsed.setupComplete)
+        XCTAssertEqual(parsed.goAwayTimeLeft, "45s")
+        XCTAssertTrue(parsed.interrupted)
+        XCTAssertTrue(parsed.turnComplete)
+        XCTAssertEqual(parsed.inputTranscriptDelta, "Apúntame press banca")
+        XCTAssertEqual(parsed.outputTranscriptDelta, "Listo, registrado.")
+        XCTAssertEqual(parsed.audioChunks24k.count, 1)
+        XCTAssertEqual(parsed.audioChunks24k.first, pcmSampleBytes)
+        XCTAssertEqual(parsed.toolCalls.count, 1)
+        XCTAssertEqual(parsed.toolCalls.first?.name, "log_workout")
+        XCTAssertTrue(parsed.toolCalls.first?.argsJson.contains("Press banca") == true)
+
+        // 5. Int16 LE PCM -> Float32 AVAudioPCMBuffer conversion
+        let fmt24k = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false))
+        let converted = try XCTUnwrap(LiveVoiceCallProtocol.convertInt16PcmToFloat32Buffer(pcmData: pcmSampleBytes, format: fmt24k))
+        XCTAssertEqual(converted.buffer.frameLength, 4)
+        XCTAssertGreaterThan(converted.rms, 0.05)
+
+        // 6. Persisting Live Call transcript into chat + thread history preserves applied actions
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_v170_call_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+
+        let sampleAction = CoachAppliedAction(
+            id: "act_call_1",
+            icon: "dumbbell.fill",
+            badgeColorHex: 0x3BD671,
+            title: "Entreno registrado",
+            detail: "Press banca · 4×8"
+        )
+        store.appendLiveCallTranscriptToChat(
+            entries: [
+                LiveCallTranscriptEntry(id: "u1", isUser: true, text: "Registra press banca 4 por 8", timestampLabel: "19:10"),
+                LiveCallTranscriptEntry(id: "a1", isUser: false, text: "Hecho, ya tienes el press banca guardado.", timestampLabel: "19:10", appliedActions: [sampleAction])
+            ],
+            modeLabel: "Gemini Live · gemini-4-live",
+            durationSeconds: 74
+        )
+        XCTAssertEqual(store.coachMessages.count, 2)
+        XCTAssertEqual(store.coachMessages[1].verdictTitle, "Llamada de voz (01:14)")
+        XCTAssertEqual(store.coachMessages[1].modelUsed, "Gemini Live · gemini-4-live")
+        XCTAssertEqual(store.coachMessages[1].appliedActions.first?.id, "act_call_1")
+        XCTAssertEqual(store.coachThreads.first?.messages.count, 2)
     }
 }

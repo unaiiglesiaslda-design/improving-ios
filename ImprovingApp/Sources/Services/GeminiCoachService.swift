@@ -73,6 +73,46 @@ actor GeminiCoachService {
     let apiRevision = "2026-05-20"
     let keylessEndpoint = "https://text.pollinations.ai/openai"
     var discoveredModelsByKeyHash: [Int: [String]] = [:]
+    var discoveredLiveModelsByKeyHash: [Int: [String]] = [:]
+
+    /// Ranks discovered Gemini models supporting real-time bidirectional Live Audio (`bidiGenerateContent`),
+    /// prioritizing unified `gemini-4-live` first and excluding translate/transcribe specialized endpoints.
+    nonisolated static func rankLiveAudioModels(_ rawEntries: [(name: String, methods: [String])]) -> [String] {
+        var names: [String] = []
+        var seen = Set<String>()
+        for entry in rawEntries {
+            guard entry.methods.contains("bidiGenerateContent") else { continue }
+            let clean = entry.name.hasPrefix("models/") ? String(entry.name.dropFirst(7)) : entry.name
+            let low = clean.lowercased()
+            guard low.hasPrefix("gemini-") else { continue }
+            if low.contains("translate") || low.contains("transcribe") || low.contains("extended-thinking") { continue }
+            if seen.insert(clean).inserted {
+                names.append(clean)
+            }
+        }
+        func liveScore(_ m: String) -> Int {
+            let low = m.lowercased()
+            if low == "gemini-4-live" { return 120 }
+            if low.hasPrefix("gemini-4") && low.contains("live") { return 115 }
+            if low.hasPrefix("gemini-3.8") && low.contains("live") { return 105 }
+            if low.hasPrefix("gemini-3.5") && low.contains("live") { return 100 }
+            if low.hasPrefix("gemini-3.1") && low.contains("live") { return 95 }
+            if low.hasPrefix("gemini-3") && low.contains("live") { return 90 }
+            if low.contains("native-audio") && low.contains("2.5") { return 85 }
+            if low.contains("native-audio") { return 80 }
+            if low.contains("live") { return 70 }
+            return 50
+        }
+        return names.sorted { a, b in
+            let pa = liveScore(a)
+            let pb = liveScore(b)
+            if pa != pb { return pa > pb }
+            let aPrev = a.contains("preview") || a.contains("exp")
+            let bPrev = b.contains("preview") || b.contains("exp")
+            if aPrev != bPrev { return !aPrev }
+            return a > b
+        }
+    }
 
     /// Ranks raw Gemini API `/v1beta/models` identifiers, keeping only active text-generation Gemini models
     /// (filtering out embedding/image/video/tts/audio/robotics/gemma models) with newest Flash models first!
@@ -261,10 +301,39 @@ actor GeminiCoachService {
             if !ranked.isEmpty {
                 discoveredModelsByKeyHash[keyHash] = ranked
             }
+            let liveRanked = Self.rankLiveAudioModels(rawEntries)
+            if !liveRanked.isEmpty {
+                discoveredLiveModelsByKeyHash[keyHash] = liveRanked
+            }
             return ranked
         } catch {
             return []
         }
+    }
+
+    /// Resolves prioritized Gemini Live API (`BidiGenerateContent`) candidate models for real-time voice calls.
+    func resolveLiveAudioModels(apiKey: String, forceDiscovery: Bool = false) async -> [String] {
+        let cleanKey = Self.sanitizeApiKey(apiKey)
+        guard !cleanKey.isEmpty else { return [] }
+        let keyHash = cleanKey.hashValue
+        if forceDiscovery || discoveredLiveModelsByKeyHash[keyHash] == nil {
+            _ = await discoverAvailableModels(apiKey: cleanKey, forceRefresh: true)
+        }
+        let discovered = discoveredLiveModelsByKeyHash[keyHash] ?? []
+        let staticFallbacks = [
+            "gemini-4-live",
+            "gemini-3.1-flash-live-preview",
+            "gemini-2.5-flash-native-audio-preview-12-2025",
+            "gemini-2.5-flash-native-audio-preview-09-2025"
+        ]
+        var combined: [String] = []
+        var seen = Set<String>()
+        for m in discovered + staticFallbacks {
+            if !m.isEmpty && seen.insert(m).inserted {
+                combined.append(m)
+            }
+        }
+        return combined
     }
 
     func resolveCandidateModels(apiKey: String, selectedModel: String, forceDiscovery: Bool = false) async -> [String] {

@@ -19,6 +19,7 @@ struct AskBevelScreen: View {
     @State private var showMemorySheet: Bool = false
     @State private var showPersonalityArchiveSheet: Bool = false
     @State private var personalitySheetInitialTab: Int = 0
+    @State private var showLiveVoiceCall: Bool = false
     @State private var copiedMessageId: String? = nil
     @State private var dictationBasePrefix: String = ""
     @StateObject private var speechRecognizer = SpeechDictationController()
@@ -169,6 +170,49 @@ struct AskBevelScreen: View {
                                 .foregroundColor(BevelColors.textSecondary)
                                 .multilineTextAlignment(.center)
                                 .padding(.horizontal, 34)
+
+                            Button {
+                                launchLiveVoiceCall()
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "waveform")
+                                        .font(.system(size: 14, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .frame(width: 26, height: 26)
+                                        .background(
+                                            Circle().fill(
+                                                LinearGradient(
+                                                    colors: [BevelColors.greenPrimary, BevelColors.skyBlue],
+                                                    startPoint: .topLeading,
+                                                    endPoint: .bottomTrailing
+                                                )
+                                            )
+                                        )
+                                    Text("Iniciar llamada de voz")
+                                        .font(ImprovingFont.cardTitle(13.5))
+                                        .foregroundColor(BevelColors.textPrimary)
+                                    Image(systemName: "phone.fill")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundColor(BevelColors.greenPrimary)
+                                }
+                                .padding(.leading, 8)
+                                .padding(.trailing, 14)
+                                .padding(.vertical, 8)
+                                .background(Capsule().fill(BevelColors.glassChromeFill))
+                                .overlay(
+                                    Capsule().strokeBorder(
+                                        LinearGradient(
+                                            colors: [BevelColors.greenPrimary.opacity(0.45), BevelColors.skyBlue.opacity(0.35)],
+                                            startPoint: .leading,
+                                            endPoint: .trailing
+                                        ),
+                                        lineWidth: 1
+                                    )
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.top, 8)
+                            .accessibilityLabel("Iniciar llamada de voz en vivo con Improving IA")
                         }
                         Spacer()
                         Spacer()
@@ -487,16 +531,34 @@ struct AskBevelScreen: View {
                             .accessibilityLabel("Detener respuesta")
                         } else {
                             let canSend = !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pendingJpegData != nil
-                            Button(action: sendCurrentInput) {
-                                Image(systemName: "arrow.up")
-                                    .font(.system(size: 15, weight: .bold))
-                                    .foregroundColor(BevelColors.isDarkMode ? .black : .white)
-                                    .frame(width: 40, height: 40)
-                                    .background(Circle().fill(BevelColors.isDarkMode ? Color.white : BevelColors.floatingDarkButton))
+                            if canSend {
+                                Button(action: sendCurrentInput) {
+                                    Image(systemName: "arrow.up")
+                                        .font(.system(size: 15, weight: .bold))
+                                        .foregroundColor(BevelColors.isDarkMode ? .black : .white)
+                                        .frame(width: 40, height: 40)
+                                        .background(Circle().fill(BevelColors.isDarkMode ? Color.white : BevelColors.floatingDarkButton))
+                                }
+                                .accessibilityLabel("Enviar mensaje")
+                            } else {
+                                Button(action: launchLiveVoiceCall) {
+                                    Image(systemName: "waveform")
+                                        .font(.system(size: 16, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .frame(width: 40, height: 40)
+                                        .background(
+                                            Circle().fill(
+                                                LinearGradient(
+                                                    colors: [BevelColors.greenPrimary, BevelColors.skyBlue, BevelColors.indigoEnd],
+                                                    startPoint: .topLeading,
+                                                    endPoint: .bottomTrailing
+                                                )
+                                            )
+                                        )
+                                        .shadow(color: BevelColors.skyBlue.opacity(0.35), radius: 8, y: 2)
+                                }
+                                .accessibilityLabel("Iniciar llamada de voz en vivo")
                             }
-                            .accessibilityLabel("Enviar mensaje")
-                            .disabled(!canSend)
-                            .opacity(canSend ? 1.0 : 0.45)
                         }
                     }
                 }
@@ -553,6 +615,11 @@ struct AskBevelScreen: View {
                 },
                 onClose: { showPersonalityArchiveSheet = false }
             )
+        }
+        .fullScreenCover(isPresented: $showLiveVoiceCall) {
+            LiveVoiceCallView(store: store) {
+                showLiveVoiceCall = false
+            }
         }
         .onDisappear {
             if speechRecognizer.isRecording {
@@ -1104,6 +1171,18 @@ struct AskBevelScreen: View {
             .accessibilityLabel("Quitar mensaje")
         }
         .padding(.top, 2)
+    }
+
+    private func launchLiveVoiceCall() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        if speechRecognizer.isRecording {
+            speechRecognizer.stopRecording()
+        }
+        if voiceSynth.speakingMessageId != nil {
+            voiceSynth.stop()
+        }
+        AppHaptics.mediumImpact()
+        showLiveVoiceCall = true
     }
 
     private func sendCurrentInput() {

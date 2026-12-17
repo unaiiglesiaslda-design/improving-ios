@@ -2286,6 +2286,53 @@ extension ImprovingStore {
         persistState()
     }
 
+    func appendLiveCallTranscriptToChat(
+        entries: [LiveCallTranscriptEntry],
+        modeLabel: String,
+        durationSeconds: Int
+    ) {
+        let valid = entries.filter {
+            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !$0.appliedActions.isEmpty
+        }
+        guard !valid.isEmpty else { return }
+
+        let mins = max(durationSeconds, 0) / 60
+        let secs = max(durationSeconds, 0) % 60
+        let durationBadge = String(format: "%02d:%02d", mins, secs)
+        var markedHeader = false
+        var lastTs = ""
+
+        for entry in valid {
+            let trimmed = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let body = trimmed.isEmpty ? "Acción aplicada durante la llamada." : trimmed
+            let showCallHeader = !entry.isUser && !markedHeader
+            if showCallHeader { markedHeader = true }
+            let msg = CoachChatMessage(
+                id: entry.id,
+                isUser: entry.isUser,
+                verdictTitle: showCallHeader ? "Llamada de voz (\(durationBadge))" : nil,
+                text: body,
+                bullets: [],
+                timestampLabel: entry.timestampLabel,
+                isSuggestionChip: false,
+                modelUsed: entry.isUser ? nil : modeLabel,
+                appliedActions: entry.appliedActions,
+                isStreaming: false
+            )
+            coachMessages.append(msg)
+            lastTs = entry.timestampLabel
+        }
+
+        if lastTs.isEmpty {
+            let fmt = DateFormatter()
+            fmt.dateFormat = "HH:mm"
+            lastTs = fmt.string(from: Date())
+        }
+        syncCurrentChatIntoThreads(updatedAtLabel: lastTs)
+        updateEpisodicContinuityForActiveThread()
+        dataRevision &+= 1
+    }
+
     func syncCurrentChatIntoThreads(updatedAtLabel: String, refreshTitle: Bool = false) {
         guard !coachMessages.isEmpty else { return }
         let todayIso = isoFormatter.string(from: Date())
