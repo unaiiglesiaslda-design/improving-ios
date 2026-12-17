@@ -91,7 +91,7 @@ enum HomeSectionKind: String, CaseIterable, Codable, Identifiable, Hashable {
     }
 }
 
-struct HomeLayoutPreferences: Codable, Equatable {
+struct HomeLayoutPreferences: Codable, Equatable, Hashable {
     var sectionOrder: [HomeSectionKind] = HomeSectionKind.allCases
     var hiddenSections: [HomeSectionKind] = []
     var hiddenHealthMetrics: [HealthMetricKind] = []
@@ -2212,7 +2212,7 @@ struct CustomJournalHabit: Identifiable, Codable, Equatable, Hashable {
     var isNightHabit: Bool
 }
 
-struct SmartNotificationSettings: Codable, Equatable {
+struct SmartNotificationSettings: Codable, Equatable, Hashable {
     var journalReminderEnabled: Bool = false
     var journalReminderHour: Int = 22
     var journalReminderMinute: Int = 0
@@ -2358,6 +2358,66 @@ struct SmartNotificationSettings: Codable, Equatable {
     }
 }
 
+struct DeletedWorkoutExclusion: Codable, Equatable, Hashable, Sendable {
+    let id: String
+    let dateIso: String
+    var startEpochSec: Int64? = nil
+    var endEpochSec: Int64? = nil
+    var kcal: Int = 0
+    var hrZoneSeconds6: [Int]? = nil // [Z0, Z1, Z2, Z3, Z4, Z5]
+    var hrZoneMinutes6: [Int]? = nil // [Z0, Z1, Z2, Z3, Z4, Z5]
+
+    var resolvedZoneMinutes6: [Int] {
+        if let sec = hrZoneSeconds6, sec.count == 6, sec.reduce(0, +) > 0 {
+            return sec.map { Int((Double(max($0, 0)) / 60.0).rounded()) }
+        }
+        if let min6 = hrZoneMinutes6, min6.count == 6 {
+            return min6.map { max($0, 0) }
+        }
+        return [0, 0, 0, 0, 0, 0]
+    }
+
+    var epochSpan: ClosedRange<Int64>? {
+        guard let s = startEpochSec, let e = endEpochSec, e > s else { return nil }
+        return s...e
+    }
+}
+
+struct CoachAppSettingsSnapshot: Codable, Equatable, Hashable {
+    var isDarkMode: Bool
+    var visibleTabs: [MainTab]
+    var homeLayout: HomeLayoutPreferences
+    var userProfile: UserPhysiologyProfile
+    var globalGoalMode: GlobalGoalMode
+    var sleepGoalPct: Int
+    var autoDeloadModeActive: Bool
+    var dynamicStrainNutritionEnabled: Bool
+    var customNutritionGoals: CustomNutritionGoals
+    var coachPersonalityTone: CoachPersonalityTone
+    var coachDetailLevel: CoachDetailLevel
+    var coachAIEngine: CoachAIEngine
+    var coachAutoMemoryMode: CoachAutoMemoryMode
+    var voiceReadoutAutoEnabled: Bool
+    var redactPIIFromAI: Bool
+    var dualSensorFusionMode: DualSensorFusionMode
+    var autoSensorModeSwitchingEnabled: Bool
+    var hrvCalculationMethod: HRVCalculationMethod
+    var useMindfulMorningHrv: Bool
+    var whoopWearPlacementMode: WhoopWearPlacementMode
+    var whoopBroadcastHrEnabled: Bool
+    var whoopFirmwareAlarmSyncEnabled: Bool
+    var whoopWorkoutHapticsEnabled: Bool
+    var whoopCircadianDlmoHapticEnabled: Bool
+    var smartAlarmEnabled: Bool
+    var notificationSettings: SmartNotificationSettings
+    var hiddenJournalHabitIds: [String]
+    var weatherCityName: String
+    var calendarSyncEnabled: Bool
+    var calendarPrivacyMode: CalendarPrivacyMode
+    var calendarAllowCoachWrites: Bool
+    var cycleTrackingSettings: CycleTrackingSettings
+}
+
 enum CoachUndoPayload: Codable, Equatable, Hashable {
     case deleteMeal(mealId: String, dateIso: String)
     case restoreMeal(meal: NutritionMealItem, dateIso: String, removeFromDateIso: String?)
@@ -2368,6 +2428,8 @@ enum CoachUndoPayload: Codable, Equatable, Hashable {
     case deleteCustomHabit(habitId: String)
     case deleteWorkout(workoutId: String, dateIso: String)
     case restoreWorkout(workout: EffortEventItem, dateIso: String)
+    case restoreDeletedWorkout(workout: EffortEventItem, dateIso: String, exclusion: DeletedWorkoutExclusion?, previousStrengthLogs: [StrengthLoggedSet])
+    case restoreEditedWorkout(previousWorkout: EffortEventItem, previousDateIso: String, movedToDateIso: String?, previousStrengthLogs: [StrengthLoggedSet])
     case restoreBodyMeasurement(dateIso: String, prevWeight: Double?, prevFat: Double?, prevLean: Double?, prevSys: Int?, prevDia: Int?)
     case deleteRoutine(routineId: String)
     case restoreRoutine(routine: WorkoutRoutineTemplate)
@@ -2376,6 +2438,7 @@ enum CoachUndoPayload: Codable, Equatable, Hashable {
     case restoreGoalAndSleepMode(goalMode: GlobalGoalMode, sleepGoalPct: Int, autoDeload: Bool? = nil)
     case restoreGoalEventPlan(previous: GoalEventPlan?)
     case deleteCalendarEvent(eventId: String, title: String)
+    case restoreAppSettings(snapshot: CoachAppSettingsSnapshot)
 }
 
 struct CoachSuggestedMealOption: Identifiable, Codable, Equatable, Hashable {
@@ -2454,11 +2517,13 @@ struct CoachAppliedAction: Identifiable, Codable, Equatable, Hashable {
     var isUndone: Bool = false
     var undoPayload: CoachUndoPayload? = nil
     var launchedRoutineId: String? = nil
+    var openedWorkoutId: String? = nil
+    var openedWorkoutDateIso: String? = nil
     var suggestedMeals: [CoachSuggestedMealOption] = []
     var simulationResult: WhatIfSimulationResult? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, icon, badgeColorHex, title, detail, isUndone, undoPayload, launchedRoutineId, suggestedMeals, simulationResult
+        case id, icon, badgeColorHex, title, detail, isUndone, undoPayload, launchedRoutineId, openedWorkoutId, openedWorkoutDateIso, suggestedMeals, simulationResult
     }
 
     init(
@@ -2470,6 +2535,8 @@ struct CoachAppliedAction: Identifiable, Codable, Equatable, Hashable {
         isUndone: Bool = false,
         undoPayload: CoachUndoPayload? = nil,
         launchedRoutineId: String? = nil,
+        openedWorkoutId: String? = nil,
+        openedWorkoutDateIso: String? = nil,
         suggestedMeals: [CoachSuggestedMealOption] = [],
         simulationResult: WhatIfSimulationResult? = nil
     ) {
@@ -2481,6 +2548,8 @@ struct CoachAppliedAction: Identifiable, Codable, Equatable, Hashable {
         self.isUndone = isUndone
         self.undoPayload = undoPayload
         self.launchedRoutineId = launchedRoutineId
+        self.openedWorkoutId = openedWorkoutId
+        self.openedWorkoutDateIso = openedWorkoutDateIso
         self.suggestedMeals = suggestedMeals
         self.simulationResult = simulationResult
     }
@@ -2495,6 +2564,8 @@ struct CoachAppliedAction: Identifiable, Codable, Equatable, Hashable {
         isUndone = try c.decodeIfPresent(Bool.self, forKey: .isUndone) ?? false
         undoPayload = try c.decodeIfPresent(CoachUndoPayload.self, forKey: .undoPayload)
         launchedRoutineId = try c.decodeIfPresent(String.self, forKey: .launchedRoutineId)
+        openedWorkoutId = try c.decodeIfPresent(String.self, forKey: .openedWorkoutId)
+        openedWorkoutDateIso = try c.decodeIfPresent(String.self, forKey: .openedWorkoutDateIso)
         suggestedMeals = try c.decodeIfPresent([CoachSuggestedMealOption].self, forKey: .suggestedMeals) ?? []
         simulationResult = try c.decodeIfPresent(WhatIfSimulationResult.self, forKey: .simulationResult)
     }
@@ -2606,7 +2677,7 @@ enum BiologicalSexOption: String, CaseIterable, Codable {
     }
 }
 
-struct UserPhysiologyProfile: Codable, Equatable {
+struct UserPhysiologyProfile: Codable, Equatable, Hashable {
     var userName: String = ""
     var lastName: String = ""
     var birthDateIso: String? = nil // yyyy-MM-dd

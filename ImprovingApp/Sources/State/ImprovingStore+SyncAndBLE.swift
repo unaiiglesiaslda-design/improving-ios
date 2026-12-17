@@ -996,7 +996,8 @@ extension ImprovingStore {
             isWhoopOffloadInFlight: whoopOffloadingHistory,
             bypassMorningLock: bypassMorningLock,
             whoopPlacement: effectiveWhoopPlacement,
-            deletedWorkoutIds: deletedWorkoutIds
+            deletedWorkoutIds: deletedWorkoutIds,
+            deletedWorkoutExclusions: Array(deletedWorkoutExclusions.values)
         )
     }
 

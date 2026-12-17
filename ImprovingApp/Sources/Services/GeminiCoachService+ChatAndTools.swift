@@ -37,7 +37,9 @@ extension GeminiCoachService {
         CÓMO CONVERSAR Y ACTUAR DENTRO DE LA APP:
         - \(continuityRule)
         - Si te pregunta sobre entrenamiento, sueño, comida, salir de fiesta, suplementos, molestias, horarios o cualquier tema cotidiano o deportivo, responde con naturalidad, criterio real y cercanía.
-        - TIENES CAPACIDAD REAL PARA PLANIFICAR, SIMULAR, REGISTRAR, EDITAR Y BORRAR DATOS EN IMPROVING mediante tus 20 herramientas (`log_meal`, `edit_meal`, `delete_meal`, `add_quick_nutrient`, `update_nutrition_goals`, `set_journal_habit`, `set_journal_note_and_mood`, `create_custom_habit`, `log_workout`, `edit_or_delete_workout`, `log_body_measurement`, `save_coach_memory`, `create_strength_routine`, `propose_macro_meals`, `manage_coach_memory`, `update_strength_routine`, `set_goal_and_sleep_mode`, `simulate_what_if_scenario`, `generate_weekly_microcycle`, `schedule_calendar_block`).
+        - TIENES CAPACIDAD REAL PARA PLANIFICAR, SIMULAR, REGISTRAR, EDITAR, BORRAR DATOS Y CONFIGURAR TODA LA APP EN IMPROVING mediante tus 21 herramientas (`log_meal`, `edit_meal`, `delete_meal`, `add_quick_nutrient`, `update_nutrition_goals`, `set_journal_habit`, `set_journal_note_and_mood`, `create_custom_habit`, `log_workout`, `edit_or_delete_workout`, `log_body_measurement`, `save_coach_memory`, `create_strength_routine`, `propose_macro_meals`, `manage_coach_memory`, `update_strength_routine`, `set_goal_and_sleep_mode`, `simulate_what_if_scenario`, `generate_weekly_microcycle`, `schedule_calendar_block`, `configure_app_settings`).
+        - CREACIÓN, EDICIÓN COMPLETA Y ELIMINACIÓN DE ENTRENAMIENTOS (`log_workout` y `edit_or_delete_workout`): Puedes crear entrenamientos desde cero (con título, horario, ejercicios libres, series, repeticiones o duración en segundos, pesos en kg, tipo de serie y grupos musculares exactos con porcentajes que sumen 100) O editar cualquier entreno existente en `entrenamientos_hoy` o `entrenamientos_ultimos_7d` (añadir/editar/eliminar ejercicios, añadir/editar/quitar series concretas, reasignar grupos musculares, cambiar hora/fecha/RPE/notas). Deja siempre `attach_recorded_hr: true` cuando el usuario mencione un horario o pida la FC de ese momento para extraer automáticamente la FC real registrada por WHOOP, Apple Watch o Helio Strap (NUNCA inventes una FC si la herramienta devuelve `hr_attached: false`). Si pide borrar/eliminar un entrenamiento, llama a `edit_or_delete_workout` con `delete: true`: esto elimina el entreno, sus series, sus zonas de FC, sus calorías activas y recalcula al instante el Esfuerzo diario y la Batería Corporal.
+        - CONTROL TOTAL DE AJUSTES Y PERSONALIZACIÓN DE LA APP (`configure_app_settings`): Revisa `ajustes_app_actuales` y aplica directamente cualquier personalización que pida \(name): modo oscuro/claro, pestañas visibles, diseño de Inicio (modo compacto, orden y ocultar/mostrar tarjetas o métricas del Monitor de salud), perfil y calibración física, objetivo global/sueño/descarga/nutrición dinámica/macros, personalidad/detalle/motor/memoria/voz/privacidad del Coach, modo de fusión de sensores/protocolo VFC/WHOOP (muñeca o bíceps, hápticas, broadcast, auto-entrenos), alarma inteligente (hora, ventana, modo, vibración, días) y recordatorios, hábitos visibles/ocultos del Diario, ciudad del clima, calendario o seguimiento de ciclo. Siempre existe botón Deshacer en 1 toque.
         - AGENDA Y CALENDARIO (`agenda_y_calendario`): Cuando esté presente, úsalo para contextualizar estrés diurno (reuniones/viajes), buscar el hueco real más realista para entrenar (`mejor_hueco_entreno_hoy`), anticipar madrugones de mañana (`madrugon_manana`) y ajustar tu consejo de descanso. Solo llama a `schedule_calendar_block` si \(name) te pide explícitamente agendar/reservar un entreno o descanso en su calendario y `permite_escribir_bloques` es true.
         - PLANIFICACIÓN EJECUTABLE DE ENTRENOS CON PESOS REALES: Cuando \(name) te pida crear o editar una rutina de fuerza, revisa `metricas_hoy.recuperacion_pct`, `frescura_muscular`, `marcas_fuerza_reales` (sus pesos reales y 1RM estimados), `rutinas_guardadas` y sus lesiones/equipo en `diario_hoy.memoria_largo_plazo_usuario`. Llama a `create_strength_routine` (para una nueva) o `update_strength_routine` (para modificar una existente).
         - PLANIFICACIÓN EJECUTABLE DE COMIDAS PERSONALIZADAS: Cuando pida qué cenar/comer para clavar macros, revisa `nutricion_hoy.macros_restantes_hoy`, `nutricion_dinamica_strain`, `platos_habituales_usuario` (prioriza alimentos que ya suele comer) e intolerancias en memoria, y llama a `propose_macro_meals`.
@@ -98,6 +100,10 @@ extension GeminiCoachService {
                 let actRecap = msg.appliedActions.map { act -> String in
                     var line = "\(act.title): \(act.detail)"
                     if let rId = act.launchedRoutineId { line += " [routine_id=\(rId)]" }
+                    if let wId = act.openedWorkoutId {
+                        let dPart = act.openedWorkoutDateIso.map { ", date=\($0)" } ?? ""
+                        line += " [workout_id=\(wId)\(dPart)]"
+                    }
                     if !act.suggestedMeals.isEmpty {
                         let opts = act.suggestedMeals.map { "\($0.title) (\($0.kcal) kcal, \($0.proteinG)g P)" }.joined(separator: "; ")
                         line += " [opciones=\(opts)]"
@@ -328,38 +334,195 @@ extension GeminiCoachService {
         ],
         [
             "name": "log_workout",
-            "description": "Registra un entrenamiento nuevo en Fitness y recalcula el Esfuerzo diario.",
+            "description": "Crea un entrenamiento completo desde cero en Fitness (cardio o fuerza con ejercicios libres, series, pesos, repeticiones/tiempo, grupos musculares y adjuntando automáticamente la FC real registrada por el reloj/banda en esa franja horaria) y recalcula Esfuerzo, carga muscular y Batería Corporal.",
             "parameters": [
                 "type": "OBJECT",
                 "properties": [
-                    "title": ["type": "STRING", "description": "Nombre del entrenamiento (ej. Pádel, Gimnasio, Carrera)"],
+                    "title": ["type": "STRING", "description": "Nombre del entrenamiento (ej. Fuerza Empuje, Pierna, Pádel, Carrera)"],
                     "category": ["type": "STRING", "description": "Fuerza, Cardio, Carrera, Ciclismo, Natación, Movilidad o Deporte"],
-                    "duration_min": ["type": "INTEGER", "description": "Duración en minutos"],
-                    "start_time_hhmm": ["type": "STRING", "description": "Hora de inicio HH:mm (opcional)"],
-                    "kcal": ["type": "INTEGER", "description": "Calorías quemadas (opcional, se estima si falta)"],
-                    "avg_hr_bpm": ["type": "INTEGER", "description": "FC media en ppm si el usuario la indica"],
+                    "date_iso": ["type": "STRING", "description": "Fecha yyyy-MM-dd, 'hoy' o 'ayer' (opcional; por defecto la fecha seleccionada)"],
+                    "start_time_hhmm": ["type": "STRING", "description": "Hora de inicio HH:mm (ej. 18:00). Úsala siempre que el usuario la diga para extraer la FC real de ese tramo"],
+                    "end_time_hhmm": ["type": "STRING", "description": "Hora de fin HH:mm opcional (si se indica junto a start_time_hhmm calcula duración exacta)"],
+                    "duration_min": ["type": "INTEGER", "description": "Duración en minutos (opcional si se indican start_time_hhmm y end_time_hhmm o ejercicios)"],
+                    "kcal": ["type": "INTEGER", "description": "Calorías quemadas (opcional; si se omite se usan calorías reales del wearable o cálculo por FC real)"],
+                    "avg_hr_bpm": ["type": "INTEGER", "description": "FC media manual en ppm SOLO si el usuario la dicta explícitamente"],
+                    "attach_recorded_hr": ["type": "BOOLEAN", "description": "true por defecto: busca y adjunta la curva real de FC y zonas Karvonen grabadas por WHOOP / Apple Watch / Helio Strap en esa franja horaria"],
                     "distance_km": ["type": "NUMBER", "description": "Distancia en km si aplica"],
-                    "date_iso": ["type": "STRING", "description": "Fecha yyyy-MM-dd (opcional)"]
+                    "elevation_m": ["type": "NUMBER", "description": "Desnivel positivo en metros si aplica"],
+                    "rpe": ["type": "INTEGER", "description": "Esfuerzo percibido RPE del 1 al 10"],
+                    "notes": ["type": "STRING", "description": "Notas o sensaciones del entrenamiento"],
+                    "target_muscles": [
+                        "type": "ARRAY",
+                        "description": "Lista opcional de grupos musculares trabajados (ej. Pectorales, Hombros, Tríceps, Dorsales, Cuádriceps, Isquiotibiales, Glúteos, Bíceps, Abdominales, Pantorrillas, Espalda alta, Lumbares, Trapecio, Antebrazo)",
+                        "items": ["type": "STRING"]
+                    ],
+                    "exercises": [
+                        "type": "ARRAY",
+                        "description": "Ejercicios realizados en la sesión con sus series y reparto muscular biomecánico",
+                        "items": [
+                            "type": "OBJECT",
+                            "properties": [
+                                "name": ["type": "STRING", "description": "Nombre del ejercicio en español"],
+                                "tracking_mode": ["type": "STRING", "description": "'reps' (por defecto) o 'time' para isométricos/planchas/carries"],
+                                "sets_count": ["type": "INTEGER", "description": "Atajo: número de series iguales si no se detalla el array sets"],
+                                "reps": ["type": "INTEGER", "description": "Atajo: repeticiones por serie si todas son iguales"],
+                                "weight_kg": ["type": "NUMBER", "description": "Atajo: peso en kg si todas son iguales (0 para peso corporal)"],
+                                "duration_sec": ["type": "INTEGER", "description": "Atajo: segundos por serie para modo 'time'"],
+                                "set_kind": ["type": "STRING", "description": "effective, warmup, drop_set o superset"],
+                                "sets": [
+                                    "type": "ARRAY",
+                                    "description": "Detalle serie a serie (úsalo cuando cambien pesos, reps o tipos de serie)",
+                                    "items": [
+                                        "type": "OBJECT",
+                                        "properties": [
+                                            "weight_kg": ["type": "NUMBER", "description": "Peso en kg (0 si peso corporal)"],
+                                            "reps": ["type": "INTEGER", "description": "Repeticiones"],
+                                            "duration_sec": ["type": "INTEGER", "description": "Duración en segundos (para ejercicios por tiempo)"],
+                                            "set_kind": ["type": "STRING", "description": "effective, warmup, drop_set o superset"]
+                                        ]
+                                    ]
+                                ],
+                                "muscles": [
+                                    "type": "ARRAY",
+                                    "description": "Reparto muscular exacto del ejercicio (share_pct enteros que sumen 100). Si se omite se calcula automáticamente",
+                                    "items": [
+                                        "type": "OBJECT",
+                                        "properties": [
+                                            "muscle": ["type": "STRING", "description": "Grupo muscular (Pectorales, Dorsales, Hombros, Cuádriceps, Isquiotibiales, Glúteos, Bíceps, Tríceps, Abdominales, Pantorrillas, Parte superior de la espalda, Lumbares, Trapecio, Antebrazo, Oblicuos, Flexores de cadera, Aductores, Abductores, Manguito rotador, Cuello)"],
+                                            "share_pct": ["type": "INTEGER", "description": "Porcentaje de activación 1-100"],
+                                            "is_primary": ["type": "BOOLEAN", "description": "true si es músculo principal"]
+                                        ],
+                                        "required": ["muscle", "share_pct"]
+                                    ]
+                                ],
+                                "primary_muscle": ["type": "STRING", "description": "Atajo: músculo principal si no se envía muscles"],
+                                "secondary_muscles": ["type": "ARRAY", "items": ["type": "STRING"], "description": "Atajo: músculos secundarios"],
+                                "note": ["type": "STRING", "description": "Nota breve opcional del ejercicio"]
+                            ],
+                            "required": ["name"]
+                        ]
+                    ]
                 ],
-                "required": ["title", "duration_min"]
+                "required": ["title"]
             ]
         ],
         [
             "name": "edit_or_delete_workout",
-            "description": "Edita la hora, duración, calorías, título o elimina un entrenamiento existente.",
+            "description": "Edita cualquier aspecto de un entrenamiento existente (título, fecha, horario, duración, kcal, FC real de esa franja, RPE, notas, ejercicios completos, añadir/editar/quitar series concretas y asignar grupos musculares) O lo elimina por completo quitando su esfuerzo diario, zonas FC, calorías activas y fatiga muscular.",
             "parameters": [
                 "type": "OBJECT",
                 "properties": [
-                    "workout_id": ["type": "STRING", "description": "ID exacto del entrenamiento"],
+                    "workout_id": ["type": "STRING", "description": "ID exacto del entrenamiento desde entrenamientos_hoy, entrenamientos_ultimos_7d o acciones previas"],
                     "match_title": ["type": "STRING", "description": "Título aproximado si no hay ID"],
-                    "date_iso": ["type": "STRING", "description": "Fecha yyyy-MM-dd (opcional)"],
-                    "delete": ["type": "BOOLEAN", "description": "true para eliminar el entrenamiento"],
+                    "date_iso": ["type": "STRING", "description": "Fecha yyyy-MM-dd donde está el entrenamiento (opcional; si se omite busca en los últimos 7 días)"],
+                    "delete": ["type": "BOOLEAN", "description": "true para ELIMINAR el entrenamiento y restar su esfuerzo, zonas FC, kcal activas y carga muscular"],
                     "new_title": ["type": "STRING", "description": "Nuevo nombre"],
+                    "new_date_iso": ["type": "STRING", "description": "Nueva fecha yyyy-MM-dd para mover el entrenamiento a otro día"],
                     "new_duration_min": ["type": "INTEGER", "description": "Nueva duración en min"],
                     "new_start_time_hhmm": ["type": "STRING", "description": "Nueva hora de inicio HH:mm"],
+                    "new_end_time_hhmm": ["type": "STRING", "description": "Nueva hora de fin HH:mm"],
                     "new_kcal": ["type": "INTEGER", "description": "Nuevas kcal"],
-                    "new_avg_hr_bpm": ["type": "INTEGER", "description": "Nueva FC media"],
-                    "new_category": ["type": "STRING", "description": "Nueva categoría"]
+                    "new_avg_hr_bpm": ["type": "INTEGER", "description": "Nueva FC media manual"],
+                    "attach_recorded_hr": ["type": "BOOLEAN", "description": "true para extraer y adjuntar la FC real registrada por WHOOP/Watch/Helio en la franja del entrenamiento"],
+                    "new_category": ["type": "STRING", "description": "Nueva categoría"],
+                    "new_distance_km": ["type": "NUMBER", "description": "Nueva distancia en km"],
+                    "new_elevation_m": ["type": "NUMBER", "description": "Nuevo desnivel en m"],
+                    "rpe": ["type": "INTEGER", "description": "Nuevo RPE 1-10"],
+                    "notes": ["type": "STRING", "description": "Nueva nota/reflexión (cadena vacía para borrarla)"],
+                    "target_muscles": ["type": "ARRAY", "items": ["type": "STRING"], "description": "Asignar o sobrescribir grupos musculares del entrenamiento"],
+                    "exercises_mode": ["type": "STRING", "description": "'update_or_add' (por defecto), 'append' (añadir ejercicios/series) o 'replace' (reemplazar lista completa de ejercicios)"],
+                    "exercises": [
+                        "type": "ARRAY",
+                        "description": "Lista de ejercicios a añadir, actualizar o reemplazar (misma estructura que en log_workout)",
+                        "items": [
+                            "type": "OBJECT",
+                            "properties": [
+                                "id": ["type": "STRING", "description": "ID del ejercicio existente si se actualiza"],
+                                "name": ["type": "STRING", "description": "Nombre del ejercicio"],
+                                "tracking_mode": ["type": "STRING", "description": "'reps' o 'time'"],
+                                "sets_count": ["type": "INTEGER"],
+                                "reps": ["type": "INTEGER"],
+                                "weight_kg": ["type": "NUMBER"],
+                                "duration_sec": ["type": "INTEGER"],
+                                "set_kind": ["type": "STRING"],
+                                "sets": [
+                                    "type": "ARRAY",
+                                    "items": [
+                                        "type": "OBJECT",
+                                        "properties": [
+                                            "weight_kg": ["type": "NUMBER"],
+                                            "reps": ["type": "INTEGER"],
+                                            "duration_sec": ["type": "INTEGER"],
+                                            "set_kind": ["type": "STRING"]
+                                        ]
+                                    ]
+                                ],
+                                "muscles": [
+                                    "type": "ARRAY",
+                                    "items": [
+                                        "type": "OBJECT",
+                                        "properties": [
+                                            "muscle": ["type": "STRING"],
+                                            "share_pct": ["type": "INTEGER"],
+                                            "is_primary": ["type": "BOOLEAN"]
+                                        ],
+                                        "required": ["muscle", "share_pct"]
+                                    ]
+                                ],
+                                "primary_muscle": ["type": "STRING"],
+                                "secondary_muscles": ["type": "ARRAY", "items": ["type": "STRING"]],
+                                "note": ["type": "STRING"]
+                            ],
+                            "required": ["name"]
+                        ]
+                    ],
+                    "remove_exercises": ["type": "ARRAY", "items": ["type": "STRING"], "description": "Nombres o IDs de ejercicios a eliminar del entrenamiento"],
+                    "exercise_operations": [
+                        "type": "ARRAY",
+                        "description": "Operaciones quirúrgicas sobre ejercicios o series concretas sin reescribir todo el entreno",
+                        "items": [
+                            "type": "OBJECT",
+                            "properties": [
+                                "op": ["type": "STRING", "description": "Uno de: add_exercise, remove_exercise, rename_exercise, set_muscles, add_sets, update_set, remove_set, replace_sets"],
+                                "exercise_id": ["type": "STRING", "description": "ID del ejercicio si se conoce"],
+                                "exercise_name": ["type": "STRING", "description": "Nombre del ejercicio sobre el que operar"],
+                                "new_name": ["type": "STRING", "description": "Nuevo nombre si op es rename_exercise"],
+                                "set_index": ["type": "INTEGER", "description": "Índice 1-based de la serie (1 = primera, -1 = última) para update_set o remove_set"],
+                                "sets_count": ["type": "INTEGER", "description": "Número de series a añadir"],
+                                "weight_kg": ["type": "NUMBER", "description": "Peso en kg"],
+                                "reps": ["type": "INTEGER", "description": "Repeticiones"],
+                                "duration_sec": ["type": "INTEGER", "description": "Duración en segundos"],
+                                "set_kind": ["type": "STRING", "description": "effective, warmup, drop_set o superset"],
+                                "sets": [
+                                    "type": "ARRAY",
+                                    "items": [
+                                        "type": "OBJECT",
+                                        "properties": [
+                                            "weight_kg": ["type": "NUMBER"],
+                                            "reps": ["type": "INTEGER"],
+                                            "duration_sec": ["type": "INTEGER"],
+                                            "set_kind": ["type": "STRING"]
+                                        ]
+                                    ]
+                                ],
+                                "muscles": [
+                                    "type": "ARRAY",
+                                    "items": [
+                                        "type": "OBJECT",
+                                        "properties": [
+                                            "muscle": ["type": "STRING"],
+                                            "share_pct": ["type": "INTEGER"],
+                                            "is_primary": ["type": "BOOLEAN"]
+                                        ],
+                                        "required": ["muscle", "share_pct"]
+                                    ]
+                                ],
+                                "primary_muscle": ["type": "STRING"],
+                                "secondary_muscles": ["type": "ARRAY", "items": ["type": "STRING"]]
+                            ],
+                            "required": ["op"]
+                        ]
+                    ]
                 ]
             ]
         ],
@@ -540,6 +703,86 @@ extension GeminiCoachService {
                     "notes": ["type": "STRING", "description": "Notas breves opcionales"]
                 ],
                 "required": ["title", "start_hhmm"]
+            ]
+        ],
+        [
+            "name": "configure_app_settings",
+            "description": "Personaliza y configura cualquier ajuste de Improving al gusto del usuario (apariencia oscuro/claro, pestañas, diseño y orden de Inicio, métricas del Monitor de salud, perfil físico, objetivos, personalidad/motor/memoria/voz/privacidad del Coach IA, sensores WHOOP/Apple Watch/VFC, alarma inteligente, notificaciones, siestas, hábitos del Diario, clima, calendario y ciclo) con botón Deshacer en 1 toque. Pasa SOLO los campos que el usuario quiera cambiar.",
+            "parameters": [
+                "type": "OBJECT",
+                "properties": [
+                    "dark_mode": ["type": "BOOLEAN", "description": "true para modo oscuro, false para modo claro"],
+                    "visible_tabs": ["type": "ARRAY", "items": ["type": "STRING"], "description": "Lista exacta de pestañas visibles: Inicio, Diario, Fitness, Biología"],
+                    "show_tabs": ["type": "ARRAY", "items": ["type": "STRING"], "description": "Pestañas a mostrar"],
+                    "hide_tabs": ["type": "ARRAY", "items": ["type": "STRING"], "description": "Pestañas a ocultar"],
+                    "home_compact_mode": ["type": "BOOLEAN", "description": "true para diseño compacto en Inicio"],
+                    "home_section_order": ["type": "ARRAY", "items": ["type": "STRING"], "description": "Orden deseado de secciones de Inicio: Anillos principales, Estrés y Energía, Monitor de salud, Carga cardíaca, Nutrición, Resumen semanal, Actividad reciente"],
+                    "show_home_sections": ["type": "ARRAY", "items": ["type": "STRING"], "description": "Secciones de Inicio a mostrar"],
+                    "hide_home_sections": ["type": "ARRAY", "items": ["type": "STRING"], "description": "Secciones de Inicio a ocultar"],
+                    "show_health_metrics": ["type": "ARRAY", "items": ["type": "STRING"], "description": "Métricas a mostrar en Monitor de salud: FR, FCR, VFC, SpO2, Temperatura, Sueño"],
+                    "hide_health_metrics": ["type": "ARRAY", "items": ["type": "STRING"], "description": "Métricas a ocultar en Monitor de salud"],
+                    "reset_home_layout": ["type": "BOOLEAN", "description": "true para restablecer Inicio al diseño por defecto"],
+                    "first_name": ["type": "STRING", "description": "Nombre del usuario"],
+                    "last_name": ["type": "STRING", "description": "Apellidos del usuario"],
+                    "birth_date_iso": ["type": "STRING", "description": "Fecha de nacimiento yyyy-MM-dd"],
+                    "age_years": ["type": "NUMBER", "description": "Edad en años"],
+                    "sex": ["type": "STRING", "description": "Hombre, Mujer o No binario"],
+                    "weight_kg": ["type": "NUMBER", "description": "Peso corporal del perfil en kg"],
+                    "height_cm": ["type": "NUMBER", "description": "Altura en cm"],
+                    "body_fat_pct": ["type": "NUMBER", "description": "Porcentaje de grasa corporal"],
+                    "resting_hr_calibration_bpm": ["type": "NUMBER", "description": "FCR de calibración en ppm"],
+                    "hrv_calibration_ms": ["type": "NUMBER", "description": "VFC de calibración en ms"],
+                    "global_goal_mode": ["type": "STRING", "description": "Rendimiento, Longevidad, Definición, Volumen o Recuperación"],
+                    "sleep_goal_pct": ["type": "INTEGER", "description": "100 (Rendir), 85 (Mantener) o 70 (Mínimo)"],
+                    "auto_deload": ["type": "BOOLEAN", "description": "Activar/desactivar Semana de descarga"],
+                    "dynamic_strain_nutrition": ["type": "BOOLEAN", "description": "Activar/desactivar ajuste dinámico de macros según Esfuerzo"],
+                    "nutrition_calories_kcal": ["type": "INTEGER", "description": "Objetivo diario de calorías"],
+                    "nutrition_protein_g": ["type": "INTEGER", "description": "Objetivo diario de proteína en g"],
+                    "nutrition_carbs_g": ["type": "INTEGER", "description": "Objetivo diario de carbos en g"],
+                    "nutrition_fat_g": ["type": "INTEGER", "description": "Objetivo diario de grasas en g"],
+                    "coach_tone": ["type": "STRING", "description": "Directo, Científico, Empático o Exigente"],
+                    "coach_detail_level": ["type": "STRING", "description": "Breve, Equilibrado o Detallado"],
+                    "coach_ai_engine": ["type": "STRING", "description": "gemini, hybrid o apple_intelligence"],
+                    "coach_auto_memory_mode": ["type": "STRING", "description": "automatic, ask_before_saving o off"],
+                    "voice_readout_auto": ["type": "BOOLEAN", "description": "Activar/desactivar lectura automática en voz alta"],
+                    "redact_pii_from_ai": ["type": "BOOLEAN", "description": "Ocultar nombre, ciudad y notas privadas en consultas IA"],
+                    "dual_sensor_fusion_mode": ["type": "STRING", "description": "autoBestOfBoth (Automática), whoopPrimary (WHOOP) o appleWatchPrimary (Watch)"],
+                    "auto_sensor_mode_switching": ["type": "BOOLEAN", "description": "Cambio automático de sensor según cuál lleves puesto"],
+                    "hrv_calculation_method": ["type": "STRING", "description": "bevel, whoop o appleHealth"],
+                    "use_mindful_morning_hrv": ["type": "BOOLEAN", "description": "Usar lectura de Mindfulness matutina para VFC"],
+                    "whoop_wear_placement": ["type": "STRING", "description": "auto, wrist (Muñeca) o bicep (Bíceps)"],
+                    "whoop_broadcast_hr": ["type": "BOOLEAN", "description": "Broadcast FC Bluetooth de la WHOOP"],
+                    "whoop_firmware_alarm_sync": ["type": "BOOLEAN", "description": "Sincronizar alarma silenciosa al firmware WHOOP"],
+                    "whoop_workout_haptics": ["type": "BOOLEAN", "description": "Avisos hápticos WHOOP durante entrenos"],
+                    "whoop_circadian_dlmo_haptic": ["type": "BOOLEAN", "description": "Aviso háptico circadiano DLMO en WHOOP"],
+                    "auto_whoop_workout_detection": ["type": "BOOLEAN", "description": "Auto-detección de entrenos solo por FC WHOOP"],
+                    "smart_alarm_enabled": ["type": "BOOLEAN", "description": "Activar/desactivar alarma inteligente"],
+                    "smart_alarm_time_hhmm": ["type": "STRING", "description": "Hora límite de la alarma HH:mm (ej. 07:15)"],
+                    "smart_alarm_window_min": ["type": "INTEGER", "description": "Ventana de sueño ligero en min (0-30)"],
+                    "smart_alarm_mode": ["type": "STRING", "description": "light_sleep, sleep_goal o exact_time"],
+                    "smart_alarm_haptic_profile": ["type": "STRING", "description": "gentle_ramp, soft, standard o strong"],
+                    "smart_alarm_weekdays": ["type": "ARRAY", "items": ["type": "STRING"], "description": "Días de la semana (lunes..domingo) o vacío para todos los días"],
+                    "smart_alarm_snooze_min": ["type": "INTEGER", "description": "Minutos de posponer (1-20)"],
+                    "smart_alarm_backup_sound": ["type": "BOOLEAN", "description": "Sonido de respaldo de la alarma"],
+                    "journal_reminder_enabled": ["type": "BOOLEAN", "description": "Recordatorio diario del Diario"],
+                    "journal_reminder_time_hhmm": ["type": "STRING", "description": "Hora recordatorio Diario HH:mm"],
+                    "bedtime_reminder_enabled": ["type": "BOOLEAN", "description": "Aviso de hora de acostarse"],
+                    "bedtime_lead_min": ["type": "INTEGER", "description": "Minutos antes de dormir para avisar (10-120)"],
+                    "auto_nap_detection": ["type": "BOOLEAN", "description": "Detección automática de siestas"],
+                    "nap_notification_enabled": ["type": "BOOLEAN", "description": "Notificación al detectar una siesta"],
+                    "require_nap_confirmation": ["type": "BOOLEAN", "description": "Pedir confirmación manual antes de sumar siesta"],
+                    "workout_finished_notification": ["type": "BOOLEAN", "description": "Notificación resumen al terminar entrenamiento"],
+                    "hide_journal_habits": ["type": "ARRAY", "items": ["type": "STRING"], "description": "Hábitos del Diario a ocultar"],
+                    "show_journal_habits": ["type": "ARRAY", "items": ["type": "STRING"], "description": "Hábitos del Diario a mostrar"],
+                    "weather_city": ["type": "STRING", "description": "Ciudad para contexto meteorológico"],
+                    "calendar_sync_enabled": ["type": "BOOLEAN", "description": "Activar/desactivar sincronización de calendario"],
+                    "calendar_privacy_mode": ["type": "STRING", "description": "fullTitles, categoriesOnly o disabled"],
+                    "calendar_allow_coach_writes": ["type": "BOOLEAN", "description": "Permitir que el Coach agende bloques en tu calendario"],
+                    "cycle_tracking_enabled": ["type": "BOOLEAN", "description": "Activar/desactivar seguimiento de ciclo"],
+                    "cycle_last_period_iso": ["type": "STRING", "description": "Inicio del último periodo yyyy-MM-dd"],
+                    "cycle_length_days": ["type": "INTEGER", "description": "Duración del ciclo en días (21-45)"],
+                    "cycle_period_duration_days": ["type": "INTEGER", "description": "Duración del periodo en días (2-10)"]
+                ]
             ]
         ]
     ]

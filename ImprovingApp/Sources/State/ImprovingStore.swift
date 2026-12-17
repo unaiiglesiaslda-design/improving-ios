@@ -224,6 +224,7 @@ final class ImprovingStore {
         var calendarAllowCoachWrites: Bool? = nil
         var calendarContextSnapshot: CalendarContextSnapshot? = nil
         var deletedWorkoutIds: [String]? = nil
+        var deletedWorkoutExclusions: [DeletedWorkoutExclusion]? = nil
         var calendarSelectionExplicitlyEmpty: Bool? = nil
     }
 
@@ -632,6 +633,7 @@ final class ImprovingStore {
     @ObservationIgnored var lastWhoopRealtimeRrEpoch: Double = 0
     @ObservationIgnored var inboxRetryCountBySignature: [String: Int] = [:]
     var deletedWorkoutIds: Set<String> = []
+    var deletedWorkoutExclusions: [String: DeletedWorkoutExclusion] = [:]
     var calendarSelectionExplicitlyEmpty: Bool = false
     @ObservationIgnored var whoopAlarmDisarmPending: Bool = UserDefaults.standard.bool(forKey: "improving_whoop_alarm_disarm_pending_v1") {
         didSet {

@@ -27,6 +27,7 @@ extension DualSensorFusionEngine {
         let nowEpoch: Double
         let whoopPlacement: WhoopEffectivePlacement
         let deletedWorkoutIds: Set<String>
+        let deletedWorkoutExclusions: [DeletedWorkoutExclusion]
 
         init(
             profile: UserPhysiologyProfile,
@@ -48,7 +49,8 @@ extension DualSensorFusionEngine {
             bypassMorningLock: Bool = false,
             nowEpoch: Double = Date().timeIntervalSince1970,
             whoopPlacement: WhoopEffectivePlacement = .wrist,
-            deletedWorkoutIds: Set<String> = []
+            deletedWorkoutIds: Set<String> = [],
+            deletedWorkoutExclusions: [DeletedWorkoutExclusion] = []
         ) {
             self.profile = profile
             self.fusionMode = fusionMode
@@ -70,6 +72,7 @@ extension DualSensorFusionEngine {
             self.nowEpoch = nowEpoch
             self.whoopPlacement = whoopPlacement
             self.deletedWorkoutIds = deletedWorkoutIds
+            self.deletedWorkoutExclusions = deletedWorkoutExclusions
         }
     }
 
@@ -429,6 +432,19 @@ extension DualSensorFusionEngine {
             )
 
             // 2. Run Dual-Sensor Fusion when WHOOP cache exists for today/overnight; otherwise run pure-Watch M1 + M3 Stress!
+            let dayExclusions = config.deletedWorkoutExclusions.filter { $0.dateIso == iso }
+            let activeExcludedSpans: [ClosedRange<Int64>] = dayExclusions.compactMap { ex -> ClosedRange<Int64>? in
+                guard let span = ex.epochSpan else { return nil }
+                // Only exclude span if no active surviving workout replaces that time window
+                let replacedBySurviving = d.workouts.contains { w in
+                    guard let ws = w.startEpochSec else { return false }
+                    let we = ws + Int64(max(w.totalDurationSec ?? (w.durationMin * 60), 60))
+                    let ov = min(span.upperBound, we) - max(span.lowerBound, ws)
+                    let dur = max(span.upperBound - span.lowerBound, 60)
+                    return ov > 0 && Double(ov) >= Double(dur) * 0.45
+                }
+                return replacedBySurviving ? nil : span
+            }
             if hasWhoopTodayOrOvernight {
                 let isWhoop5Day = (whoopCacheByDate[iso]?.deviceFamilyRaw == "whoop5") || (prevIso.flatMap { whoopCacheByDate[$0]?.deviceFamilyRaw } == "whoop5")
                 let tempPool = isWhoop5Day ? priorWhoop5TempRaw : priorWhoop4TempRaw
@@ -467,7 +483,8 @@ extension DualSensorFusionEngine {
                     nowEpoch: config.nowEpoch,
                     hasRecentWatchSleepHistory: hasRecentWatchSleepHistory,
                     whoopPlacement: config.whoopPlacement,
-                    autoWhoopWorkoutDetectionEnabled: config.autoWhoopWorkoutDetectionEnabled
+                    autoWhoopWorkoutDetectionEnabled: config.autoWhoopWorkoutDetectionEnabled,
+                    excludedWorkoutSpans: activeExcludedSpans
                 )
             } else {
                 // HealthKit-only day (Apple Watch or Amazfit Helio Strap via Zepp): annotate per-vital labels, honor Morning Lock,
@@ -654,6 +671,50 @@ extension DualSensorFusionEngine {
 
             if !config.deletedWorkoutIds.isEmpty {
                 d.workouts.removeAll { config.deletedWorkoutIds.contains($0.id) }
+            }
+            if !dayExclusions.isEmpty {
+                // Prevent auto-detected WHOOP workouts from resurrecting a deleted workout's time window
+                d.workouts.removeAll { wk in
+                    guard wk.id.hasPrefix("wh_ble_wk_") || wk.id.hasPrefix("whoop_ble_"),
+                          let ws = wk.startEpochSec else { return false }
+                    let we = ws + Int64(max(wk.totalDurationSec ?? (wk.durationMin * 60), 60))
+                    return activeExcludedSpans.contains { span in
+                        let ov = min(span.upperBound, we) - max(span.lowerBound, ws)
+                        let dur = max(we - ws, 60)
+                        return ov > 0 && Double(ov) >= Double(dur) * 0.40
+                    }
+                }
+                // Subtract unreplaced deleted workout activeKcal (and Watch-only HR zones) so Strain stays clean across re-syncs!
+                for ex in dayExclusions {
+                    let isReplaced: Bool = {
+                        guard let span = ex.epochSpan else { return false }
+                        return d.workouts.contains { w in
+                            guard let ws = w.startEpochSec else { return false }
+                            let we = ws + Int64(max(w.totalDurationSec ?? (w.durationMin * 60), 60))
+                            let ov = min(span.upperBound, we) - max(span.lowerBound, ws)
+                            let dur = max(span.upperBound - span.lowerBound, 60)
+                            return ov > 0 && Double(ov) >= Double(dur) * 0.45
+                        }
+                    }()
+                    guard !isReplaced else { continue }
+                    if ex.kcal > 0, let curAct = d.activeKcal {
+                        d.activeKcal = max(curAct - ex.kcal, 0)
+                    }
+                    if !hasWhoopTodayOrOvernight {
+                        let rmZ6 = ex.resolvedZoneMinutes6
+                        if rmZ6.reduce(0, +) > 0 {
+                            if let curZ0 = d.hrZone0Minutes {
+                                let nextZ0 = max(curZ0 - rmZ6[0], 0)
+                                d.hrZone0Minutes = nextZ0 > 0 ? nextZ0 : nil
+                            }
+                            if d.hrZoneMinutes.count >= 5 {
+                                d.hrZoneMinutes = (0..<5).map { idx in
+                                    max(d.hrZoneMinutes[idx] - rmZ6[idx + 1], 0)
+                                }
+                            }
+                        }
+                    }
+                }
             }
             d.workouts = d.workouts.map { w in
                 if let prev = existingById[w.id] {

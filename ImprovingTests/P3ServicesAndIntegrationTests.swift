@@ -5392,4 +5392,300 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(resDay.fusionProvenance?.sleepSource, "Amazfit Helio Strap")
         XCTAssertEqual(resDay.fusionProvenance?.hrvSource, "Amazfit Helio Strap")
     }
+
+    @MainActor
+    func testCoachCreateAndEditWorkoutWithExercisesMusclesAndRealHr() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_coach_wk_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+
+        let iso = "2026-12-17"
+        let cal = Calendar.current
+        let dayDt = try XCTUnwrap(AppFormatters.parseIsoDay(iso, calendar: cal))
+        let dayStart = Int64(cal.startOfDay(for: dayDt).timeIntervalSince1970)
+
+        // Seed real WHOOP BLE 5-min bins for 18:00 - 19:00 (minuteOfDay 1080...1135)
+        var binsMap: [Int: WhoopBleFiveMinBin] = [:]
+        for mod in stride(from: 1080, through: 1135, by: 5) {
+            let ep = dayStart + Int64(mod * 60)
+            let bin = WhoopBleFiveMinBin(
+                minuteOfDay: mod,
+                epochSec: ep,
+                avgHrBpm: 142.0,
+                minHrBpm: 126.0,
+                maxHrBpm: 162.0,
+                hrSampleCount: 300,
+                isHistoricalAuthoritative: true,
+                hrBpm5HistogramSec: [140: 300],
+                minuteHrValues: [0: 138.0, 1: 141.0, 2: 144.0, 3: 146.0, 4: 141.0]
+            )
+            binsMap[mod] = bin
+        }
+        store.whoopSensorCacheByDate[iso] = WhoopBleDailySensorCache(
+            dateIso: iso,
+            deviceFamilyRaw: "whoop4",
+            binsByMinute: binsMap,
+            lastUpdatedEpoch: dayStart + 19 * 3600
+        )
+
+        // 1. Create strength workout from scratch via AI Coach with exercises, sets, muscles & real HR window
+        let createArgs: [String: Any] = [
+            "title": "Fuerza Empuje",
+            "category": "Fuerza",
+            "date_iso": iso,
+            "start_time_hhmm": "18:00",
+            "end_time_hhmm": "19:00",
+            "attach_recorded_hr": true,
+            "rpe": 8,
+            "exercises": [
+                [
+                    "name": "Press banca",
+                    "sets_count": 3,
+                    "reps": 8,
+                    "weight_kg": 80.0,
+                    "muscles": [
+                        ["muscle": "Pectorales", "share_pct": 60, "is_primary": true],
+                        ["muscle": "Tríceps", "share_pct": 25, "is_primary": false],
+                        ["muscle": "Hombros", "share_pct": 15, "is_primary": false]
+                    ]
+                ],
+                [
+                    "name": "Fondos en paralelas",
+                    "sets_count": 3,
+                    "reps": 12,
+                    "weight_kg": 0.0
+                ]
+            ]
+        ]
+        let createJson = String(data: try JSONSerialization.data(withJSONObject: createArgs), encoding: .utf8)!
+        let (_, createAct) = await store.executeCoachToolCallAsync(name: "log_workout", argsJson: createJson)
+        let createdAction = try XCTUnwrap(createAct)
+        let wkId = try XCTUnwrap(createdAction.openedWorkoutId)
+
+        let createdWk = try XCTUnwrap(store.activeHistory[iso]?.workouts.first(where: { $0.id == wkId }))
+        XCTAssertEqual(createdWk.durationMin, 60)
+        XCTAssertEqual(createdWk.loggedExercises?.count, 2)
+        XCTAssertEqual(createdWk.totalSets, 6)
+        XCTAssertEqual(createdWk.totalVolumeKg ?? 0, 1920.0, accuracy: 0.5)
+        XCTAssertTrue(createdWk.targetMuscles?.contains("Pectorales") == true)
+        XCTAssertGreaterThan(createdWk.avgHrBpm, 130)
+        XCTAssertGreaterThanOrEqual(createdWk.hrSamples?.count ?? 0, 12)
+        XCTAssertGreaterThan(createdWk.strainPct, 0)
+        XCTAssertEqual(store.strengthLogs.filter { $0.workoutId == wkId }.count, 6)
+
+        // 2. Surgically edit exercises & sets via `exercise_operations`
+        let editArgs: [String: Any] = [
+            "workout_id": wkId,
+            "date_iso": iso,
+            "exercise_operations": [
+                ["op": "add_sets", "exercise_name": "Press banca", "sets_count": 1, "reps": 6, "weight_kg": 85.0],
+                ["op": "update_set", "exercise_name": "Press banca", "set_index": 1, "reps": 8, "weight_kg": 82.5],
+                ["op": "add_exercise", "name": "Elevaciones laterales", "sets_count": 3, "reps": 15, "weight_kg": 10.0, "primary_muscle": "Hombros"],
+                ["op": "remove_exercise", "exercise_name": "Fondos en paralelas"]
+            ]
+        ]
+        let editJson = String(data: try JSONSerialization.data(withJSONObject: editArgs), encoding: .utf8)!
+        let (_, editAct) = await store.executeCoachToolCallAsync(name: "edit_or_delete_workout", argsJson: editJson)
+        let appliedEdit = try XCTUnwrap(editAct)
+
+        let editedWk = try XCTUnwrap(store.activeHistory[iso]?.workouts.first(where: { $0.id == wkId }))
+        XCTAssertEqual(editedWk.loggedExercises?.count, 2)
+        let bench = try XCTUnwrap(editedWk.loggedExercises?.first(where: { $0.name == "Press banca" }))
+        XCTAssertEqual(bench.sets.count, 4)
+        XCTAssertEqual(bench.sets[0].weightKg, 82.5, accuracy: 0.1)
+        XCTAssertEqual(bench.sets[3].weightKg, 85.0, accuracy: 0.1)
+        XCTAssertEqual(editedWk.totalSets, 7)
+        XCTAssertTrue(editedWk.targetMuscles?.contains("Hombros") == true)
+        XCTAssertEqual(store.strengthLogs.filter { $0.workoutId == wkId }.count, 7)
+
+        // 3. 1-tap Undo reverts the edit cleanly
+        let msgId = UUID().uuidString
+        store.coachMessages = [
+            CoachChatMessage(id: msgId, isUser: false, text: "Editado", timestampLabel: "19:05", isSuggestionChip: false, appliedActions: [appliedEdit])
+        ]
+        store.undoCoachAction(messageId: msgId, actionId: appliedEdit.id)
+        let revertedWk = try XCTUnwrap(store.activeHistory[iso]?.workouts.first(where: { $0.id == wkId }))
+        XCTAssertEqual(revertedWk.totalSets, 6)
+        XCTAssertEqual(revertedWk.loggedExercises?.first(where: { $0.name == "Press banca" })?.sets.count, 3)
+        XCTAssertEqual(revertedWk.loggedExercises?.first(where: { $0.name == "Press banca" })?.sets[0].weightKg ?? 0, 80.0, accuracy: 0.1)
+        XCTAssertEqual(store.strengthLogs.filter { $0.workoutId == wkId }.count, 6)
+    }
+
+    @MainActor
+    func testCoachDeleteWorkoutRemovesStrainZonesKcalAndUndoRestores() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_coach_del_wk_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+
+        let iso = "2026-12-17"
+        let cal = Calendar.current
+        let dayDt = try XCTUnwrap(AppFormatters.parseIsoDay(iso, calendar: cal))
+        let startEp = Int64(cal.startOfDay(for: dayDt).timeIntervalSince1970) + 10 * 3600
+
+        let wkId = UUID().uuidString
+        let wk = EffortEventItem(
+            id: wkId,
+            title: "Carrera intensa",
+            timeRange: "10:00 - 10:50",
+            durationMin: 50,
+            avgHrBpm: 158,
+            strainScore: 0,
+            strainPct: 0,
+            categoryLabel: "Carrera",
+            kcal: 460,
+            dateIso: iso,
+            startEpochSec: startEp,
+            hrZoneMinutes6: [0, 5, 15, 20, 10, 0],
+            activeDurationSec: 3000,
+            totalDurationSec: 3000,
+            sourceName: "Apple Watch",
+            hrZoneSeconds6: [0, 300, 900, 1200, 600, 0]
+        )
+        var day = RealBiometricDaySummary(dateIso: iso)
+        day.restingHrBpm = 52
+        day.activeKcal = 460
+        day.hrZoneMinutes = [5, 15, 20, 10, 0]
+        day.workouts = [wk]
+        store.realHistory[iso] = day
+        store.hasImportedOrPairedRealData = true
+        store.watchRawByDate[iso] = WatchRawDaySnapshot(
+            dateIso: iso,
+            restingHrBpm: 52,
+            activeKcal: 460,
+            workouts: [wk],
+            hrZoneMinutes: [5, 15, 20, 10, 0]
+        )
+        store.recomputeWorkoutAndDayStrain(dateIso: iso, mutatedWorkoutId: wkId)
+
+        let strainBefore = store.realHistory[iso]?.strainPct ?? 0
+        XCTAssertGreaterThan(strainBefore, 20)
+
+        // Delete via AI Coach
+        let delArgs: [String: Any] = ["workout_id": wkId, "date_iso": iso, "delete": true]
+        let delJson = String(data: try JSONSerialization.data(withJSONObject: delArgs), encoding: .utf8)!
+        let (_, delAct) = await store.executeCoachToolCallAsync(name: "edit_or_delete_workout", argsJson: delJson)
+        let appliedDel = try XCTUnwrap(delAct)
+
+        XCTAssertTrue(store.realHistory[iso]?.workouts.isEmpty == true)
+        XCTAssertTrue(store.deletedWorkoutIds.contains(wkId))
+        XCTAssertNotNil(store.deletedWorkoutExclusions[wkId])
+        XCTAssertEqual(store.realHistory[iso]?.activeKcal, 0)
+        XCTAssertEqual(store.realHistory[iso]?.hrZoneMinutes, [0, 0, 0, 0, 0])
+        XCTAssertNil(store.realHistory[iso]?.strainPct)
+        XCTAssertNil(store.realHistory[iso]?.strain21)
+
+        // Reconciliation from raw HealthKit layer MUST NOT resurrect workout, kcal, HR zones, or strain!
+        let cfg = store.makeReconcileConfig(calendar: cal)
+        let reconciled = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: store.watchRawByDate,
+            whoopCacheByDate: [:],
+            existingHistory: store.realHistory,
+            config: cfg
+        )
+        let recDay = try XCTUnwrap(reconciled[iso])
+        XCTAssertTrue(recDay.workouts.isEmpty)
+        XCTAssertEqual(recDay.activeKcal, 0)
+        XCTAssertEqual(recDay.hrZoneMinutes, [0, 0, 0, 0, 0])
+        XCTAssertNil(recDay.strainPct)
+
+        // 1-tap Undo restores workout, zones, kcal & strain cleanly
+        let msgId = UUID().uuidString
+        store.coachMessages = [
+            CoachChatMessage(id: msgId, isUser: false, text: "Eliminado", timestampLabel: "11:00", isSuggestionChip: false, appliedActions: [appliedDel])
+        ]
+        store.undoCoachAction(messageId: msgId, actionId: appliedDel.id)
+        XCTAssertEqual(store.realHistory[iso]?.workouts.count, 1)
+        XCTAssertFalse(store.deletedWorkoutIds.contains(wkId))
+        XCTAssertNil(store.deletedWorkoutExclusions[wkId])
+        XCTAssertEqual(store.realHistory[iso]?.activeKcal, 460)
+        XCTAssertEqual(store.realHistory[iso]?.hrZoneMinutes, [5, 15, 20, 10, 0])
+        XCTAssertGreaterThan(store.realHistory[iso]?.strainPct ?? 0, 20)
+    }
+
+    @MainActor
+    func testCoachConfigureAppSettingsAndAtomicUndo() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_coach_cfg_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+
+        let initialDark = store.isDarkModeActive
+        let initialCompact = store.homeLayout.isCompactMode
+        let initialGoal = store.globalGoalMode
+        let initialTone = store.coachPersonalityTone
+        let initialHrvMethod = store.hrvCalculationMethod
+        let initialAlarmHour = store.notificationSettings.smartAlarmHour
+
+        let cfgArgs: [String: Any] = [
+            "dark_mode": !initialDark,
+            "home_compact_mode": !initialCompact,
+            "hide_home_sections": ["Nutrición"],
+            "hide_health_metrics": ["FR"],
+            "hide_tabs": ["Biología"],
+            "weight_kg": 78.5,
+            "height_cm": 182.0,
+            "global_goal_mode": "Volumen",
+            "sleep_goal_pct": 85,
+            "coach_tone": "Científico",
+            "coach_detail_level": "Breve",
+            "hrv_calculation_method": "whoop",
+            "dual_sensor_fusion_mode": "whoopPrimary",
+            "whoop_wear_placement": "bicep",
+            "smart_alarm_enabled": true,
+            "smart_alarm_time_hhmm": "06:45",
+            "smart_alarm_window_min": 15,
+            "smart_alarm_mode": "sleep_goal",
+            "journal_reminder_time_hhmm": "21:30",
+            "hide_journal_habits": ["alcohol"],
+            "weather_city": "Madrid"
+        ]
+        let cfgJson = String(data: try JSONSerialization.data(withJSONObject: cfgArgs), encoding: .utf8)!
+        let (_, act) = store.executeCoachToolCall(name: "configure_app_settings", argsJson: cfgJson)
+        let applied = try XCTUnwrap(act)
+
+        XCTAssertEqual(store.isDarkModeActive, !initialDark)
+        XCTAssertEqual(store.homeLayout.isCompactMode, !initialCompact)
+        XCTAssertTrue(store.homeLayout.hiddenSections.contains(.nutrition))
+        XCTAssertTrue(store.homeLayout.hiddenHealthMetrics.contains(.respiratoryRate))
+        XCTAssertFalse(store.visibleTabs.contains(.biologia))
+        XCTAssertEqual(store.userProfile.weightKg, 78.5, accuracy: 0.1)
+        XCTAssertEqual(store.userProfile.heightCm, 182.0, accuracy: 0.1)
+        XCTAssertEqual(store.globalGoalMode, .volumen)
+        XCTAssertEqual(store.sleepGoalPct, 85)
+        XCTAssertEqual(store.coachPersonalityTone, .cientifico)
+        XCTAssertEqual(store.coachDetailLevel, .breve)
+        XCTAssertEqual(store.hrvCalculationMethod, .whoop)
+        XCTAssertEqual(store.dualSensorFusionMode, .whoopPrimary)
+        XCTAssertEqual(store.whoopWearPlacementMode, .bicep)
+        XCTAssertEqual(store.notificationSettings.smartAlarmHour, 6)
+        XCTAssertEqual(store.notificationSettings.smartAlarmMinute, 45)
+        XCTAssertEqual(store.notificationSettings.smartAlarmWindowMinutes, 15)
+        XCTAssertEqual(store.notificationSettings.smartAlarmMode, .sleepGoal)
+        XCTAssertEqual(store.notificationSettings.journalReminderHour, 21)
+        XCTAssertEqual(store.notificationSettings.journalReminderMinute, 30)
+        XCTAssertTrue(store.hiddenJournalHabitIds.contains("alcohol"))
+        XCTAssertEqual(store.weatherCityName, "Madrid")
+
+        // 1-tap Undo restores ALL app settings atomically
+        let msgId = UUID().uuidString
+        store.coachMessages = [
+            CoachChatMessage(id: msgId, isUser: false, text: "Configurado", timestampLabel: "12:00", isSuggestionChip: false, appliedActions: [applied])
+        ]
+        store.undoCoachAction(messageId: msgId, actionId: applied.id)
+        XCTAssertEqual(store.isDarkModeActive, initialDark)
+        XCTAssertEqual(store.homeLayout.isCompactMode, initialCompact)
+        XCTAssertFalse(store.homeLayout.hiddenSections.contains(.nutrition))
+        XCTAssertFalse(store.homeLayout.hiddenHealthMetrics.contains(.respiratoryRate))
+        XCTAssertTrue(store.visibleTabs.contains(.biologia))
+        XCTAssertEqual(store.globalGoalMode, initialGoal)
+        XCTAssertEqual(store.coachPersonalityTone, initialTone)
+        XCTAssertEqual(store.hrvCalculationMethod, initialHrvMethod)
+        XCTAssertEqual(store.notificationSettings.smartAlarmHour, initialAlarmHour)
+        XCTAssertFalse(store.hiddenJournalHabitIds.contains("alcohol"))
+    }
 }

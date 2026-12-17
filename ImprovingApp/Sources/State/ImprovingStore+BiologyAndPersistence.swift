@@ -1543,6 +1543,7 @@ extension ImprovingStore {
             calendarAllowCoachWrites: calendarAllowCoachWrites,
             calendarContextSnapshot: calendarContextSnapshot,
             deletedWorkoutIds: deletedWorkoutIds.isEmpty ? nil : Array(deletedWorkoutIds).sorted(),
+            deletedWorkoutExclusions: deletedWorkoutExclusions.isEmpty ? nil : deletedWorkoutExclusions.values.sorted { $0.id < $1.id },
             calendarSelectionExplicitlyEmpty: calendarSelectionExplicitlyEmpty
         )
     }
@@ -2339,6 +2340,11 @@ extension ImprovingStore {
         if let calWrites = snap.calendarAllowCoachWrites { calendarAllowCoachWrites = calWrites }
         if let calSnap = snap.calendarContextSnapshot { calendarContextSnapshot = calSnap } else if !fromDisk { calendarContextSnapshot = nil }
         if let delIds = snap.deletedWorkoutIds { deletedWorkoutIds = Set(delIds) } else if !fromDisk { deletedWorkoutIds = [] }
+        if let delEx = snap.deletedWorkoutExclusions {
+            deletedWorkoutExclusions = Dictionary(uniqueKeysWithValues: delEx.map { ($0.id, $0) })
+        } else if !fromDisk {
+            deletedWorkoutExclusions = [:]
+        }
         if let calEmpty = snap.calendarSelectionExplicitlyEmpty { calendarSelectionExplicitlyEmpty = calEmpty } else if !fromDisk { calendarSelectionExplicitlyEmpty = false }
         if calendarSyncEnabled {
             CalendarContextService.shared.startObservingChanges { [weak self] in

@@ -40,6 +40,34 @@ public struct WorkoutKmSplit: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+public struct WindowHeartRateTelemetry: Sendable {
+    public let avgHeartRate: Int
+    public let minHeartRate: Int
+    public let maxHeartRate: Int
+    public let zoneSeconds6: [Int] // [Z0, Z1, Z2, Z3, Z4, Z5]
+    public let hrSamples: [TimedHealthSample]
+    public let activeCalories: Int?
+    public let sourceLabel: String
+
+    public init(
+        avgHeartRate: Int,
+        minHeartRate: Int,
+        maxHeartRate: Int,
+        zoneSeconds6: [Int],
+        hrSamples: [TimedHealthSample],
+        activeCalories: Int?,
+        sourceLabel: String
+    ) {
+        self.avgHeartRate = avgHeartRate
+        self.minHeartRate = minHeartRate
+        self.maxHeartRate = maxHeartRate
+        self.zoneSeconds6 = zoneSeconds6
+        self.hrSamples = hrSamples
+        self.activeCalories = activeCalories
+        self.sourceLabel = sourceLabel
+    }
+}
+
 public struct DetailedWorkoutTelemetry: Sendable {
     public let workoutId: UUID
     public let activeDurationSeconds: Int
@@ -2253,6 +2281,77 @@ public final class HealthKitReader: ObservableObject {
             return nil
         }
         return await buildDetailedTelemetry(for: target, includeRoute: true)
+    }
+
+    /// Queries raw Apple Health heart-rate samples (Apple Watch, Amazfit Helio Strap / Zepp, chest strap, etc.)
+    /// strictly inside `[startDate, endDate]` even when no `HKWorkout` was started, computing exact Karvonen Z0..Z5
+    /// seconds, min/avg/max HR, and real active energy burned during that interval. Returns `nil` if no HR samples exist.
+    public func fetchHeartRateTelemetryForWindow(
+        startDate: Date,
+        endDate: Date,
+        restingHr: Double? = nil
+    ) async -> WindowHeartRateTelemetry? {
+        guard isAuthorized, endDate > startDate,
+              let hrType = HKQuantityType.quantityType(forIdentifier: .heartRate) else { return nil }
+        let pred = HKQuery.predicateForSamples(withStart: startDate, end: endDate, options: [])
+        let sortAsc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
+        let bpmUnit = HKUnit.count().unitDivided(by: .minute())
+
+        let rawSamples: [HKQuantitySample] = await withCheckedContinuation { continuation in
+            let q = HKSampleQuery(sampleType: hrType, predicate: pred, limit: HKObjectQueryNoLimit, sortDescriptors: [sortAsc]) { _, res, _ in
+                continuation.resume(returning: (res as? [HKQuantitySample]) ?? [])
+            }
+            healthStore.execute(q)
+        }
+        guard !rawSamples.isEmpty else { return nil }
+
+        let nonWhoop = rawSamples.filter { !Self.isWhoopHealthKitSource($0) }
+        let chosenRaw = nonWhoop.isEmpty ? rawSamples : nonWhoop
+        let timedSamples: [TimedHealthSample] = chosenRaw.compactMap { s in
+            let bpm = s.quantity.doubleValue(for: bpmUnit)
+            return (28.0...235.0).contains(bpm) ? TimedHealthSample(date: s.startDate, value: bpm) : nil
+        }
+        guard !timedSamples.isEmpty else { return nil }
+
+        let effAge = Double(min(max(configuredAgeYears, 13), 95))
+        let maxHR: Double = {
+            if let ov = configuredMaxHrOverride, ov >= 120 && ov <= 230 { return Double(ov) }
+            return max(125.0, 208.0 - 0.7 * effAge)
+        }()
+        let rhr = min(max(restingHr ?? configuredRestingHrBpm, 38.0), 95.0)
+        let integrated = Self.integrateKarvonenZoneSeconds(
+            samples: timedSamples,
+            activeIntervals: [(startDate, endDate)],
+            maxHr: maxHR,
+            restingHr: rhr
+        )
+        let activeKcal = await querySumQuantity(.activeEnergyBurned, unit: .kilocalorie(), start: startDate, end: endDate)
+            .flatMap { $0 > 5 ? Int($0.rounded()) : nil }
+
+        let watchCount = chosenRaw.filter {
+            ($0.sourceRevision.productType?.hasPrefix("Watch") == true)
+                || ($0.device?.model?.localizedCaseInsensitiveContains("Watch") == true)
+        }.count
+        let helioCount = chosenRaw.filter { Self.isZeppOrHelioSource($0) }.count
+        let sourceLabel: String = {
+            if watchCount >= helioCount && watchCount > 0 { return "Apple Watch" }
+            if helioCount > 0 { return "Amazfit Helio Strap" }
+            return chosenRaw.first?.sourceRevision.source.name ?? "Apple Salud"
+        }()
+
+        let avgInt = max(Int(integrated.avgHr.rounded()), Int((timedSamples.map(\.value).reduce(0, +) / Double(timedSamples.count)).rounded()))
+        let minInt = Int((integrated.minHr > 0 ? integrated.minHr : (timedSamples.map(\.value).min() ?? Double(avgInt))).rounded())
+        let maxInt = Int((integrated.maxHr > 0 ? integrated.maxHr : (timedSamples.map(\.value).max() ?? Double(avgInt))).rounded())
+
+        return WindowHeartRateTelemetry(
+            avgHeartRate: avgInt,
+            minHeartRate: minInt,
+            maxHeartRate: maxInt,
+            zoneSeconds6: [integrated.z0, integrated.z1, integrated.z2, integrated.z3, integrated.z4, integrated.z5],
+            hrSamples: timedSamples,
+            activeCalories: activeKcal,
+            sourceLabel: sourceLabel
+        )
     }
 
     private func buildDetailedTelemetry(for w: HKWorkout, includeRoute: Bool, dayRestingHr: Double? = nil) async -> DetailedWorkoutTelemetry {

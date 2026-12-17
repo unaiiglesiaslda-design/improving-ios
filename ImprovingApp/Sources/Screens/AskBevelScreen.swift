@@ -164,7 +164,7 @@ struct AskBevelScreen: View {
                             Text(userName == "tú" ? "Hola, ¿qué necesitas?" : "Hola, \(userName).")
                                 .font(ImprovingFont.displayLarge(28))
                                 .foregroundColor(BevelColors.textPrimary)
-                            Text("Pregúntame lo que sea o pídeme registrar y editar comidas, horas, hábitos del diario, entrenos o peso.")
+                            Text("Pregúntame lo que sea o pídeme crear, editar o borrar entrenos con series y FC real, registrar comidas o hábitos, o configurar toda la app a tu gusto.")
                                 .font(ImprovingFont.body(13.5))
                                 .foregroundColor(BevelColors.textSecondary)
                                 .multilineTextAlignment(.center)
@@ -923,6 +923,26 @@ struct AskBevelScreen: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
                     .background(Capsule().fill(BevelColors.emeraldEnd))
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let wkId = act.openedWorkoutId, !act.isUndone {
+                Button {
+                    AppHaptics.selection()
+                    store.openWorkoutFromCoach(workoutId: wkId, dateIso: act.openedWorkoutDateIso)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "figure.strengthtraining.traditional")
+                            .font(.system(size: 11, weight: .bold))
+                        Text("Ver entreno")
+                            .font(ImprovingFont.caption(12))
+                            .fontWeight(.bold)
+                    }
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(Capsule().fill(BevelColors.indigoEnd))
                 }
                 .buttonStyle(.plain)
             }

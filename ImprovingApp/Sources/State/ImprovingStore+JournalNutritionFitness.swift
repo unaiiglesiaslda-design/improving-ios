@@ -1970,7 +1970,7 @@ extension ImprovingStore {
         ) {
             d.strain21 = st.strain21
             d.strainPct = st.strainPct
-        } else if d.workouts.isEmpty && (d.activeKcal ?? 0) == 0 {
+        } else {
             d.strain21 = nil
             d.strainPct = nil
         }
@@ -2376,6 +2376,39 @@ extension ImprovingStore {
         guard var d = activeHistory[targetIso] else { return }
         let removedWorkouts = d.workouts.filter { $0.id == id }
         deletedWorkoutIds.insert(id)
+        for rem in removedWorkouts {
+            let endEp: Int64? = rem.startEpochSec.map { sEp in
+                sEp + Int64(max(rem.totalDurationSec ?? (rem.durationMin * 60), 60))
+            }
+            let exclusion = DeletedWorkoutExclusion(
+                id: rem.id,
+                dateIso: targetIso,
+                startEpochSec: rem.startEpochSec,
+                endEpochSec: endEp,
+                kcal: max(rem.kcal, 0),
+                hrZoneSeconds6: rem.hrZoneSeconds6,
+                hrZoneMinutes6: rem.hrZoneMinutes6
+            )
+            deletedWorkoutExclusions[rem.id] = exclusion
+
+            // Immediately subtract the deleted workout's HR zone minutes (Z0..Z5) and active kcal
+            // so daily Strain, cardio load, and Body Battery drop cleanly to reflect its removal!
+            let rmZ6 = exclusion.resolvedZoneMinutes6
+            if rmZ6.reduce(0, +) > 0 {
+                if let curZ0 = d.hrZone0Minutes {
+                    let nextZ0 = max(curZ0 - rmZ6[0], 0)
+                    d.hrZone0Minutes = nextZ0 > 0 ? nextZ0 : nil
+                }
+                if d.hrZoneMinutes.count >= 5 {
+                    d.hrZoneMinutes = (0..<5).map { idx in
+                        max(d.hrZoneMinutes[idx] - rmZ6[idx + 1], 0)
+                    }
+                }
+            }
+            if rem.kcal > 0, let curAct = d.activeKcal {
+                d.activeKcal = max(curAct - rem.kcal, 0)
+            }
+        }
         d.workouts.removeAll { $0.id == id }
         realHistory[targetIso] = d
         if var watchRaw = watchRawByDate[targetIso] {
@@ -2401,6 +2434,63 @@ extension ImprovingStore {
             selectedWorkoutItem = nil
         }
         recomputeWorkoutAndDayStrain(dateIso: targetIso, mutatedWorkoutId: nil)
+    }
+
+    func restoreDeletedWorkout(
+        _ workout: EffortEventItem,
+        dateIso: String,
+        exclusion: DeletedWorkoutExclusion?,
+        previousStrengthLogs: [StrengthLoggedSet]
+    ) {
+        deletedWorkoutIds.remove(workout.id)
+        let prevEx = exclusion ?? deletedWorkoutExclusions[workout.id]
+        deletedWorkoutExclusions.removeValue(forKey: workout.id)
+
+        var d = activeHistory[dateIso] ?? RealBiometricDaySummary(dateIso: dateIso)
+        if let ex = prevEx {
+            let addZ6 = ex.resolvedZoneMinutes6
+            if addZ6.reduce(0, +) > 0 {
+                if addZ6[0] > 0 {
+                    d.hrZone0Minutes = (d.hrZone0Minutes ?? 0) + addZ6[0]
+                }
+                let baseZones = d.hrZoneMinutes.count >= 5 ? d.hrZoneMinutes : [0, 0, 0, 0, 0]
+                d.hrZoneMinutes = (0..<5).map { idx in
+                    max(baseZones[idx] + addZ6[idx + 1], 0)
+                }
+            }
+            if ex.kcal > 0, let curAct = d.activeKcal {
+                d.activeKcal = curAct + ex.kcal
+            }
+        }
+        var restored = workout
+        restored.dateIso = dateIso
+        if let idx = d.workouts.firstIndex(where: { $0.id == restored.id }) {
+            d.workouts[idx] = restored
+        } else {
+            d.workouts.insert(restored, at: 0)
+        }
+        realHistory[dateIso] = d
+
+        // Restore any WatchRaw mirror if this workout originated from HealthKit / Watch
+        if UUID(uuidString: restored.id) != nil, var raw = watchRawByDate[dateIso] {
+            if !raw.workouts.contains(where: { $0.id == restored.id }) {
+                raw.workouts.append(restored)
+                watchRawByDate[dateIso] = raw
+            }
+        }
+
+        // Restore previous linked strength logs cleanly without duplicates
+        if !previousStrengthLogs.isEmpty {
+            let existingLogIds = Set(strengthLogs.map(\.id))
+            for log in previousStrengthLogs where !existingLogIds.contains(log.id) {
+                strengthLogs.append(log)
+            }
+        } else if let exs = restored.loggedExercises, !exs.isEmpty {
+            saveWorkoutExercises(workoutId: restored.id, dateIso: dateIso, exercises: exs)
+            return
+        }
+
+        recomputeWorkoutAndDayStrain(dateIso: dateIso, mutatedWorkoutId: restored.id)
     }
 
     func workoutIntradaySamples(for workout: EffortEventItem) -> [TimedBiometricPoint] {

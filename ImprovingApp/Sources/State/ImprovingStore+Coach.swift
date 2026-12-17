@@ -108,15 +108,8 @@ extension ImprovingStore {
         if workoutsToday.isEmpty {
             metricas["entrenamientos_hoy"] = "NINGUNO"
         } else {
-            metricas["entrenamientos_hoy"] = workoutsToday.map { w -> [String: Any] in
-                [
-                    "id": w.id,
-                    "titulo": w.title,
-                    "horario": w.timeRange,
-                    "duracion_min": w.durationMin,
-                    "kcal": w.kcal,
-                    "categoria": w.categoryLabel
-                ]
+            metricas["entrenamientos_hoy"] = workoutsToday.map { w in
+                buildDetailedWorkoutContextDict(w, dateIso: selectedDateIso, includeExercises: true)
             }
         }
 
@@ -291,15 +284,12 @@ extension ImprovingStore {
         ]
 
         let entrenos7d: [[String: Any]] = trailingCalendarSummaries(days: 7).flatMap { item in
-            (item.summary?.workouts ?? []).map { w -> [String: Any] in
-                [
-                    "fecha": item.iso,
-                    "id": w.id,
-                    "titulo": w.title,
-                    "duracion_min": w.durationMin,
-                    "kcal": w.kcal,
-                    "strain_21": w.strainScore
-                ]
+            (item.summary?.workouts ?? []).map { w in
+                buildDetailedWorkoutContextDict(
+                    w,
+                    dateIso: item.iso,
+                    includeExercises: (item.iso == selectedDateIso) || !(w.loggedExercises?.isEmpty ?? true)
+                )
             }
         }
 
@@ -395,6 +385,7 @@ extension ImprovingStore {
                 "musculos_fatigados": fatiguedMuscles,
                 "auto_deload_activo": autoDeloadModeActive
             ],
+            "ajustes_app_actuales": buildCoachAppSettingsContext(),
             "causalidad_cruzada_local": causalRows
         ]
         if let micro = adaptiveMicrocycleSnapshot {
@@ -802,7 +793,13 @@ extension ImprovingStore {
             "rutina", "strength builder", "plan semanal", "planifica",
             "simula", "qué pasaría si", "que pasaria si",
             "30 días", "30 dias", "último mes", "ultimo mes", "tendencia mensual",
-            "correlación", "correlacion", "compara semanas"
+            "correlación", "correlacion", "compara semanas",
+            "entreno", "entrenamiento", "serie", "series", "ejercicio", "ejercicios",
+            "músculo", "musculo", "muscular", "frecuencia cardíaca", "frecuencia cardiaca", "fc de",
+            "elimina", "borra", "quita", "edita", "modifica", "cambia",
+            "configura", "ajuste", "ajustes", "personaliza", "modo oscuro", "modo claro",
+            "alarma", "pestaña", "pestana", "oculta", "muestra", "inicio", "compacto",
+            "notificaci", "recordatorio", "protocolo", "fusión", "fusion", "whoop", "helio", "perfil"
         ]
         return deepKeywords.contains { low.contains($0) }
     }
@@ -878,17 +875,19 @@ extension ImprovingStore {
                     self.coachMessages[idx].text = partialText
                 }
             }
-            let executor: @Sendable (String, String) async -> (responseJson: String, appliedAction: CoachAppliedAction?) = { toolName, argsJson in
-                await MainActor.run {
-                    guard let self, self.activeCoachThreadId == originThreadId else {
-                        return ("{\"ok\":false,\"error\":\"thread_changed\"}", nil)
-                    }
-                    return self.executeCoachToolCall(
-                        name: toolName,
-                        argsJson: argsJson,
-                        attachedPhotoFilename: attachedPhotoFilename
-                    )
+            let executor: @Sendable (String, String) async -> (responseJson: String, appliedAction: CoachAppliedAction?) = { [weak self] toolName, argsJson in
+                guard let self else {
+                    return ("{\"ok\":false,\"error\":\"store_released\"}", nil)
                 }
+                let isCurrentThread = await MainActor.run { self.activeCoachThreadId == originThreadId }
+                guard isCurrentThread else {
+                    return ("{\"ok\":false,\"error\":\"thread_changed\"}", nil)
+                }
+                return await self.executeCoachToolCallAsync(
+                    name: toolName,
+                    argsJson: argsJson,
+                    attachedPhotoFilename: attachedPhotoFilename
+                )
             }
 
             let result: GeminiCoachResult
@@ -2092,6 +2091,9 @@ extension ImprovingStore {
                 return (encodeToolResponse(["ok": false, "error": err.localizedDescription]), nil)
             }
 
+        case "configure_app_settings":
+            return executeCoachConfigureAppSettings(args: args)
+
         default:
             return (encodeToolResponse(["ok": false, "error": "Herramienta no reconocida: \(name)"]), nil)
         }
@@ -2182,7 +2184,26 @@ extension ImprovingStore {
             deleteWorkout(id: workoutId, dateIso: dateIso)
 
         case .restoreWorkout(let workout, let dateIso):
-            updateWorkout(workout, originalDateIso: dateIso)
+            restoreDeletedWorkout(workout, dateIso: dateIso, exclusion: nil, previousStrengthLogs: [])
+
+        case .restoreDeletedWorkout(let workout, let dateIso, let exclusion, let previousStrengthLogs):
+            restoreDeletedWorkout(workout, dateIso: dateIso, exclusion: exclusion, previousStrengthLogs: previousStrengthLogs)
+
+        case .restoreEditedWorkout(let previousWorkout, let previousDateIso, let movedToDateIso, let previousStrengthLogs):
+            if let movedIso = movedToDateIso, movedIso != previousDateIso, var movedDay = realHistory[movedIso] {
+                movedDay.workouts.removeAll { $0.id == previousWorkout.id }
+                realHistory[movedIso] = movedDay
+                recomputeWorkoutAndDayStrain(dateIso: movedIso, mutatedWorkoutId: nil, persist: false)
+            }
+            strengthLogs.removeAll { $0.workoutId == previousWorkout.id }
+            let existingLogIds = Set(strengthLogs.map(\.id))
+            for log in previousStrengthLogs where !existingLogIds.contains(log.id) {
+                strengthLogs.append(log)
+            }
+            updateWorkout(previousWorkout, originalDateIso: previousDateIso)
+
+        case .restoreAppSettings(let snapshot):
+            restoreCoachAppSettingsSnapshot(snapshot)
 
         case .restoreBodyMeasurement(let dateIso, let prevW, let prevF, let prevL, let prevSys, let prevDia):
             if var d = realHistory[dateIso] ?? activeHistory[dateIso] {

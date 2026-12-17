@@ -373,6 +373,8 @@ enum ImprovingCloudBackupService {
 
         let deletedIds = Set(local.deletedWorkoutIds ?? []).union(remote.deletedWorkoutIds ?? [])
         merged.deletedWorkoutIds = deletedIds.isEmpty ? nil : Array(deletedIds).sorted()
+        let mergedExclusions = unionById(local.deletedWorkoutExclusions ?? [], remote.deletedWorkoutExclusions ?? [], id: \.id)
+        merged.deletedWorkoutExclusions = mergedExclusions.isEmpty ? nil : mergedExclusions
         if !deletedIds.isEmpty {
             for iso in merged.realHistory.keys {
                 merged.realHistory[iso]?.workouts.removeAll { deletedIds.contains($0.id) }

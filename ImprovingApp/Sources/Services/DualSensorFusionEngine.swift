@@ -1762,7 +1762,8 @@ enum DualSensorFusionEngine {
         nowEpoch: Double = Date().timeIntervalSince1970,
         hasRecentWatchSleepHistory: Bool = false,
         whoopPlacement: WhoopEffectivePlacement = .wrist,
-        autoWhoopWorkoutDetectionEnabled: Bool = false
+        autoWhoopWorkoutDetectionEnabled: Bool = false,
+        excludedWorkoutSpans: [ClosedRange<Int64>] = []
     ) -> RealBiometricDaySummary {
         let activeNightMode = nocturnalFusionMode ?? fusionMode
         let iso = inputDay.dateIso
@@ -2730,7 +2731,7 @@ enum DualSensorFusionEngine {
 
             // Reconcile daily HR zones Z0..Z5 idempotently across simultaneous & mixed days:
             // exact workout seconds (Watch + WHOOP) + residual WHOOP 1 Hz histogram + Watch-only non-WHOOP residual bins!
-            var coveredSpans: [ClosedRange<Int64>] = []
+            var coveredSpans: [ClosedRange<Int64>] = excludedWorkoutSpans
             var exactSec6 = [0, 0, 0, 0, 0, 0]
             for wk in d.workouts {
                 if let z6 = wk.hrZoneSeconds6, z6.count == 6, z6.reduce(0, +) > 0 {
@@ -3191,7 +3192,7 @@ enum DualSensorFusionEngine {
         return scaled
     }
 
-    private static func karvonenZoneIndex(bpm: Double, rhrRef: Double, maxHr: Double) -> Int {
+    static func karvonenZoneIndex(bpm: Double, rhrRef: Double, maxHr: Double) -> Int {
         let hrr = max(maxHr - rhrRef, 45.0)
         let pctHrr = (bpm - rhrRef) / hrr
         if pctHrr < 0.50 { return 0 }
@@ -3225,7 +3226,7 @@ enum DualSensorFusionEngine {
         return sec6
     }
 
-    private static func expandBinsToOneMinutePoints(_ bins: [WhoopBleFiveMinBin]) -> [TimedBiometricPoint] {
+    static func expandBinsToOneMinutePoints(_ bins: [WhoopBleFiveMinBin]) -> [TimedBiometricPoint] {
         var out: [TimedBiometricPoint] = []
         for b in bins {
             if let mins = b.minuteHrValues, !mins.isEmpty {

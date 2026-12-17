@@ -132,6 +132,7 @@ struct SQLiteCoreStatePayload: Codable {
     var personalVagalResonanceRpm: Double? = nil
     var orthostaticTestHistory: [OrthostaticTestRecord]? = nil
     var deletedWorkoutIds: [String]? = nil
+    var deletedWorkoutExclusions: [DeletedWorkoutExclusion]? = nil
     var calendarSelectionExplicitlyEmpty: Bool? = nil
 }
 
@@ -856,6 +857,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             calendarAllowCoachWrites: core.calendarAllowCoachWrites,
             calendarContextSnapshot: core.calendarContextSnapshot,
             deletedWorkoutIds: core.deletedWorkoutIds,
+            deletedWorkoutExclusions: core.deletedWorkoutExclusions,
             calendarSelectionExplicitlyEmpty: core.calendarSelectionExplicitlyEmpty
         )
     }
@@ -1043,6 +1045,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             personalVagalResonanceRpm: snap.personalVagalResonanceRpm,
             orthostaticTestHistory: snap.orthostaticTestHistory,
             deletedWorkoutIds: snap.deletedWorkoutIds,
+            deletedWorkoutExclusions: snap.deletedWorkoutExclusions,
             calendarSelectionExplicitlyEmpty: snap.calendarSelectionExplicitlyEmpty
         )
     }
