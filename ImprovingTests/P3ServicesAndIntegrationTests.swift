@@ -5784,26 +5784,80 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(tempTrend.valueText, "-0,8")
         XCTAssertEqual(stressTrend.statusTone, .optimalLow)
 
-        // 4. Biological Age without blood tests is fully real; merely normal labs do NOT gift -3 fake years!
-        let normalLabs: [LabBiomarkerItem] = [
-            LabBiomarkerItem(id: "n1", name: "Glucosa", value: 88, unit: "mg/dL", refMin: 70, refMax: 100, optimalMin: nil, optimalMax: nil, status: .normal, category: "Metabolismo"),
-            LabBiomarkerItem(id: "n2", name: "Colesterol LDL", value: 105, unit: "mg/dL", refMin: 50, refMax: 130, optimalMin: nil, optimalMax: nil, status: .normal, category: "Lípidos"),
-            LabBiomarkerItem(id: "n3", name: "Hemoglobina", value: 14.8, unit: "g/dL", refMin: 13.0, refMax: 17.0, optimalMin: nil, optimalMax: nil, status: .normal, category: "Hematología"),
-            LabBiomarkerItem(id: "n4", name: "TSH", value: 2.1, unit: "mIU/L", refMin: 0.4, refMax: 4.5, optimalMin: nil, optimalMax: nil, status: .normal, category: "Hormonas")
+        // 4. Precision-weighted Biological Age: realistic BOTH without labs (100% wearable share) AND with labs (75% rebalanced + full PhenoAge lab delta)!
+        let healthyNormalPanel: [LabBiomarkerItem] = [
+            LabBiomarkerItem(id: "n1", name: "Glucosa", value: 84, unit: "mg/dL", refMin: 70, refMax: 100, optimalMin: 70, optimalMax: 100, status: .normal, category: "Metabolismo"),
+            LabBiomarkerItem(id: "n2", name: "HbA1c", value: 5.0, unit: "%", refMin: 4.0, refMax: 5.7, optimalMin: 4.0, optimalMax: 5.7, status: .normal, category: "Metabolismo"),
+            LabBiomarkerItem(id: "n3", name: "PCR ultrasensible", value: 0.4, unit: "mg/L", refMin: 0.0, refMax: 3.0, optimalMin: 0.0, optimalMax: 3.0, status: .normal, category: "Inflamación"),
+            LabBiomarkerItem(id: "n4", name: "Colesterol HDL", value: 72, unit: "mg/dL", refMin: 40, refMax: 90, optimalMin: 40, optimalMax: 90, status: .normal, category: "Lípidos"),
+            LabBiomarkerItem(id: "n5", name: "Colesterol LDL", value: 78, unit: "mg/dL", refMin: 50, refMax: 130, optimalMin: 50, optimalMax: 130, status: .normal, category: "Lípidos"),
+            LabBiomarkerItem(id: "n6", name: "Triglicéridos", value: 65, unit: "mg/dL", refMin: 35, refMax: 150, optimalMin: 35, optimalMax: 150, status: .normal, category: "Lípidos"),
+            LabBiomarkerItem(id: "n7", name: "Albúmina", value: 4.6, unit: "g/dL", refMin: 3.5, refMax: 5.2, optimalMin: 3.5, optimalMax: 5.2, status: .normal, category: "Proteínas"),
+            LabBiomarkerItem(id: "n8", name: "Creatinina", value: 0.92, unit: "mg/dL", refMin: 0.6, refMax: 1.25, optimalMin: 0.6, optimalMax: 1.25, status: .normal, category: "Renal"),
+            LabBiomarkerItem(id: "n9", name: "Hemoglobina", value: 15.0, unit: "g/dL", refMin: 13.0, refMax: 17.0, optimalMin: 13.0, optimalMax: 17.0, status: .normal, category: "Hematología"),
+            LabBiomarkerItem(id: "n10", name: "TSH", value: 2.0, unit: "mIU/L", refMin: 0.4, refMax: 4.5, optimalMin: 0.4, optimalMax: 4.5, status: .normal, category: "Hormonas"),
+            LabBiomarkerItem(id: "n11", name: "Vitamina D (25-OH)", value: 58, unit: "ng/mL", refMin: 30, refMax: 100, optimalMin: 30, optimalMax: 100, status: .normal, category: "Vitaminas")
         ]
-        let normalLabsImpact = WhoopPhysiologyEngine.computeBloodLabsAgeImpact(biomarkers: normalLabs, reportAgeDays: 10)
-        XCTAssertEqual(normalLabsImpact.totalDelta, 0.0, accuracy: 0.15, "Average in-range bloodwork should be neutral (~0.0 yrs)")
+        let healthyLabsImpact = WhoopPhysiologyEngine.computeBloodLabsAgeImpact(biomarkers: healthyNormalPanel, reportAgeDays: 10)
+        XCTAssertLessThanOrEqual(healthyLabsImpact.totalDelta, -1.2, "Strong in-range blood panel must genuinely subtract biological years on the Labs card")
+        XCTAssertTrue(healthyLabsImpact.impacts.prefix(5).allSatisfy { $0.deltaYears < 0 }, "Core healthy biomarkers must show visible negative impact, not 0.0")
+
+        let borderlinePanel: [LabBiomarkerItem] = [
+            LabBiomarkerItem(id: "b1", name: "Glucosa", value: 98, unit: "mg/dL", refMin: 70, refMax: 100, optimalMin: nil, optimalMax: nil, status: .normal, category: "Metabolismo"),
+            LabBiomarkerItem(id: "b2", name: "Colesterol LDL", value: 126, unit: "mg/dL", refMin: 50, refMax: 130, optimalMin: nil, optimalMax: nil, status: .normal, category: "Lípidos"),
+            LabBiomarkerItem(id: "b3", name: "Triglicéridos", value: 145, unit: "mg/dL", refMin: 35, refMax: 150, optimalMin: nil, optimalMax: nil, status: .normal, category: "Lípidos"),
+            LabBiomarkerItem(id: "b4", name: "Colesterol HDL", value: 44, unit: "mg/dL", refMin: 40, refMax: 90, optimalMin: nil, optimalMax: nil, status: .normal, category: "Lípidos")
+        ]
+        let borderlineImpact = WhoopPhysiologyEngine.computeBloodLabsAgeImpact(biomarkers: borderlinePanel, reportAgeDays: 10)
+        XCTAssertGreaterThanOrEqual(borderlineImpact.totalDelta, 0.0, "Borderline upper-normal metabolic labs must not subtract fake youth")
+
+        let optimalPanel = healthyNormalPanel.map { item in
+            LabBiomarkerItem(id: "opt_\(item.id)", name: item.name, value: item.value, unit: item.unit, refMin: item.refMin, refMax: item.refMax, optimalMin: item.optimalMin, optimalMax: item.optimalMax, status: .optimal, category: item.category)
+        }
+        let riskPanel: [LabBiomarkerItem] = [
+            LabBiomarkerItem(id: "rk1", name: "HbA1c", value: 6.5, unit: "%", refMin: 4.0, refMax: 5.7, optimalMin: nil, optimalMax: nil, status: .high, category: "Metabolismo"),
+            LabBiomarkerItem(id: "rk2", name: "Glucosa", value: 132, unit: "mg/dL", refMin: 70, refMax: 100, optimalMin: nil, optimalMax: nil, status: .high, category: "Metabolismo"),
+            LabBiomarkerItem(id: "rk3", name: "PCR ultrasensible", value: 6.5, unit: "mg/L", refMin: 0.0, refMax: 3.0, optimalMin: nil, optimalMax: nil, status: .high, category: "Inflamación"),
+            LabBiomarkerItem(id: "rk4", name: "Colesterol LDL", value: 185, unit: "mg/dL", refMin: 50, refMax: 130, optimalMin: nil, optimalMax: nil, status: .high, category: "Lípidos"),
+            LabBiomarkerItem(id: "rk5", name: "Triglicéridos", value: 260, unit: "mg/dL", refMin: 35, refMax: 150, optimalMin: nil, optimalMax: nil, status: .high, category: "Lípidos")
+        ]
 
         let bioNoLabs = WhoopPhysiologyEngine.computeBiologicalAge(
             profile: prof, meanRhr: 48, meanHrv: 88, meanSleepHours: 7.9, meanSteps: 10500, vo2Max: 53,
             latestWeightKg: 74, labBiomarkers: [], sleepConsistencyPct: 86, weeklyZone1To3Min: 165, weeklyZone4To5Min: 30, weeklyStrengthMin: 95
         )
-        let bioWithNormalLabs = WhoopPhysiologyEngine.computeBiologicalAge(
+        let bioWithHealthyLabs = WhoopPhysiologyEngine.computeBiologicalAge(
             profile: prof, meanRhr: 48, meanHrv: 88, meanSleepHours: 7.9, meanSteps: 10500, vo2Max: 53,
-            latestWeightKg: 74, labBiomarkers: normalLabs, sleepConsistencyPct: 86, weeklyZone1To3Min: 165, weeklyZone4To5Min: 30, weeklyStrengthMin: 95
+            latestWeightKg: 74, labBiomarkers: healthyNormalPanel, sleepConsistencyPct: 86, weeklyZone1To3Min: 165, weeklyZone4To5Min: 30, weeklyStrengthMin: 95
         )
-        XCTAssertLessThan(bioNoLabs.deltaYears, -2.5, "Fit user without blood tests must see genuine biological youth")
-        XCTAssertEqual(bioNoLabs.bioAgeYears, bioWithNormalLabs.bioAgeYears, accuracy: 0.2, "Uploading average normal labs must not create a fake 3-year cliff")
+        let bioWithOptimalLabs = WhoopPhysiologyEngine.computeBiologicalAge(
+            profile: prof, meanRhr: 48, meanHrv: 88, meanSleepHours: 7.9, meanSteps: 10500, vo2Max: 53,
+            latestWeightKg: 74, labBiomarkers: optimalPanel, sleepConsistencyPct: 86, weeklyZone1To3Min: 165, weeklyZone4To5Min: 30, weeklyStrengthMin: 95
+        )
+        let bioWithRiskLabs = WhoopPhysiologyEngine.computeBiologicalAge(
+            profile: prof, meanRhr: 48, meanHrv: 88, meanSleepHours: 7.9, meanSteps: 10500, vo2Max: 53,
+            latestWeightKg: 74, labBiomarkers: riskPanel, sleepConsistencyPct: 86, weeklyZone1To3Min: 165, weeklyZone4To5Min: 30, weeklyStrengthMin: 95
+        )
+        let bioWithOneOptimal = WhoopPhysiologyEngine.computeBiologicalAge(
+            profile: prof, meanRhr: 48, meanHrv: 88, meanSleepHours: 7.9, meanSteps: 10500, vo2Max: 53,
+            latestWeightKg: 74, labBiomarkers: [optimalPanel[0]], sleepConsistencyPct: 86, weeklyZone1To3Min: 165, weeklyZone4To5Min: 30, weeklyStrengthMin: 95
+        )
+
+        XCTAssertLessThan(bioNoLabs.deltaYears, -4.0, "Fit user without blood tests must see full real biological youth")
+        XCTAssertLessThanOrEqual(bioWithHealthyLabs.bloodLabsDelta, -1.2, "Blood labs card must reflect real biological youth credit")
+        XCTAssertLessThan(abs(bioNoLabs.bioAgeYears - bioWithHealthyLabs.bioAgeYears), 1.5, "Dynamic rebalancing avoids artificial 3-year cliff between no labs and healthy-normal labs")
+        XCTAssertLessThan(bioWithOptimalLabs.bioAgeYears, bioNoLabs.bioAgeYears, "Truly optimal blood panel must make biological age younger")
+        XCTAssertGreaterThan(bioWithRiskLabs.bioAgeYears, bioNoLabs.bioAgeYears + 2.0, "High-risk blood panel must shift biological age noticeably older")
+        XCTAssertLessThanOrEqual(bioWithOneOptimal.bioAgeYears, bioNoLabs.bioAgeYears, "Adding 1 optimal biomarker must never regress biological age")
+
+        // Visible pillar card sum equals hero delta cleanly (no hidden multiplier!)
+        let visibleSum = bioWithHealthyLabs.sleepDelta + bioWithHealthyLabs.sleepConsistencyDelta
+            + bioWithHealthyLabs.activityDelta + bioWithHealthyLabs.weeklyZonesDelta + bioWithHealthyLabs.weeklyStrengthDelta
+            + bioWithHealthyLabs.fitnessDelta + bioWithHealthyLabs.autonomicDelta + bioWithHealthyLabs.bodyDelta
+            + bioWithHealthyLabs.bloodLabsDelta
+        if abs(visibleSum) < 9.4 {
+            XCTAssertEqual(bioWithHealthyLabs.deltaYears, AppleHealthExportImporter.round1(visibleSum), accuracy: 0.15)
+        }
     }
 
     @MainActor

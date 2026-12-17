@@ -141,9 +141,9 @@ enum PillarInfoKind: String, Identifiable {
             ]
         case .biologicalAge:
             return [
-                ("heart.circle.fill", "Impacto transparente por apartado", "Cada sección muestra exactamente cuántos años resta (−) o suma (+) a tu edad cronológica."),
-                ("cross.case.fill", "Analíticas de sangre (tipo PhenoAge)", "Marcadores como HbA1c, glucosa, PCR, lípidos (HDL/LDL/ApoB), ferritina, vitamina D o función renal/hepática ajustan hasta −3,5 / +4,5 años."),
-                ("scalemass.fill", "Actualización viva", "Mejora progresivamente al sostener 30+ días de buen sueño, pasos, VFC, VO₂ máx. y biomarcadores óptimos.")
+                ("heart.circle.fill", "Ponderación dinámica 100 % real", "Sin analítica, tus sensores (sueño, VFC, FCR, VO₂ máx., actividad y cuerpo) llevan el 100 % del peso para mostrar tu edad real sin penalización. Al subir analítica, el modelo reequilibra los pilares (75 % sensores + analítica) para sumar con total transparencia."),
+                ("cross.case.fill", "Analíticas de sangre (tipo PhenoAge)", "Evalúa la posición clínica real de cada biomarcador (HbA1c, glucosa, PCR, HDL/LDL/ApoB, función renal/hepática, vitamina D) ajustando de forma real hasta −3,5 / +4,5 años."),
+                ("scalemass.fill", "Actualización viva", "Mejora progresivamente al sostener 30+ días de buen sueño, pasos, VFC, VO₂ máx. y biomarcadores en rango óptimo.")
             ]
         }
     }

@@ -740,7 +740,15 @@ enum WhoopPhysiologyEngine {
         biomarkers: [LabBiomarkerItem],
         reportAgeDays: Int? = nil
     ) -> (totalDelta: Double, impacts: [LabBiomarkerAgeImpact]) {
-        guard !biomarkers.isEmpty else { return (0.0, []) }
+        let detailed = computeBloodLabsAgeImpactDetailed(biomarkers: biomarkers, reportAgeDays: reportAgeDays)
+        return (detailed.totalDelta, detailed.impacts)
+    }
+
+    private static func computeBloodLabsAgeImpactDetailed(
+        biomarkers: [LabBiomarkerItem],
+        reportAgeDays: Int? = nil
+    ) -> (totalDelta: Double, impacts: [LabBiomarkerAgeImpact], clinicalCoverage: Double) {
+        guard !biomarkers.isEmpty else { return (0.0, [], 0.0) }
 
         // Smooth lab freshness decay: 100% weight <= 180d, decays to 72% at 365d and 45% floor at 730d+
         let freshnessMultiplier: Double = {
@@ -753,7 +761,7 @@ enum WhoopPhysiologyEngine {
             return max(0.72 - 0.27 * extra, 0.45)
         }()
 
-        var rawEntries: [(item: LabBiomarkerItem, rawDelta: Double)] = []
+        var rawEntries: [(item: LabBiomarkerItem, rawDelta: Double, tierWeight: Double)] = []
         rawEntries.reserveCapacity(biomarkers.count)
 
         func hasToken(_ text: String, _ token: String) -> Bool {
@@ -772,6 +780,12 @@ enum WhoopPhysiologyEngine {
             // 1. 3-tier PhenoAge clinical longevity weighting (word-boundary safe so "alt" != "alto", "got" != "gota")
             let isHdl = hasToken(key, "hdl")
             let isVitD = key.contains("vitamina d") || key.contains("25-oh") || key.contains("vitamin d")
+            let isGlucose = key.contains("glucosa") || key.contains("glucose")
+            let isHigherOptimalInRef = isVitD || key.contains("albumina") ||
+                hasToken(key, "egfr") || key.contains("filtrado") ||
+                key.contains("omega") || key.contains("magnesio") ||
+                key.contains("testosteron") || key.contains("b12") ||
+                key.contains("folic") || key.contains("folato")
             let isStrictlyLowerProtective = hasToken(key, "pcr") || hasToken(key, "crp") ||
                 hasToken(key, "ldl") || key.contains("apob") || key.contains("lp(a)") ||
                 key.contains("homociste")
@@ -785,7 +799,7 @@ enum WhoopPhysiologyEngine {
             let isPhenoAgeCore = hasToken(key, "pcr") || hasToken(key, "crp") ||
                 key.contains("hba1c") || key.contains("glicosilada") ||
                 key.contains("apob") || key.contains("lp(a)") ||
-                key.contains("glucosa") || key.contains("glucose") ||
+                isGlucose ||
                 key.contains("albumina") || key.contains("creatinina") ||
                 hasToken(key, "egfr") || key.contains("filtrado") ||
                 hasToken(key, "rdw") || hasToken(key, "ade") || hasToken(key, "vcm") ||
@@ -808,6 +822,13 @@ enum WhoopPhysiologyEngine {
             let tierWeight: Double = isPhenoAgeCore ? 1.28 : (isCardioMetabolic ? 0.95 : (isModerateImpact ? 0.62 : 0.38))
             let weight: Double = tierWeight * freshnessMultiplier
 
+            // Distinguish genuine narrow clinical optimal bands from copied full lab reference intervals
+            let hasDistinctOptimal: Bool = {
+                guard let oLo = item.optimalMin, let oHi = item.optimalMax, oHi > oLo else { return false }
+                guard let rLo = item.refMin, let rHi = item.refMax, rHi > rLo else { return true }
+                return (oHi - oLo) < (rHi - rLo) * 0.92
+            }()
+
             // Severity multiplier (1.0 .. 1.75) when outside laboratory reference bounds
             func outOfRangeSeverity(isHigh: Bool) -> Double {
                 guard let lo = item.refMin, let hi = item.refMax, hi > lo else { return 1.15 }
@@ -820,41 +841,83 @@ enum WhoopPhysiologyEngine {
             let rawDelta: Double
             switch item.status {
             case .optimal:
-                if let oLo = item.optimalMin, let oHi = item.optimalMax, oHi > oLo,
+                if hasDistinctOptimal, let oLo = item.optimalMin, let oHi = item.optimalMax,
                    item.value >= oLo, item.value <= oHi {
-                    rawDelta = -0.28 * weight
+                    rawDelta = -0.38 * weight
                 } else {
-                    rawDelta = -0.22 * weight
+                    rawDelta = -0.32 * weight
                 }
 
             case .normal:
-                // Standard in-range labs represent chronological baseline (0.0) so users without blood tests
-                // are NEVER artificially aged vs users with average normal labs!
-                if let oLo = item.optimalMin, let oHi = item.optimalMax, oHi > oLo,
+                // Evaluate actual clinical longevity position inside reference bounds:
+                // sweet-spot values earn real biological youth; borderline-edge normals stay neutral/mildly positive.
+                if hasDistinctOptimal, let oLo = item.optimalMin, let oHi = item.optimalMax,
                    item.value >= oLo, item.value <= oHi {
-                    rawDelta = -0.08 * weight
+                    rawDelta = -0.28 * weight
                 } else if let rLo = item.refMin, let rHi = item.refMax, rHi > rLo {
                     let frac = (item.value - rLo) / (rHi - rLo)
                     if isHdl {
-                        rawDelta = frac >= 0.75 ? -0.06 * weight : (frac <= 0.15 ? 0.06 * weight : 0.0)
+                        if frac >= 0.65 {
+                            rawDelta = -0.26 * weight
+                        } else if frac >= 0.35 {
+                            rawDelta = -0.15 * weight
+                        } else if frac <= 0.15 {
+                            rawDelta = 0.06 * weight
+                        } else {
+                            rawDelta = -0.04 * weight
+                        }
                     } else if isLowerIsBetter {
-                        rawDelta = frac <= 0.25 ? -0.05 * weight : (frac >= 0.88 ? 0.08 * weight : 0.0)
+                        if frac <= 0.35 {
+                            rawDelta = -0.26 * weight
+                        } else if frac <= 0.65 {
+                            rawDelta = -0.15 * weight
+                        } else if frac >= 0.88 {
+                            rawDelta = 0.08 * weight
+                        } else {
+                            rawDelta = -0.04 * weight
+                        }
+                    } else if isGlucose {
+                        if frac >= 0.15 && frac <= 0.60 {
+                            rawDelta = -0.24 * weight
+                        } else if frac > 0.60 && frac <= 0.82 {
+                            rawDelta = -0.12 * weight
+                        } else if frac > 0.88 {
+                            rawDelta = 0.06 * weight
+                        } else {
+                            rawDelta = 0.0
+                        }
+                    } else if isHigherOptimalInRef {
+                        if frac >= 0.45 {
+                            rawDelta = -0.22 * weight
+                        } else if frac >= 0.22 {
+                            rawDelta = -0.12 * weight
+                        } else if frac < 0.12 {
+                            rawDelta = 0.04 * weight
+                        } else {
+                            rawDelta = 0.0
+                        }
                     } else {
-                        rawDelta = 0.0
+                        if frac >= 0.20 && frac <= 0.80 {
+                            rawDelta = -0.16 * weight
+                        } else if frac < 0.12 || frac > 0.88 {
+                            rawDelta = 0.0
+                        } else {
+                            rawDelta = -0.08 * weight
+                        }
                     }
                 } else {
-                    rawDelta = 0.0
+                    rawDelta = -0.12 * weight
                 }
 
             case .high:
                 if isHdl {
                     // High HDL is cardioprotective -> subtracts biological age!
-                    rawDelta = -0.24 * weight
+                    rawDelta = -0.30 * weight
                 } else if isVitD && item.value <= 100.0 {
-                    rawDelta = -0.08 * weight
+                    rawDelta = -0.12 * weight
                 } else {
                     let sev = outOfRangeSeverity(isHigh: true)
-                    let highBase = isLowerIsBetter ? 0.56 : 0.46
+                    let highBase = isLowerIsBetter ? 0.54 : 0.44
                     rawDelta = highBase * weight * sev
                 }
 
@@ -862,23 +925,23 @@ enum WhoopPhysiologyEngine {
                 // Only strictly protective atherogenic/inflammatory markers reward below-range lows;
                 // low HbA1c, insulin, uric acid, liver enzymes or glucose are NOT rewarded as youth!
                 if isStrictlyLowerProtective {
-                    rawDelta = -0.10 * weight
+                    rawDelta = -0.16 * weight
                 } else {
                     let sev = outOfRangeSeverity(isHigh: false)
-                    let lowBase = isHdl ? 0.56 : 0.46
+                    let lowBase = isHdl ? 0.54 : 0.44
                     rawDelta = lowBase * weight * sev
                 }
             }
 
-            rawEntries.append((item, rawDelta))
+            rawEntries.append((item, rawDelta, tierWeight))
         }
 
-        // Prevent panel-size inflation (40 normal markers must not artificially grant a massive youth bonus vs 6 markers)
+        // Prevent panel-size inflation (40 markers must not trivially max out vs a focused 8-marker panel)
         let panelCountNormalizer = rawEntries.count > 8
             ? pow(8.0 / Double(rawEntries.count), 0.35)
             : 1.0
         let normalizedRawSum = rawEntries.reduce(0.0) { $0 + $1.rawDelta } * panelCountNormalizer
-        let capNeg = -2.2
+        let capNeg = -3.5
         let capPos = 4.5
         let capScale: Double = {
             if normalizedRawSum < capNeg { return abs(capNeg / normalizedRawSum) }
@@ -899,7 +962,9 @@ enum WhoopPhysiologyEngine {
             .sorted { abs($0.deltaYears) > abs($1.deltaYears) }
 
         let totalDelta = AppleHealthExportImporter.round1(min(max(normalizedRawSum, capNeg), capPos))
-        return (totalDelta, impacts)
+        let totalClinicalWeight = rawEntries.reduce(0.0) { $0 + $1.tierWeight }
+        let clinicalCoverage = min(totalClinicalWeight / 8.0, 1.0) * freshnessMultiplier
+        return (totalDelta, impacts, clinicalCoverage)
     }
 
     /// Computes Biological Age calibrated strictly against the user's OWN age, sex, height, and weight norms
@@ -1019,33 +1084,29 @@ enum WhoopPhysiologyEngine {
             }
         }
 
-        let labsEval = computeBloodLabsAgeImpact(biomarkers: labBiomarkers, reportAgeDays: labReportAgeDays)
+        let labsEval = computeBloodLabsAgeImpactDetailed(biomarkers: labBiomarkers, reportAgeDays: labReportAgeDays)
         let bloodLabsDelta = labsEval.totalDelta
 
-        let rSleep = AppleHealthExportImporter.round1(sleepDelta)
-        let rSleepCons = AppleHealthExportImporter.round1(sleepConsDelta)
-        let rActivity = AppleHealthExportImporter.round1(activityDelta)
-        let rZones = AppleHealthExportImporter.round1(zonesDelta)
-        let rStrength = AppleHealthExportImporter.round1(strengthDelta)
-        let rVo2 = AppleHealthExportImporter.round1(vo2Delta)
-        let rRhr = AppleHealthExportImporter.round1(rhrDelta)
-        let rFitness = AppleHealthExportImporter.round1(rVo2 + rRhr)
-        let rAutonomic = AppleHealthExportImporter.round1(autonomicDelta)
-        let rBody = AppleHealthExportImporter.round1(bodyDelta)
+        // Dynamic precision-weighted multi-modal fusion:
+        // - Without blood labs (coverage = 0): wearable/body pillars carry 100% of the clinical scale so users
+        //   without blood tests see their FULL real biological age (zero +3 yr artificial penalty!).
+        // - With blood labs (coverage 0 -> 1 by clinical weight * recency): wearable pillars smoothly rebalance
+        //   (100% -> 75%) while blood labs contribute their full clinical delta (-3.5 .. +4.5 yrs).
+        // - Every visible card on screen sums cleanly to the hero total with zero hidden multipliers!
+        let wearableShare: Double = labBiomarkers.isEmpty ? 1.0 : (1.0 - 0.25 * labsEval.clinicalCoverage)
 
-        // Full real biological age from wearable/body pillars without requiring blood tests.
-        // When blood labs are also present and agree in the youthful direction, blend moderately
-        // so uploading a normal/healthy panel refines accuracy instead of creating an artificial 3-year cliff;
-        // abnormal high-risk blood labs (+delta) are NEVER attenuated.
-        let wearableTotal = rSleep + rSleepCons + rActivity + rZones + rStrength + rFitness + rAutonomic + rBody
-        let effectiveLabsContribution: Double = {
-            guard !labBiomarkers.isEmpty else { return 0.0 }
-            if wearableTotal < -0.2 && bloodLabsDelta < 0 {
-                return AppleHealthExportImporter.round1(bloodLabsDelta * 0.55)
-            }
-            return bloodLabsDelta
-        }()
-        let rawTotal = wearableTotal + effectiveLabsContribution
+        let rSleep = AppleHealthExportImporter.round1(sleepDelta * wearableShare)
+        let rSleepCons = AppleHealthExportImporter.round1(sleepConsDelta * wearableShare)
+        let rActivity = AppleHealthExportImporter.round1(activityDelta * wearableShare)
+        let rZones = AppleHealthExportImporter.round1(zonesDelta * wearableShare)
+        let rStrength = AppleHealthExportImporter.round1(strengthDelta * wearableShare)
+        let rVo2 = AppleHealthExportImporter.round1(vo2Delta * wearableShare)
+        let rRhr = AppleHealthExportImporter.round1(rhrDelta * wearableShare)
+        let rFitness = AppleHealthExportImporter.round1(rVo2 + rRhr)
+        let rAutonomic = AppleHealthExportImporter.round1(autonomicDelta * wearableShare)
+        let rBody = AppleHealthExportImporter.round1(bodyDelta * wearableShare)
+
+        let rawTotal = rSleep + rSleepCons + rActivity + rZones + rStrength + rFitness + rAutonomic + rBody + bloodLabsDelta
         let clampedDelta = AppleHealthExportImporter.round1(min(max(rawTotal, -9.5), 9.5))
         let bioAge = AppleHealthExportImporter.round1(max(14.0, chrono + clampedDelta))
 
