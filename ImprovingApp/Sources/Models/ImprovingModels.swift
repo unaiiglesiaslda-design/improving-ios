@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import AppleWatchReader
 
 enum MainTab: String, CaseIterable, Codable, Identifiable {
     case hoy = "HOY"
