@@ -112,6 +112,16 @@ struct VitalEvaluation {
     let isBelowBand: Bool
 }
 
+struct DailyStrainBreakdown: Equatable {
+    let strain21: Double
+    let strainPct: Int
+    let workoutsPctPoints: Int
+    let zonesPctPoints: Int
+    let passivePctPoints: Int
+    let nonWorkoutKcal: Int
+    let activeZoneMinutes: Int
+}
+
 enum WhoopPhysiologyEngine {
 
     static func computeMaxHeartRate(profile: UserPhysiologyProfile, observedPeakBpm: Int = 0) -> Int {
@@ -812,34 +822,36 @@ enum WhoopPhysiologyEngine {
             case .optimal:
                 if let oLo = item.optimalMin, let oHi = item.optimalMax, oHi > oLo,
                    item.value >= oLo, item.value <= oHi {
-                    rawDelta = -0.38 * weight
+                    rawDelta = -0.28 * weight
                 } else {
-                    rawDelta = -0.32 * weight
+                    rawDelta = -0.22 * weight
                 }
 
             case .normal:
+                // Standard in-range labs represent chronological baseline (0.0) so users without blood tests
+                // are NEVER artificially aged vs users with average normal labs!
                 if let oLo = item.optimalMin, let oHi = item.optimalMax, oHi > oLo,
                    item.value >= oLo, item.value <= oHi {
-                    rawDelta = -0.24 * weight
+                    rawDelta = -0.08 * weight
                 } else if let rLo = item.refMin, let rHi = item.refMax, rHi > rLo {
                     let frac = (item.value - rLo) / (rHi - rLo)
                     if isHdl {
-                        rawDelta = frac >= 0.55 ? -0.18 * weight : 0.04 * weight
+                        rawDelta = frac >= 0.75 ? -0.06 * weight : (frac <= 0.15 ? 0.06 * weight : 0.0)
                     } else if isLowerIsBetter {
-                        rawDelta = frac <= 0.45 ? -0.16 * weight : (frac >= 0.85 ? 0.08 * weight : -0.02 * weight)
+                        rawDelta = frac <= 0.25 ? -0.05 * weight : (frac >= 0.88 ? 0.08 * weight : 0.0)
                     } else {
-                        rawDelta = (frac >= 0.20 && frac <= 0.80) ? -0.08 * weight : 0.04 * weight
+                        rawDelta = 0.0
                     }
                 } else {
-                    rawDelta = -0.06 * weight
+                    rawDelta = 0.0
                 }
 
             case .high:
                 if isHdl {
                     // High HDL is cardioprotective -> subtracts biological age!
-                    rawDelta = -0.32 * weight
+                    rawDelta = -0.24 * weight
                 } else if isVitD && item.value <= 100.0 {
-                    rawDelta = -0.12 * weight
+                    rawDelta = -0.08 * weight
                 } else {
                     let sev = outOfRangeSeverity(isHigh: true)
                     let highBase = isLowerIsBetter ? 0.56 : 0.46
@@ -850,7 +862,7 @@ enum WhoopPhysiologyEngine {
                 // Only strictly protective atherogenic/inflammatory markers reward below-range lows;
                 // low HbA1c, insulin, uric acid, liver enzymes or glucose are NOT rewarded as youth!
                 if isStrictlyLowerProtective {
-                    rawDelta = -0.14 * weight
+                    rawDelta = -0.10 * weight
                 } else {
                     let sev = outOfRangeSeverity(isHigh: false)
                     let lowBase = isHdl ? 0.56 : 0.46
@@ -866,7 +878,7 @@ enum WhoopPhysiologyEngine {
             ? pow(8.0 / Double(rawEntries.count), 0.35)
             : 1.0
         let normalizedRawSum = rawEntries.reduce(0.0) { $0 + $1.rawDelta } * panelCountNormalizer
-        let capNeg = -3.5
+        let capNeg = -2.2
         let capPos = 4.5
         let capScale: Double = {
             if normalizedRawSum < capNeg { return abs(capNeg / normalizedRawSum) }
@@ -917,27 +929,27 @@ enum WhoopPhysiologyEngine {
         if let s = meanSleepHours {
             // U-shaped clinical sleep-longevity curve:
             // - Short sleep (< target) ages progressively up to +2.2 yrs
-            // - Optimal restorative window [target .. target + 0.85h] subtracts up to -0.65 yrs
+            // - Optimal restorative window [target .. target + 0.85h] subtracts up to -1.0 yrs
             // - Chronic excessive oversleep (> target + 0.85h, e.g. >9-10h) penalizes up to +1.4 yrs
             let target = norms.sleepTargetHours
             if s < target {
                 sleepDelta = min((target - s) * 0.85, 2.2)
             } else if s <= target + 0.85 {
                 let extra = s - target
-                // Peaks around target + 0.35h (-0.65 yrs), tapers cleanly toward 0 near target + 0.85h
+                // Peaks around target + 0.35h (-1.0 yrs), tapers cleanly toward -0.25 near target + 0.85h
                 let distFromPeak = abs(extra - 0.35)
-                sleepDelta = min(max(-0.65 + distFromPeak * 0.9, -0.65), -0.15)
+                sleepDelta = min(max(-1.0 + distFromPeak * 1.4, -1.0), -0.25)
             } else {
                 let oversleep = s - (target + 0.85)
                 sleepDelta = min(max(oversleep * 0.72, 0.05), 1.4)
             }
         }
 
-        // WHOOP Healthspan Pillar 2: Sleep Consistency % (-0.6 to +0.8 yrs)
+        // WHOOP Healthspan Pillar 2: Sleep Consistency % (-0.8 to +0.8 yrs)
         var sleepConsDelta = 0.0
         if let cons = sleepConsistencyPct {
-            if cons >= 80 {
-                sleepConsDelta = -min(Double(cons - 75) * 0.024, 0.6)
+            if cons >= 78 {
+                sleepConsDelta = -min(Double(cons - 74) * 0.032, 0.8)
             } else if cons < 68 {
                 sleepConsDelta = min(Double(68 - cons) * 0.025, 0.8)
             }
@@ -946,7 +958,7 @@ enum WhoopPhysiologyEngine {
         var activityDelta = 0.0
         if let st = meanSteps {
             let ratio = Double(st) / Double(max(norms.dailyStepsGoal, 4000))
-            activityDelta = min(max((1.0 - ratio) * 1.8, -1.6), 2.0)
+            activityDelta = min(max((1.0 - ratio) * 2.0, -1.8), 2.0)
         }
 
         // WHOOP Healthspan Pillars: Weekly HR Zones (1-3 aerobic >= 150m, 4-5 VO2 >= 25m) & Weekly Strength (>= 60m)
@@ -958,30 +970,30 @@ enum WhoopPhysiologyEngine {
             let aerobicScore = min(z13 / 150.0, 1.4)
             let highScore = min(z45 / 25.0, 1.4)
             let combined = aerobicScore * 0.65 + highScore * 0.35
-            zonesDelta = min(max((0.85 - combined) * 0.85, -0.7), 0.7)
+            zonesDelta = min(max((0.85 - combined) * 1.15, -1.1), 0.7)
         }
 
         var strengthDelta = 0.0
         let hasStrength = weeklyStrengthMin != nil
         if let sMin = weeklyStrengthMin {
             let ratio = min(Double(sMin) / 75.0, 1.5)
-            strengthDelta = min(max((0.75 - ratio) * 0.65, -0.5), 0.5)
+            strengthDelta = min(max((0.75 - ratio) * 0.95, -0.9), 0.5)
         }
 
         var vo2Delta = 0.0
         if let v = vo2Max {
-            vo2Delta = min(max((norms.vo2GoodThreshold - v) * 0.18, -2.5), 2.8)
+            vo2Delta = min(max((norms.vo2GoodThreshold - v) * 0.20, -2.8), 2.8)
         }
         var rhrDelta = 0.0
         if let r = meanRhr {
-            rhrDelta = min(max((r - norms.restingHrExpected) * 0.14, -1.8), 2.2)
+            rhrDelta = min(max((r - norms.restingHrExpected) * 0.16, -2.0), 2.2)
         }
 
         var autonomicDelta = 0.0
         if let h = meanHrv, h > 2.0 {
             let expectedHrv = max(norms.hrvExpectedMs * hrvMethod.hrvPopulationScale, 15.0)
             let lnDiff = log(expectedHrv) - log(h)
-            autonomicDelta = min(max(lnDiff * 2.2, -1.8), 2.2)
+            autonomicDelta = min(max(lnDiff * 2.4, -2.0), 2.2)
         }
 
         let hasBody = latestWeightKg != nil || latestBodyFatPct != nil || (profile.profileSetupVersion >= 2 && profile.weightKg > 25 && profile.heightCm > 100)
@@ -992,7 +1004,7 @@ enum WhoopPhysiologyEngine {
             } else if bf < norms.optimalBodyFatLowPct {
                 bodyDelta = min((norms.optimalBodyFatLowPct - bf) * 0.16, 1.2)
             } else {
-                bodyDelta = -0.4
+                bodyDelta = -0.8
             }
         } else {
             let w = latestWeightKg ?? profile.weightKg
@@ -1002,8 +1014,8 @@ enum WhoopPhysiologyEngine {
                 bodyDelta = min((curBmi - norms.bmiOptimalHigh) * 0.25, 2.2)
             } else if curBmi < norms.bmiOptimalLow {
                 bodyDelta = min((norms.bmiOptimalLow - curBmi) * 0.22, 1.4)
-            } else if latestWeightKg != nil {
-                bodyDelta = -0.3
+            } else if hasBody {
+                bodyDelta = -0.6
             }
         }
 
@@ -1021,7 +1033,19 @@ enum WhoopPhysiologyEngine {
         let rAutonomic = AppleHealthExportImporter.round1(autonomicDelta)
         let rBody = AppleHealthExportImporter.round1(bodyDelta)
 
-        let rawTotal = rSleep + rSleepCons + rActivity + rZones + rStrength + rFitness + rAutonomic + rBody + bloodLabsDelta
+        // Full real biological age from wearable/body pillars without requiring blood tests.
+        // When blood labs are also present and agree in the youthful direction, blend moderately
+        // so uploading a normal/healthy panel refines accuracy instead of creating an artificial 3-year cliff;
+        // abnormal high-risk blood labs (+delta) are NEVER attenuated.
+        let wearableTotal = rSleep + rSleepCons + rActivity + rZones + rStrength + rFitness + rAutonomic + rBody
+        let effectiveLabsContribution: Double = {
+            guard !labBiomarkers.isEmpty else { return 0.0 }
+            if wearableTotal < -0.2 && bloodLabsDelta < 0 {
+                return AppleHealthExportImporter.round1(bloodLabsDelta * 0.55)
+            }
+            return bloodLabsDelta
+        }()
+        let rawTotal = wearableTotal + effectiveLabsContribution
         let clampedDelta = AppleHealthExportImporter.round1(min(max(rawTotal, -9.5), 9.5))
         let bioAge = AppleHealthExportImporter.round1(max(14.0, chrono + clampedDelta))
 
@@ -1071,20 +1095,31 @@ enum WhoopPhysiologyEngine {
             if lowerIsBetter {
                 return VitalEvaluation(statusLabel: "Óptimo", normalizedPosition: pos, severity: .optimalExcellent, isAboveBand: false, isBelowBand: true)
             }
-            return VitalEvaluation(statusLabel: "Bajo", normalizedPosition: pos, severity: .borderlineWarning, isAboveBand: false, isBelowBand: true)
+            let severe = (bandLow - value) > span * 0.65
+            return VitalEvaluation(
+                statusLabel: severe ? "Muy bajo" : "Bajo",
+                normalizedPosition: pos,
+                severity: severe ? .alertOutOfRange : .borderlineWarning,
+                isAboveBand: false,
+                isBelowBand: true
+            )
         }
         if value > bandHigh {
             let pos = min(0.88, 0.74 + ((value - bandHigh) / span) * 0.18)
             if higherIsBetter {
                 return VitalEvaluation(statusLabel: "Óptimo", normalizedPosition: pos, severity: .optimalExcellent, isAboveBand: true, isBelowBand: false)
             }
-            return VitalEvaluation(statusLabel: "Alto", normalizedPosition: pos, severity: .borderlineWarning, isAboveBand: true, isBelowBand: false)
+            let severe = (value - bandHigh) > span * 0.65
+            return VitalEvaluation(
+                statusLabel: severe ? "Elevado" : "Alto",
+                normalizedPosition: pos,
+                severity: severe ? .alertOutOfRange : .borderlineWarning,
+                isAboveBand: true,
+                isBelowBand: false
+            )
         }
         let frac = (value - bandLow) / span
         let pos = 0.28 + frac * 0.44
-        if lowerIsBetter && frac < 0.28 {
-            return VitalEvaluation(statusLabel: "Óptimo", normalizedPosition: 0.18, severity: .optimalExcellent, isAboveBand: false, isBelowBand: true)
-        }
         return VitalEvaluation(statusLabel: "Normal", normalizedPosition: pos, severity: .normal, isAboveBand: false, isBelowBand: false)
     }
 
@@ -1372,21 +1407,38 @@ enum WhoopPhysiologyEngine {
             return (low, max(high, low + 1.5), true)
 
         case .wristTemperature:
-            let valid = vals.filter { (30.0...41.0).contains($0) }
-            guard valid.count >= 5 else { return (norms.wristTempLowC, norms.wristTempHighC, false) }
-            let center = (norms.wristTempLowC + norms.wristTempHighC) / 2.0
+            // Delta-first thermal band (unifies WHOOP skin delta & Apple Watch wrist delta cleanly around 0.0 °C).
+            // Falls back seamlessly to absolute band if a legacy caller explicitly passes 30...41 °C readings.
+            let absValid = vals.filter { (30.0...41.0).contains($0) }
+            if absValid.count >= 5 {
+                let center = (norms.wristTempLowC + norms.wristTempHighC) / 2.0
+                let base = computeRollingBaseline(
+                    priorValues: absValid,
+                    populationMean: center,
+                    populationSigma: 0.35,
+                    floorSigma: 0.25,
+                    windowDays: windowDays,
+                    useEwmaDecay: method.usesEwmaBaselineDecay,
+                    ewmaHalfLifeDays: method.ewmaHalfLifeDays
+                )
+                let low = r1(max(base.mean - 1.40 * base.sigma, 33.5))
+                let high = r1(min(base.mean + 1.40 * base.sigma, 38.5))
+                return (low, max(high, low + 0.6), true)
+            }
+            let deltaValid = vals.filter { (-4.5...4.5).contains($0) }
+            guard deltaValid.count >= 5 else { return (-0.5, 0.4, false) }
             let base = computeRollingBaseline(
-                priorValues: valid,
-                populationMean: center,
-                populationSigma: 0.35,
-                floorSigma: 0.25,
+                priorValues: deltaValid,
+                populationMean: 0.0,
+                populationSigma: 0.32,
+                floorSigma: 0.24,
                 windowDays: windowDays,
                 useEwmaDecay: method.usesEwmaBaselineDecay,
                 ewmaHalfLifeDays: method.ewmaHalfLifeDays
             )
-            let low = r1(max(base.mean - 1.40 * base.sigma, 33.5))
-            let high = r1(min(base.mean + 1.40 * base.sigma, 38.5))
-            return (low, max(high, low + 0.6), true)
+            let low = r1(min(max(-1.45 * base.sigma, -0.7), -0.4))
+            let high = r1(min(max(1.30 * base.sigma, 0.35), 0.55))
+            return (low, high, true)
 
         case .sleepDuration:
             // Sleep duration normal band stays anchored to clinical NSF/AASM age targets
@@ -1547,8 +1599,8 @@ enum WhoopPhysiologyEngine {
             if let spo2 = spo2Pct, spo2 < spo2Floor {
                 score -= (spo2Floor - spo2) * 3.2
             }
-            if let tempD = wristTempDeltaC, abs(tempD) > 0.55 {
-                score -= (abs(tempD) - 0.55) * 14.0
+            if let tempD = wristTempDeltaC, tempD > 0.55 {
+                score -= (tempD - 0.55) * 14.0
             }
             return min(max(Int(score.rounded()), 15), 92)
         }
@@ -1641,8 +1693,8 @@ enum WhoopPhysiologyEngine {
         if let spo2 = spo2Pct, spo2 < spo2Floor {
             score -= (spo2Floor - spo2) * 3.2
         }
-        if let tempD = wristTempDeltaC {
-            let effDelta = tempD > 0 ? max(0.0, tempD - lutealTempTolerance) : abs(tempD)
+        if let tempD = wristTempDeltaC, tempD > 0 {
+            let effDelta = max(0.0, tempD - lutealTempTolerance)
             if effDelta > 0.55 {
                 score -= (effDelta - 0.55) * 14.0
             }
@@ -1880,8 +1932,9 @@ enum WhoopPhysiologyEngine {
         return (strain21, pct)
     }
 
-    /// Computes Strain strictly from real HR samples, HR zone minutes, real workouts (cardio + biomechanical muscular load), and active calories.
-    static func computeBevelStrain(
+    /// Computes Strain strictly from real HR samples, HR zone minutes, real workouts (cardio + biomechanical muscular load), and passive non-workout calories.
+    /// Strictly monotonic across passive NEAT, residual HR zones, and logged workouts — no discontinuity cliff on rest days.
+    static func computeBevelStrainBreakdown(
         profile: UserPhysiologyProfile,
         rhrBpm: Double,
         hrZoneMinutes: [Int],
@@ -1889,10 +1942,11 @@ enum WhoopPhysiologyEngine {
         activeKcal: Double?,
         historicalBest1RMByExercise: [String: Double] = [:],
         observedPeakHrBpm: Int = 0
-    ) -> (strain21: Double, strainPct: Int)? {
-        let hasZones = hrZoneMinutes.reduce(0, +) > 0
+    ) -> DailyStrainBreakdown? {
+        let activeZoneMin = hrZoneMinutes.prefix(5).reduce(0) { $0 + max($1, 0) }
+        let hasZones = activeZoneMin > 0
         let hasWorkouts = !workouts.isEmpty
-        let kcal = activeKcal ?? 0
+        let kcal = max(activeKcal ?? 0, 0)
         guard hasZones || hasWorkouts || kcal >= 25 else { return nil }
 
         let b = profile.sex.banisterB
@@ -1934,22 +1988,68 @@ enum WhoopPhysiologyEngine {
             workoutLoad += muscularLoad > 0 ? (max(baseLoad, muscularLoad) + min(baseLoad, muscularLoad) * 0.35) : baseLoad
         }
 
-        // 3. Strictly non-workout passive daily active energy load (prevents double-counting workout calories already scored via TRIMP!)
+        // 3. Calibrated non-workout passive daily active energy (NEAT):
+        // Prevents rest days (~350-650 kcal household/walking NEAT) from inflating to 25-30% while remaining strictly monotonic.
         let workoutKcalSum = workouts.reduce(0.0) { $0 + Double(max($1.kcal, 0)) }
         let nonWorkoutKcal = max(kcal - workoutKcalSum, 0.0)
-        let passiveKcalLoad = nonWorkoutKcal > 0 ? (nonWorkoutKcal / max(bmr, 1100.0)) * 95.0 : 0.0
-        let allDayKcalFloor = kcal > 0 ? (kcal / max(bmr, 1100.0)) * 95.0 : 0.0
+        let passiveKcalLoad = nonWorkoutKcal > 0 ? (nonWorkoutKcal / max(bmr, 1100.0)) * 36.0 : 0.0
 
-        // Separate Active Strain (TRIMP / biomechanical workout load) + Passive Strain (strictly non-workout active energy)
-        let cardioCore = max(zoneTrimp, workoutLoad)
-        let totalLoad: Double
-        if cardioCore > 0 {
-            totalLoad = max(allDayKcalFloor * 0.72, cardioCore + passiveKcalLoad * 0.65)
-        } else {
-            totalLoad = allDayKcalFloor
+        // Separate Active Strain (workouts + non-workout HR zones) + Passive Strain (strictly non-workout NEAT)
+        let extraZonesLoad = max(zoneTrimp - workoutLoad, 0.0)
+        let totalLoad = workoutLoad + extraZonesLoad + passiveKcalLoad
+        let pair = mapLoadToStrainPair(totalLoad, minPct: 1, maxPct: 150)
+
+        let denom = max(workoutLoad + extraZonesLoad + passiveKcalLoad, 0.001)
+        var wPts = Int((Double(pair.strainPct) * (workoutLoad / denom)).rounded())
+        var zPts = Int((Double(pair.strainPct) * (extraZonesLoad / denom)).rounded())
+        var pPts = max(pair.strainPct - wPts - zPts, 0)
+        if workoutLoad <= 0 { wPts = 0 }
+        if extraZonesLoad <= 0 { zPts = 0 }
+        if passiveKcalLoad <= 0 { pPts = 0 }
+        let sumPts = wPts + zPts + pPts
+        if sumPts != pair.strainPct {
+            let diff = pair.strainPct - sumPts
+            if workoutLoad >= extraZonesLoad && workoutLoad >= passiveKcalLoad && workoutLoad > 0 {
+                wPts = max(wPts + diff, 0)
+            } else if extraZonesLoad >= passiveKcalLoad && extraZonesLoad > 0 {
+                zPts = max(zPts + diff, 0)
+            } else {
+                pPts = max(pPts + diff, 0)
+            }
         }
 
-        return mapLoadToStrainPair(totalLoad, minPct: 1, maxPct: 150)
+        return DailyStrainBreakdown(
+            strain21: pair.strain21,
+            strainPct: pair.strainPct,
+            workoutsPctPoints: wPts,
+            zonesPctPoints: zPts,
+            passivePctPoints: pPts,
+            nonWorkoutKcal: Int(nonWorkoutKcal.rounded()),
+            activeZoneMinutes: activeZoneMin
+        )
+    }
+
+    static func computeBevelStrain(
+        profile: UserPhysiologyProfile,
+        rhrBpm: Double,
+        hrZoneMinutes: [Int],
+        workouts: [EffortEventItem],
+        activeKcal: Double?,
+        historicalBest1RMByExercise: [String: Double] = [:],
+        observedPeakHrBpm: Int = 0
+    ) -> (strain21: Double, strainPct: Int)? {
+        guard let breakdown = computeBevelStrainBreakdown(
+            profile: profile,
+            rhrBpm: rhrBpm,
+            hrZoneMinutes: hrZoneMinutes,
+            workouts: workouts,
+            activeKcal: activeKcal,
+            historicalBest1RMByExercise: historicalBest1RMByExercise,
+            observedPeakHrBpm: observedPeakHrBpm
+        ) else {
+            return nil
+        }
+        return (breakdown.strain21, breakdown.strainPct)
     }
 
     static func computeWorkoutStrain(

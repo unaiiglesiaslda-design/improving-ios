@@ -510,7 +510,7 @@ struct BiologiaScreen: View {
                                         Text("Analíticas de sangre")
                                             .font(ImprovingFont.cardTitle(16))
                                             .foregroundColor(BevelColors.textPrimary)
-                                        Text("Sube tu PDF o foto para que ajusten tu Edad Biológica")
+                                        Text("Opcional · Tu edad biológica ya es real con tus sensores; subir una analítica afina biomarcadores internos")
                                             .font(ImprovingFont.caption(12))
                                             .foregroundColor(BevelColors.textSecondary)
                                     }
@@ -611,15 +611,29 @@ struct BiologiaScreen: View {
                         }
                     }
                     if let bp = store.latestBloodPressure {
+                        let bpColor: Color = (bp.sys < 125 && bp.dia < 82)
+                            ? BevelColors.greenPrimary
+                            : ((bp.sys < 135 && bp.dia < 88) ? BevelColors.amberStart : BevelColors.coralHigh)
+                        let bpLabel: String = (bp.sys < 125 && bp.dia < 82)
+                            ? "Óptima"
+                            : ((bp.sys < 135 && bp.dia < 88) ? "Normal-alta" : "Elevada")
                         Button { onOpenBodyMetric(.bloodPressure) } label: {
                             BevelCard(cornerRadius: 20) {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 5) {
                                         Text("Presión arterial").font(ImprovingFont.cardTitle(15)).foregroundColor(BevelColors.textPrimary)
-                                        Text("\(bp.sys)/\(bp.dia) mmHg")
-                                            .font(ImprovingFont.caption(13.5))
-                                            .fontWeight(.semibold)
-                                            .foregroundColor(BevelColors.greenPrimary)
+                                        HStack(spacing: 5) {
+                                            Text(bpLabel)
+                                                .font(ImprovingFont.caption(13))
+                                                .fontWeight(.semibold)
+                                                .foregroundColor(bpColor)
+                                            Text("·").foregroundColor(BevelColors.textMuted)
+                                            Text("\(bp.sys)/\(bp.dia) mmHg")
+                                                .font(ImprovingFont.caption(13.5))
+                                                .fontWeight(.semibold)
+                                                .monospacedDigit()
+                                                .foregroundColor(BevelColors.textPrimary)
+                                        }
                                     }
                                     Spacer()
                                     Image(systemName: "arrow.right")

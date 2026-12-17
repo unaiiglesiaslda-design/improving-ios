@@ -32,13 +32,18 @@ struct HoyScreen: View {
         let rhrEval = WhoopPhysiologyEngine.evaluateVital(value: store.restingHrBpm, bandLow: rhrBand.low, bandHigh: rhrBand.high, lowerIsBetter: true, hasData: avail.hasRestingHrData)
         let hrvEval = WhoopPhysiologyEngine.evaluateVital(value: store.hrvMs, bandLow: hrvBand.low, bandHigh: hrvBand.high, higherIsBetter: true, hasData: avail.hasHrvData)
         let spo2Eval = WhoopPhysiologyEngine.evaluateVital(value: store.spo2DisplayDouble, bandLow: spo2Band.low, bandHigh: spo2Band.high, higherIsBetter: true, hasData: avail.hasSpo2Data)
+        let lutealTempAllowance: Double = (store.currentCyclePhaseSnapshot?.isLutealCalibrationActive == true) ? 0.38 : 0.0
         let tempEval: VitalEvaluation = {
-            if let tAbs = store.wristTempAbsoluteC {
-                return WhoopPhysiologyEngine.evaluateVital(value: tAbs, bandLow: tempBand.low, bandHigh: tempBand.high, hasData: true)
-            } else if avail.hasTempData {
-                return WhoopPhysiologyEngine.evaluateVital(value: store.wristTempDeltaC, bandLow: -0.6, bandHigh: 0.6, hasData: true)
+            if let tDelta = store.resolvedWristTempDeltaCToday {
+                return WhoopPhysiologyEngine.evaluateVital(
+                    value: tDelta,
+                    bandLow: tempBand.low,
+                    bandHigh: tempBand.high + lutealTempAllowance,
+                    lowerIsBetter: true,
+                    hasData: true
+                )
             }
-            return WhoopPhysiologyEngine.evaluateVital(value: 0, bandLow: tempBand.low, bandHigh: tempBand.high, hasData: false)
+            return WhoopPhysiologyEngine.evaluateVital(value: 0, bandLow: tempBand.low, bandHigh: tempBand.high, lowerIsBetter: true, hasData: false)
         }()
         let sleepHours = Double(store.currentDaySummary?.asleepMinutes ?? 0) / 60.0
         let sleepEval = WhoopPhysiologyEngine.evaluateVital(value: sleepHours, bandLow: sleepBand.low, bandHigh: sleepBand.high, higherIsBetter: true, hasData: avail.hasSleepData)
@@ -1131,16 +1136,13 @@ struct HoyScreen: View {
             )
         case .wristTemperature:
             let tempValText: String = {
-                guard avail.hasTempData else { return "--" }
-                if let tAbs = store.wristTempAbsoluteC {
-                    return String(format: "%.1f", locale: Locale(identifier: "es_ES"), tAbs)
-                }
-                return String(format: "%+.1f", locale: Locale(identifier: "es_ES"), store.wristTempDeltaC)
+                guard let tDelta = store.resolvedWristTempDeltaCToday else { return "--" }
+                return ImprovingStore.formatTempDelta(tDelta, includeUnit: false)
             }()
             HealthMonitorRangeCard(
                 title: "Temp.",
                 value: tempValText,
-                unit: (store.wristTempAbsoluteC == nil && avail.hasTempData) ? "°C Δ" : "°C",
+                unit: "°C",
                 systemIcon: "thermometer.medium",
                 evaluation: eval,
                 onClick: { onSelectHealthMetric(.wristTemperature) }

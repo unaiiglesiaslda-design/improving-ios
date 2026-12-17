@@ -5688,4 +5688,120 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(store.notificationSettings.smartAlarmHour, initialAlarmHour)
         XCTAssertFalse(store.hiddenJournalHabitIds.contains("alcohol"))
     }
+
+    @MainActor
+    func testV161RestDayStrainWristTempDeltaPolarityAndBioAgeWithoutLabs() throws {
+        let prof = UserPhysiologyProfile(ageYears: 25, sex: .male, weightKg: 74, heightCm: 178)
+
+        // 1. Rest-day passive NEAT stays realistic (<= 14%) and is strictly monotonic across 0m -> 1m -> 10m Z1 (no cliff!)
+        let rest0 = try XCTUnwrap(WhoopPhysiologyEngine.computeBevelStrainBreakdown(
+            profile: prof, rhrBpm: 54, hrZoneMinutes: [0, 0, 0, 0, 0], workouts: [], activeKcal: 500
+        ))
+        let rest1 = try XCTUnwrap(WhoopPhysiologyEngine.computeBevelStrainBreakdown(
+            profile: prof, rhrBpm: 54, hrZoneMinutes: [1, 0, 0, 0, 0], workouts: [], activeKcal: 500
+        ))
+        let rest10 = try XCTUnwrap(WhoopPhysiologyEngine.computeBevelStrainBreakdown(
+            profile: prof, rhrBpm: 54, hrZoneMinutes: [10, 0, 0, 0, 0], workouts: [], activeKcal: 500
+        ))
+        XCTAssertLessThanOrEqual(rest0.strainPct, 12, "500 kcal passive rest day must not inflate to 25-30%")
+        XCTAssertGreaterThanOrEqual(rest1.strainPct, rest0.strainPct, "Adding 1m Z1 must never drop daily strain")
+        XCTAssertGreaterThan(rest10.strainPct, rest0.strainPct)
+        XCTAssertEqual(rest10.workoutsPctPoints + rest10.zonesPctPoints + rest10.passivePctPoints, rest10.strainPct)
+        XCTAssertEqual(rest0.workoutsPctPoints, 0)
+        XCTAssertEqual(rest0.zonesPctPoints, 0)
+        XCTAssertEqual(rest0.passivePctPoints, rest0.strainPct)
+
+        // 2. Wrist temperature delta formatting & thermal polarity (cooler = Optimal/never red; elevated = Warning/Alert!)
+        XCTAssertEqual(ImprovingStore.formatTempDelta(-0.02, includeUnit: true), "0,0 °C")
+        XCTAssertEqual(ImprovingStore.formatTempDelta(0.34, includeUnit: true), "+0,3 °C")
+        XCTAssertEqual(ImprovingStore.formatTempDelta(-0.46, includeUnit: true), "-0,5 °C")
+
+        let coolEval = WhoopPhysiologyEngine.evaluateVital(
+            value: -0.8, bandLow: -0.5, bandHigh: 0.4, lowerIsBetter: true, hasData: true
+        )
+        XCTAssertEqual(coolEval.severity, .optimalExcellent)
+        XCTAssertEqual(coolEval.statusLabel, "Óptimo")
+
+        let hotEval = WhoopPhysiologyEngine.evaluateVital(
+            value: 1.1, bandLow: -0.5, bandHigh: 0.4, lowerIsBetter: true, hasData: true
+        )
+        XCTAssertEqual(hotEval.severity, .alertOutOfRange)
+        XCTAssertEqual(hotEval.statusLabel, "Elevado")
+
+        let recBase = try XCTUnwrap(WhoopPhysiologyEngine.computeBevelRecoveryPercent(
+            hrvMs: 70, rhrBpm: 52, respRpm: 14.5, spo2Pct: 98, wristTempDeltaC: 0.0,
+            lnHrvBaseline: PersonalBaselineStats(mean: log(70.0), sigma: 0.2, count: 20),
+            rhrBaseline: PersonalBaselineStats(mean: 52.0, sigma: 2.5, count: 20),
+            respBaseline: PersonalBaselineStats(mean: 14.5, sigma: 0.6, count: 20)
+        ))
+        let recCool = try XCTUnwrap(WhoopPhysiologyEngine.computeBevelRecoveryPercent(
+            hrvMs: 70, rhrBpm: 52, respRpm: 14.5, spo2Pct: 98, wristTempDeltaC: -0.9,
+            lnHrvBaseline: PersonalBaselineStats(mean: log(70.0), sigma: 0.2, count: 20),
+            rhrBaseline: PersonalBaselineStats(mean: 52.0, sigma: 2.5, count: 20),
+            respBaseline: PersonalBaselineStats(mean: 14.5, sigma: 0.6, count: 20)
+        ))
+        let recHot = try XCTUnwrap(WhoopPhysiologyEngine.computeBevelRecoveryPercent(
+            hrvMs: 70, rhrBpm: 52, respRpm: 14.5, spo2Pct: 98, wristTempDeltaC: 1.1,
+            lnHrvBaseline: PersonalBaselineStats(mean: log(70.0), sigma: 0.2, count: 20),
+            rhrBaseline: PersonalBaselineStats(mean: 52.0, sigma: 2.5, count: 20),
+            respBaseline: PersonalBaselineStats(mean: 14.5, sigma: 0.6, count: 20)
+        ))
+        XCTAssertEqual(recCool, recBase, "Cooler nocturnal wrist temperature must never penalize Recovery")
+        XCTAssertLessThan(recHot, recBase - 4, "Elevated fever-range wrist temperature must penalize Recovery")
+
+        // 3. HealthMonitorAlert & Trend polarity: low temp/RHR/stress = good, never flagged; high = bad!
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_v161_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        let todayIso = store.isoFormatter.string(from: today)
+        for back in 1...10 {
+            let dt = cal.date(byAdding: .day, value: -back, to: today)!
+            let iso = store.isoFormatter.string(from: dt)
+            store.realHistory[iso] = RealBiometricDaySummary(
+                dateIso: iso, restingHrBpm: 56.0, hrvMs: 65.0, respRateRpm: 15.0,
+                wristTempDeltaC: 0.0, wristTempAbsoluteC: 36.2, spo2Percent: 98.0,
+                stressScore: 30
+            )
+        }
+        store.realHistory[todayIso] = RealBiometricDaySummary(
+            dateIso: todayIso, restingHrBpm: 46.0, hrvMs: 92.0, respRateRpm: 12.0,
+            wristTempDeltaC: -0.8, wristTempAbsoluteC: 35.4, spo2Percent: 99.0,
+            stressScore: 10
+        )
+        store.dataRevision += 1
+        let coolAlert = store.healthMonitorAlert(for: todayIso)
+        XCTAssertEqual(coolAlert.count, 0, "Optimal low RHR/FR/Temp must never trigger Health Monitor alerts")
+        let rhrTrend = try XCTUnwrap(store.recoveryTrends.first { $0.id == "r_rhr" })
+        let tempTrend = try XCTUnwrap(store.recoveryTrends.first { $0.id == "r_temp" })
+        let stressTrend = try XCTUnwrap(store.stressTrends.first { $0.id == "st_score" })
+        XCTAssertEqual(rhrTrend.statusTone, .optimalLow)
+        XCTAssertEqual(tempTrend.statusTone, .optimalLow)
+        XCTAssertEqual(tempTrend.valueText, "-0,8")
+        XCTAssertEqual(stressTrend.statusTone, .optimalLow)
+
+        // 4. Biological Age without blood tests is fully real; merely normal labs do NOT gift -3 fake years!
+        let normalLabs: [LabBiomarkerItem] = [
+            LabBiomarkerItem(id: "n1", name: "Glucosa", value: 88, unit: "mg/dL", refMin: 70, refMax: 100, optimalMin: nil, optimalMax: nil, status: .normal, category: "Metabolismo"),
+            LabBiomarkerItem(id: "n2", name: "Colesterol LDL", value: 105, unit: "mg/dL", refMin: 50, refMax: 130, optimalMin: nil, optimalMax: nil, status: .normal, category: "Lípidos"),
+            LabBiomarkerItem(id: "n3", name: "Hemoglobina", value: 14.8, unit: "g/dL", refMin: 13.0, refMax: 17.0, optimalMin: nil, optimalMax: nil, status: .normal, category: "Hematología"),
+            LabBiomarkerItem(id: "n4", name: "TSH", value: 2.1, unit: "mIU/L", refMin: 0.4, refMax: 4.5, optimalMin: nil, optimalMax: nil, status: .normal, category: "Hormonas")
+        ]
+        let normalLabsImpact = WhoopPhysiologyEngine.computeBloodLabsAgeImpact(biomarkers: normalLabs, reportAgeDays: 10)
+        XCTAssertEqual(normalLabsImpact.totalDelta, 0.0, accuracy: 0.15, "Average in-range bloodwork should be neutral (~0.0 yrs)")
+
+        let bioNoLabs = WhoopPhysiologyEngine.computeBiologicalAge(
+            profile: prof, meanRhr: 48, meanHrv: 88, meanSleepHours: 7.9, meanSteps: 10500, vo2Max: 53,
+            latestWeightKg: 74, labBiomarkers: [], sleepConsistencyPct: 86, weeklyZone1To3Min: 165, weeklyZone4To5Min: 30, weeklyStrengthMin: 95
+        )
+        let bioWithNormalLabs = WhoopPhysiologyEngine.computeBiologicalAge(
+            profile: prof, meanRhr: 48, meanHrv: 88, meanSleepHours: 7.9, meanSteps: 10500, vo2Max: 53,
+            latestWeightKg: 74, labBiomarkers: normalLabs, sleepConsistencyPct: 86, weeklyZone1To3Min: 165, weeklyZone4To5Min: 30, weeklyStrengthMin: 95
+        )
+        XCTAssertLessThan(bioNoLabs.deltaYears, -2.5, "Fit user without blood tests must see genuine biological youth")
+        XCTAssertEqual(bioNoLabs.bioAgeYears, bioWithNormalLabs.bioAgeYears, accuracy: 0.2, "Uploading average normal labs must not create a fake 3-year cliff")
+    }
 }

@@ -282,6 +282,46 @@ struct EsfuerzoScreen: View {
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(BevelColors.card))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
 
+                    if avail.hasStrainData, let bd = store.dailyStrainBreakdownToday {
+                        BevelCard(cornerRadius: 18) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack {
+                                    Text("Desglose del esfuerzo (\(store.strainPercent)%)")
+                                        .font(ImprovingFont.cardTitle(14))
+                                        .foregroundColor(BevelColors.textPrimary)
+                                    Spacer()
+                                    if let steps = store.stepsCount, steps > 0 {
+                                        Text("\(steps) pasos")
+                                            .font(ImprovingFont.caption(11.5))
+                                            .monospacedDigit()
+                                            .foregroundColor(BevelColors.textMuted)
+                                    }
+                                }
+                                HStack(spacing: 8) {
+                                    effortBreakdownPill(
+                                        title: "Entrenos",
+                                        value: "+\(bd.workoutsPctPoints)%",
+                                        detail: store.workoutsToday.isEmpty ? "Ninguno" : "\(store.workoutsToday.count) ses.",
+                                        accent: BevelColors.amberStart
+                                    )
+                                    effortBreakdownPill(
+                                        title: "Zonas FC",
+                                        value: "+\(bd.zonesPctPoints)%",
+                                        detail: "\(bd.activeZoneMinutes)m Z1–5",
+                                        accent: BevelColors.skyBlue
+                                    )
+                                    effortBreakdownPill(
+                                        title: "Pasivo (NEAT)",
+                                        value: "+\(bd.passivePctPoints)%",
+                                        detail: "\(bd.nonWorkoutKcal) kcal",
+                                        accent: BevelColors.greenPrimary
+                                    )
+                                }
+                            }
+                            .padding(14)
+                        }
+                    }
+
                     LiveAiCoachingCard(section: .esfuerzo, store: store)
 
                     // Contexto meteorológico real (Open-Meteo gratis): Tª, humedad, UV, deriva FC y agua extra
@@ -301,7 +341,10 @@ struct EsfuerzoScreen: View {
                     BevelCard(cornerRadius: 20) {
                         VStack(spacing: 14) {
                             if store.workoutsToday.isEmpty {
-                                Text("Sin esfuerzo registrado todavía · Tu rango óptimo hoy es \(store.effortTargetRangeText).")
+                                let emptyText = (avail.hasStrainData && store.strainPercent > 0)
+                                    ? "Sin entrenamientos registrados hoy · El \(store.strainPercent)% actual proviene de tu actividad cotidiana y zonas de FC."
+                                    : "Sin esfuerzo registrado todavía · Tu rango óptimo hoy es \(store.effortTargetRangeText)."
+                                Text(emptyText)
                                     .font(ImprovingFont.body(13.5))
                                     .foregroundColor(BevelColors.textSecondary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -367,6 +410,28 @@ struct EsfuerzoScreen: View {
         .sheet(isPresented: $showInfoSheet) {
             MetricMethodologyInfoSheet(kind: .strain, onClose: { showInfoSheet = false })
         }
+    }
+
+    private func effortBreakdownPill(title: String, value: String, detail: String, accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(ImprovingFont.caption(10.5))
+                .foregroundColor(BevelColors.textMuted)
+                .lineLimit(1)
+            Text(value)
+                .font(ImprovingFont.cardTitle(15))
+                .monospacedDigit()
+                .foregroundColor(accent)
+            Text(detail)
+                .font(ImprovingFont.caption(10.5))
+                .monospacedDigit()
+                .foregroundColor(BevelColors.textSecondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.cardSubtle))
     }
 }
 

@@ -444,6 +444,13 @@ enum HealthMetricKind: String, CaseIterable, Codable, Identifiable {
 
 enum TrendStatusTone: String, Codable {
     case normal, below, above, noData
+    case optimalHigh, optimalLow, warningHigh, warningLow
+}
+
+enum TrendPolarity: String, Codable {
+    case higherIsBetter
+    case lowerIsBetter
+    case inBandOptimal
 }
 
 struct EffortTrendItem: Identifiable, Codable, Hashable {

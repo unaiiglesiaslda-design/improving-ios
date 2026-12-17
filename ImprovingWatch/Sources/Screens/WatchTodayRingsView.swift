@@ -440,8 +440,8 @@ struct WatchHomeDashboardView: View {
                 case "resp":
                     if let v = liveHr.latestRespRateRpm {
                         copy.valueText = fmt1(v)
-                        copy.statusLabel = (v >= m.bandLow && v <= m.bandHigh) ? "Normal" : "Fuera de rango"
-                        copy.severity = (v >= m.bandLow && v <= m.bandHigh) ? "normal" : "warning"
+                        copy.statusLabel = (v >= m.bandLow && v <= m.bandHigh) ? "Normal" : (v < m.bandLow ? "Óptimo" : "Alto")
+                        copy.severity = v > m.bandHigh ? "warning" : "normal"
                         if copy.points.isEmpty { copy.points = [v] }
                     }
                 case "rhr":
@@ -454,7 +454,7 @@ struct WatchHomeDashboardView: View {
                 case "hrv":
                     if let v = liveHr.latestHrvMs {
                         copy.valueText = fmt1(v)
-                        copy.statusLabel = v < m.bandLow ? "Bajo" : "Normal"
+                        copy.statusLabel = v < m.bandLow ? "Bajo" : (v > m.bandHigh ? "Óptimo" : "Normal")
                         copy.severity = v < m.bandLow ? "warning" : "normal"
                         if copy.points.isEmpty { copy.points = [v] }
                     }
@@ -502,7 +502,7 @@ struct WatchHomeDashboardView: View {
             WatchHealthMetricDetail(id: "rhr", shortTitle: "FCR", sfSymbol: "heart.fill", valueText: rhrVal.map(fmt1) ?? "—", unitText: "ppm", statusLabel: rhrSt.label, severity: rhrSt.severity, bandLabel: "48,0-62,0", bandLow: 48, bandHigh: 62, points: rhrVal.map { [$0] } ?? [], trends: []),
             WatchHealthMetricDetail(id: "hrv", shortTitle: "VFC", sfSymbol: "waveform.path.ecg", valueText: hrvVal.map(fmt1) ?? "—", unitText: "ms", statusLabel: hrvSt.label, severity: hrvSt.severity, bandLabel: "45,0-90,0", bandLow: 45, bandHigh: 90, points: hrvVal.map { [$0] } ?? [], trends: []),
             WatchHealthMetricDetail(id: "spo2", shortTitle: "SpO₂", sfSymbol: "drop.fill", valueText: spo2Val.map(fmt1) ?? "—", unitText: "%", statusLabel: spo2St.label, severity: spo2St.severity, bandLabel: "95,0-100,0", bandLow: 95, bandHigh: 100, points: spo2Val.map { [$0] } ?? [], trends: []),
-            WatchHealthMetricDetail(id: "temp", shortTitle: "Temp.", sfSymbol: "thermometer.medium", valueText: "—", unitText: "°C", statusLabel: "Sin datos", severity: "nodata", bandLabel: "35,5-36,8", bandLow: 35.5, bandHigh: 36.8, points: [], trends: []),
+            WatchHealthMetricDetail(id: "temp", shortTitle: "Temp.", sfSymbol: "thermometer.medium", valueText: "—", unitText: "°C", statusLabel: "Sin datos", severity: "nodata", bandLabel: "-0,5 a +0,4", bandLow: -0.5, bandHigh: 0.4, points: [], trends: []),
             WatchHealthMetricDetail(id: "sleep", shortTitle: "Sueño", sfSymbol: "bed.double.fill", valueText: cleanSleep, unitText: "", statusLabel: sleepSt.label, severity: sleepSt.severity, bandLabel: "7h00-9h00", bandLow: 7.0, bandHigh: 9.0, points: [], trends: [])
         ]
     }

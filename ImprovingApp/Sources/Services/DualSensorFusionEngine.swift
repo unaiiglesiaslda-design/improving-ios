@@ -2730,7 +2730,9 @@ enum DualSensorFusionEngine {
             }
 
             // Reconcile daily HR zones Z0..Z5 idempotently across simultaneous & mixed days:
-            // exact workout seconds (Watch + WHOOP) + residual WHOOP 1 Hz histogram + Watch-only non-WHOOP residual bins!
+            // exact workout seconds (Watch + WHOOP) + validated awake residual WHOOP 1 Hz histogram + Watch residual bins!
+            // Cross-checks WHOOP against concurrent Apple Watch HR so loose-strap optical spikes (e.g. 155 vs 90 bpm)
+            // and nocturnal optical glitches can NEVER inflate daily Effort on rest days.
             var coveredSpans: [ClosedRange<Int64>] = excludedWorkoutSpans
             var exactSec6 = [0, 0, 0, 0, 0, 0]
             for wk in d.workouts {
@@ -2742,22 +2744,62 @@ enum DualSensorFusionEngine {
                     }
                 }
             }
+
+            // Build 5-min Apple Watch HR map for concurrent optical-spike cross-validation & `.appleWatchPrimary` precedence
+            var watchBinHrAccum: [Int: (sum: Double, count: Int)] = [:]
+            for (_, mod, bpm) in healthKitIntradayHr where (30.0...235.0).contains(bpm) {
+                let bIdx = min(max(mod / 5, 0), 287)
+                var cur = watchBinHrAccum[bIdx] ?? (0.0, 0)
+                cur.sum += bpm
+                cur.count += 1
+                watchBinHrAccum[bIdx] = cur
+            }
+            var watchBinAvgHr: [Int: Double] = [:]
+            for (k, v) in watchBinHrAccum where v.count > 0 {
+                watchBinAvgHr[k] = v.sum / Double(v.count)
+            }
+
             let hrrDenom = max(maxHr - rhrRef, 40.0)
             let residualWhoopBins = dayBins.filter { b in
-                guard b.avgHrBpm >= 35.0, (b.offWristSec ?? 0) < 180, (b.meanSignalQuality ?? 100) > 50 else { return false }
+                guard b.avgHrBpm >= 35.0,
+                      (b.offWristSec ?? 0) < 60,
+                      (b.meanSignalQuality ?? 300) > 250 else { return false }
+                if let sp = sleepSpanClosed, sp.contains(b.epochSec) { return false }
                 guard !coveredSpans.contains(where: { $0.contains(b.epochSec) }) else { return false }
+                let bIdx = min(max(b.minuteOfDay / 5, 0), 287)
+                if let watchHr = watchBinAvgHr[bIdx] {
+                    if fusionMode == .appleWatchPrimary { return false }
+                    // Reject loose-strap WHOOP optical spikes contradicting concurrent Apple Watch HR (>= +22 bpm)
+                    if b.avgHrBpm - watchHr >= 22.0 { return false }
+                }
                 return ((b.avgHrBpm - rhrRef) / hrrDenom) >= 0.34
             }
-            let residualWhoopSec6 = karvonenZoneSeconds6(from: residualWhoopBins, rhrRef: rhrRef, maxHr: maxHr)
-            let whoopDayBinSet = Set(dayBins.filter { $0.avgHrBpm >= 35.0 }.map { min(max($0.minuteOfDay / 5, 0), 287) })
+            // Accumulate WHOOP residual zone seconds while suppressing isolated <60s Z1..Z5 blips per 5-min bin
+            var residualWhoopSec6 = [0, 0, 0, 0, 0, 0]
+            var acceptedWhoopZoneBins = Set<Int>()
+            for b in residualWhoopBins {
+                let binSec6 = karvonenZoneSeconds6(from: [b], rhrRef: rhrRef, maxHr: maxHr)
+                let activeSec = binSec6[1] + binSec6[2] + binSec6[3] + binSec6[4] + binSec6[5]
+                let bIdx = min(max(b.minuteOfDay / 5, 0), 287)
+                residualWhoopSec6[0] += binSec6[0]
+                if activeSec >= 60 {
+                    for i in 1..<6 { residualWhoopSec6[i] += binSec6[i] }
+                    acceptedWhoopZoneBins.insert(bIdx)
+                } else if binSec6[0] > 0 {
+                    acceptedWhoopZoneBins.insert(bIdx)
+                }
+            }
             let existingZoneTotal = d.hrZoneMinutes.reduce(0, +)
 
             if !healthKitIntradayHr.isEmpty {
-                // Full-fidelity mixed-day union: workouts + WHOOP residual 1 Hz + Watch-only stretches where WHOOP was off
+                // Full-fidelity mixed-day union: workouts + validated WHOOP residual + Watch residual where Watch owns the bin
                 let watchOnlyResidualSamples: [(Int64, Double)] = healthKitIntradayHr.compactMap { item -> (Int64, Double)? in
                     let (ep, mod, bpm) = item
+                    if let sp = sleepSpanClosed, sp.contains(ep) { return nil }
                     let binIdx = min(max(mod / 5, 0), 287)
-                    guard !whoopDayBinSet.contains(binIdx) else { return nil }
+                    if fusionMode != .appleWatchPrimary && acceptedWhoopZoneBins.contains(binIdx) {
+                        return nil
+                    }
                     guard !coveredSpans.contains(where: { $0.contains(ep) }) else { return nil }
                     return (ep, bpm)
                 }
@@ -2809,10 +2851,17 @@ enum DualSensorFusionEngine {
                             additiveExtra6[i] = Int((Double(watchOffResidualSec6[i] + newWhoopWkSec6[i]) / 60.0).rounded())
                         }
                     }
-                    let mergedActive = (0..<5).map { idx in
-                        max(existingActive[idx] + additiveExtra6[idx + 1], whoopCombined6[idx + 1])
+                    let mergedActive: [Int]
+                    let mergedZ0: Int
+                    if fusionMode == .appleWatchPrimary {
+                        mergedActive = (0..<5).map { idx in existingActive[idx] + additiveExtra6[idx + 1] }
+                        mergedZ0 = (d.hrZone0Minutes ?? 0) + additiveExtra6[0]
+                    } else {
+                        mergedActive = (0..<5).map { idx in
+                            max(existingActive[idx] + additiveExtra6[idx + 1], whoopCombined6[idx + 1])
+                        }
+                        mergedZ0 = max((d.hrZone0Minutes ?? 0) + additiveExtra6[0], whoopCombined6[0])
                     }
-                    let mergedZ0 = max((d.hrZone0Minutes ?? 0) + additiveExtra6[0], whoopCombined6[0])
                     if mergedActive != existingActive || mergedZ0 > (d.hrZone0Minutes ?? 0) {
                         d.hrZone0Minutes = mergedZ0 > 0 ? mergedZ0 : d.hrZone0Minutes
                         d.hrZoneMinutes = mergedActive

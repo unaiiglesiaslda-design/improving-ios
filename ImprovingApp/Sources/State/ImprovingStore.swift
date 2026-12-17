@@ -515,7 +515,7 @@ final class ImprovingStore {
     var coachAutoMemoryMode: CoachAutoMemoryMode = .automatic
     var dismissedCoachingSlotKeys: Set<String> = []
     var physiologyCalibrationVersion: Int = 0
-    nonisolated static let currentPhysiologyCalibrationVersion: Int = 7
+    nonisolated static let currentPhysiologyCalibrationVersion: Int = 8
     var globalGoalMode: GlobalGoalMode = .longevidad {
         didSet {
             _fitnessGen &+= 1
@@ -1145,12 +1145,66 @@ final class ImprovingStore {
     var respRateRpm: Double { currentDaySummary?.respRateRpm ?? 0 }
     var spo2Value: Double? { currentDaySummary?.spo2Percent }
     var spo2DisplayDouble: Double { currentDaySummary?.spo2Percent ?? 0 }
-    var wristTempDeltaC: Double { currentDaySummary?.wristTempDeltaC ?? 0 }
+    var wristTempDeltaC: Double { resolvedWristTempDeltaCToday ?? 0 }
     var wristTempAbsoluteC: Double? { currentDaySummary?.wristTempAbsoluteC }
 
+    /// Always resolves wrist temperature as a baseline-relative delta (°C) so Apple Watch & WHOOP share one unified scale.
+    func resolvedWristTempDeltaC(for summary: RealBiometricDaySummary?) -> Double? {
+        guard let d = summary else { return nil }
+        if let delta = d.wristTempDeltaC, delta.isFinite {
+            return AppleHealthExportImporter.round1(delta)
+        }
+        if let tAbs = d.wristTempAbsoluteC, tAbs.isFinite {
+            let anchor = isoFormatter.date(from: d.dateIso) ?? selectedDate
+            let trailingAbs = trailingCalendarSummaries(days: 30, endingAt: anchor)
+                .dropLast()
+                .compactMap { $0.summary?.wristTempAbsoluteC }
+                .filter { (30.0...41.0).contains($0) }
+            let base = WhoopPhysiologyEngine.robustMedian(trailingAbs) ?? tAbs
+            return AppleHealthExportImporter.round1(tAbs - base)
+        }
+        return nil
+    }
+
+    var resolvedWristTempDeltaCToday: Double? {
+        resolvedWristTempDeltaC(for: currentDaySummary)
+    }
+
+    static func formatTempDelta(_ delta: Double, includeUnit: Bool = true) -> String {
+        let rounded = AppleHealthExportImporter.round1(delta)
+        let clean = abs(rounded) < 0.05 ? 0.0 : rounded
+        let core: String
+        if clean == 0.0 {
+            core = String(format: "%.1f", locale: Locale(identifier: "es_ES"), 0.0)
+        } else {
+            core = String(format: "%+.1f", locale: Locale(identifier: "es_ES"), clean)
+        }
+        return includeUnit ? "\(core) °C" : core
+    }
+
+    var dailyStrainBreakdownToday: DailyStrainBreakdown? {
+        guard let d = currentDaySummary else { return nil }
+        var histBest1RM: [String: Double] = [:]
+        for s in strengthLogs where s.completed && s.weightKg > 0 && s.reps > 0 {
+            let k = s.exercise.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let e1rm = s.weightKg * (1.0 + Double(s.reps) / 30.0)
+            if e1rm > (histBest1RM[k] ?? 0) { histBest1RM[k] = e1rm }
+        }
+        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile)
+        let rhrRef = d.restingHrBpm ?? norms.restingHrExpected
+        return WhoopPhysiologyEngine.computeBevelStrainBreakdown(
+            profile: userProfile,
+            rhrBpm: rhrRef,
+            hrZoneMinutes: d.hrZoneMinutes,
+            workouts: d.workouts,
+            activeKcal: d.activeKcal.map(Double.init),
+            historicalBest1RMByExercise: histBest1RM,
+            observedPeakHrBpm: observedMaxHeartRateBpm
+        )
+    }
+
     var wristTempRelativeHistoryOnly: Bool {
-        !activeHistory.values.contains { $0.wristTempAbsoluteC != nil }
-            && activeHistory.values.contains { $0.wristTempDeltaC != nil }
+        true
     }
 
     var stressSamplesToday: [TimedBiometricPoint] {
@@ -2373,16 +2427,18 @@ final class ImprovingStore {
                 flagged.append("SpO₂ baja")
             }
         }
-        if let tAbs = d.wristTempAbsoluteC {
+        if let tDelta = resolvedWristTempDeltaC(for: d) {
             let b = personalVitalNormalBand(for: .wristTemperature, endingAtDateIso: iso)
-            let ev = WhoopPhysiologyEngine.evaluateVital(value: tAbs, bandLow: b.low, bandHigh: b.high + lutealTempAllowance, hasData: true)
-            if (ev.isAboveBand || ev.isBelowBand) && (ev.severity == .borderlineWarning || ev.severity == .alertOutOfRange) {
-                flagged.append(ev.isAboveBand ? "Temp. elevada" : "Temp. baja")
-            }
-        } else if let tDelta = d.wristTempDeltaC {
-            let ev = WhoopPhysiologyEngine.evaluateVital(value: tDelta, bandLow: -0.6, bandHigh: 0.6 + lutealTempAllowance, hasData: true)
-            if (ev.isAboveBand || ev.isBelowBand) && (ev.severity == .borderlineWarning || ev.severity == .alertOutOfRange) {
-                flagged.append(ev.isAboveBand ? "Temp. elevada" : "Temp. baja")
+            let ev = WhoopPhysiologyEngine.evaluateVital(
+                value: tDelta,
+                bandLow: b.low,
+                bandHigh: b.high + lutealTempAllowance,
+                lowerIsBetter: true,
+                hasData: true
+            )
+            // Only elevated wrist temp above baseline signals physiological stress/fever; cooler temp is healthy/normal.
+            if ev.isAboveBand && (ev.severity == .borderlineWarning || ev.severity == .alertOutOfRange) {
+                flagged.append("Temp. elevada")
             }
         }
 

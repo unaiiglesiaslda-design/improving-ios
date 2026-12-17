@@ -155,11 +155,8 @@ extension ImprovingStore {
             }
             if av.hasRespData { facts.append(String(format: "Frecuencia respiratoria %.1f rpm", locale: Locale(identifier: "es_ES"), respRateRpm)) }
             if let sp = spo2Value { facts.append(String(format: "SpO2 nocturna %.1f%%", locale: Locale(identifier: "es_ES"), sp)) }
-            if let t = wristTempAbsoluteC {
-                let dStr = d?.wristTempDeltaC.map { String(format: " (desviación %+.1f °C)", locale: Locale(identifier: "es_ES"), $0) } ?? ""
-                facts.append(String(format: "Temperatura muñeca %.1f °C%@", locale: Locale(identifier: "es_ES"), t, dStr))
-            } else if av.hasTempData, let td = d?.wristTempDeltaC {
-                facts.append(String(format: "Desviación térmica basal nocturna %+.1f °C", locale: Locale(identifier: "es_ES"), td))
+            if let td = resolvedWristTempDeltaC(for: d) {
+                facts.append("Desviación térmica de la muñeca \(ImprovingStore.formatTempDelta(td)) respecto a tu línea base nocturna")
             }
             if dayOffset == 0, let w = weatherSnapshot {
                 facts.append("Clima y recuperación (\(w.cityName)): \(w.recoveryImpactSummary)")
@@ -470,7 +467,8 @@ extension ImprovingStore {
         bandLow: Double,
         bandHigh: Double,
         lineColorHex: UInt64,
-        detailNote: String
+        detailNote: String,
+        polarity: TrendPolarity = .higherIsBetter
     ) -> EffortTrendItem {
         let realVals = series.compactMap { $0 }
         guard let cur = currentValue else {
@@ -495,11 +493,29 @@ extension ImprovingStore {
             tone = .normal
             status = "Dato registrado"
         } else if cur < bandLow {
-            tone = .below
-            status = "Debajo de lo normal"
+            switch polarity {
+            case .lowerIsBetter:
+                tone = .optimalLow
+                status = "Óptimo"
+            case .higherIsBetter:
+                tone = .warningLow
+                status = "Debajo de lo normal"
+            case .inBandOptimal:
+                tone = .warningLow
+                status = "Debajo de lo habitual"
+            }
         } else if cur > bandHigh {
-            tone = .above
-            status = "Por encima de lo normal"
+            switch polarity {
+            case .higherIsBetter:
+                tone = .optimalHigh
+                status = "Óptimo"
+            case .lowerIsBetter:
+                tone = .warningHigh
+                status = "Por encima de lo normal"
+            case .inBandOptimal:
+                tone = .warningHigh
+                status = "Por encima de lo habitual"
+            }
         } else {
             tone = .normal
             status = "Rango normal"
@@ -536,8 +552,9 @@ extension ImprovingStore {
                 currentValue: currentDaySummary?.strainPct.map { Double($0) },
                 valueFormatter: { "\(Int($0.rounded()))" }, unitText: "%",
                 series: window.map { $0.summary?.strainPct.map { Double($0) } },
-                bandLow: 45, bandHigh: 84, lineColorHex: 0xF5B942,
-                detailNote: "Evolución de tu esfuerzo cardiovascular y muscular diario."
+                bandLow: 25, bandHigh: 84, lineColorHex: 0xF5B942,
+                detailNote: "Evolución de tu esfuerzo cardiovascular y muscular diario.",
+                polarity: .inBandOptimal
             ),
             buildTrendItem(
                 id: "t_dur", title: "Duración del ejercicio",
@@ -548,7 +565,8 @@ extension ImprovingStore {
                     return Double(ws.reduce(0) { $0 + $1.durationMin })
                 },
                 bandLow: 25, bandHigh: 90, lineColorHex: 0xEC7D42,
-                detailNote: "Minutos activos acumulados en tus sesiones."
+                detailNote: "Minutos activos acumulados en tus sesiones.",
+                polarity: .higherIsBetter
             ),
             buildTrendItem(
                 id: "t_day_hr", title: "FC diurna",
@@ -556,7 +574,8 @@ extension ImprovingStore {
                 valueFormatter: { "\(Int($0.rounded()))" }, unitText: "ppm",
                 series: window.map { $0.summary?.liveHrBpm.map { Double($0) } },
                 bandLow: 55, bandHigh: 78, lineColorHex: 0xEC7D42,
-                detailNote: "Frecuencia cardíaca media durante tus horas de vigilia."
+                detailNote: "Frecuencia cardíaca media durante tus horas de vigilia.",
+                polarity: .lowerIsBetter
             ),
             buildTrendItem(
                 id: "t_kcal", title: "Energía total",
@@ -567,7 +586,8 @@ extension ImprovingStore {
                     return Double(burnedCalories(for: item.iso))
                 },
                 bandLow: bmr + 300, bandHigh: bmr + 1100, lineColorHex: 0xEC7D42,
-                detailNote: "Suma de metabolismo basal y energía activa registrada."
+                detailNote: "Suma de metabolismo basal y energía activa registrada.",
+                polarity: .inBandOptimal
             ),
             buildTrendItem(
                 id: "t_steps", title: "Número de pasos",
@@ -575,7 +595,8 @@ extension ImprovingStore {
                 valueFormatter: { "\(Int($0.rounded()))" }, unitText: "",
                 series: window.map { $0.summary?.stepsCount.map { Double($0) } },
                 bandLow: 7000, bandHigh: 13000, lineColorHex: 0xEC7D42,
-                detailNote: "Pasos reales acumulados diariamente."
+                detailNote: "Pasos reales acumulados diariamente.",
+                polarity: .higherIsBetter
             ),
             buildTrendItem(
                 id: "t_perf", title: "Rendimiento del Esfuerzo",
@@ -587,7 +608,8 @@ extension ImprovingStore {
                     return Double(st) - (r.lowerBound + r.upperBound) * 50.0
                 },
                 bandLow: -12, bandHigh: 14, lineColorHex: 0x7FA8F8,
-                detailNote: "Desviación frente a tu zona óptima según recuperación."
+                detailNote: "Desviación frente a tu zona óptima según recuperación.",
+                polarity: .inBandOptimal
             )
         ]
     }
@@ -600,20 +622,15 @@ extension ImprovingStore {
             return hit
         }
         let activeMethod = hrvCalculationMethod
-        if kind == .wristTemperature && wristTempRelativeHistoryOnly {
-            let relBand = (-0.6, 0.6, false)
-            if dateIso == nil { cachedVitalBands[kind] = relBand }
-            return relBand
-        }
         let endDate = dateIso.flatMap { isoFormatter.date(from: $0) }
         let window = trailingCalendarSummaries(days: activeMethod.baselineWindowDays, endingAt: endDate)
-        let extractor: (RealBiometricDaySummary) -> Double? = { d in
+        let extractor: (RealBiometricDaySummary) -> Double? = { [weak self] d in
             switch kind {
             case .respiratoryRate: return d.respRateRpm
             case .restingHeartRate: return d.restingHrBpm
             case .hrv: return d.hrvMs
             case .oxygenSaturation: return d.spo2Percent
-            case .wristTemperature: return d.wristTempAbsoluteC
+            case .wristTemperature: return self?.resolvedWristTempDeltaC(for: d) ?? d.wristTempDeltaC
             case .sleepDuration:
                 return d.hasRecordedSleep ? d.asleepMinutes.map { Double($0) / 60.0 } : nil
             }
@@ -661,7 +678,8 @@ extension ImprovingStore {
                 valueFormatter: { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) }, unitText: "ppm",
                 series: window.map { $0.summary?.restingHrBpm },
                 bandLow: rhrBand.low, bandHigh: rhrBand.high, lineColorHex: 0x3BD671,
-                detailNote: "Frecuencia cardíaca media sostenida durante el descanso nocturno."
+                detailNote: "Frecuencia cardíaca media sostenida durante el descanso nocturno.",
+                polarity: .lowerIsBetter
             ),
             buildTrendItem(
                 id: "r_resp", title: "Frecuencia respiratoria",
@@ -669,7 +687,8 @@ extension ImprovingStore {
                 valueFormatter: { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) }, unitText: "rpm",
                 series: window.map { $0.summary?.respRateRpm },
                 bandLow: respBand.low, bandHigh: respBand.high, lineColorHex: 0x3BD671,
-                detailNote: "Respiraciones por minuto registradas durante el sueño."
+                detailNote: "Respiraciones por minuto registradas durante el sueño.",
+                polarity: .lowerIsBetter
             ),
             buildTrendItem(
                 id: "r_spo2", title: "Saturación de oxígeno",
@@ -677,22 +696,18 @@ extension ImprovingStore {
                 valueFormatter: { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) }, unitText: "%",
                 series: window.map { $0.summary?.spo2Percent },
                 bandLow: spo2Band.low, bandHigh: spo2Band.high, lineColorHex: 0x3BD671,
-                detailNote: "Porcentaje de saturación capilar periférica de oxígeno."
+                detailNote: "Porcentaje de saturación capilar periférica de oxígeno.",
+                polarity: .higherIsBetter
             ),
             buildTrendItem(
                 id: "r_temp", title: "Temperatura de la muñeca",
-                currentValue: wristTempRelativeHistoryOnly ? currentDaySummary?.wristTempDeltaC : wristTempAbsoluteC,
-                valueFormatter: { [isRel = wristTempRelativeHistoryOnly] val in
-                    String(format: isRel ? "%+.1f" : "%.1f", locale: Locale(identifier: "es_ES"), val)
-                },
-                unitText: wristTempRelativeHistoryOnly ? "°C Δ" : "°C",
-                series: window.map { item in
-                    wristTempRelativeHistoryOnly ? item.summary?.wristTempDeltaC : item.summary?.wristTempAbsoluteC
-                },
+                currentValue: resolvedWristTempDeltaCToday,
+                valueFormatter: { ImprovingStore.formatTempDelta($0, includeUnit: false) },
+                unitText: "°C",
+                series: window.map { item in resolvedWristTempDeltaC(for: item.summary) },
                 bandLow: tempBand.low, bandHigh: tempBand.high, lineColorHex: 0x3BD671,
-                detailNote: wristTempRelativeHistoryOnly
-                    ? "Desviación térmica relativa de la piel respecto a tu línea base nocturna."
-                    : "Temperatura media de la piel durante la noche anterior."
+                detailNote: "Desviación térmica nocturna frente a tu línea base (unificada entre Apple Watch y WHOOP). Valores cercanos o por debajo de 0,0 °C son normales/óptimos; subidas sostenidas alertan de estrés o fiebre.",
+                polarity: .lowerIsBetter
             )
         ]
     }
@@ -771,7 +786,8 @@ extension ImprovingStore {
                 valueFormatter: { "\(Int($0.rounded())) min" }, unitText: "",
                 series: window.map { ($0.summary?.hasRecordedSleep == true) ? $0.summary?.sleepSession?.latencyMinutes.map { Double($0) } : nil },
                 bandLow: 5, bandHigh: 25, lineColorHex: 0x93A8F8,
-                detailNote: "Latencia desde que te acuestas hasta conciliar el sueño."
+                detailNote: "Latencia desde que te acuestas hasta conciliar el sueño.",
+                polarity: .lowerIsBetter
             )
         ]
     }
@@ -791,7 +807,8 @@ extension ImprovingStore {
                 valueFormatter: { "\(Int($0.rounded()))" }, unitText: "",
                 series: window.map { $0.summary?.stressScore.map { Double($0) } },
                 bandLow: 15, bandHigh: 45, lineColorHex: 0x56D5C6,
-                detailNote: "Nivel medio diario de estrés fisiológico."
+                detailNote: "Nivel medio diario de estrés fisiológico.",
+                polarity: .lowerIsBetter
             ),
             buildTrendItem(
                 id: "st_sleep", title: "Estrés del sueño",
@@ -823,7 +840,8 @@ extension ImprovingStore {
                     return night.reduce(0, +) / Double(night.count)
                 },
                 bandLow: 2, bandHigh: 18, lineColorHex: 0x56D5C6,
-                detailNote: "Activación simpática durante tus horas de sueño."
+                detailNote: "Activación simpática durante tus horas de sueño.",
+                polarity: .lowerIsBetter
             )
         ]
     }
@@ -867,8 +885,7 @@ extension ImprovingStore {
         case "r_spo2":
             return { $0.spo2Percent }
         case "r_temp":
-            let relOnly = wristTempRelativeHistoryOnly
-            return { relOnly ? $0.wristTempDeltaC : $0.wristTempAbsoluteC }
+            return { [weak self] d in self?.resolvedWristTempDeltaC(for: d) ?? d.wristTempDeltaC }
         case "s_score":
             return { [weak self] d in
                 guard let self else { return d.hasRecordedSleep ? d.sleepPct.map { Double($0) } : nil }
@@ -956,7 +973,7 @@ extension ImprovingStore {
             case .restingHeartRate: summary?.restingHrBpm
             case .hrv: summary?.hrvMs
             case .oxygenSaturation: summary?.spo2Percent
-            case .wristTemperature: wristTempRelativeHistoryOnly ? summary?.wristTempDeltaC : summary?.wristTempAbsoluteC
+            case .wristTemperature: resolvedWristTempDeltaC(for: summary)
             case .sleepDuration: (summary?.hasRecordedSleep == true) ? summary?.asleepMinutes.map { Double($0) / 60.0 } : nil
             }
             values.append(v)

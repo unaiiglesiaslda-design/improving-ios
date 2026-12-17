@@ -1099,6 +1099,7 @@ extension ImprovingStore {
             lowerIsBetter: Bool,
             higherIsBetter: Bool,
             isSleepDuration: Bool = false,
+            isTempDelta: Bool = false,
             extractor: @escaping (RealBiometricDaySummary) -> Double?
         ) -> WatchHealthMetricDetail {
             let band = personalVitalNormalBand(for: kind)
@@ -1125,6 +1126,9 @@ extension ImprovingStore {
                     let mins = Int((v * 60.0).rounded())
                     return "\(mins / 60) h \(mins % 60) min"
                 }
+                if isTempDelta {
+                    return ImprovingStore.formatTempDelta(v, includeUnit: false)
+                }
                 return String(format: "%.1f", locale: Locale(identifier: "es_ES"), v)
             }()
             let bandStr: String = {
@@ -1132,6 +1136,9 @@ extension ImprovingStore {
                     let loM = Int((band.low * 60.0).rounded())
                     let hiM = Int((band.high * 60.0).rounded())
                     return "\(loM / 60)h\(String(format: "%02d", loM % 60))-\(hiM / 60)h\(String(format: "%02d", hiM % 60))"
+                }
+                if isTempDelta {
+                    return "\(ImprovingStore.formatTempDelta(band.low, includeUnit: false)) a \(ImprovingStore.formatTempDelta(band.high, includeUnit: false))"
                 }
                 return String(format: "%.1f-%.1f", locale: Locale(identifier: "es_ES"), band.low, band.high)
             }()
@@ -1152,7 +1159,7 @@ extension ImprovingStore {
                 } else {
                     txt = String(format: "%@%.1f %@", locale: Locale(identifier: "es_ES"), sign, d, unitText).trimmingCharacters(in: .whitespaces)
                 }
-                let thresh = isSleepDuration ? 0.25 : 0.65
+                let thresh = isSleepDuration ? 0.25 : (isTempDelta ? 0.25 : 0.65)
                 let dir: String = abs(d) < thresh ? "flat" : (d > 0 ? "up" : "down")
                 let tone: String
                 if dir == "flat" {
@@ -1185,8 +1192,8 @@ extension ImprovingStore {
             makeHealthMetric(id: "rhr", kind: .restingHeartRate, shortTitle: "FCR", sfSymbol: "heart.fill", unitText: "ppm", lowerIsBetter: true, higherIsBetter: false) { $0.restingHrBpm },
             makeHealthMetric(id: "hrv", kind: .hrv, shortTitle: "VFC", sfSymbol: "waveform.path.ecg", unitText: "ms", lowerIsBetter: false, higherIsBetter: true) { $0.hrvMs },
             makeHealthMetric(id: "spo2", kind: .oxygenSaturation, shortTitle: "SpO₂", sfSymbol: "drop.fill", unitText: "%", lowerIsBetter: false, higherIsBetter: true) { $0.spo2Percent },
-            makeHealthMetric(id: "temp", kind: .wristTemperature, shortTitle: "Temp.", sfSymbol: "thermometer.medium", unitText: wristTempRelativeHistoryOnly ? "°C Δ" : "°C", lowerIsBetter: false, higherIsBetter: false) { [relOnly = wristTempRelativeHistoryOnly] d in
-                relOnly ? d.wristTempDeltaC : d.wristTempAbsoluteC
+            makeHealthMetric(id: "temp", kind: .wristTemperature, shortTitle: "Temp.", sfSymbol: "thermometer.medium", unitText: "°C", lowerIsBetter: true, higherIsBetter: false, isTempDelta: true) { [weak self] d in
+                self?.resolvedWristTempDeltaC(for: d) ?? d.wristTempDeltaC
             },
             makeHealthMetric(id: "sleep", kind: .sleepDuration, shortTitle: "Sueño", sfSymbol: "bed.double.fill", unitText: "", lowerIsBetter: false, higherIsBetter: true, isSleepDuration: true) { d in
                 d.hasRecordedSleep ? d.asleepMinutes.map { Double($0) / 60.0 } : nil

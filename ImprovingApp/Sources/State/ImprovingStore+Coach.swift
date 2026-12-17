@@ -96,8 +96,8 @@ extension ImprovingStore {
         metricas["fc_reposo_ppm"] = av.hasRestingHrData ? (restingHrBpm as Any) : "NO_DISPONIBLE"
         metricas["frecuencia_respiratoria_rpm"] = av.hasRespData ? (respRateRpm as Any) : "NO_DISPONIBLE"
         metricas["spo2_pct"] = spo2Value.map { $0 as Any } ?? "NO_DISPONIBLE"
-        metricas["temperatura_muneca_c"] = wristTempAbsoluteC.map { $0 as Any } ?? "NO_DISPONIBLE"
-        if let td = d?.wristTempDeltaC {
+        metricas["temperatura_muneca_delta_c"] = resolvedWristTempDeltaCToday.map { ImprovingStore.formatTempDelta($0, includeUnit: true) as Any } ?? "NO_DISPONIBLE"
+        if let td = resolvedWristTempDeltaCToday {
             metricas["temperatura_muneca_desviacion_c"] = td
         }
         metricas["estres_actual"] = av.hasStressData ? (displayStressScore as Any) : "NO_DISPONIBLE"

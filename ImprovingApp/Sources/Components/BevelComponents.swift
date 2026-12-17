@@ -845,14 +845,14 @@ struct BevelTrendLightCard: View {
         let lineColor = Color(hex: trend.lineColorHex)
         let statusColor: Color = switch trend.statusTone {
         case .normal: BevelColors.greenPrimary
-        case .above: BevelColors.skyBlue
-        case .below: BevelColors.orangeEnd
+        case .optimalHigh, .optimalLow, .above: BevelColors.skyBlue
+        case .warningHigh, .warningLow, .below: BevelColors.orangeEnd
         case .noData: BevelColors.textMuted
         }
         let statusIcon: String = switch trend.statusTone {
         case .normal: "checkmark.circle.fill"
-        case .above: "arrow.up.circle.fill"
-        case .below: "arrow.down.circle.fill"
+        case .optimalHigh, .warningHigh, .above: "arrow.up.circle.fill"
+        case .optimalLow, .warningLow, .below: "arrow.down.circle.fill"
         case .noData: "info.circle.fill"
         }
         let realCount = trend.points.compactMap { $0 }.count

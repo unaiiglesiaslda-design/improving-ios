@@ -573,7 +573,7 @@ enum ClinicalReportExporter {
     static func generateBiometricCSV(store: ImprovingStore, periodDays: Int = 30) throws -> URL {
         let items = store.trailingCalendarSummaries(days: periodDays)
         var lines: [String] = [
-            "Fecha,Recuperacion_Pct,Sueno_Min,Sueno_Pct,Esfuerzo_Pct,Strain_21,VFC_ms,FCR_ppm,FR_rpm,SpO2_Pct,Temp_C,Pasos,Kcal_Ingeridas,Proteina_g"
+            "Fecha,Recuperacion_Pct,Sueno_Min,Sueno_Pct,Esfuerzo_Pct,Strain_21,VFC_ms,FCR_ppm,FR_rpm,SpO2_Pct,Temp_Delta_C,Pasos,Kcal_Ingeridas,Proteina_g"
         ]
         for item in items {
             let d = item.summary
@@ -587,7 +587,7 @@ enum ClinicalReportExporter {
             let rhrS: String = d?.restingHrBpm.map { String(format: "%.1f", $0) } ?? ""
             let rrS: String = d?.respRateRpm.map { String(format: "%.1f", $0) } ?? ""
             let spo2S: String = d?.spo2Percent.map { String(format: "%.1f", $0) } ?? ""
-            let tmpS: String = d?.wristTempAbsoluteC.map { String(format: "%.2f", $0) } ?? ""
+            let tmpS: String = store.resolvedWristTempDeltaC(for: d).map { String(format: "%+.2f", $0) } ?? ""
             let stpS: String = d?.stepsCount.map { "\($0)" } ?? ""
             let kcalS: String = nut.kcal > 0 ? "\(nut.kcal)" : ""
             let protS: String = nut.proteinG > 0 ? "\(Int(nut.proteinG.rounded()))" : ""

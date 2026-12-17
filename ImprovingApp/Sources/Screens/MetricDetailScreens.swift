@@ -32,10 +32,21 @@ struct TrendMetricDetailScreen: View {
         "t_dur", "t_day_hr", "st_score", "st_sleep", "s_lat", "s_dip"
     ]
 
+    private static let lowerIsBetterTrendIds: Set<String> = [
+        "r_rhr", "r_resp", "r_temp", "st_score", "st_sleep", "s_lat", "t_day_hr"
+    ]
+
+    private static let neutralTrendIds: Set<String> = [
+        "t_strain", "t_kcal", "t_perf"
+    ]
+
     private func formatValue(_ val: Double) -> String {
         if isDurationMinutesTrend {
             let m = Int(val.rounded())
             return "\(m / 60) h \(String(format: "%02d", m % 60)) min"
+        }
+        if trend.id == "r_temp" {
+            return ImprovingStore.formatTempDelta(val, includeUnit: true)
         }
         if trend.id == "t_perf" {
             return String(format: "%+.0f %@", val, trend.unitText).trimmingCharacters(in: .whitespaces)
@@ -264,11 +275,20 @@ struct TrendMetricDetailScreen: View {
                 let dTxt = isDurationMinutesTrend
                     ? "\(sign)\(Int(delta.rounded()))m"
                     : String(format: "%@%.1f", locale: Locale(identifier: "es_ES"), sign, delta)
+                let deltaColor: Color = {
+                    guard abs(delta) >= 0.05 else { return BevelColors.textMuted }
+                    if Self.neutralTrendIds.contains(trend.id) {
+                        return accent
+                    }
+                    let isLowerBetter = Self.lowerIsBetterTrendIds.contains(trend.id)
+                    let isImprovement = isLowerBetter ? (delta < 0) : (delta > 0)
+                    return isImprovement ? BevelColors.greenPrimary : BevelColors.coralHigh
+                }()
                 Text(dTxt)
                     .font(ImprovingFont.caption(12))
                     .fontWeight(.semibold)
                     .monospacedDigit()
-                    .foregroundColor(abs(delta) < 0.05 ? BevelColors.textMuted : (delta >= 0 ? accent : BevelColors.coralHigh))
+                    .foregroundColor(deltaColor)
                     .frame(width: 64, alignment: .trailing)
             } else {
                 Text("--")
@@ -367,8 +387,8 @@ struct HealthMetricDetailScreen: View {
             ]
         case .wristTemperature:
             return [
-                "La temperatura refleja la temperatura media de la piel de tu muñeca durante la noche.",
-                "Por regla general, es aproximadamente 1–2 °C inferior a la temperatura corporal central y ayuda a detectar desviaciones tempranas."
+                "La temperatura de la muñeca se muestra siempre como desviación (Δ °C) respecto a tu línea base nocturna, unificando Apple Watch y WHOOP en la misma escala.",
+                "Valores cercanos o por debajo de 0,0 °C reflejan buena recuperación y termorregulación; subidas sostenidas (+0,5 °C o más) suelen avisar de estrés fisiológico, inicio de enfermedad o fase lútea."
             ]
         case .sleepDuration:
             return [
@@ -391,9 +411,7 @@ struct HealthMetricDetailScreen: View {
         case .hrv: store.dataAvailability.hasHrvData ? store.hrvMs : nil
         case .oxygenSaturation: store.spo2Value
         case .wristTemperature:
-            store.wristTempRelativeHistoryOnly
-                ? (store.dataAvailability.hasTempData ? store.wristTempDeltaC : nil)
-                : store.wristTempAbsoluteC
+            store.resolvedWristTempDeltaCToday
         case .sleepDuration: store.currentDaySummary?.asleepMinutes.map { Double($0) / 60.0 }
         }
         let avgVal: Double? = realPoints.isEmpty ? nil : (realPoints.reduce(0, +) / Double(realPoints.count))
@@ -435,12 +453,12 @@ struct HealthMetricDetailScreen: View {
                                             .foregroundColor(BevelColors.textPrimary)
                                     } else {
                                         HStack(alignment: .firstTextBaseline, spacing: 5) {
-                                            if kind == .wristTemperature && store.wristTempRelativeHistoryOnly {
-                                                Text(String(format: "%+.1f", locale: Locale(identifier: "es_ES"), val))
+                                            if kind == .wristTemperature {
+                                                Text(ImprovingStore.formatTempDelta(val, includeUnit: false))
                                                     .font(ImprovingFont.displayLarge(33))
                                                     .monospacedDigit()
                                                     .foregroundColor(BevelColors.textPrimary)
-                                                Text("°C Δ")
+                                                Text("°C")
                                                     .font(ImprovingFont.sectionTitle(19))
                                                     .foregroundColor(BevelColors.textPrimary)
                                             } else {
@@ -477,8 +495,8 @@ struct HealthMetricDetailScreen: View {
                                         let lowMin = Int((bandLow * 60.0).rounded())
                                         let highMin = Int((bandHigh * 60.0).rounded())
                                         return "\(lowMin / 60) h \(String(format: "%02d", lowMin % 60)) min – \(highMin / 60) h \(String(format: "%02d", highMin % 60)) min"
-                                    } else if kind == .wristTemperature && store.wristTempRelativeHistoryOnly {
-                                        return String(format: "%+.1f – %+.1f °C Δ", locale: Locale(identifier: "es_ES"), bandLow, bandHigh)
+                                    } else if kind == .wristTemperature {
+                                        return "\(ImprovingStore.formatTempDelta(bandLow, includeUnit: false)) a \(ImprovingStore.formatTempDelta(bandHigh, includeUnit: true))"
                                     } else {
                                         return String(format: "%.1f – %.1f %@", locale: Locale(identifier: "es_ES"), bandLow, bandHigh, kind.unit)
                                     }
@@ -524,8 +542,8 @@ struct HealthMetricDetailScreen: View {
                             averageText: avgVal.map { a in
                                 if kind == .sleepDuration {
                                     return "Prom. \(Int(a)) h \(Int((a - floor(a)) * 60)) min"
-                                } else if kind == .wristTemperature && store.wristTempRelativeHistoryOnly {
-                                    return String(format: "Prom. %+.1f °C Δ", locale: Locale(identifier: "es_ES"), a)
+                                } else if kind == .wristTemperature {
+                                    return "Prom. \(ImprovingStore.formatTempDelta(a, includeUnit: true))"
                                 } else {
                                     return String(format: "Prom. %.1f %@", locale: Locale(identifier: "es_ES"), a, kind.unit)
                                 }
@@ -534,8 +552,8 @@ struct HealthMetricDetailScreen: View {
                             valueFormatter: { v in
                                 if kind == .sleepDuration {
                                     return "\(Int(v)) h \(Int((v - floor(v)) * 60)) min"
-                                } else if kind == .wristTemperature && store.wristTempRelativeHistoryOnly {
-                                    return String(format: "%+.1f °C Δ", locale: Locale(identifier: "es_ES"), v)
+                                } else if kind == .wristTemperature {
+                                    return ImprovingStore.formatTempDelta(v, includeUnit: true)
                                 } else {
                                     return String(format: "%.1f %@", locale: Locale(identifier: "es_ES"), v, kind.unit)
                                 }
@@ -775,9 +793,21 @@ struct HealthMetricDetailScreen: View {
                                         if pReal.count >= 2, let latest = pReal.last {
                                             let pAvg = pReal.reduce(0, +) / Double(pReal.count)
                                             let delta = latest - pAvg
-                                            let isSignificant = abs(delta) >= (kind == .hrv ? 3.5 : (kind == .sleepDuration ? 0.35 : 0.7))
+                                            let sigThreshold: Double = switch kind {
+                                            case .hrv: 3.5
+                                            case .sleepDuration: 0.35
+                                            case .wristTemperature: 0.25
+                                            case .restingHeartRate: 1.5
+                                            case .respiratoryRate: 0.6
+                                            case .oxygenSaturation: 0.8
+                                            }
+                                            let isSignificant = abs(delta) >= sigThreshold
+                                            let lowerIsBetter = (kind == .restingHeartRate || kind == .respiratoryRate || kind == .wristTemperature)
+                                            let isGoodChange = lowerIsBetter ? (delta < 0) : (delta > 0)
                                             let icon = !isSignificant ? "arrow.right.circle.fill" : (delta > 0 ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
-                                            let color = isSignificant ? BevelColors.skyBlue : BevelColors.textMuted
+                                            let color: Color = !isSignificant
+                                                ? BevelColors.textMuted
+                                                : (isGoodChange ? BevelColors.greenPrimary : BevelColors.coralHigh)
 
                                             HStack(spacing: 7) {
                                                 Image(systemName: icon)
@@ -785,7 +815,9 @@ struct HealthMetricDetailScreen: View {
                                                     .foregroundColor(color)
                                                 Text(kind == .sleepDuration
                                                      ? String(format: "%+d min", Int((delta * 60).rounded()))
-                                                     : String(format: "%+.1f %@", locale: Locale(identifier: "es_ES"), delta, kind.unit))
+                                                     : (kind == .wristTemperature
+                                                        ? ImprovingStore.formatTempDelta(delta, includeUnit: true)
+                                                        : String(format: "%+.1f %@", locale: Locale(identifier: "es_ES"), delta, kind.unit)))
                                                     .font(ImprovingFont.cardTitle(14))
                                                     .monospacedDigit()
                                                     .foregroundColor(BevelColors.textPrimary)
@@ -793,7 +825,7 @@ struct HealthMetricDetailScreen: View {
                                             Spacer()
                                             TrendSparklineWithBand(
                                                 optionalPoints: pSeries.values,
-                                                lineColor: isSignificant ? BevelColors.skyBlue : BevelColors.textMuted,
+                                                lineColor: color,
                                                 fillUnder: true
                                             )
                                             .frame(width: 96, height: 24)

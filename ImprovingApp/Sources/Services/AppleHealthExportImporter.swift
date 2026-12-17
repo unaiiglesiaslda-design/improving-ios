@@ -2443,9 +2443,19 @@ enum AppleHealthExportImporter {
             let rawDt = Double(deduped[idx + 1].0 - ep)
             guard rawDt > 0 else { continue }
             let inWorkout = workoutSpans.contains { $0.contains(ep) }
-            let maxCap = inWorkout ? 300.0 : 90.0
-            let dt = min(rawDt, maxCap)
             let pctHrr = (deduped[idx].1 - rhr) / hrr
+            // Outside workouts, reject isolated single-point optical Z2+ spikes flanked by resting HR (< 45% HRR)
+            if !inWorkout && pctHrr >= 0.60 && idx > 0 {
+                let prevEp = deduped[idx - 1].0
+                let nextEp = deduped[idx + 1].0
+                let prevPct = (deduped[idx - 1].1 - rhr) / hrr
+                let nextPct = (deduped[idx + 1].1 - rhr) / hrr
+                if (ep - prevEp) <= 600 && (nextEp - ep) <= 600 && prevPct < 0.45 && nextPct < 0.45 {
+                    continue
+                }
+            }
+            let maxCap = inWorkout ? 300.0 : 45.0
+            let dt = min(rawDt, maxCap)
             if pctHrr >= 0.90 { secs[5] += dt }
             else if pctHrr >= 0.80 { secs[4] += dt }
             else if pctHrr >= 0.70 { secs[3] += dt }
