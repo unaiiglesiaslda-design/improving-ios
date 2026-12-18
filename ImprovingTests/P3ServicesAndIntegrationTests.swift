@@ -5959,11 +5959,40 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(parsed.toolCalls.first?.name, "log_workout")
         XCTAssertTrue(parsed.toolCalls.first?.argsJson.contains("Press banca") == true)
 
-        // 5. Int16 LE PCM -> Float32 AVAudioPCMBuffer conversion
+        // 5. Int16 LE PCM 24kHz -> 24kHz mono AND 48kHz stereo Float32 hardware playback conversion
         let fmt24k = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false))
         let converted = try XCTUnwrap(LiveVoiceCallProtocol.convertInt16PcmToFloat32Buffer(pcmData: pcmSampleBytes, format: fmt24k))
         XCTAssertEqual(converted.buffer.frameLength, 4)
         XCTAssertGreaterThan(converted.rms, 0.05)
+
+        let fmt48kStereo = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: false))
+        let upsampled = try XCTUnwrap(LiveVoiceCallProtocol.convertInt16PcmToFloat32Buffer(pcmData: pcmSampleBytes, format: fmt48kStereo))
+        XCTAssertEqual(upsampled.buffer.frameLength, 8, "24kHz -> 48kHz playback upsampling must double frame count for iOS VP-IO")
+        XCTAssertEqual(upsampled.buffer.floatChannelData?[0][0] ?? 0, upsampled.buffer.floatChannelData?[1][0] ?? -1, accuracy: 0.0001)
+        XCTAssertGreaterThan(upsampled.rms, 0.05)
+
+        // 5b. Pure-Swift mic extractor & resampler (48kHz stereo & 8kHz HFP -> 16kHz Int16 mono PCM)
+        let mic48kBuf = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: fmt48kStereo, frameCapacity: 480))
+        mic48kBuf.frameLength = 480
+        for i in 0..<480 {
+            let s = Float(sin(2.0 * Double.pi * 440.0 * Double(i) / 48_000.0)) * 0.5
+            mic48kBuf.floatChannelData?[0][i] = s
+            mic48kBuf.floatChannelData?[1][i] = s
+        }
+        let extractedMono = LiveVoiceCallProtocol.extractMonoFloat32(from: mic48kBuf)
+        XCTAssertEqual(extractedMono.count, 480)
+        let down16k = LiveVoiceCallProtocol.resampleFloat32ToInt16Pcm16k(samples: extractedMono, sourceSampleRate: 48_000.0)
+        XCTAssertEqual(down16k.pcm16k.count, 160 * 2, "480 frames @ 48kHz must downsample cleanly to 160 Int16 frames (320 bytes) @ 16kHz")
+        XCTAssertGreaterThan(down16k.rms, 0.2)
+
+        let up16k = LiveVoiceCallProtocol.resampleFloat32ToInt16Pcm16k(samples: Array(extractedMono.prefix(80)), sourceSampleRate: 8_000.0)
+        XCTAssertEqual(up16k.pcm16k.count, 160 * 2, "80 frames @ 8kHz Bluetooth HFP must upsample cleanly to 160 Int16 frames @ 16kHz")
+
+        // 5c. Model-aware greeting payload: realtimeInput.text on Gemini 3.x/4.x vs clientContent on Gemini 2.5
+        let greet4 = LiveVoiceCallProtocol.buildClientGreetingMessage(prompt: "Hola", model: "gemini-4-live")
+        XCTAssertEqual((greet4["realtimeInput"] as? [String: Any])?["text"] as? String, "Hola")
+        let greet25 = LiveVoiceCallProtocol.buildClientGreetingMessage(prompt: "Hola", model: "gemini-2.5-flash-native-audio-preview-12-2025")
+        XCTAssertNotNil(greet25["clientContent"])
 
         // 6. Persisting Live Call transcript into chat + thread history preserves applied actions
         let tmpDir = FileManager.default.temporaryDirectory

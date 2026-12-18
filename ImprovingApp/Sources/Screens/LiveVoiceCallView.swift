@@ -104,14 +104,24 @@ struct LiveVoiceCallView: View {
                 }
                 .accessibilityLabel("Esfera de voz en directo")
 
-                // Live state caption + action feedback toast
-                VStack(spacing: 10) {
+                // Live state caption + active engine/audio subtitle + action feedback toast
+                VStack(spacing: 8) {
                     Text(controller.state.statusLine)
                         .font(ImprovingFont.cardTitle(16))
                         .foregroundColor(.white.opacity(0.92))
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 28)
                         .animation(.easeInOut(duration: 0.2), value: controller.state)
+
+                    if !controller.activeModelName.isEmpty && !controller.state.isBusy {
+                        HStack(spacing: 6) {
+                            Image(systemName: controller.useSpeaker ? "speaker.wave.2.fill" : "iphone.gen3")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text("\(controller.activeModelName) · \(controller.useSpeaker ? "Altavoz" : "Auricular")")
+                                .font(ImprovingFont.caption(11.5))
+                        }
+                        .foregroundColor(.white.opacity(0.52))
+                    }
 
                     if let toast = controller.recentToolToast {
                         HStack(spacing: 7) {

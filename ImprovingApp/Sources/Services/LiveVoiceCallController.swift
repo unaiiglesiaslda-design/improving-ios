@@ -117,7 +117,7 @@ struct LiveServerEvent: Equatable, Sendable {
     var goAwayTimeLeft: String? = nil
 }
 
-// MARK: - Pure Gemini Live API (`BidiGenerateContent` v1beta) Wire Protocol
+// MARK: - Pure Gemini Live API (`BidiGenerateContent` v1beta) Wire Protocol & DSP Resamplers
 
 enum LiveVoiceCallProtocol {
     static let bidiEndpointBase = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
@@ -184,16 +184,25 @@ enum LiveVoiceCallProtocol {
         ]
     }
 
-    static func buildClientGreetingMessage(prompt: String) -> [String: Any] {
-        [
-            "clientContent": [
-                "turns": [
-                    [
-                        "role": "user",
-                        "parts": [["text": prompt]]
-                    ]
-                ],
-                "turnComplete": true
+    /// Uses `realtimeInput.text` for Gemini 3.x / 4.x Live models and `clientContent` for legacy Gemini 2.5 native audio.
+    static func buildClientGreetingMessage(prompt: String, model: String = "gemini-4-live") -> [String: Any] {
+        let low = model.lowercased()
+        if low.contains("2.5") || low.contains("2.0") {
+            return [
+                "clientContent": [
+                    "turns": [
+                        [
+                            "role": "user",
+                            "parts": [["text": prompt]]
+                        ]
+                    ],
+                    "turnComplete": true
+                ]
+            ]
+        }
+        return [
+            "realtimeInput": [
+                "text": prompt
             ]
         ]
     }
@@ -229,7 +238,9 @@ enum LiveVoiceCallProtocol {
             if (sc["interrupted"] as? Bool) == true {
                 event.interrupted = true
             }
-            if (sc["turnComplete"] as? Bool) == true {
+            if (sc["turnComplete"] as? Bool) == true
+                || (sc["generationComplete"] as? Bool) == true
+                || ((sc["interactionStatus"] as? String)?.uppercased() == "IDLE") {
                 event.turnComplete = true
             }
             if let inTrans = sc["inputTranscription"] as? [String: Any],
@@ -271,30 +282,201 @@ enum LiveVoiceCallProtocol {
         return event
     }
 
+    /// Extracts normalized mono Float32 samples `[-1, 1]` from ANY iOS `AVAudioPCMBuffer`
+    /// (Float32 / Int16 / Int32, interleaved or non-interleaved, 1..N channels — immune to VP-IO format quirks).
+    static func extractMonoFloat32(from buffer: AVAudioPCMBuffer) -> [Float] {
+        let frameCount = Int(buffer.frameLength)
+        guard frameCount > 0 else { return [] }
+        let fmt = buffer.format
+        let chCount = max(Int(fmt.channelCount), 1)
+        let invCh = 1.0 / Float(chCount)
+        var mono = [Float](repeating: 0.0, count: frameCount)
+
+        if let fData = buffer.floatChannelData {
+            if fmt.isInterleaved {
+                let ptr = fData[0]
+                for i in 0..<frameCount {
+                    var sum: Float = 0.0
+                    let base = i * chCount
+                    for c in 0..<chCount { sum += ptr[base + c] }
+                    mono[i] = sum * invCh
+                }
+            } else {
+                for i in 0..<frameCount {
+                    var sum: Float = 0.0
+                    for c in 0..<chCount { sum += fData[c][i] }
+                    mono[i] = sum * invCh
+                }
+            }
+            return mono
+        }
+
+        if let i16Data = buffer.int16ChannelData {
+            let scale: Float = invCh / 32768.0
+            if fmt.isInterleaved {
+                let ptr = i16Data[0]
+                for i in 0..<frameCount {
+                    var sum: Float = 0.0
+                    let base = i * chCount
+                    for c in 0..<chCount { sum += Float(ptr[base + c]) }
+                    mono[i] = sum * scale
+                }
+            } else {
+                for i in 0..<frameCount {
+                    var sum: Float = 0.0
+                    for c in 0..<chCount { sum += Float(i16Data[c][i]) }
+                    mono[i] = sum * scale
+                }
+            }
+            return mono
+        }
+
+        if let i32Data = buffer.int32ChannelData {
+            let scale: Float = invCh / 2_147_483_648.0
+            if fmt.isInterleaved {
+                let ptr = i32Data[0]
+                for i in 0..<frameCount {
+                    var sum: Float = 0.0
+                    let base = i * chCount
+                    for c in 0..<chCount { sum += Float(ptr[base + c]) }
+                    mono[i] = sum * scale
+                }
+            } else {
+                for i in 0..<frameCount {
+                    var sum: Float = 0.0
+                    for c in 0..<chCount { sum += Float(i32Data[c][i]) }
+                    mono[i] = sum * scale
+                }
+            }
+            return mono
+        }
+
+        return []
+    }
+
+    /// Pure-Swift anti-aliased resampler from any hardware mic sample rate (48k / 44.1k / 24k / 16k / 8k)
+    /// to Gemini Live API's native 16 kHz 16-bit little-endian mono PCM. Zero `AVAudioConverter` stalls!
+    static func resampleFloat32ToInt16Pcm16k(
+        samples: [Float],
+        sourceSampleRate: Double
+    ) -> (pcm16k: Data, rms: Float) {
+        guard !samples.isEmpty, sourceSampleRate > 0 else { return (Data(), 0.0) }
+
+        var sumSq: Float = 0.0
+        for s in samples { sumSq += s * s }
+        let rawRms = sqrt(sumSq / Float(samples.count))
+        let normalizedRms = min(max(rawRms * 5.2, 0.0), 1.0)
+        let safeRms = normalizedRms.isFinite ? normalizedRms : 0.0
+
+        let step = sourceSampleRate / 16_000.0
+        let outCount = max(Int((Double(samples.count) / step).rounded(.down)), 1)
+        var outInt16 = [Int16](repeating: 0, count: outCount)
+
+        if step >= 1.5 {
+            // Anti-aliased boxcar downsampling (e.g. 48 kHz -> 16 kHz averages 3 samples per output frame)
+            for outIdx in 0..<outCount {
+                let start = Int(Double(outIdx) * step)
+                let end = min(max(Int(Double(outIdx + 1) * step), start + 1), samples.count)
+                var acc: Float = 0.0
+                for idx in start..<end { acc += samples[idx] }
+                let avg = acc / Float(max(end - start, 1))
+                let clamped = min(max(avg, -1.0), 1.0)
+                outInt16[outIdx] = Int16((clamped * 32767.0).rounded()).littleEndian
+            }
+        } else {
+            // 16 kHz passthrough or upsampling (e.g. 8 kHz Bluetooth HFP -> 16 kHz) via linear interpolation
+            let lastIdx = samples.count - 1
+            for outIdx in 0..<outCount {
+                let pos = Double(outIdx) * step
+                let lo = min(Int(pos), lastIdx)
+                let hi = min(lo + 1, lastIdx)
+                let frac = Float(pos - Double(lo))
+                let interp = samples[lo] + (samples[hi] - samples[lo]) * frac
+                let clamped = min(max(interp, -1.0), 1.0)
+                outInt16[outIdx] = Int16((clamped * 32767.0).rounded()).littleEndian
+            }
+        }
+
+        let pcmData = outInt16.withUnsafeBytes { Data($0) }
+        return (pcmData, safeRms)
+    }
+
+    /// Converts Gemini's 24 kHz 16-bit LE mono PCM directly into ANY target hardware `AVAudioFormat`
+    /// (e.g. 48 kHz 1ch/2ch Float32 required by iOS VoiceProcessingIO) with smooth linear upsampling!
     static func convertInt16PcmToFloat32Buffer(
         pcmData: Data,
         format: AVAudioFormat
     ) -> (buffer: AVAudioPCMBuffer, rms: Float)? {
-        let frameCount = pcmData.count / 2
-        guard frameCount > 0 else { return nil }
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frameCount)) else {
-            return nil
-        }
-        buffer.frameLength = AVAudioFrameCount(frameCount)
-        guard let dst = buffer.floatChannelData?[0] else { return nil }
+        let srcFrames = pcmData.count / 2
+        guard srcFrames > 0 else { return nil }
 
+        var srcFloat = [Float](repeating: 0.0, count: srcFrames)
         var sumSq: Float = 0.0
         pcmData.withUnsafeBytes { rawBuf in
-            for i in 0..<frameCount {
+            for i in 0..<srcFrames {
                 let rawSample = rawBuf.loadUnaligned(fromByteOffset: i * 2, as: Int16.self)
                 let sample = Float(Int16(littleEndian: rawSample)) / 32768.0
-                dst[i] = sample
+                srcFloat[i] = sample
                 sumSq += sample * sample
             }
         }
-        let rms = sqrt(sumSq / Float(max(frameCount, 1)))
-        let normalized = min(max(rms * 3.8, 0.0), 1.0)
-        return (buffer, normalized.isFinite ? normalized : 0.0)
+        let rms = sqrt(sumSq / Float(max(srcFrames, 1)))
+        let normalizedRms = min(max(rms * 4.0, 0.0), 1.0)
+        let safeRms = normalizedRms.isFinite ? normalizedRms : 0.0
+
+        let targetRate = format.sampleRate > 0 ? format.sampleRate : 24_000.0
+        let ratio = targetRate / 24_000.0
+        let outFrames = max(Int((Double(srcFrames) * ratio).rounded()), 1)
+
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(outFrames)) else {
+            return nil
+        }
+        buffer.frameLength = AVAudioFrameCount(outFrames)
+        guard let channelData = buffer.floatChannelData else { return nil }
+
+        let chCount = max(Int(format.channelCount), 1)
+        let lastSrc = srcFrames - 1
+
+        if abs(ratio - 1.0) < 0.001 {
+            if format.isInterleaved {
+                let dst = channelData[0]
+                for i in 0..<srcFrames {
+                    let s = srcFloat[i]
+                    let base = i * chCount
+                    for c in 0..<chCount { dst[base + c] = s }
+                }
+            } else {
+                for c in 0..<chCount {
+                    let dst = channelData[c]
+                    for i in 0..<srcFrames { dst[i] = srcFloat[i] }
+                }
+            }
+        } else {
+            let invRatio = 1.0 / ratio
+            if format.isInterleaved {
+                let dst = channelData[0]
+                for i in 0..<outFrames {
+                    let srcPos = Double(i) * invRatio
+                    let lo = min(Int(srcPos), lastSrc)
+                    let hi = min(lo + 1, lastSrc)
+                    let frac = Float(srcPos - Double(lo))
+                    let s = srcFloat[lo] + (srcFloat[hi] - srcFloat[lo]) * frac
+                    let base = i * chCount
+                    for c in 0..<chCount { dst[base + c] = s }
+                }
+            } else {
+                for i in 0..<outFrames {
+                    let srcPos = Double(i) * invRatio
+                    let lo = min(Int(srcPos), lastSrc)
+                    let hi = min(lo + 1, lastSrc)
+                    let frac = Float(srcPos - Double(lo))
+                    let s = srcFloat[lo] + (srcFloat[hi] - srcFloat[lo]) * frac
+                    for c in 0..<chCount { channelData[c][i] = s }
+                }
+            }
+        }
+
+        return (buffer, safeRms)
     }
 
     static func humanToolStatusLabel(for toolName: String) -> String {
@@ -315,40 +497,46 @@ enum LiveVoiceCallProtocol {
     }
 }
 
-// MARK: - Full-Duplex Hardware-AEC Audio I/O (16 kHz Int16 Mic Capture + 24 kHz Float32 Playback)
+// MARK: - WebSocket Close-Code Observer
+
+private final class LiveWebSocketDelegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+    var onClose: (@Sendable (URLSessionWebSocketTask.CloseCode, String) -> Void)?
+
+    func urlSession(
+        _ session: URLSession,
+        webSocketTask: URLSessionWebSocketTask,
+        didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
+        reason: Data?
+    ) {
+        let reasonStr = reason.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        onClose?(closeCode, reasonStr)
+    }
+}
+
+// MARK: - Full-Duplex Hardware-Matched Audio I/O (16 kHz Int16 Mic + Native Hardware Rate Playback)
 
 final class LiveAudioDuplexIO: @unchecked Sendable {
-    private let audioEngine = AVAudioEngine()
-    private let playerNode = AVAudioPlayerNode()
+    private var audioEngine: AVAudioEngine?
+    private var playerNode: AVAudioPlayerNode?
+    private var activePlaybackFormat: AVAudioFormat?
     private let stateLock = NSLock()
     private let ioQueue = DispatchQueue(label: "com.improving.livevoice.audio", qos: .userInitiated)
 
-    private let targetInputFormat: AVAudioFormat
-    private let playbackFormat: AVAudioFormat
-    private var converter: AVAudioConverter?
-    private var lastConverterSourceFormat: AVAudioFormat?
     private var pcmAccumulator = Data()
     private var pendingPlaybackBuffers: Int = 0
     private var isRunning: Bool = false
     private var isMutedFlag: Bool = false
+    private var desiredSpeaker: Bool = true
+    private var voiceProcessingActive: Bool = false
+    private var configObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
 
     var onMicChunk16k: (@Sendable (Data, Float) -> Void)?
     var onOutputLevel: (@Sendable (Float) -> Void)?
     var onPlaybackDrained: (@Sendable () -> Void)?
 
-    init() {
-        self.targetInputFormat = AVAudioFormat(
-            commonFormat: .pcmFormatInt16,
-            sampleRate: 16_000,
-            channels: 1,
-            interleaved: true
-        )!
-        self.playbackFormat = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: 24_000,
-            channels: 1,
-            interleaved: false
-        )!
+    deinit {
+        removeObservers()
     }
 
     func setMuted(_ muted: Bool) {
@@ -359,56 +547,127 @@ final class LiveAudioDuplexIO: @unchecked Sendable {
     }
 
     func setSpeakerOutput(_ speaker: Bool) {
+        stateLock.lock()
+        desiredSpeaker = speaker
+        stateLock.unlock()
+        Self.applyOutputPortRouting(useSpeaker: speaker)
+    }
+
+    static func hasExternalOutputRoute(_ session: AVAudioSession) -> Bool {
+        let externalPorts: Set<AVAudioSession.Port> = [
+            .headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .usbAudio, .carAudio, .airPlay
+        ]
+        return session.currentRoute.outputs.contains { externalPorts.contains($0.portType) }
+    }
+
+    static func applyOutputPortRouting(useSpeaker: Bool) {
         let session = AVAudioSession.sharedInstance()
-        try? session.overrideOutputAudioPort(speaker ? .speaker : .none)
+        if useSpeaker {
+            if !hasExternalOutputRoute(session) {
+                try? session.overrideOutputAudioPort(.speaker)
+            }
+        } else {
+            try? session.overrideOutputAudioPort(.none)
+        }
     }
 
     func start(useSpeaker: Bool) throws {
         stop()
+        stateLock.lock()
+        desiredSpeaker = useSpeaker
+        stateLock.unlock()
 
+        do {
+            try buildAndStartEngine(useVoiceProcessing: true, useSpeaker: useSpeaker)
+            voiceProcessingActive = true
+        } catch {
+            // If VP-IO rejects a device route, immediately fall back to clean standard full-duplex playAndRecord
+            teardownEngineOnly()
+            try buildAndStartEngine(useVoiceProcessing: false, useSpeaker: useSpeaker)
+            voiceProcessingActive = false
+        }
+        installObservers()
+    }
+
+    private func buildAndStartEngine(useVoiceProcessing: Bool, useSpeaker: Bool) throws {
         let session = AVAudioSession.sharedInstance()
+        let mode: AVAudioSession.Mode = useVoiceProcessing ? .voiceChat : .default
         try session.setCategory(
             .playAndRecord,
-            mode: .voiceChat,
+            mode: mode,
             options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP]
         )
-        try? session.setPreferredSampleRate(16_000)
         try? session.setPreferredIOBufferDuration(0.02)
         try session.setActive(true, options: [])
-        if !useSpeaker {
-            try? session.overrideOutputAudioPort(.none)
+        Self.applyOutputPortRouting(useSpeaker: useSpeaker)
+
+        // Always create a fresh AVAudioEngine + AVAudioPlayerNode to avoid stale iOS VP-IO graph corruption!
+        let engine = AVAudioEngine()
+        let player = AVAudioPlayerNode()
+        let inputNode = engine.inputNode
+        let outputNode = engine.outputNode
+
+        // VoiceProcessingIO MUST be enabled on BOTH inputNode and outputNode BEFORE connecting nodes!
+        if useVoiceProcessing {
+            try inputNode.setVoiceProcessingEnabled(true)
+            try outputNode.setVoiceProcessingEnabled(true)
         }
 
-        // Hardware Acoustic Echo Cancellation (AEC) so speaker voice never triggers false barge-in
-        let inputNode = audioEngine.inputNode
-        try? inputNode.setVoiceProcessingEnabled(true)
+        engine.attach(player)
 
-        if !audioEngine.attachedNodes.contains(playerNode) {
-            audioEngine.attach(playerNode)
-        }
-        audioEngine.connect(playerNode, to: audioEngine.mainMixerNode, format: playbackFormat)
+        // Match playerNode format strictly to the hardware outputNode sample rate & channel count
+        // so iOS VP-IO never drops or silences 24 kHz buffers!
+        let hwOutFmt = outputNode.outputFormat(forBus: 0)
+        let targetRate = hwOutFmt.sampleRate > 0 ? hwOutFmt.sampleRate : (session.sampleRate > 0 ? session.sampleRate : 48_000.0)
+        let targetChannels = AVAudioChannelCount(max(min(Int(hwOutFmt.channelCount), 2), 1))
+        let playFmt = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: targetRate,
+            channels: targetChannels,
+            interleaved: false
+        )!
 
+        engine.connect(player, to: engine.mainMixerNode, format: playFmt)
+        engine.connect(engine.mainMixerNode, to: outputNode, format: nil)
+        engine.mainMixerNode.outputVolume = 1.0
+        player.volume = 1.0
+
+        let inFmt = inputNode.outputFormat(forBus: 0)
+        let tapFmt: AVAudioFormat? = (inFmt.sampleRate > 0 && inFmt.channelCount > 0) ? inFmt : nil
         inputNode.removeTap(onBus: 0)
-        // Passing format: nil tracks actual hardware format safely across Speaker / Earpiece / AirPods
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: tapFmt) { [weak self] buffer, _ in
             self?.processMicBuffer(buffer)
         }
 
-        audioEngine.prepare()
-        try audioEngine.start()
-        playerNode.play()
-
         stateLock.lock()
-        isRunning = true
-        pendingPlaybackBuffers = 0
-        pcmAccumulator.removeAll(keepingCapacity: true)
+        self.audioEngine = engine
+        self.playerNode = player
+        self.activePlaybackFormat = playFmt
+        self.isRunning = true
+        self.pendingPlaybackBuffers = 0
+        self.pcmAccumulator.removeAll(keepingCapacity: true)
         stateLock.unlock()
+
+        engine.prepare()
+        try engine.start()
+        player.play()
+
+        // Re-enforce speaker routing AFTER engine.start() because iOS VP-IO resets output to earpiece on start!
+        Self.applyOutputPortRouting(useSpeaker: useSpeaker)
     }
 
     func enqueuePlaybackPcm24k(_ pcmData: Data) {
-        guard let converted = LiveVoiceCallProtocol.convertInt16PcmToFloat32Buffer(pcmData: pcmData, format: playbackFormat) else {
+        stateLock.lock()
+        guard isRunning, let engine = audioEngine, let player = playerNode, let playFmt = activePlaybackFormat else {
+            stateLock.unlock()
             return
         }
+        stateLock.unlock()
+
+        guard let converted = LiveVoiceCallProtocol.convertInt16PcmToFloat32Buffer(pcmData: pcmData, format: playFmt) else {
+            return
+        }
+
         stateLock.lock()
         guard isRunning else {
             stateLock.unlock()
@@ -418,10 +677,14 @@ final class LiveAudioDuplexIO: @unchecked Sendable {
         stateLock.unlock()
 
         onOutputLevel?(converted.rms)
-        if !playerNode.isPlaying {
-            playerNode.play()
+        if !engine.isRunning {
+            try? engine.start()
+            Self.applyOutputPortRouting(useSpeaker: desiredSpeaker)
         }
-        playerNode.scheduleBuffer(converted.buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+        if !player.isPlaying {
+            player.play()
+        }
+        player.scheduleBuffer(converted.buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             guard let self else { return }
             self.stateLock.lock()
             self.pendingPlaybackBuffers = max(0, self.pendingPlaybackBuffers - 1)
@@ -438,32 +701,103 @@ final class LiveAudioDuplexIO: @unchecked Sendable {
         stateLock.lock()
         pendingPlaybackBuffers = 0
         let running = isRunning
+        let engine = audioEngine
+        let player = playerNode
         stateLock.unlock()
 
-        playerNode.stop()
-        playerNode.reset()
-        if running && audioEngine.isRunning {
-            playerNode.play()
+        player?.stop()
+        player?.reset()
+        if running, engine?.isRunning == true {
+            player?.play()
         }
         onOutputLevel?(0.0)
     }
 
     func stop() {
+        removeObservers()
+        teardownEngineOnly()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    private func teardownEngineOnly() {
         stateLock.lock()
         isRunning = false
         pendingPlaybackBuffers = 0
         pcmAccumulator.removeAll(keepingCapacity: false)
-        converter = nil
-        lastConverterSourceFormat = nil
+        let engine = audioEngine
+        let player = playerNode
+        audioEngine = nil
+        playerNode = nil
+        activePlaybackFormat = nil
         stateLock.unlock()
 
-        playerNode.stop()
-        if audioEngine.isRunning {
-            audioEngine.inputNode.removeTap(onBus: 0)
-            audioEngine.stop()
+        player?.stop()
+        if let engine {
+            engine.inputNode.removeTap(onBus: 0)
+            if engine.isRunning {
+                engine.stop()
+            }
         }
-        try? audioEngine.inputNode.setVoiceProcessingEnabled(false)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    private func installObservers() {
+        removeObservers()
+        let nc = NotificationCenter.default
+        if let engine = audioEngine {
+            configObserver = nc.addObserver(
+                forName: .AVAudioEngineConfigurationChange,
+                object: engine,
+                queue: nil
+            ) { [weak self] _ in
+                guard let self else { return }
+                self.ioQueue.async { [weak self] in
+                    guard let self else { return }
+                    self.stateLock.lock()
+                    let running = self.isRunning
+                    let spk = self.desiredSpeaker
+                    let useVP = self.voiceProcessingActive
+                    self.stateLock.unlock()
+                    guard running else { return }
+                    self.teardownEngineOnly()
+                    try? self.buildAndStartEngine(useVoiceProcessing: useVP, useSpeaker: spk)
+                }
+            }
+        }
+        interruptionObserver = nc.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: nil
+        ) { [weak self] note in
+            guard let self,
+                  let info = note.userInfo,
+                  let rawType = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
+            if type == .ended {
+                self.ioQueue.async { [weak self] in
+                    guard let self else { return }
+                    self.stateLock.lock()
+                    let running = self.isRunning
+                    let spk = self.desiredSpeaker
+                    let useVP = self.voiceProcessingActive
+                    self.stateLock.unlock()
+                    guard running else { return }
+                    self.teardownEngineOnly()
+                    try? self.buildAndStartEngine(useVoiceProcessing: useVP, useSpeaker: spk)
+                }
+            }
+        }
+    }
+
+    private func removeObservers() {
+        let nc = NotificationCenter.default
+        if let obs = configObserver {
+            nc.removeObserver(obs)
+            configObserver = nil
+        }
+        if let obs = interruptionObserver {
+            nc.removeObserver(obs)
+            interruptionObserver = nil
+        }
     }
 
     private func processMicBuffer(_ buffer: AVAudioPCMBuffer) {
@@ -471,103 +805,51 @@ final class LiveAudioDuplexIO: @unchecked Sendable {
         stateLock.lock()
         let muted = isMutedFlag
         let running = isRunning
+        let vpActive = voiceProcessingActive
+        let pendingOut = pendingPlaybackBuffers
+        let spk = desiredSpeaker
         stateLock.unlock()
         guard running else { return }
 
-        let srcFmt = buffer.format
-        guard srcFmt.sampleRate > 0 && srcFmt.channelCount > 0 else { return }
-
-        if muted {
+        // If hardware VP-IO had to fall back to software mode on loudspeaker, gate mic while AI speaks to prevent echo self-barge-in
+        let suppressEcho = !vpActive && pendingOut > 0 && spk && !Self.hasExternalOutputRoute(AVAudioSession.sharedInstance())
+        if muted || suppressEcho {
             onMicChunk16k?(Data(), 0.0)
             return
         }
 
-        // Convert to 16 kHz Int16 mono on serial queue to keep the real-time audio callback ultra-fast
-        let copiedBuffer: AVAudioPCMBuffer? = {
-            guard let copy = AVAudioPCMBuffer(pcmFormat: srcFmt, frameCapacity: buffer.frameLength) else { return nil }
-            copy.frameLength = buffer.frameLength
-            if let sF = buffer.floatChannelData, let dF = copy.floatChannelData {
-                let chCount = Int(srcFmt.channelCount)
-                let byteLen = Int(buffer.frameLength) * MemoryLayout<Float>.size
-                for ch in 0..<chCount {
-                    memcpy(dF[ch], sF[ch], byteLen)
-                }
-                return copy
-            }
-            if let sI = buffer.int16ChannelData, let dI = copy.int16ChannelData {
-                let chCount = Int(srcFmt.channelCount)
-                let byteLen = Int(buffer.frameLength) * MemoryLayout<Int16>.size
-                for ch in 0..<chCount {
-                    memcpy(dI[ch], sI[ch], byteLen)
-                }
-                return copy
-            }
-            return nil
-        }()
-        guard let workBuffer = copiedBuffer else { return }
+        let srcRate = buffer.format.sampleRate
+        guard srcRate > 0 else { return }
+        let monoSamples = LiveVoiceCallProtocol.extractMonoFloat32(from: buffer)
+        guard !monoSamples.isEmpty else { return }
 
         ioQueue.async { [weak self] in
             guard let self else { return }
-            self.convertAndEmit(workBuffer)
-        }
-    }
+            let res = LiveVoiceCallProtocol.resampleFloat32ToInt16Pcm16k(
+                samples: monoSamples,
+                sourceSampleRate: srcRate
+            )
+            guard !res.pcm16k.isEmpty else { return }
 
-    private func convertAndEmit(_ srcBuffer: AVAudioPCMBuffer) {
-        let srcFmt = srcBuffer.format
-        if converter == nil || lastConverterSourceFormat != srcFmt {
-            converter = AVAudioConverter(from: srcFmt, to: targetInputFormat)
-            lastConverterSourceFormat = srcFmt
-        }
-        guard let conv = converter else { return }
-
-        let ratio = targetInputFormat.sampleRate / max(srcFmt.sampleRate, 1.0)
-        let outFrames = max(AVAudioFrameCount((Double(srcBuffer.frameLength) * ratio).rounded(.up)) + 32, 64)
-        guard let outBuf = AVAudioPCMBuffer(pcmFormat: targetInputFormat, frameCapacity: outFrames) else { return }
-
-        var supplied = false
-        var convError: NSError? = nil
-        let status = conv.convert(to: outBuf, error: &convError) { _, outStatus in
-            if supplied {
-                outStatus.pointee = .noDataNow
-                return nil
+            self.stateLock.lock()
+            guard self.isRunning && !self.isMutedFlag else {
+                self.stateLock.unlock()
+                return
             }
-            supplied = true
-            outStatus.pointee = .haveData
-            return srcBuffer
-        }
-        guard convError == nil, status != .error, outBuf.frameLength > 0,
-              let int16Data = outBuf.int16ChannelData else { return }
+            self.pcmAccumulator.append(res.pcm16k)
+            var emitChunk: Data? = nil
+            // Stream ~100 ms frames (3,200 bytes at 16 kHz Int16 mono) for crisp low-latency server VAD
+            if self.pcmAccumulator.count >= 3_200 {
+                emitChunk = self.pcmAccumulator
+                self.pcmAccumulator = Data()
+            }
+            self.stateLock.unlock()
 
-        let sampleCount = Int(outBuf.frameLength)
-        let byteCount = sampleCount * MemoryLayout<Int16>.size
-        let ptr = int16Data[0]
-
-        var sumSq: Float = 0.0
-        for i in 0..<sampleCount {
-            let v = Float(ptr[i]) / 32768.0
-            sumSq += v * v
-        }
-        let rms = min(max(sqrt(sumSq / Float(max(sampleCount, 1))) * 4.5, 0.0), 1.0)
-        let chunkData = Data(bytes: ptr, count: byteCount)
-
-        stateLock.lock()
-        guard isRunning && !isMutedFlag else {
-            stateLock.unlock()
-            return
-        }
-        pcmAccumulator.append(chunkData)
-        var emitChunk: Data? = nil
-        // Stream ~100 ms frames (3,200 bytes at 16 kHz Int16 mono) for optimal VAD latency
-        if pcmAccumulator.count >= 3_200 {
-            emitChunk = pcmAccumulator
-            pcmAccumulator = Data()
-        }
-        stateLock.unlock()
-
-        if let payload = emitChunk {
-            onMicChunk16k?(payload, rms.isFinite ? rms : 0.0)
-        } else {
-            onMicChunk16k?(Data(), rms.isFinite ? rms : 0.0)
+            if let payload = emitChunk {
+                self.onMicChunk16k?(payload, res.rms)
+            } else {
+                self.onMicChunk16k?(Data(), res.rms)
+            }
         }
     }
 }
@@ -596,25 +878,30 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
     private weak var store: ImprovingStore?
     private let audioIO = LiveAudioDuplexIO()
     private var webSocketTask: URLSessionWebSocketTask?
+    private var webSocketDelegate: LiveWebSocketDelegate?
     private var urlSession: URLSession?
     private var receiveTask: Task<Void, Never>?
+    private var setupTimeoutTask: Task<Void, Never>?
+    private var activeSetupAttemptId: UUID = UUID()
     private var callTimerTask: Task<Void, Never>?
     private var muteKeepaliveTask: Task<Void, Never>?
     private var connectTask: Task<Void, Never>?
     private var setupContinuation: CheckedContinuation<Bool, Never>?
+    private var lastWsCloseCode: URLSessionWebSocketTask.CloseCode = .invalid
     private var activeTurnAppliedActions: [CoachAppliedAction] = []
     private var didPersistTranscript: Bool = false
     private var isEndingCall: Bool = false
 
     // Hands-Free Turn-by-Turn Fallback (Apple Intelligence / Keyless / WebSocket fallback)
-    private let fallbackAudioEngine = AVAudioEngine()
-    private let fallbackSpeechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "es-ES"))
+    private var fallbackAudioEngine: AVAudioEngine?
+    private var fallbackSpeechRecognizer: SFSpeechRecognizer? = SFSpeechRecognizer(locale: Locale(identifier: "es-ES")) ?? SFSpeechRecognizer()
     private var fallbackRecRequest: SFSpeechAudioBufferRecognitionRequest?
     private var fallbackRecTask: SFSpeechRecognitionTask?
     private var fallbackSilenceTimer: Task<Void, Never>?
     private var fallbackReplyTask: Task<Void, Never>?
     private let fallbackSynthesizer = AVSpeechSynthesizer()
     private var fallbackSpokenPulseTask: Task<Void, Never>?
+    private var fallbackSpeakWatchdogTask: Task<Void, Never>?
     private var fallbackCurrentDraft: String = ""
 
     private let hhmmFormatter: DateFormatter = {
@@ -741,8 +1028,7 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
         if mode == .geminiLive {
             audioIO.setSpeakerOutput(useSpeaker)
         } else {
-            let session = AVAudioSession.sharedInstance()
-            try? session.overrideOutputAudioPort(useSpeaker ? .speaker : .none)
+            LiveAudioDuplexIO.applyOutputPortRouting(useSpeaker: useSpeaker)
         }
     }
 
@@ -766,6 +1052,7 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
             }
         } else {
             if state == .speaking {
+                fallbackSpeakWatchdogTask?.cancel()
                 fallbackSynthesizer.stopSpeaking(at: .immediate)
                 fallbackSpokenPulseTask?.cancel()
                 outputLevel = 0.0
@@ -784,6 +1071,7 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
         tearDownGeminiSocketOnly()
         audioIO.stop()
         stopFallbackMicCapture()
+        fallbackSpeakWatchdogTask?.cancel()
         if fallbackSynthesizer.isSpeaking {
             fallbackSynthesizer.stopSpeaking(at: .immediate)
         }
@@ -806,6 +1094,8 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
         fallbackReplyTask = nil
         fallbackSpokenPulseTask?.cancel()
         fallbackSpokenPulseTask = nil
+        fallbackSpeakWatchdogTask?.cancel()
+        fallbackSpeakWatchdogTask = nil
 
         flushPendingCaptionsToTranscript()
         tearDownGeminiSocketOnly()
@@ -846,12 +1136,13 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
 
         let systemPrompt = buildLiveVoiceSystemPrompt(store: store)
 
-        // Try each discovered/fallback Live model (first with full 21 tools; if rejected, retry clean audio-only)
+        // Try each discovered/fallback Live model (with full 21 tools first; if rejected by 1007, retry audio-only; if 1008 model not found, advance immediately)
         for model in candidates.prefix(4) {
             if Task.isCancelled || isEndingCall { return false }
             let toolAttempts = [true, false]
             for includeTools in toolAttempts {
                 if Task.isCancelled || isEndingCall { return false }
+                lastWsCloseCode = .invalid
                 let setupOk = await openAndSetupWebSocket(
                     url: wsURL,
                     model: model,
@@ -872,11 +1163,16 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
                         let greet = firstName.isEmpty
                             ? "Saluda brevemente al usuario en 1 frase corta y natural en español y pregúntale en qué le puedes ayudar hoy."
                             : "Saluda brevemente a \(firstName) en 1 frase corta y natural en español y pregúntale en qué le puedes ayudar hoy."
-                        sendJson(LiveVoiceCallProtocol.buildClientGreetingMessage(prompt: greet))
+                        sendJson(LiveVoiceCallProtocol.buildClientGreetingMessage(prompt: greet, model: model))
                     }
                     return true
                 }
+                let closedPolicy = (lastWsCloseCode == .policyViolation)
                 tearDownGeminiSocketOnly()
+                // 1008 Policy Violation = model not available on this key -> jump straight to next model
+                if closedPolicy {
+                    break
+                }
             }
         }
         return false
@@ -889,10 +1185,18 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
         includeTools: Bool
     ) async -> Bool {
         let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 15
+        cfg.timeoutIntervalForRequest = 12
         cfg.timeoutIntervalForResource = 900
-        let session = URLSession(configuration: cfg)
+        let delegate = LiveWebSocketDelegate()
+        delegate.onClose = { [weak self] code, _ in
+            Task { @MainActor [weak self] in
+                self?.lastWsCloseCode = code
+            }
+        }
+        let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
         let ws = session.webSocketTask(with: url)
+        ws.maximumMessageSize = 4 * 1024 * 1024
+        self.webSocketDelegate = delegate
         self.urlSession = session
         self.webSocketTask = ws
         ws.resume()
@@ -914,20 +1218,26 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
             return false
         }
 
-        // Start receive loop and await setupComplete with an 8-second timeout
+        // Start receive loop and await setupComplete with an attempt-scoped 4.5-second timeout
+        let attemptId = UUID()
+        self.activeSetupAttemptId = attemptId
         let ready: Bool = await withCheckedContinuation { continuation in
             self.setupContinuation = continuation
             self.receiveTask = Task { @MainActor [weak self] in
                 await self?.runWebSocketReceiveLoop(ws: ws)
             }
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 8_000_000_000)
-                if let pending = self?.setupContinuation {
-                    self?.setupContinuation = nil
+            self.setupTimeoutTask?.cancel()
+            self.setupTimeoutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 4_500_000_000)
+                guard let self, self.activeSetupAttemptId == attemptId else { return }
+                if let pending = self.setupContinuation {
+                    self.setupContinuation = nil
                     pending.resume(returning: false)
                 }
             }
         }
+        self.setupTimeoutTask?.cancel()
+        self.setupTimeoutTask = nil
         return ready
     }
 
@@ -958,7 +1268,7 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
                     audioIO.stop()
                     tearDownGeminiSocketOnly()
                     if let store {
-                        showTransientToast("Reconectando en modo manos libres…")
+                        showTransientToast("Cambiando a modo manos libres…")
                         await startHandsFreeFallback(store: store)
                     } else {
                         state = .error("Se perdió la conexión de voz.")
@@ -1071,7 +1381,7 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
             Task { @MainActor [weak self] in
                 guard let self, !self.isEndingCall else { return }
                 let target = self.isMuted ? Float(0.0) : rms
-                self.inputLevel = self.inputLevel * 0.42 + target * 0.58
+                self.inputLevel = self.inputLevel * 0.35 + target * 0.65
                 if !pcmChunk.isEmpty && !self.isMuted {
                     self.sendJson(LiveVoiceCallProtocol.buildRealtimeAudioMessage(pcm16kData: pcmChunk))
                 }
@@ -1117,6 +1427,8 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
     }
 
     private func tearDownGeminiSocketOnly() {
+        setupTimeoutTask?.cancel()
+        setupTimeoutTask = nil
         if let pending = setupContinuation {
             setupContinuation = nil
             pending.resume(returning: false)
@@ -1129,6 +1441,7 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
         webSocketTask = nil
         urlSession?.invalidateAndCancel()
         urlSession = nil
+        webSocketDelegate = nil
     }
 
     // MARK: - Tier 2: Automatic Hands-Free Turn-by-Turn Fallback (Apple Intelligence / Keyless / Offline WS)
@@ -1164,16 +1477,25 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
             return
         }
         stopFallbackMicCapture()
+        if fallbackSpeechRecognizer == nil || fallbackSpeechRecognizer?.isAvailable == false {
+            fallbackSpeechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "es-ES"))
+                ?? SFSpeechRecognizer(locale: Locale.current)
+                ?? SFSpeechRecognizer()
+        }
         guard let recognizer = fallbackSpeechRecognizer, recognizer.isAvailable else {
-            state = .error("El dictado en español no está disponible ahora mismo.")
+            state = .error("El dictado por voz no está disponible ahora mismo.")
             return
         }
 
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetooth, .duckOthers])
-            try session.setActive(true, options: [])
-            if !useSpeaker { try? session.overrideOutputAudioPort(.none) }
+            try session.setCategory(
+                .playAndRecord,
+                mode: .measurement,
+                options: [.defaultToSpeaker, .allowBluetooth, .duckOthers]
+            )
+            try session.setActive(true, options: .notifyOthersOnDeactivation)
+            LiveAudioDuplexIO.applyOutputPortRouting(useSpeaker: useSpeaker)
         } catch {
             state = .error("No se pudo activar el micrófono.")
             return
@@ -1185,26 +1507,33 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
         self.fallbackCurrentDraft = ""
         self.liveUserCaption = ""
 
-        let inputNode = fallbackAudioEngine.inputNode
+        // Fresh AVAudioEngine per listening turn eliminates stale format graphs after TTS playback!
+        let engine = AVAudioEngine()
+        self.fallbackAudioEngine = engine
+        let inputNode = engine.inputNode
+        let hwFmt = inputNode.outputFormat(forBus: 0)
+        let tapFmt: AVAudioFormat? = (hwFmt.sampleRate > 0 && hwFmt.channelCount > 0) ? hwFmt : nil
         inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: tapFmt) { [weak self] buffer, _ in
             req.append(buffer)
-            guard let self, let ch = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
-            let n = Int(buffer.frameLength)
+            let mono = LiveVoiceCallProtocol.extractMonoFloat32(from: buffer)
+            guard !mono.isEmpty else { return }
             var sumSq: Float = 0.0
-            for i in 0..<n { sumSq += ch[i] * ch[i] }
-            let rms = min(max(sqrt(sumSq / Float(max(n, 1))) * 5.0, 0.0), 1.0)
+            for s in mono { sumSq += s * s }
+            let rms = min(max(sqrt(sumSq / Float(mono.count)) * 5.2, 0.0), 1.0)
             Task { @MainActor [weak self] in
                 guard let self, self.state == .listening else { return }
-                self.inputLevel = rms.isFinite ? rms : 0.0
+                let target = rms.isFinite ? rms : 0.0
+                self.inputLevel = self.inputLevel * 0.35 + target * 0.65
             }
         }
 
-        fallbackAudioEngine.prepare()
+        engine.prepare()
         do {
-            try fallbackAudioEngine.start()
+            try engine.start()
         } catch {
             inputNode.removeTap(onBus: 0)
+            self.fallbackAudioEngine = nil
             state = .error("No se pudo iniciar la captura de audio.")
             return
         }
@@ -1228,7 +1557,7 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
                     if !draft.isEmpty {
                         self.submitFallbackUserTurn(draft)
                     } else if !self.isMuted && !self.isEndingCall {
-                        try? await Task.sleep(nanoseconds: 450_000_000)
+                        try? await Task.sleep(nanoseconds: 500_000_000)
                         if self.state == .listening && !self.isEndingCall {
                             self.beginFallbackListeningTurn()
                         }
@@ -1355,21 +1684,50 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
             if !isMuted { beginFallbackListeningTurn() } else { state = .muted }
             return
         }
+        stopFallbackMicCapture()
+
+        // Use pure .playback for loud, reliable speaker audio (matching CoachVoiceSynthesizer!);
+        // only use .playAndRecord when user explicitly toggled earpiece mode.
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playAndRecord, mode: .spokenAudio, options: [.defaultToSpeaker, .allowBluetooth, .duckOthers])
-        try? session.setActive(true)
-        if !useSpeaker { try? session.overrideOutputAudioPort(.none) }
+        if useSpeaker {
+            try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+            try? session.setActive(true)
+        } else {
+            try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth])
+            try? session.setActive(true)
+            try? session.overrideOutputAudioPort(.none)
+        }
 
         if fallbackSynthesizer.isSpeaking {
             fallbackSynthesizer.stopSpeaking(at: .immediate)
         }
         let utterance = AVSpeechUtterance(string: clean)
-        utterance.voice = Self.bestSpanishVoice()
-        utterance.rate = 0.52
+        // Use system-resolved es-ES voice (never picks unhydrated iOS voice assets that fail silently!)
+        utterance.voice = AVSpeechSynthesisVoice(language: "es-ES")
+        utterance.rate = 0.51
         utterance.pitchMultiplier = 1.0
+        utterance.volume = 1.0
         state = .speaking
         startFallbackSpokenPulse()
+        startFallbackSpeakWatchdog(charCount: clean.count)
         fallbackSynthesizer.speak(utterance)
+    }
+
+    private func startFallbackSpeakWatchdog(charCount: Int) {
+        fallbackSpeakWatchdogTask?.cancel()
+        let maxSec = max(5.5, min(Double(charCount) * 0.11 + 4.5, 45.0))
+        fallbackSpeakWatchdogTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(maxSec * 1_000_000_000))
+            guard let self, !Task.isCancelled, !self.isEndingCall, self.mode != .geminiLive, self.state == .speaking else { return }
+            self.fallbackSynthesizer.stopSpeaking(at: .immediate)
+            self.fallbackSpokenPulseTask?.cancel()
+            self.outputLevel = 0.0
+            if self.isMuted {
+                self.state = .muted
+            } else {
+                self.beginFallbackListeningTurn()
+            }
+        }
     }
 
     private func startFallbackSpokenPulse() {
@@ -1389,9 +1747,12 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
     private func stopFallbackMicCapture() {
         fallbackSilenceTimer?.cancel()
         fallbackSilenceTimer = nil
-        if fallbackAudioEngine.isRunning {
-            fallbackAudioEngine.stop()
-            fallbackAudioEngine.inputNode.removeTap(onBus: 0)
+        if let engine = fallbackAudioEngine {
+            engine.inputNode.removeTap(onBus: 0)
+            if engine.isRunning {
+                engine.stop()
+            }
+            fallbackAudioEngine = nil
         }
         fallbackRecRequest?.endAudio()
         fallbackRecRequest = nil
@@ -1402,9 +1763,13 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         Task { @MainActor [weak self] in
             guard let self, !self.isEndingCall else { return }
+            self.fallbackSpeakWatchdogTask?.cancel()
             self.fallbackSpokenPulseTask?.cancel()
             self.outputLevel = 0.0
             if self.mode != .geminiLive {
+                // Brief 120ms audio-session settle before opening mic capture
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                guard !self.isEndingCall, self.mode != .geminiLive else { return }
                 if self.isMuted {
                     self.state = .muted
                 } else {
@@ -1417,6 +1782,7 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         Task { @MainActor [weak self] in
             guard let self else { return }
+            self.fallbackSpeakWatchdogTask?.cancel()
             self.fallbackSpokenPulseTask?.cancel()
             self.outputLevel = 0.0
         }
@@ -1498,6 +1864,15 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
             maxMemories: 8
         )
         let memBlock = memories.isEmpty ? "Sin recuerdos guardados." : memories.joined(separator: "\n")
+        // Keep setup payload lean (<14 KB) so Gemini Live WebSocket handshake is fast & never overflows preview limits
+        let bioBlock: String = ctx.json.count <= 12_000
+            ? ctx.json
+            : AppleIntelligenceCoachService.buildCompactBiometricSummary(
+                from: ctx.json,
+                userName: firstName,
+                memoryNotes: memories,
+                maxChars: 5_500
+            )
         return """
         Eres Improving IA en una LLAMADA DE VOZ EN DIRECTO en español con \(firstName).
         Estilo obligatorio de llamada real (como ChatGPT Voice / Gemini Live):
@@ -1510,22 +1885,9 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
         MEMORIA PERSISTENTE DEL USUARIO:
         \(memBlock)
 
-        DATOS BIOMÉTRICOS Y CONTEXTO REAL DE HOY (JSON):
-        \(ctx.json)
+        DATOS BIOMÉTRICOS Y CONTEXTO REAL DE HOY:
+        \(bioBlock)
         """
-    }
-
-    private static func bestSpanishVoice() -> AVSpeechSynthesisVoice? {
-        let spanish = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.lowercased().hasPrefix("es") }
-        let sorted = spanish.sorted { a, b in
-            let aEsES = a.language.lowercased() == "es-es" ? 1 : 0
-            let bEsES = b.language.lowercased() == "es-es" ? 1 : 0
-            if a.quality.rawValue != b.quality.rawValue {
-                return a.quality.rawValue > b.quality.rawValue
-            }
-            return aEsES > bEsES
-        }
-        return sorted.first ?? AVSpeechSynthesisVoice(language: "es-ES")
     }
 
     private static func stripMarkdownForSpeech(_ raw: String) -> String {
