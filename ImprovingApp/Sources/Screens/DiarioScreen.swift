@@ -99,11 +99,9 @@ struct DiarioScreen: View {
             AutoDiarioRow(id: "a_noise", emoji: "🔊", title: "Ruido al dormir de 50+ dB", state: store.automaticHabitState(id: "a_noise", day: curSummary)),
         ]
 
-        // Real 7-day calendar strip sliding cleanly with selectedDate
+        // Calendar helpers for the scrollable day carousel
         let cal = Calendar.current
         let todayStart = cal.startOfDay(for: Date())
-        let stripShift = store.dayOffset > 5 ? (store.dayOffset - 3) : 0
-        let stripOffsets = Array((-5 - stripShift)...(1 - stripShift))
         let wdFmt = AppFormatters.weekdayShortEs
         let shortDayFmt = AppFormatters.dMMM
         let prevNightDate = cal.date(byAdding: .day, value: -1, to: store.selectedDate) ?? store.selectedDate
@@ -149,6 +147,7 @@ struct DiarioScreen: View {
                         }
                     }
                 }
+                .padding(.horizontal, 16)
 
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -161,7 +160,26 @@ struct DiarioScreen: View {
                     }
                     Spacer()
                     HStack(spacing: 8) {
-                        Button { store.shiftDay(1) } label: {
+                        if store.dayOffset > 0 {
+                            Button {
+                                AppHaptics.selection()
+                                store.selectDayOffset(0)
+                            } label: {
+                                Text("Hoy")
+                                    .font(ImprovingFont.caption(12))
+                                    .fontWeight(.bold)
+                                    .foregroundColor(BevelColors.skyBlue)
+                                    .padding(.horizontal, 11)
+                                    .frame(height: 34)
+                                    .background(Capsule().fill(BevelColors.skySoftBg))
+                                    .overlay(Capsule().strokeBorder(BevelColors.skyBlue.opacity(0.32), lineWidth: 0.8))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Button {
+                            AppHaptics.selection()
+                            store.shiftDay(1)
+                        } label: {
                             Image(systemName: "chevron.left")
                                 .font(.system(size: 12, weight: .bold))
                                 .foregroundColor(BevelColors.textPrimary)
@@ -169,7 +187,12 @@ struct DiarioScreen: View {
                                 .background(Circle().fill(BevelColors.card))
                                 .contentShape(Circle())
                         }
-                        Button { if store.dayOffset > 0 { store.shiftDay(-1) } } label: {
+                        Button {
+                            if store.dayOffset > 0 {
+                                AppHaptics.selection()
+                                store.shiftDay(-1)
+                            }
+                        } label: {
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 12, weight: .bold))
                                 .foregroundColor(store.dayOffset > 0 ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
@@ -180,77 +203,88 @@ struct DiarioScreen: View {
                         .disabled(store.dayOffset == 0)
                     }
                 }
+                .padding(.horizontal, 16)
 
-                // Dynamic 7-day strip: Checkmark ONLY when >= 20 MANUAL (non-automatic) items are completed!
-                HStack(spacing: 4) {
-                    ForEach(stripOffsets, id: \.self) { offset in
-                        let dt = cal.date(byAdding: .day, value: offset, to: todayStart) ?? todayStart
-                        let pastOffset = max(0, -offset)
-                        let isFuture = offset > 0
-                        let isSelected = !isFuture && (pastOffset == store.dayOffset)
-                        let dayNum = cal.component(.day, from: dt)
-                        let dayName = wdFmt.string(from: dt).replacingOccurrences(of: ".", with: "").prefix(3)
-                        let iso = store.isoFormatter.string(from: dt)
-                        let manualDone = store.manualCompletedCount(for: iso)
-                        let isCompleted = store.isDiarioDayCompleted(for: iso)
-                        let progressFrac = min(Double(manualDone) / Double(max(store.requiredManualCountForCompletion, 1)), 1.0)
+                // Scrollable horizontal day carousel: freely swipeable across 365+ days + 1-tap selection
+                ScrollableDayCarousel(
+                    selectedDayOffset: store.dayOffset,
+                    futureDaysCount: 1,
+                    spacing: 4,
+                    horizontalPadding: 16,
+                    stripHeight: 88
+                ) { offset in
+                    let dt = cal.date(byAdding: .day, value: offset, to: todayStart) ?? todayStart
+                    let pastOffset = max(0, -offset)
+                    let isFuture = offset > 0
+                    let isSelected = !isFuture && (pastOffset == store.dayOffset)
+                    let dayNum = cal.component(.day, from: dt)
+                    let monthTag = CarouselMonthBadge.monthLabelIfFirstDay(dt, calendar: cal)
+                    let dayName = monthTag ?? String(wdFmt.string(from: dt).replacingOccurrences(of: ".", with: "").prefix(3))
+                    let iso = store.isoFormatter.string(from: dt)
+                    let manualDone = store.manualCompletedCount(for: iso)
+                    let isCompleted = store.isDiarioDayCompleted(for: iso)
+                    let progressFrac = min(Double(manualDone) / Double(max(store.requiredManualCountForCompletion, 1)), 1.0)
 
-                        Button {
-                            if !isFuture { store.selectDayOffset(pastOffset) }
-                        } label: {
-                            VStack(spacing: 6) {
-                                Text(String(dayName))
-                                    .font(ImprovingFont.caption(11.5))
-                                    .foregroundColor(BevelColors.textMuted)
-                                Text("\(dayNum)")
-                                    .font(ImprovingFont.cardTitle(14))
-                                    .foregroundColor(isSelected ? BevelColors.textPrimary : (offset == 0 ? BevelColors.skyBlue : (isFuture ? BevelColors.textMuted : BevelColors.textPrimary)))
+                    Button {
+                        if !isFuture {
+                            AppHaptics.selection()
+                            store.selectDayOffset(pastOffset)
+                        }
+                    } label: {
+                        VStack(spacing: 6) {
+                            Text(dayName)
+                                .font(ImprovingFont.caption(monthTag != nil ? 10.5 : 11.5))
+                                .fontWeight(monthTag != nil ? .bold : .medium)
+                                .foregroundColor(monthTag != nil ? BevelColors.skyBlue : BevelColors.textMuted)
+                                .lineLimit(1)
+                            Text("\(dayNum)")
+                                .font(ImprovingFont.cardTitle(14))
+                                .foregroundColor(isSelected ? BevelColors.textPrimary : (offset == 0 ? BevelColors.skyBlue : (isFuture ? BevelColors.textMuted : BevelColors.textPrimary)))
 
-                                ZStack {
-                                    if isFuture {
-                                        Circle()
-                                            .strokeBorder(BevelColors.trackGroove, lineWidth: 1.2)
-                                            .frame(width: 24, height: 24)
-                                    } else if isCompleted {
-                                        Circle()
-                                            .fill(isSelected ? BevelColors.greenPrimary : Color(hex: 0xBA923A))
-                                            .frame(width: 24, height: 24)
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 11, weight: .bold))
-                                            .foregroundColor(.white)
-                                    } else if manualDone > 0 {
-                                        Circle()
-                                            .stroke(BevelColors.trackGroove, lineWidth: 2.0)
-                                            .frame(width: 24, height: 24)
-                                        Circle()
-                                            .trim(from: 0, to: CGFloat(progressFrac))
-                                            .stroke(isSelected ? BevelColors.greenPrimary : BevelColors.amberStart, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                                            .rotationEffect(.degrees(-90))
-                                            .frame(width: 24, height: 24)
-                                        Text("\(manualDone)")
-                                            .font(.system(size: 8.5, weight: .bold))
-                                            .monospacedDigit()
-                                            .foregroundColor(BevelColors.textSecondary)
-                                    } else {
-                                        Circle()
-                                            .strokeBorder(isSelected ? BevelColors.greenPrimary : BevelColors.trackGroove, lineWidth: 1.5)
-                                            .frame(width: 24, height: 24)
-                                    }
+                            ZStack {
+                                if isFuture {
+                                    Circle()
+                                        .strokeBorder(BevelColors.trackGroove, lineWidth: 1.2)
+                                        .frame(width: 24, height: 24)
+                                } else if isCompleted {
+                                    Circle()
+                                        .fill(isSelected ? BevelColors.greenPrimary : Color(hex: 0xBA923A))
+                                        .frame(width: 24, height: 24)
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(.white)
+                                } else if manualDone > 0 {
+                                    Circle()
+                                        .stroke(BevelColors.trackGroove, lineWidth: 2.0)
+                                        .frame(width: 24, height: 24)
+                                    Circle()
+                                        .trim(from: 0, to: CGFloat(progressFrac))
+                                        .stroke(isSelected ? BevelColors.greenPrimary : BevelColors.amberStart, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                                        .rotationEffect(.degrees(-90))
+                                        .frame(width: 24, height: 24)
+                                    Text("\(manualDone)")
+                                        .font(.system(size: 8.5, weight: .bold))
+                                        .monospacedDigit()
+                                        .foregroundColor(BevelColors.textSecondary)
+                                } else {
+                                    Circle()
+                                        .strokeBorder(isSelected ? BevelColors.greenPrimary : BevelColors.trackGroove, lineWidth: 1.5)
+                                        .frame(width: 24, height: 24)
                                 }
                             }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 7)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(isSelected ? BevelColors.card : .clear)
-                            )
-                            .opacity(isFuture ? 0.42 : 1.0)
                         }
-                        .disabled(isFuture)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(isSelected ? BevelColors.card : .clear)
+                        )
+                        .opacity(isFuture ? 0.42 : 1.0)
                     }
+                    .buttonStyle(.plain)
+                    .disabled(isFuture)
                 }
             }
-            .padding(.horizontal, 16)
             .padding(.top, 6)
             .padding(.bottom, 10)
             .background(BevelColors.sheetHeaderBg)

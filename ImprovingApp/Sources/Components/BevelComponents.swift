@@ -1661,3 +1661,83 @@ struct LiveAiCoachingCard: View {
         }
     }
 }
+
+// MARK: - Smooth Horizontal Day Carousel (Diario & Fitness)
+
+/// Horizontally scrollable calendar-day carousel showing 7 days per screen width at rest while allowing
+/// effortless free swiping across 365+ historical days and automatic centering when selecting any date.
+struct ScrollableDayCarousel<DayCell: View>: View {
+    let selectedDayOffset: Int
+    var futureDaysCount: Int = 1
+    var spacing: CGFloat = 5
+    var horizontalPadding: CGFloat = 16
+    var stripHeight: CGFloat = 92
+    @ViewBuilder let dayCell: (_ offsetFromToday: Int) -> DayCell
+
+    @State private var didPerformInitialScroll: Bool = false
+
+    private var maxPastDays: Int {
+        max(365, selectedDayOffset + 60)
+    }
+
+    private func targetScrollId(for offset: Int) -> Int {
+        offset <= 1 ? futureDaysCount : -offset
+    }
+
+    private func targetAnchor(for offset: Int) -> UnitPoint {
+        offset <= 1 ? .trailing : .center
+    }
+
+    var body: some View {
+        let offsets = Array((-maxPastDays)...futureDaysCount)
+
+        GeometryReader { geo in
+            let usableWidth = max(geo.size.width - horizontalPadding * 2.0, 260.0)
+            let cellWidth = max((usableWidth - spacing * 6.0) / 7.0, 42.0)
+
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: spacing) {
+                        ForEach(offsets, id: \.self) { offset in
+                            dayCell(offset)
+                                .frame(width: cellWidth)
+                                .id(offset)
+                        }
+                    }
+                    .padding(.horizontal, horizontalPadding)
+                }
+                .defaultScrollAnchor(.trailing)
+                .onAppear {
+                    let target = targetScrollId(for: selectedDayOffset)
+                    let anchor = targetAnchor(for: selectedDayOffset)
+                    proxy.scrollTo(target, anchor: anchor)
+                    if !didPerformInitialScroll {
+                        didPerformInitialScroll = true
+                        DispatchQueue.main.async {
+                            proxy.scrollTo(target, anchor: anchor)
+                        }
+                    }
+                }
+                .onChange(of: selectedDayOffset) { _, newOffset in
+                    let target = targetScrollId(for: newOffset)
+                    let anchor = targetAnchor(for: newOffset)
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        proxy.scrollTo(target, anchor: anchor)
+                    }
+                }
+            }
+        }
+        .frame(height: stripHeight)
+    }
+}
+
+enum CarouselMonthBadge {
+    static let shortSpanishMonths = ["ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "OCT", "NOV", "DIC"]
+
+    static func monthLabelIfFirstDay(_ date: Date, calendar: Calendar = .current) -> String? {
+        guard calendar.component(.day, from: date) == 1 else { return nil }
+        let idx = calendar.component(.month, from: date) - 1
+        guard shortSpanishMonths.indices.contains(idx) else { return nil }
+        return shortSpanishMonths[idx]
+    }
+}
