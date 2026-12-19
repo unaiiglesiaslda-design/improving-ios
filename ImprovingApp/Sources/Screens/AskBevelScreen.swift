@@ -1181,6 +1181,9 @@ struct AskBevelScreen: View {
         if voiceSynth.speakingMessageId != nil {
             voiceSynth.stop()
         }
+        if store.isCoachThinking {
+            store.cancelCoachReply()
+        }
         AppHaptics.mediumImpact()
         showLiveVoiceCall = true
     }
@@ -1872,8 +1875,9 @@ final class SpeechDictationController: ObservableObject {
                 guard let self else { return }
                 switch status {
                 case .authorized:
-                    AVAudioSession.sharedInstance().requestRecordPermission { granted in
-                        DispatchQueue.main.async {
+                    Task {
+                        let granted = await AVAudioApplication.requestRecordPermission()
+                        await MainActor.run {
                             if granted {
                                 self.startSession(onTranscript: onTranscript)
                             } else {
@@ -1909,9 +1913,10 @@ final class SpeechDictationController: ObservableObject {
         self.recognitionRequest = req
 
         let inputNode = audioEngine.inputNode
-        let format = inputNode.outputFormat(forBus: 0)
+        let hwFormat = inputNode.outputFormat(forBus: 0)
+        let tapFormat: AVAudioFormat? = (hwFormat.sampleRate > 0 && hwFormat.channelCount > 0) ? hwFormat : nil
         inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: tapFormat) { buffer, _ in
             req.append(buffer)
         }
         audioEngine.prepare()

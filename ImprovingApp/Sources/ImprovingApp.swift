@@ -43,16 +43,25 @@ struct ImprovingApp: App {
                 return
             }
             Self.scheduleBackgroundRefresh()
+            let completionLock = NSLock()
+            var didComplete = false
+            let finishOnce: (Bool) -> Void = { success in
+                completionLock.lock()
+                let shouldFinish = !didComplete
+                didComplete = true
+                completionLock.unlock()
+                if shouldFinish {
+                    refreshTask.setTaskCompleted(success: success)
+                }
+            }
             let work = Task {
                 await ShortcutsHealthSyncImporter.processPendingInboxInBackground()
                 await Self.runBackgroundHealthKitAndWhoopSyncIfAuthorized()
-                if !Task.isCancelled {
-                    refreshTask.setTaskCompleted(success: true)
-                }
+                finishOnce(!Task.isCancelled)
             }
             refreshTask.expirationHandler = {
                 work.cancel()
-                refreshTask.setTaskCompleted(success: false)
+                finishOnce(false)
             }
         }
     }

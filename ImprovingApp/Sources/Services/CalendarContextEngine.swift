@@ -936,7 +936,8 @@ final class CalendarContextService {
             targetCals = allCals
         } else {
             let filtered = allCals.filter { selectedCalendarIds.contains($0.calendarIdentifier) }
-            targetCals = filtered.isEmpty ? allCals : filtered
+            // Never silently widen privacy scope to all calendars if the user's chosen calendar(s) were removed.
+            targetCals = filtered
         }
         guard !targetCals.isEmpty else { return [] }
 

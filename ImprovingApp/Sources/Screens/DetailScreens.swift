@@ -2508,10 +2508,16 @@ struct EstresScreen: View {
                             value: avail.hasHrvData ? String(format: "%.1f", locale: Locale(identifier: "es_ES"), store.hrvMs) : "--",
                             unit: "ms"
                         )
+                        let avgHrVal: Int? = {
+                            if let rhr = store.currentDaySummary?.restingHrBpm, store.dayOffset > 0 {
+                                return Int(rhr.rounded())
+                            }
+                            return store.liveHrBpm
+                        }()
                         HeaderedMetricCard(
                             icon: "heart.fill",
-                            title: "FC media",
-                            value: store.liveHrBpm.map { "\($0)" } ?? "--",
+                            title: store.dayOffset == 0 ? "FC actual" : "FC en reposo",
+                            value: avgHrVal.map { "\($0)" } ?? "--",
                             unit: "ppm"
                         )
                     }

@@ -1537,6 +1537,9 @@ final class ImprovingStore {
             sourceName: sourceName,
             loggedExercises: structuredExercises
         )
+        if d.workouts.contains(where: { $0.id == ev.id }) {
+            return d.workouts.first(where: { $0.id == ev.id }) ?? ev
+        }
         d.workouts.insert(ev, at: 0)
         // Persist in realHistory first, then run the single authoritative strain/1RM/muscular/energy recomputer!
         realHistory[targetIso] = d

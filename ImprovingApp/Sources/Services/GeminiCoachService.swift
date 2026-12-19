@@ -316,7 +316,7 @@ actor GeminiCoachService {
         let cleanKey = Self.sanitizeApiKey(apiKey)
         guard !cleanKey.isEmpty else { return [] }
         let keyHash = cleanKey.hashValue
-        if forceDiscovery || discoveredLiveModelsByKeyHash[keyHash] == nil {
+        if forceDiscovery || (discoveredLiveModelsByKeyHash[keyHash] == nil && discoveredModelsByKeyHash[keyHash] == nil) {
             _ = await discoverAvailableModels(apiKey: cleanKey, forceRefresh: true)
         }
         let discovered = discoveredLiveModelsByKeyHash[keyHash] ?? []

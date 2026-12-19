@@ -15,9 +15,17 @@ final class WatchConnectivityBridge: NSObject {
 
     private weak var store: ImprovingStore?
     private var lastPushedSnapshot: ImprovingWatchSnapshot? = nil
+    private static let processedIdsKey = "improving_watch_processed_event_ids_v1"
     private var processedEventIds: Set<String> = []
     private var processedEventOrder: [String] = []
     private var isActivated = false
+
+    override init() {
+        super.init()
+        let saved = UserDefaults.standard.stringArray(forKey: Self.processedIdsKey) ?? []
+        self.processedEventOrder = Array(saved.suffix(200))
+        self.processedEventIds = Set(self.processedEventOrder)
+    }
 
     func activate(store: ImprovingStore) {
         self.store = store
@@ -97,6 +105,7 @@ final class WatchConnectivityBridge: NSObject {
             let overflow = processedEventOrder.removeFirst()
             processedEventIds.remove(overflow)
         }
+        UserDefaults.standard.set(processedEventOrder, forKey: Self.processedIdsKey)
 
         let iso = event.dateIso.isEmpty ? activeStore.isoFormatter.string(from: Date()) : event.dateIso
 

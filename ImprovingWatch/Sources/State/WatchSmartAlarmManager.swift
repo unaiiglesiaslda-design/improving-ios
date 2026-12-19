@@ -619,6 +619,7 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
             targetWakeDate: nil,
             configSignature: "",
             lastWakeRecord: record,
+            lightsOutDate: armedState.lightsOutDate,
             updatedAt: now
         )
         persistArmedState(finishedState)
@@ -672,6 +673,7 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
             targetWakeDate: nextTarget,
             configSignature: cfg.configSignature,
             lastWakeRecord: armedState.lastWakeRecord,
+            lightsOutDate: armedState.lightsOutDate,
             updatedAt: now
         )
         persistArmedState(snoozeState)
@@ -756,6 +758,12 @@ extension WatchSmartAlarmManager: WKExtendedRuntimeSessionDelegate {
             extendedRuntimeSession.notifyUser(hapticType: .notification)
             Task { @MainActor in
                 self.stopSensorsAndTimersOnly()
+                var ringing = self.armedState
+                ringing.isArmed = true
+                ringing.isMonitoring = false
+                ringing.isRinging = true
+                ringing.updatedAt = Date()
+                self.persistArmedState(ringing)
                 self.phase = .ringing(reason: .sessionExpiringFailSafe, triggeredAt: Date())
             }
         }

@@ -188,6 +188,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     }
 
     func startStrengthRoutine(_ routine: WatchRoutineSummary, snapshot: ImprovingWatchSnapshot?) {
+        guard !isStarting && !isActive else { return }
         configurePhysiology(from: snapshot)
         workoutTitle = routine.name
         isStrengthMode = true
@@ -200,6 +201,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     }
 
     func startPreset(_ preset: WatchWorkoutPreset, snapshot: ImprovingWatchSnapshot?) {
+        guard !isStarting && !isActive else { return }
         configurePhysiology(from: snapshot)
         workoutTitle = preset.rawValue
         isStrengthMode = preset.isStrength
@@ -422,11 +424,16 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         let distCopy: Double? = distanceKm > 0.02 ? distanceKm : nil
 
         let endDate = Date()
+        motionManager.stopDeviceMotionUpdates()
         session?.end()
         if let b = builder {
             b.endCollection(withEnd: endDate) { [weak self] _, _ in
-                b.finishWorkout { _, _ in
+                b.finishWorkout { workout, err in
                     Task { @MainActor [weak self] in
+                        if workout == nil && err != nil {
+                            self?.errorText = "Error al guardar en Salud"
+                            WKInterfaceDevice.current().play(.failure)
+                        }
                         self?.teardownSession(
                             sendStrength: sendStrength,
                             title: title,

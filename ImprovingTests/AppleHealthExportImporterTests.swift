@@ -1812,7 +1812,7 @@ final class AppleHealthExportImporterTests: XCTestCase {
 
     @MainActor
     func testAgenticCoachToolCallsAndOneTapUndoRoundTrip() throws {
-        XCTAssertEqual(GeminiCoachService.coachToolDeclarations.count, 19)
+        XCTAssertEqual(GeminiCoachService.coachToolDeclarations.count, 21)
 
         let store = makeIsolatedStore()
         let todayIso = store.selectedDateIso

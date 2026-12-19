@@ -2363,7 +2363,7 @@ extension ImprovingStore {
             let dropped = coachThreads.dropFirst(30)
             for t in dropped {
                 for m in t.messages {
-                    if let fn = m.attachedPhotoFilename { MealPhotoStorage.deletePhoto(filename: fn) }
+                    if let fn = m.attachedPhotoFilename { deleteCoachPhotoIfUnreferenced(fn) }
                 }
             }
             coachThreads = Array(coachThreads.prefix(30))
@@ -2383,10 +2383,18 @@ extension ImprovingStore {
         persistState()
     }
 
+    private func deleteCoachPhotoIfUnreferenced(_ filename: String) {
+        let usedByMeal = mealsByDate.values.contains { meals in
+            meals.contains { $0.photoFilename == filename }
+        }
+        guard !usedByMeal else { return }
+        MealPhotoStorage.deletePhoto(filename: filename)
+    }
+
     func deleteCoachThread(_ id: String) {
         if let doomed = coachThreads.first(where: { $0.id == id }) {
             for m in doomed.messages {
-                if let fn = m.attachedPhotoFilename { MealPhotoStorage.deletePhoto(filename: fn) }
+                if let fn = m.attachedPhotoFilename { deleteCoachPhotoIfUnreferenced(fn) }
             }
         }
         coachThreads.removeAll { $0.id == id }
@@ -2445,7 +2453,7 @@ extension ImprovingStore {
             activeCoachInteractionId = nil
         }
         if let fn = removed.attachedPhotoFilename {
-            MealPhotoStorage.deletePhoto(filename: fn)
+            deleteCoachPhotoIfUnreferenced(fn)
         }
         if coachMessages.isEmpty {
             if let tid = activeCoachThreadId {

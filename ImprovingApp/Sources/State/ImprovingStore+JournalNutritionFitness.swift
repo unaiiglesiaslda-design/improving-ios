@@ -1812,12 +1812,17 @@ extension ImprovingStore {
     }
 
     func recordWatchSmartAlarmDisarmed() {
+        let prevTargetEpoch = notificationSettings.smartAlarmWatchArmedTargetEpoch
         var cfg = notificationSettings
         cfg.smartAlarmWatchArmedWindowStartEpoch = nil
         cfg.smartAlarmWatchArmedTargetEpoch = nil
         cfg.smartAlarmWatchArmedConfigSignature = nil
         notificationSettings = cfg
         LocalNotificationManager.shared.cancelSmartAlarmBackupForToday()
+        if let prevEp = prevTargetEpoch {
+            let prevIso = isoFormatter.string(from: Date(timeIntervalSince1970: prevEp))
+            LocalNotificationManager.shared.cancelSmartAlarmBackupForToday(dateIso: prevIso)
+        }
         if whoopFirmwareAlarmSyncEnabled {
             whoopAlarmDisarmPending = true
             syncWhoopFirmwareAlarmIfConnected()

@@ -913,7 +913,7 @@ enum WhoopPhysiologyEngine {
                 if isHdl {
                     // High HDL is cardioprotective -> subtracts biological age!
                     rawDelta = -0.30 * weight
-                } else if isVitD && item.value <= 100.0 {
+                } else if isVitD && item.value <= (item.unit.lowercased().contains("nmol") ? 250.0 : 100.0) {
                     rawDelta = -0.12 * weight
                 } else {
                     let sev = outOfRangeSeverity(isHigh: true)
@@ -936,11 +936,13 @@ enum WhoopPhysiologyEngine {
             rawEntries.append((item, rawDelta, tierWeight))
         }
 
-        // Prevent panel-size inflation (40 markers must not trivially max out vs a focused 8-marker panel)
+        // Prevent panel-size inflation for positive youth bonuses WITHOUT diluting real out-of-range mortality risks
         let panelCountNormalizer = rawEntries.count > 8
             ? pow(8.0 / Double(rawEntries.count), 0.35)
             : 1.0
-        let normalizedRawSum = rawEntries.reduce(0.0) { $0 + $1.rawDelta } * panelCountNormalizer
+        let rawSum = rawEntries.reduce(0.0) { $0 + $1.rawDelta }
+        let effectiveNormalizer: Double = rawSum >= 0 ? 1.0 : panelCountNormalizer
+        let normalizedRawSum = rawSum * effectiveNormalizer
         let capNeg = -3.5
         let capPos = 4.5
         let capScale: Double = {
@@ -948,7 +950,7 @@ enum WhoopPhysiologyEngine {
             if normalizedRawSum > capPos { return capPos / normalizedRawSum }
             return 1.0
         }()
-        let finalScale = panelCountNormalizer * capScale
+        let finalScale = effectiveNormalizer * capScale
 
         let impacts = rawEntries
             .map { entry -> LabBiomarkerAgeImpact in
@@ -1027,6 +1029,7 @@ enum WhoopPhysiologyEngine {
         }
 
         // WHOOP Healthspan Pillars: Weekly HR Zones (1-3 aerobic >= 150m, 4-5 VO2 >= 25m) & Weekly Strength (>= 60m)
+        // Starting to train must NEVER add a biological-age penalty compared to logging nil (0.0 yrs).
         var zonesDelta = 0.0
         let hasZones = (weeklyZone1To3Min != nil || weeklyZone4To5Min != nil)
         if hasZones {
@@ -1035,14 +1038,14 @@ enum WhoopPhysiologyEngine {
             let aerobicScore = min(z13 / 150.0, 1.4)
             let highScore = min(z45 / 25.0, 1.4)
             let combined = aerobicScore * 0.65 + highScore * 0.35
-            zonesDelta = min(max((0.85 - combined) * 1.15, -1.1), 0.7)
+            zonesDelta = min(max((0.85 - combined) * 1.15, -1.1), 0.0)
         }
 
         var strengthDelta = 0.0
         let hasStrength = weeklyStrengthMin != nil
         if let sMin = weeklyStrengthMin {
             let ratio = min(Double(sMin) / 75.0, 1.5)
-            strengthDelta = min(max((0.75 - ratio) * 0.95, -0.9), 0.5)
+            strengthDelta = min(max((0.75 - ratio) * 0.95, -0.9), 0.0)
         }
 
         var vo2Delta = 0.0
@@ -1933,11 +1936,11 @@ enum WhoopPhysiologyEngine {
                 if i + 1 < sorted.count {
                     let e0 = sorted[i].epochSec ?? Int64(sorted[i].minuteOfDay * 60)
                     let e1 = sorted[i + 1].epochSec ?? Int64(sorted[i + 1].minuteOfDay * 60)
-                    dtSec = min(max(Double(e1 - e0), 5.0), 120.0)
+                    dtSec = min(max(Double(e1 - e0), 1.0), 120.0)
                 } else if i > 0 {
                     let ePrev = sorted[i - 1].epochSec ?? Int64(sorted[i - 1].minuteOfDay * 60)
                     let eCur = sorted[i].epochSec ?? Int64(sorted[i].minuteOfDay * 60)
-                    dtSec = min(max(Double(eCur - ePrev), 5.0), 60.0)
+                    dtSec = min(max(Double(eCur - ePrev), 1.0), 60.0)
                 } else {
                     dtSec = 10.0
                 }
@@ -2025,6 +2028,7 @@ enum WhoopPhysiologyEngine {
 
         // 2. Workout physiological load (sample/zone TRIMP + biomechanical strength load)
         var workoutLoad = 0.0
+        var workoutCardioLoad = 0.0
         for w in workouts {
             var baseLoad = integrateCardioTrimp(
                 hrSamples: w.hrSamples,
@@ -2041,6 +2045,7 @@ enum WhoopPhysiologyEngine {
             if w.avgHrBpm == 0 && (w.hrSamples?.isEmpty ?? true), let rv = w.rpe {
                 baseLoad *= (0.82 + 0.036 * Double(min(max(rv, 1), 10)))
             }
+            workoutCardioLoad += baseLoad
             let muscularLoad = computeBiomechanicalMuscularLoad(
                 for: w,
                 userWeightKg: profile.weightKg,
@@ -2056,7 +2061,8 @@ enum WhoopPhysiologyEngine {
         let passiveKcalLoad = nonWorkoutKcal > 0 ? (nonWorkoutKcal / max(bmr, 1100.0)) * 36.0 : 0.0
 
         // Separate Active Strain (workouts + non-workout HR zones) + Passive Strain (strictly non-workout NEAT)
-        let extraZonesLoad = max(zoneTrimp - workoutLoad, 0.0)
+        // Only subtract cardio TRIMP from zoneTrimp so biomechanical strength load never cancels real cardio zones!
+        let extraZonesLoad = max(zoneTrimp - workoutCardioLoad, 0.0)
         let totalLoad = workoutLoad + extraZonesLoad + passiveKcalLoad
         let pair = mapLoadToStrainPair(totalLoad, minPct: 1, maxPct: 150)
 

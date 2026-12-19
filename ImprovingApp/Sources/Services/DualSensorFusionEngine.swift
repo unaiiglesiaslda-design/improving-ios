@@ -415,33 +415,35 @@ enum DualSensorFusionEngine {
                         // Historical offload cleanly supersedes prior live-only ticks for this 5-min bin!
                         // Never stamp `isHistoricalAuthoritative = true` on an inherited live RMSSD if this
                         // chunk-boundary sliver carried < 10 historical beats (`computedRmssd == nil`).
+                        let hasIncomingHr = (hrAcc != nil && (hrAcc?.count ?? 0) > 0)
                         let avgHr = hrAcc.map { $0.sum / Double($0.count) } ?? inferredHrFromRR ?? existing.avgHrBpm
-                        let minHr = hrAcc?.minV ?? avgHr
-                        let maxHr = hrAcc?.maxV ?? avgHr
+                        let minHr = hasIncomingHr ? (hrAcc?.minV ?? avgHr) : existing.minHrBpm
+                        let maxHr = hasIncomingHr ? (hrAcc?.maxV ?? avgHr) : existing.maxHrBpm
                         let tempMed = tempEntry.flatMap { e -> Int? in
                             guard !e.raws.isEmpty else { return nil }
                             let s = e.raws.sorted()
                             return s[s.count / 2]
                         }
                         let historicalResolvedRmssd = (computedRmssd != nil) || isOverCountRejected
-                        let markAuthoritative = historicalResolvedRmssd || (existing.rmssdMs == nil)
+                        // Only lock out future live HR ticks when this historical bin actually carries HR or resolved RR
+                        let markAuthoritative = hasIncomingHr || historicalResolvedRmssd
                         bin = WhoopBleFiveMinBin(
                             minuteOfDay: mod,
                             epochSec: binEpoch,
                             avgHrBpm: AppleHealthExportImporter.round1(avgHr),
                             minHrBpm: AppleHealthExportImporter.round1(minHr),
                             maxHrBpm: AppleHealthExportImporter.round1(maxHr),
-                            hrSampleCount: hrAcc?.count ?? 0,
+                            hrSampleCount: hasIncomingHr ? (hrAcc?.count ?? 0) : existing.hrSampleCount,
                             rmssdMs: isOverCountRejected ? nil : (computedRmssd.map(AppleHealthExportImporter.round1) ?? existing.rmssdMs),
                             rrBeatCount: isOverCountRejected ? 0 : (computedRmssd != nil ? chosenRR.count : existing.rrBeatCount),
                             rsaRespRpm: computedRsa ?? existing.rsaRespRpm,
                             motionDeltaG: gravEntry.flatMap { $0.count > 0 ? (($0.sum / Double($0.count)) * 1000.0).rounded() / 1000.0 : nil } ?? existing.motionDeltaG,
                             stepDelta: stepEntry?.delta ?? existing.stepDelta,
                             skinTempRawMedian: tempMed ?? existing.skinTempRawMedian,
-                            hrSumBpm: hrAcc?.sum,
+                            hrSumBpm: hasIncomingHr ? hrAcc?.sum : existing.hrSumBpm,
                             isHistoricalAuthoritative: markAuthoritative,
-                            hrBpm5HistogramSec: incomingHist,
-                            minuteHrValues: incomingMinutes,
+                            hrBpm5HistogramSec: incomingHist ?? existing.hrBpm5HistogramSec,
+                            minuteHrValues: incomingMinutes ?? existing.minuteHrValues,
                             hfPowerMs2: computedFreq?.hfMs2 ?? existing.hfPowerMs2,
                             lfHfRatio: computedFreq?.lfHfRatio ?? existing.lfHfRatio,
                             baevskySi: computedBaevskySi ?? existing.baevskySi,

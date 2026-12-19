@@ -485,13 +485,16 @@ enum LiveVoiceCallProtocol {
         case "edit_or_delete_workout": return "Actualizando entrenamiento…"
         case "log_meal", "edit_meal", "delete_meal": return "Actualizando nutrición…"
         case "add_quick_nutrient": return "Registrando hidratación/nutriente…"
-        case "toggle_journal_habit": return "Actualizando tu diario…"
-        case "configure_app_settings", "update_user_profile", "update_goals_or_sleep_plan":
+        case "set_journal_habit", "set_journal_note_and_mood", "create_custom_habit": return "Actualizando tu diario…"
+        case "configure_app_settings", "update_nutrition_goals", "set_goal_and_sleep_mode":
             return "Ajustando tu configuración…"
-        case "create_calendar_event": return "Guardando en tu calendario…"
-        case "create_or_update_workout_routine": return "Actualizando rutina de fuerza…"
+        case "schedule_calendar_block": return "Guardando en tu calendario…"
+        case "create_strength_routine", "update_strength_routine": return "Actualizando rutina de fuerza…"
         case "log_body_measurement": return "Guardando medición corporal…"
-        case "save_coach_memory": return "Guardando en tu memoria…"
+        case "save_coach_memory", "manage_coach_memory": return "Guardando en tu memoria…"
+        case "propose_macro_meals": return "Preparando opciones de comida…"
+        case "simulate_what_if_scenario": return "Simulando escenario…"
+        case "generate_weekly_microcycle": return "Creando microciclo semanal…"
         default: return "Aplicando cambio en Improving…"
         }
     }
@@ -657,60 +660,76 @@ final class LiveAudioDuplexIO: @unchecked Sendable {
     }
 
     func enqueuePlaybackPcm24k(_ pcmData: Data) {
-        stateLock.lock()
-        guard isRunning, let engine = audioEngine, let player = playerNode, let playFmt = activePlaybackFormat else {
-            stateLock.unlock()
-            return
-        }
-        stateLock.unlock()
-
-        guard let converted = LiveVoiceCallProtocol.convertInt16PcmToFloat32Buffer(pcmData: pcmData, format: playFmt) else {
-            return
-        }
-
-        stateLock.lock()
-        guard isRunning else {
-            stateLock.unlock()
-            return
-        }
-        pendingPlaybackBuffers += 1
-        stateLock.unlock()
-
-        onOutputLevel?(converted.rms)
-        if !engine.isRunning {
-            try? engine.start()
-            Self.applyOutputPortRouting(useSpeaker: desiredSpeaker)
-        }
-        if !player.isPlaying {
-            player.play()
-        }
-        player.scheduleBuffer(converted.buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+        ioQueue.async { [weak self] in
             guard let self else { return }
             self.stateLock.lock()
-            self.pendingPlaybackBuffers = max(0, self.pendingPlaybackBuffers - 1)
-            let drained = (self.pendingPlaybackBuffers == 0)
+            guard self.isRunning, let engine = self.audioEngine, let player = self.playerNode, let playFmt = self.activePlaybackFormat else {
+                self.stateLock.unlock()
+                return
+            }
+            let spk = self.desiredSpeaker
             self.stateLock.unlock()
-            if drained {
-                self.onOutputLevel?(0.0)
-                self.onPlaybackDrained?()
+
+            guard let converted = LiveVoiceCallProtocol.convertInt16PcmToFloat32Buffer(pcmData: pcmData, format: playFmt) else {
+                return
+            }
+
+            if !engine.isRunning {
+                do {
+                    try engine.start()
+                    Self.applyOutputPortRouting(useSpeaker: spk)
+                } catch {
+                    return
+                }
+            }
+            if !player.isPlaying {
+                player.play()
+            }
+
+            self.stateLock.lock()
+            guard self.isRunning, self.playerNode === player else {
+                self.stateLock.unlock()
+                return
+            }
+            self.pendingPlaybackBuffers += 1
+            self.stateLock.unlock()
+
+            self.onOutputLevel?(converted.rms)
+            player.scheduleBuffer(converted.buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                guard let self else { return }
+                self.stateLock.lock()
+                guard self.playerNode === player else {
+                    self.stateLock.unlock()
+                    return
+                }
+                self.pendingPlaybackBuffers = max(0, self.pendingPlaybackBuffers - 1)
+                let drained = (self.pendingPlaybackBuffers == 0)
+                self.stateLock.unlock()
+                if drained {
+                    self.onOutputLevel?(0.0)
+                    self.onPlaybackDrained?()
+                }
             }
         }
     }
 
     func flushPlayback() {
-        stateLock.lock()
-        pendingPlaybackBuffers = 0
-        let running = isRunning
-        let engine = audioEngine
-        let player = playerNode
-        stateLock.unlock()
+        ioQueue.async { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            self.pendingPlaybackBuffers = 0
+            let running = self.isRunning
+            let engine = self.audioEngine
+            let player = self.playerNode
+            self.stateLock.unlock()
 
-        player?.stop()
-        player?.reset()
-        if running, engine?.isRunning == true {
-            player?.play()
+            player?.stop()
+            player?.reset()
+            if running, engine?.isRunning == true {
+                player?.play()
+            }
+            self.onOutputLevel?(0.0)
         }
-        onOutputLevel?(0.0)
     }
 
     func stop() {
@@ -759,7 +778,9 @@ final class LiveAudioDuplexIO: @unchecked Sendable {
                     self.stateLock.unlock()
                     guard running else { return }
                     self.teardownEngineOnly()
-                    try? self.buildAndStartEngine(useVoiceProcessing: useVP, useSpeaker: spk)
+                    if (try? self.buildAndStartEngine(useVoiceProcessing: useVP, useSpeaker: spk)) != nil {
+                        self.installObservers()
+                    }
                 }
             }
         }
@@ -772,17 +793,26 @@ final class LiveAudioDuplexIO: @unchecked Sendable {
                   let info = note.userInfo,
                   let rawType = info[AVAudioSessionInterruptionTypeKey] as? UInt,
                   let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
+            if type == .began {
+                self.ioQueue.async { [weak self] in
+                    self?.teardownEngineOnly()
+                }
+                return
+            }
             if type == .ended {
+                let rawOpts = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                let opts = AVAudioSession.InterruptionOptions(rawValue: rawOpts)
+                guard opts.contains(.shouldResume) else { return }
                 self.ioQueue.async { [weak self] in
                     guard let self else { return }
                     self.stateLock.lock()
-                    let running = self.isRunning
                     let spk = self.desiredSpeaker
                     let useVP = self.voiceProcessingActive
                     self.stateLock.unlock()
-                    guard running else { return }
                     self.teardownEngineOnly()
-                    try? self.buildAndStartEngine(useVoiceProcessing: useVP, useSpeaker: spk)
+                    if (try? self.buildAndStartEngine(useVoiceProcessing: useVP, useSpeaker: spk)) != nil {
+                        self.installObservers()
+                    }
                 }
             }
         }
@@ -887,7 +917,9 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
     private var muteKeepaliveTask: Task<Void, Never>?
     private var connectTask: Task<Void, Never>?
     private var setupContinuation: CheckedContinuation<Bool, Never>?
+    private var activeSocketGeneration: Int = 0
     private var lastWsCloseCode: URLSessionWebSocketTask.CloseCode = .invalid
+    private var activeFallbackTurnId: UUID = UUID()
     private var activeTurnAppliedActions: [CoachAppliedAction] = []
     private var didPersistTranscript: Bool = false
     private var isEndingCall: Bool = false
@@ -1046,6 +1078,8 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
             if state == .speaking {
                 audioIO.flushPlayback()
                 outputLevel = 0.0
+                // Send explicit end-of-activity signal so the Live API knows the user interrupted
+                sendJson(LiveVoiceCallProtocol.buildAudioStreamEndMessage())
                 state = isMuted ? .muted : .listening
             } else if state == .listening {
                 sendJson(LiveVoiceCallProtocol.buildAudioStreamEndMessage())
@@ -1068,10 +1102,23 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
 
     func retryCall() {
         guard let store else { return }
+        connectTask?.cancel()
+        connectTask = nil
+        callTimerTask?.cancel()
+        callTimerTask = nil
+        muteKeepaliveTask?.cancel()
+        muteKeepaliveTask = nil
+        fallbackSilenceTimer?.cancel()
+        fallbackSilenceTimer = nil
+        fallbackReplyTask?.cancel()
+        fallbackReplyTask = nil
+        fallbackSpokenPulseTask?.cancel()
+        fallbackSpokenPulseTask = nil
+        fallbackSpeakWatchdogTask?.cancel()
+        fallbackSpeakWatchdogTask = nil
         tearDownGeminiSocketOnly()
         audioIO.stop()
         stopFallbackMicCapture()
-        fallbackSpeakWatchdogTask?.cancel()
         if fallbackSynthesizer.isSpeaking {
             fallbackSynthesizer.stopSpeaking(at: .immediate)
         }
@@ -1188,6 +1235,7 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
         cfg.timeoutIntervalForRequest = 12
         cfg.timeoutIntervalForResource = 900
         let delegate = LiveWebSocketDelegate()
+        activeSocketGeneration &+= 1
         delegate.onClose = { [weak self] code, _ in
             Task { @MainActor [weak self] in
                 self?.lastWsCloseCode = code
@@ -1337,6 +1385,7 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
 
                 var responseDict: [String: Any] = ["ok": false, "error": "store_unavailable"]
                 if let store {
+                    let socketGenAtStart = activeSocketGeneration
                     let exec = await store.executeCoachToolCallAsync(
                         name: call.name,
                         argsJson: call.argsJson,
@@ -1354,6 +1403,9 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
                         store.publishWidgetSnapshot(triggerReload: true, forceReload: false)
                         showTransientToast("✓ \(act.title)")
                     }
+                    guard !isEndingCall, mode == .geminiLive, activeSocketGeneration == socketGenAtStart else {
+                        return
+                    }
                 }
                 let replyMsg = LiveVoiceCallProtocol.buildToolResponseMessage(
                     id: call.id,
@@ -1362,7 +1414,7 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
                 )
                 sendJson(replyMsg)
             }
-            if state != .speaking {
+            if !isEndingCall && mode == .geminiLive && state != .speaking && state != .muted {
                 state = .thinking
             }
         }
@@ -1539,9 +1591,11 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
         }
 
         state = .listening
+        let turnId = UUID()
+        self.activeFallbackTurnId = turnId
         fallbackRecTask = recognizer.recognitionTask(with: req) { [weak self] result, error in
             Task { @MainActor [weak self] in
-                guard let self, !self.isEndingCall, self.state == .listening else { return }
+                guard let self, !self.isEndingCall, self.state == .listening, self.activeFallbackTurnId == turnId else { return }
                 if let r = result {
                     let spoken = r.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !spoken.isEmpty {
@@ -1549,8 +1603,15 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
                         self.liveUserCaption = spoken
                         self.scheduleFallbackAutoSubmit(expectedText: spoken)
                     }
-                    if r.isFinal && !spoken.isEmpty {
-                        self.submitFallbackUserTurn(spoken)
+                    if r.isFinal {
+                        if !spoken.isEmpty {
+                            self.submitFallbackUserTurn(spoken)
+                        } else if !self.isMuted && !self.isEndingCall {
+                            try? await Task.sleep(nanoseconds: 350_000_000)
+                            if self.state == .listening && !self.isEndingCall && self.activeFallbackTurnId == turnId {
+                                self.beginFallbackListeningTurn()
+                            }
+                        }
                     }
                 } else if error != nil {
                     let draft = self.fallbackCurrentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1558,7 +1619,7 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
                         self.submitFallbackUserTurn(draft)
                     } else if !self.isMuted && !self.isEndingCall {
                         try? await Task.sleep(nanoseconds: 500_000_000)
-                        if self.state == .listening && !self.isEndingCall {
+                        if self.state == .listening && !self.isEndingCall && self.activeFallbackTurnId == turnId {
                             self.beginFallbackListeningTurn()
                         }
                     }

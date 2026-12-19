@@ -914,7 +914,7 @@ extension ImprovingStore {
 
         if mutated {
             if var day = realHistory[targetIso], let idx = day.workouts.firstIndex(where: { $0.id == current.id }) {
-                day.workouts[idx] = current
+                day.workouts[idx] = Self.mergeWorkoutPreservingUserAnnotations(fresh: current, existing: day.workouts[idx])
                 realHistory[targetIso] = day
             }
             // Mirror hydrated HealthKit HR/zones/route into watchRawByDate so future reconciles never regress it!
@@ -1570,10 +1570,10 @@ extension ImprovingStore {
             return lastHealthKitPersistedSyncEpoch > 0 || !watchRawByDate.isEmpty
         }()
 
-        var bestWhoopEp = whoopLastWornSignalEpoch
+        var bestWhoopEp = whoopLastWornSignalEpoch.flatMap { $0 <= nowEp + 300.0 ? $0 : nil }
         for iso in [todayIso, yesterdayIso].compactMap({ $0 }) {
             if let ep = whoopSensorCacheByDate[iso]?.binsByMinute.values
-                .filter({ $0.hrSampleCount > 0 })
+                .filter({ $0.hrSampleCount > 0 && Double($0.epochSec) <= nowEp + 300.0 })
                 .map({ Double($0.epochSec) })
                 .max() {
                 bestWhoopEp = max(bestWhoopEp ?? 0, ep)
@@ -2360,11 +2360,23 @@ extension ImprovingStore {
             }
             if whoopOffloadBackgroundTaskId == .invalid {
                 whoopOffloadBackgroundTaskId = UIApplication.shared.beginBackgroundTask(withName: "WHOOPHistoryOffload") { [weak self] in
-                    Task { @MainActor [weak self] in
-                        guard let self else { return }
-                        self.drainBufferedWhoopOffloadChunks()
-                        self.flushPendingWhoopCompactionAsync(skipStats: true)
-                        self.endWhoopOffloadBackgroundTaskOnly()
+                    guard let self else { return }
+                    // Synchronous contract: end the background task before returning from expirationHandler
+                    // after best-effort drain on the main thread when already running there.
+                    if Thread.isMainThread {
+                        MainActor.assumeIsolated {
+                            self.drainBufferedWhoopOffloadChunks()
+                            self.flushPendingWhoopCompactionAsync(skipStats: true)
+                            self.endWhoopOffloadBackgroundTaskOnly()
+                        }
+                    } else {
+                        DispatchQueue.main.sync {
+                            MainActor.assumeIsolated {
+                                self.drainBufferedWhoopOffloadChunks()
+                                self.flushPendingWhoopCompactionAsync(skipStats: true)
+                                self.endWhoopOffloadBackgroundTaskOnly()
+                            }
+                        }
                     }
                 }
             }

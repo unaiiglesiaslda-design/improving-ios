@@ -2146,6 +2146,7 @@ extension ImprovingStore {
             if sqliteStore.attemptCorruptDatabaseRecovery(),
                let recoveredSnap = sqliteStore.loadFullSnapshot() {
                 applyPersistedSnapshot(recoveredSnap, fromDisk: true)
+                whoopBleReader.resetSyncWatermarks()
                 persistenceRecoveryNotice = "Se detectó una base de datos SQLite dañada y se restauró automáticamente tu última copia de seguridad local (.bak)."
                 refreshStorageAndCloudStatus()
                 return
@@ -2186,6 +2187,7 @@ extension ImprovingStore {
                var bakSnap = try? JSONDecoder().decode(PersistedSnapshot.self, from: bakData) {
                 hydratePartitionedDomains(into: &bakSnap, primaryURL: primaryURL)
                 applyPersistedSnapshot(bakSnap, fromDisk: true)
+                whoopBleReader.resetSyncWatermarks()
                 _ = sqliteStore.replaceEntireDatabase(from: buildPersistedSnapshot())
                 _ = sqliteStore.writeHotBackup()
                 markAllDomainsPersisted()
@@ -2198,6 +2200,7 @@ extension ImprovingStore {
                   var bakSnap = try? JSONDecoder().decode(PersistedSnapshot.self, from: bakData) {
             hydratePartitionedDomains(into: &bakSnap, primaryURL: primaryURL)
             applyPersistedSnapshot(bakSnap, fromDisk: true)
+            whoopBleReader.resetSyncWatermarks()
             _ = sqliteStore.replaceEntireDatabase(from: buildPersistedSnapshot())
             _ = sqliteStore.writeHotBackup()
             markAllDomainsPersisted()
