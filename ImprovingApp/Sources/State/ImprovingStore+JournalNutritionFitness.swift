@@ -2651,7 +2651,12 @@ extension ImprovingStore {
     }
 
     /// Automatically populates Diario habits (`caffeine`, `alcohol`, `late_meal`, `added_sugar`) from logged meals without double entry.
-    func syncAutoJournalHabits(for dateIso: String? = nil, clearMissingFromDeletedMeal: Bool = false, deletedMeals: [NutritionMealItem] = []) {
+    func syncAutoJournalHabits(
+        for dateIso: String? = nil,
+        clearMissingFromDeletedMeal: Bool = false,
+        deletedMeals: [NutritionMealItem] = [],
+        deletedHadCaffeine deletedHadCaffeineOverride: Bool? = nil
+    ) {
         let iso = dateIso ?? selectedDateIso
         let meals = mealsByDate[iso] ?? []
         if meals.isEmpty && !clearMissingFromDeletedMeal { return }
@@ -2665,14 +2670,15 @@ extension ImprovingStore {
             bedtimeMinutesOfDay: computedSleepPlan.bedtimeHour * 60 + computedSleepPlan.bedtimeMinute
         )
 
-        let deletedHadCaffeine = deletedMeals.isEmpty || deletedMeals.contains { ($0.caffeineMg ?? 0) > 0 || $0.title.localizedCaseInsensitiveContains("cafe") || $0.title.localizedCaseInsensitiveContains("espresso") || $0.title.localizedCaseInsensitiveContains("matcha") }
-        let deletedHadAlcohol = deletedMeals.isEmpty || deletedMeals.contains { ($0.alcoholDrinks ?? 0) > 0 }
-        let deletedHadSugar = deletedMeals.isEmpty || deletedMeals.contains { $0.effectiveSugarG > 0 || abs($0.qualityFactors?.excessSugar ?? 0) > 0 }
-        let deletedWasLate = deletedMeals.isEmpty || deletedMeals.contains { m in
+        let explicitCaffeineClearOnly = deletedHadCaffeineOverride == true && deletedMeals.isEmpty
+        let deletedHadCaffeine = deletedHadCaffeineOverride ?? (deletedMeals.isEmpty || deletedMeals.contains { ($0.caffeineMg ?? 0) > 0 || $0.title.localizedCaseInsensitiveContains("cafe") || $0.title.localizedCaseInsensitiveContains("espresso") || $0.title.localizedCaseInsensitiveContains("matcha") })
+        let deletedHadAlcohol = !explicitCaffeineClearOnly && (deletedMeals.isEmpty || deletedMeals.contains { ($0.alcoholDrinks ?? 0) > 0 })
+        let deletedHadSugar = !explicitCaffeineClearOnly && (deletedMeals.isEmpty || deletedMeals.contains { $0.effectiveSugarG > 0 || abs($0.qualityFactors?.excessSugar ?? 0) > 0 })
+        let deletedWasLate = !explicitCaffeineClearOnly && (deletedMeals.isEmpty || deletedMeals.contains { m in
             guard let mins = WhoopPhysiologyEngine.parseTimeLabelToMinutes(m.timeLabel) else { return false }
             let bedMin = computedSleepPlan.bedtimeHour * 60 + computedSleepPlan.bedtimeMinute
             return mins >= (20 * 60 + 45) || (bedMin - mins) < 168
-        }
+        })
 
         // 1. Caffeine auto-sync
         if timing.totalCaffeineTodayMg >= 25 {

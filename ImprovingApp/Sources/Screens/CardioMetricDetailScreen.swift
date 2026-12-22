@@ -1286,7 +1286,7 @@ struct CardioMetricDetailScreen: View {
                     if let exs = w.loggedExercises, exs.contains(where: { $0.muscleBreakdown.contains(where: { $0.muscle.rawValue == selectedMuscleDropdown }) }) {
                         return true
                     }
-                    if let tms = w.targetMuscles, tms.contains(where: { $0.rawValue == selectedMuscleDropdown }) {
+                    if let tms = w.targetMuscles, tms.contains(where: { $0.localizedCaseInsensitiveCompare(selectedMuscleDropdown) == .orderedSame }) {
                         return true
                     }
                     return false

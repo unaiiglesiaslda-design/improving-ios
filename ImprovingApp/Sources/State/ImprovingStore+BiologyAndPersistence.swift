@@ -303,7 +303,7 @@ extension ImprovingStore {
         let hasPriorZones = (priorZ13 + priorZ45) > 0
         let hasPriorStrength = priorStrength > 0
 
-        let priorVo2 = priorSummaries.compactMap(\.vo2Max).last ?? cur.vo2Val
+        let priorVo2 = priorSummaries.compactMap(\.vo2MaxMlKgMin).last ?? cur.vo2Val
         let priorWeight = priorSummaries.compactMap(\.bodyWeightKg).last ?? latestBodyWeightKg
         let priorBodyFat = priorSummaries.compactMap(\.bodyFatPct).last ?? latestBodyFatPct
 
@@ -2548,7 +2548,7 @@ extension ImprovingStore {
         if let evTimes = snap.journalEventTimesByDate { journalEventTimesByDate = evTimes } else if !fromDisk { journalEventTimesByDate = [:] }
         if let notifCfg = snap.notificationSettings { notificationSettings = notifCfg }
         if let library = snap.savedFoodsLibrary { savedFoodsLibrary = library } else if !fromDisk { savedFoodsLibrary = [] }
-        if let nutGoals = snap.customNutritionGoals { customNutritionGoals = nutGoals } else if !fromDisk { customNutritionGoals = nil }
+        if let nutGoals = snap.customNutritionGoals { customNutritionGoals = nutGoals } else if !fromDisk { customNutritionGoals = CustomNutritionGoals() }
         if let layout = snap.homeLayout { homeLayout = layout }
         if let threads = snap.coachThreads {
             coachThreads = threads

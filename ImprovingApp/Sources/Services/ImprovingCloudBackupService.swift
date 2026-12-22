@@ -306,8 +306,8 @@ enum ImprovingCloudBackupService {
             if var lCache = wCache[iso] {
                 for (minKey, rBin) in rCache.binsByMinute {
                     if let lBin = lCache.binsByMinute[minKey] {
-                        let rScore = rBin.hrSampleCount + rBin.rrBeatCount + (rBin.spo2SampleCount > 0 ? 1 : 0) + (rBin.skinTempSampleCount > 0 ? 1 : 0)
-                        let lScore = lBin.hrSampleCount + lBin.rrBeatCount + (lBin.spo2SampleCount > 0 ? 1 : 0) + (lBin.skinTempSampleCount > 0 ? 1 : 0)
+                        let rScore = rBin.hrSampleCount + rBin.rrBeatCount + (rBin.skinTempRawMedian != nil ? 1 : 0) + (rBin.rsaRespRpm != nil ? 1 : 0) + (rBin.meanSignalQuality != nil ? 1 : 0) + ((rBin.isHistoricalAuthoritative ?? false) ? 1000 : 0)
+                        let lScore = lBin.hrSampleCount + lBin.rrBeatCount + (lBin.skinTempRawMedian != nil ? 1 : 0) + (lBin.rsaRespRpm != nil ? 1 : 0) + (lBin.meanSignalQuality != nil ? 1 : 0) + ((lBin.isHistoricalAuthoritative ?? false) ? 1000 : 0)
                         if rScore > lScore {
                             lCache.binsByMinute[minKey] = rBin
                         }
