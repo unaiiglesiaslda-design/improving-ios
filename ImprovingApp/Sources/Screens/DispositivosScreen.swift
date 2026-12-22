@@ -61,6 +61,8 @@ struct DispositivosScreen: View {
     @State private var savingAvatarPhoto: Bool = false
     @State private var showDeleteAvatarConfirm: Bool = false
     @State private var exportedBackupURL: URL? = nil
+    @State private var isExportingBackup: Bool = false
+    @State private var pendingBackupRestoreURL: URL? = nil
     @State private var backupStatusToast: (ok: Bool, text: String)? = nil
     @State private var showCoachMemorySheet: Bool = false
     @State private var googleIcsDraft: String = ""
@@ -76,13 +78,20 @@ struct DispositivosScreen: View {
     var body: some View {
         let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: profileDraft)
         let exactAge = Int(profileDraft.effectiveAgeYears.rounded(.down))
-        let sleepH = Int(norms.sleepTargetHours)
-        let sleepM = Int(((norms.sleepTargetHours - Double(sleepH)) * 60.0).rounded())
+        let totalSleepMin = Int((norms.sleepTargetHours * 60.0).rounded())
+        let sleepH = totalSleepMin / 60
+        let sleepM = totalSleepMin % 60
 
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if let section = selectedSection {
                     DetailSheetHeader(title: section.title, onBack: {
+                        if section == .perfil {
+                            // Discard unconfirmed profile edits when leaving Perfil without tapping Guardar
+                            profileDraft = store.userProfile
+                            birthDateDraft = store.userProfile.birthDate
+                            profileSavedBanner = false
+                        }
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                             selectedSection = nil
                         }
@@ -153,14 +162,21 @@ struct DispositivosScreen: View {
                 if let data = try? await item.loadTransferable(type: Data.self),
                    let savedName = ProfilePhotoStorage.savePickedImageData(data) {
                     await MainActor.run {
+                        // Persist ONLY the avatar path on the committed profile so unrelated unsaved draft edits aren't silently saved
+                        var committed = store.userProfile
+                        committed.profilePhotoPath = savedName
+                        store.updateProfile(committed)
                         profileDraft.profilePhotoPath = savedName
-                        store.updateProfile(profileDraft)
+                        selectedAvatarPhoto = nil
                         savingAvatarPhoto = false
                         profileSavedBanner = true
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     }
                 } else {
-                    await MainActor.run { savingAvatarPhoto = false }
+                    await MainActor.run {
+                        selectedAvatarPhoto = nil
+                        savingAvatarPhoto = false
+                    }
                 }
             }
         }
@@ -190,13 +206,7 @@ struct DispositivosScreen: View {
                 switch result {
                 case .success(let urls):
                     if let first = urls.first {
-                        switch store.restoreFullBackup(from: first) {
-                        case .success(let msg):
-                            backupStatusToast = (true, "✓ \(msg)")
-                            UINotificationFeedbackGenerator().notificationOccurred(.success)
-                        case .failure(let err):
-                            backupStatusToast = (false, err.localizedDescription)
-                        }
+                        pendingBackupRestoreURL = first
                     }
                 case .failure(let err):
                     backupStatusToast = (false, err.localizedDescription)
@@ -220,6 +230,32 @@ struct DispositivosScreen: View {
                 break
             }
         }
+        .alert(
+            "¿Restaurar copia de seguridad?",
+            isPresented: Binding(
+                get: { pendingBackupRestoreURL != nil },
+                set: { if !$0 { pendingBackupRestoreURL = nil } }
+            )
+        ) {
+            Button("Restaurar y reemplazar", role: .destructive) {
+                guard let url = pendingBackupRestoreURL else { return }
+                pendingBackupRestoreURL = nil
+                switch store.restoreFullBackup(from: url) {
+                case .success(let msg):
+                    profileDraft = store.userProfile
+                    birthDateDraft = store.userProfile.birthDate
+                    backupStatusToast = (true, "✓ \(msg)")
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                case .failure(let err):
+                    backupStatusToast = (false, err.localizedDescription)
+                }
+            }
+            Button("Cancelar", role: .cancel) {
+                pendingBackupRestoreURL = nil
+            }
+        } message: {
+            Text("Esta acción reemplazará todo tu historial actual, comidas, diario, analíticas, rutinas y chats por los datos de «\(pendingBackupRestoreURL?.lastPathComponent ?? "la copia")».")
+        }
         .confirmationDialog(
             "¿Quitar tu foto de perfil?",
             isPresented: $showDeleteAvatarConfirm,
@@ -227,8 +263,11 @@ struct DispositivosScreen: View {
         ) {
             Button("Quitar foto", role: .destructive) {
                 ProfilePhotoStorage.deleteSavedPhotos()
+                var committed = store.userProfile
+                committed.profilePhotoPath = nil
+                store.updateProfile(committed)
                 profileDraft.profilePhotoPath = nil
-                store.updateProfile(profileDraft)
+                selectedAvatarPhoto = nil
             }
             Button("Cancelar", role: .cancel) {}
         }
@@ -259,18 +298,20 @@ struct DispositivosScreen: View {
                     openSection(.perfil)
                 } label: {
                     HStack(spacing: 12) {
+                        let committedProfile = store.userProfile
+                        let committedAge = Int(committedProfile.effectiveAgeYears.rounded(.down))
                         UserProfileAvatarView(
-                            photoPath: profileDraft.profilePhotoPath,
-                            initials: profileDraft.initials,
+                            photoPath: committedProfile.profilePhotoPath,
+                            initials: committedProfile.initials,
                             size: 52,
                             showGradientRing: true,
                             ringWidth: 2.0
                         )
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(profileDraft.fullName.isEmpty ? "Tu Perfil Fisiológico" : profileDraft.fullName)
+                            Text(committedProfile.fullName.isEmpty ? "Tu Perfil Fisiológico" : committedProfile.fullName)
                                 .font(ImprovingFont.cardTitle(16))
                                 .foregroundColor(BevelColors.textPrimary)
-                            Text("\(exactAge) años · \(Int(profileDraft.heightCm.rounded())) cm · \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), profileDraft.weightKg)) kg · VFC \(store.hrvCalculationMethod.shortLabel)")
+                            Text("\(committedAge) años · \(Int(committedProfile.heightCm.rounded())) cm · \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), committedProfile.weightKg)) kg · VFC \(store.hrvCalculationMethod.shortLabel)")
                                 .font(ImprovingFont.caption(11.5))
                                 .foregroundColor(BevelColors.textSecondary)
                                 .lineLimit(1)
@@ -410,7 +451,7 @@ struct DispositivosScreen: View {
                 icon: "bell.badge.fill",
                 iconColor: BevelColors.amberStart,
                 title: "Alertas, Sueño y Clima",
-                subtitle: "Alarma (\(store.computedSleepPlan.bedtimeLabel)), calendario (\(store.calendarSyncEnabled ? "activo" : "opcional")) y clima",
+                subtitle: "Alarma (\(String(format: "%02d:%02d", store.notificationSettings.smartAlarmHour, store.notificationSettings.smartAlarmMinute))), calendario (\(store.calendarSyncEnabled ? "activo" : "opcional")) y clima",
                 badge: store.smartAlarmEnabled ? "Activa" : nil,
                 badgeColor: BevelColors.amberStart
             ) { openSection(.alertasClima) }
@@ -1561,35 +1602,42 @@ struct DispositivosScreen: View {
                             }
                         }
 
-                        Toggle(isOn: Binding(
-                            get: { store.notificationSettings.journalReminderEnabled },
-                            set: { val in
-                                var cfg = store.notificationSettings
-                                cfg.journalReminderEnabled = val
-                                store.updateNotificationSettings(cfg, promptPermission: val)
-                            }
-                        )) {
-                            HStack {
+                        VStack(spacing: 8) {
+                            Toggle(isOn: Binding(
+                                get: { store.notificationSettings.journalReminderEnabled },
+                                set: { val in
+                                    var cfg = store.notificationSettings
+                                    cfg.journalReminderEnabled = val
+                                    store.updateNotificationSettings(cfg, promptPermission: val)
+                                }
+                            )) {
                                 Text("Recordatorio nocturno Diario")
                                     .font(ImprovingFont.body(13.5))
                                     .foregroundColor(BevelColors.textPrimary)
-                                Spacer()
-                                DatePicker("", selection: Binding(
-                                    get: {
-                                        var c = DateComponents()
-                                        c.hour = store.notificationSettings.journalReminderHour
-                                        c.minute = store.notificationSettings.journalReminderMinute
-                                        return Calendar.current.date(from: c) ?? Date()
-                                    },
-                                    set: { d in
-                                        let c = Calendar.current.dateComponents([.hour, .minute], from: d)
-                                        var cfg = store.notificationSettings
-                                        cfg.journalReminderHour = c.hour ?? 22
-                                        cfg.journalReminderMinute = c.minute ?? 0
-                                        store.updateNotificationSettings(cfg, promptPermission: cfg.journalReminderEnabled)
-                                    }
-                                ), displayedComponents: .hourAndMinute)
-                                .labelsHidden()
+                            }
+                            if store.notificationSettings.journalReminderEnabled {
+                                HStack {
+                                    Text("Hora del recordatorio")
+                                        .font(ImprovingFont.caption(12))
+                                        .foregroundColor(BevelColors.textSecondary)
+                                    Spacer()
+                                    DatePicker("", selection: Binding(
+                                        get: {
+                                            var c = DateComponents()
+                                            c.hour = store.notificationSettings.journalReminderHour
+                                            c.minute = store.notificationSettings.journalReminderMinute
+                                            return Calendar.current.date(from: c) ?? Date()
+                                        },
+                                        set: { d in
+                                            let c = Calendar.current.dateComponents([.hour, .minute], from: d)
+                                            var cfg = store.notificationSettings
+                                            cfg.journalReminderHour = c.hour ?? 22
+                                            cfg.journalReminderMinute = c.minute ?? 0
+                                            store.updateNotificationSettings(cfg, promptPermission: cfg.journalReminderEnabled)
+                                        }
+                                    ), displayedComponents: .hourAndMinute)
+                                    .labelsHidden()
+                                }
                             }
                         }
 
@@ -1615,31 +1663,38 @@ struct DispositivosScreen: View {
 
                         Divider().background(BevelColors.divider)
 
-                        Toggle(isOn: Binding(
-                            get: { store.smartAlarmEnabled },
-                            set: { store.setSmartAlarmEnabled($0, promptPermission: true) }
-                        )) {
-                            HStack {
+                        VStack(spacing: 8) {
+                            Toggle(isOn: Binding(
+                                get: { store.smartAlarmEnabled },
+                                set: { store.setSmartAlarmEnabled($0, promptPermission: true) }
+                            )) {
                                 Text("Alarma de despertar")
                                     .font(ImprovingFont.body(13.5))
                                     .foregroundColor(BevelColors.textPrimary)
-                                Spacer()
-                                DatePicker("", selection: Binding(
-                                    get: {
-                                        var c = DateComponents()
-                                        c.hour = store.notificationSettings.smartAlarmHour
-                                        c.minute = store.notificationSettings.smartAlarmMinute
-                                        return Calendar.current.date(from: c) ?? Date()
-                                    },
-                                    set: { d in
-                                        let c = Calendar.current.dateComponents([.hour, .minute], from: d)
-                                        var cfg = store.notificationSettings
-                                        cfg.smartAlarmHour = c.hour ?? 7
-                                        cfg.smartAlarmMinute = c.minute ?? 30
-                                        store.updateNotificationSettings(cfg, promptPermission: store.smartAlarmEnabled || cfg.bedtimeReminderEnabled)
-                                    }
-                                ), displayedComponents: .hourAndMinute)
-                                .labelsHidden()
+                            }
+                            if store.smartAlarmEnabled {
+                                HStack {
+                                    Text("Hora límite de despertar")
+                                        .font(ImprovingFont.caption(12))
+                                        .foregroundColor(BevelColors.textSecondary)
+                                    Spacer()
+                                    DatePicker("", selection: Binding(
+                                        get: {
+                                            var c = DateComponents()
+                                            c.hour = store.notificationSettings.smartAlarmHour
+                                            c.minute = store.notificationSettings.smartAlarmMinute
+                                            return Calendar.current.date(from: c) ?? Date()
+                                        },
+                                        set: { d in
+                                            let c = Calendar.current.dateComponents([.hour, .minute], from: d)
+                                            var cfg = store.notificationSettings
+                                            cfg.smartAlarmHour = c.hour ?? 7
+                                            cfg.smartAlarmMinute = c.minute ?? 30
+                                            store.updateNotificationSettings(cfg, promptPermission: store.smartAlarmEnabled || cfg.bedtimeReminderEnabled)
+                                        }
+                                    ), displayedComponents: .hourAndMinute)
+                                    .labelsHidden()
+                                }
                             }
                         }
 
@@ -1794,16 +1849,33 @@ struct DispositivosScreen: View {
 
                         HStack(spacing: 10) {
                             Button {
-                                do {
-                                    let url = try store.exportFullBackupURL()
-                                    exportedBackupURL = url
-                                    backupStatusToast = (true, "✓ Copia lista para guardar en Archivos o iCloud Drive.")
-                                    UINotificationFeedbackGenerator().notificationOccurred(.success)
-                                } catch {
-                                    backupStatusToast = (false, "Error al generar la copia: \(error.localizedDescription)")
+                                guard !isExportingBackup else { return }
+                                isExportingBackup = true
+                                let snap = store.buildPersistedSnapshot()
+                                Task {
+                                    let res: Result<URL, Error> = await Task.detached(priority: .userInitiated) {
+                                        do {
+                                            let data = try JSONEncoder().encode(snap)
+                                            let url = try AppBackupService.createBackupFile(snapshotData: data)
+                                            return .success(url)
+                                        } catch {
+                                            return .failure(error)
+                                        }
+                                    }.value
+                                    await MainActor.run {
+                                        isExportingBackup = false
+                                        switch res {
+                                        case .success(let url):
+                                            exportedBackupURL = url
+                                            backupStatusToast = (true, "✓ Copia lista para guardar en Archivos o iCloud Drive.")
+                                            UINotificationFeedbackGenerator().notificationOccurred(.success)
+                                        case .failure(let error):
+                                            backupStatusToast = (false, "Error al generar la copia: \(error.localizedDescription)")
+                                        }
+                                    }
                                 }
                             } label: {
-                                Label("Generar copia", systemImage: "square.and.arrow.up")
+                                Label(isExportingBackup ? "Generando…" : "Generar copia", systemImage: "square.and.arrow.up")
                                     .font(ImprovingFont.caption(12.5))
                                     .fontWeight(.bold)
                                     .foregroundColor(.white)
@@ -1811,6 +1883,7 @@ struct DispositivosScreen: View {
                                     .padding(.vertical, 11)
                                     .background(Capsule().fill(BevelColors.emeraldEnd))
                             }
+                            .disabled(isExportingBackup)
 
                             Button {
                                 activeFileImportMode = .backupRestore

@@ -96,6 +96,7 @@ final class LiveStrengthSessionController {
 
     // Recorded exercises & completed sets (with exact workout timestamps + full VbtSetTelemetry!)
     var recordedExercises: [WorkoutExerciseEntry] = []
+    var watchReportedCompletedSets: Int = 0
 
     // Non-tracked internal engines & timers
     @ObservationIgnored private let coordinator = DualWristVbtCoordinator()
@@ -189,6 +190,7 @@ final class LiveStrengthSessionController {
         self.targetWorkoutIdToAttach = attachToWorkoutId
         self.targetWorkoutDateIso = attachDateIso
         self.recordedExercises = []
+        self.watchReportedCompletedSets = 0
         self.currentSetReps = []
         self.liveWavePoints = []
         self.currentPhase = .rest
@@ -301,7 +303,8 @@ final class LiveStrengthSessionController {
             )
         }
         let now = Date()
-        if payload.isPaused != isPaused {
+        let pauseStateChanged = (payload.isPaused != isPaused)
+        if pauseStateChanged {
             if payload.isPaused {
                 pauseStartedAt = now
             } else if let pStart = pauseStartedAt {
@@ -318,6 +321,18 @@ final class LiveStrengthSessionController {
         }
         if payload.liveHrBpm > 30 {
             updateLiveHeartRate(payload.liveHrBpm, zoneOverride: payload.liveZoneIndex)
+        }
+        // Mirror Watch exercise switch & completed set count into iPhone VBT UI and Live Activity
+        var watchMetaChanged = false
+        if let watchEx = payload.currentExerciseName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !watchEx.isEmpty,
+           watchEx.lowercased() != selectedExerciseName.lowercased() {
+            selectedExerciseName = watchEx
+            watchMetaChanged = true
+        }
+        if payload.completedSetsCount > watchReportedCompletedSets {
+            watchReportedCompletedSets = payload.completedSetsCount
+            watchMetaChanged = true
         }
 
         let decodedBatch = payload.decodedMotionSamples()
@@ -336,7 +351,8 @@ final class LiveStrengthSessionController {
             refreshTelemetryFromCoordinator(newReps: result.newRepCount, shouldAutoClose: result.shouldAutoClose, store: store)
         } else {
             refreshSensorStatusBadges()
-            pushLiveActivityUpdate(force: isPaused)
+            // Never flood ActivityKit with `force: true` on every paused telemetry packet!
+            pushLiveActivityUpdate(force: pauseStateChanged || watchMetaChanged)
         }
     }
 
@@ -365,6 +381,7 @@ final class LiveStrengthSessionController {
         }
 
         isSessionActive = false
+        watchReportedCompletedSets = 0
         smartRest = nil
         WorkoutLiveActivityManager.shared.endAll()
 
@@ -1108,6 +1125,7 @@ final class LiveStrengthSessionController {
         let savedSessionId = sessionId
         terminatedWatchSessionIds.insert(savedSessionId)
         isSessionActive = false
+        watchReportedCompletedSets = 0
         smartRest = nil
         targetWorkoutIdToAttach = nil
         targetWorkoutDateIso = nil
@@ -1174,6 +1192,7 @@ final class LiveStrengthSessionController {
         countdownRemainingSec = 0
         removePendingArchive(sessionId: sessionId)
         isSessionActive = false
+        watchReportedCompletedSets = 0
         smartRest = nil
         currentSetReps = []
         liveWavePoints = []
@@ -1538,6 +1557,10 @@ final class LiveStrengthSessionController {
 
     private func pushLiveActivityUpdate(force: Bool) {
         guard isSessionActive else { return }
+        let effectiveSets = max(totalCompletedSetsCount, watchReportedCompletedSets)
+        let activeTimerStart: Date? = isPaused
+            ? nil
+            : Date().addingTimeInterval(-Double(max(elapsedSeconds, 0)))
         WorkoutLiveActivityManager.shared.startOrUpdate(
             sessionId: sessionId,
             startedAt: startedAt,
@@ -1547,7 +1570,7 @@ final class LiveStrengthSessionController {
             liveHrBpm: liveHrBpm,
             zoneIndex: liveZoneIndex,
             activeKcal: liveActiveKcal,
-            completedSetsCount: totalCompletedSetsCount,
+            completedSetsCount: effectiveSets,
             currentRepCount: currentSetReps.count,
             currentPhaseLabel: currentPhase.displayLabel,
             lastConcentricVelMs: liveConcentricVelMs,
@@ -1560,6 +1583,7 @@ final class LiveStrengthSessionController {
             asymmetryPct: liveAsymmetryPct,
             isPaused: isPaused,
             pausedElapsedSec: isPaused ? elapsedSeconds : nil,
+            activeTimerStartDate: activeTimerStart,
             force: force
         )
     }

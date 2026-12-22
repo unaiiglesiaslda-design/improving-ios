@@ -16,6 +16,7 @@ struct WorkoutDetailScreen: View {
     @State private var showFullMapSheet: Bool = false
     @State private var showExerciseLoggerSheet: Bool = false
     @State private var editingExercise: WorkoutExerciseEntry? = nil
+    @State private var pendingDeleteExercise: WorkoutExerciseEntry? = nil
     @State private var inspectedFinishedSet: InspectedFinishedSetContext? = nil
     @State private var scrollOffset: CGFloat = 0
 
@@ -1201,8 +1202,7 @@ struct WorkoutDetailScreen: View {
                                         .buttonStyle(.plain)
 
                                         Button {
-                                            let next = exercises.filter { $0.id != ex.id }
-                                            store.saveWorkoutExercises(workoutId: w.id, dateIso: w.dateIso, exercises: next)
+                                            pendingDeleteExercise = ex
                                         } label: {
                                             Image(systemName: "trash")
                                                 .font(.system(size: 12, weight: .semibold))
@@ -1211,6 +1211,25 @@ struct WorkoutDetailScreen: View {
                                                 .background(Circle().fill(BevelColors.coralHigh.opacity(0.12)))
                                         }
                                         .buttonStyle(.plain)
+                                        .confirmationDialog(
+                                            "¿Eliminar este ejercicio?",
+                                            isPresented: Binding(
+                                                get: { pendingDeleteExercise?.id == ex.id },
+                                                set: { if !$0 { pendingDeleteExercise = nil } }
+                                            ),
+                                            titleVisibility: .visible
+                                        ) {
+                                            Button("Eliminar ejercicio", role: .destructive) {
+                                                let next = exercises.filter { $0.id != ex.id }
+                                                store.saveWorkoutExercises(workoutId: w.id, dateIso: w.dateIso, exercises: next)
+                                                pendingDeleteExercise = nil
+                                            }
+                                            Button("Cancelar", role: .cancel) {
+                                                pendingDeleteExercise = nil
+                                            }
+                                        } message: {
+                                            Text("Se eliminará «\(ex.name)» junto con sus series y telemetría VBT de esta sesión.")
+                                        }
                                     }
                                 }
 
@@ -1593,7 +1612,7 @@ struct WorkoutDetailScreen: View {
 
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.08)).frame(height: 8)
+                    Capsule().fill(BevelColors.chartTrackSubtle).frame(height: 8)
                     if pct > 0 {
                         Capsule()
                             .fill(color)
@@ -1683,7 +1702,7 @@ struct WorkoutDetailScreen: View {
                                     .minimumScaleFactor(0.75)
 
                                 RoundedRectangle(cornerRadius: 4)
-                                    .fill(isActive ? segColors[i] : Color.white.opacity(hrrVal == nil ? 0.08 : 0.14))
+                                    .fill(isActive ? segColors[i] : BevelColors.chartTrackSubtle.opacity(hrrVal == nil ? 0.65 : 1.0))
                                     .frame(height: 8)
 
                                 Text(ticks[i])
@@ -1720,9 +1739,6 @@ struct WorkoutDetailScreen: View {
                 Text("Splits")
                     .font(ImprovingFont.sectionTitle(18))
                     .foregroundColor(BevelColors.textPrimary)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(BevelColors.textMuted)
                 Spacer()
             }
 
@@ -1843,9 +1859,9 @@ struct WorkoutDetailScreen: View {
                             control1: CGPoint(x: midX, y: startPt.y),
                             control2: CGPoint(x: midX, y: endPt.y)
                         )
-                        ctx.stroke(p, with: .color(Color.white.opacity(0.45)), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                        ctx.fill(Path(ellipseIn: CGRect(x: startPt.x - 3, y: startPt.y - 3, width: 6, height: 6)), with: .color(Color.white.opacity(0.55)))
-                        ctx.fill(Path(ellipseIn: CGRect(x: endPt.x - 3.5, y: endPt.y - 3.5, width: 7, height: 7)), with: .color(Color.white.opacity(0.78)))
+                        ctx.stroke(p, with: .color(BevelColors.textSecondary.opacity(0.55)), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                        ctx.fill(Path(ellipseIn: CGRect(x: startPt.x - 3, y: startPt.y - 3, width: 6, height: 6)), with: .color(BevelColors.textSecondary.opacity(0.65)))
+                        ctx.fill(Path(ellipseIn: CGRect(x: endPt.x - 3.5, y: endPt.y - 3.5, width: 7, height: 7)), with: .color(BevelColors.textPrimary.opacity(0.85)))
                     }
                     .frame(width: 88, height: 34)
                 }
@@ -1878,7 +1894,14 @@ private struct WorkoutEditSheet: View {
     @State private var avgHrDraft: String = ""
     @State private var distanceDraft: String = ""
 
-    private let categories = ["Cardio", "Fuerza", "Carrera", "Ciclismo", "Movilidad", "Actividad"]
+    private var categories: [String] {
+        let base = ["Cardio", "Fuerza", "Carrera", "Ciclismo", "Natación", "HIIT", "Movilidad", "Actividad"]
+        let current = workout.categoryLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !current.isEmpty && !base.contains(current) {
+            return [current] + base
+        }
+        return base
+    }
 
     var body: some View {
         NavigationStack {
@@ -1948,7 +1971,8 @@ private struct WorkoutEditSheet: View {
             }
             .onAppear {
                 titleDraft = workout.title
-                categoryDraft = categories.contains(workout.categoryLabel) ? workout.categoryLabel : "Cardio"
+                let trimmedCat = workout.categoryLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+                categoryDraft = categories.contains(trimmedCat) ? trimmedCat : "Cardio"
                 timeRangeDraft = workout.timeRange
                 durationDraft = "\(workout.durationMin)"
                 kcalDraft = "\(workout.kcal)"

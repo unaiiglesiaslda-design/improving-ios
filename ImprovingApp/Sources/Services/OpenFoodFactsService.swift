@@ -93,15 +93,20 @@ struct BarcodeProductResult: Equatable, Identifiable {
             summaryParts.append(String(format: "Fibra %.1fg.", locale: Locale(identifier: "es_ES"), fiber))
         }
 
-        let rawKcal = max(kcal, p * 4 + c * 4 + f * 9 > 0 && kcal == 0 ? p * 4 + c * 4 + f * 9 : kcal)
-        let atw = SpanishNutritionDatabase.reconcileAtwater(
-            kcal: rawKcal,
-            proteinG: proteinPer100g * factor,
-            carbsG: carbsPer100g * factor,
-            fatG: fatPer100g * factor,
-            fiberG: fiber,
-            tolerance: 0.16
-        )
+        // Respect official barcode label kcal when present (alcoholic drinks, polyols, sugar-free items have non-4/4/9 energy!)
+        let macroFallbackKcal = Int((proteinPer100g * 4.0 + carbsPer100g * 4.0 + fatPer100g * 9.0) * factor)
+        let officialKcal = kcal > 0 ? kcal : macroFallbackKcal
+        let atw: (kcal: Int, adjusted: Bool) = kcalPer100g > 0
+            ? (officialKcal, false)
+            : SpanishNutritionDatabase.reconcileAtwater(
+                kcal: officialKcal,
+                proteinG: proteinPer100g * factor,
+                carbsG: carbsPer100g * factor,
+                fatG: fatPer100g * factor,
+                fiberG: fiber,
+                tolerance: 0.16
+            )
+        let effectiveKcal100 = kcalPer100g > 0 ? kcalPer100g : (proteinPer100g * 4 + carbsPer100g * 4 + fatPer100g * 9)
         let ingredient = MealIngredientItem(
             id: "off_\(barcode)",
             name: String(displayTitle.prefix(64)),
@@ -109,7 +114,7 @@ struct BarcodeProductResult: Equatable, Identifiable {
             preparation: "código \(barcode)",
             isHiddenCalorie: false,
             dbSource: "OpenFoodFacts",
-            kcalPer100g: kcalPer100g > 0 ? kcalPer100g : (proteinPer100g * 4 + carbsPer100g * 4 + fatPer100g * 9),
+            kcalPer100g: effectiveKcal100,
             proteinPer100g: proteinPer100g,
             carbsPer100g: carbsPer100g,
             fatPer100g: fatPer100g,
@@ -158,17 +163,21 @@ enum OpenFoodFactsService {
     }
 
     private static func cachedRawJson(for code: String) -> Data? {
-        guard let map = UserDefaults.standard.dictionary(forKey: diskCacheKey) as? [String: Data] else { return nil }
-        return map[code]
+        cacheQueue.sync {
+            guard let map = UserDefaults.standard.dictionary(forKey: diskCacheKey) as? [String: Data] else { return nil }
+            return map[code]
+        }
     }
 
     private static func storeRawJson(_ data: Data, for code: String) {
-        var map = (UserDefaults.standard.dictionary(forKey: diskCacheKey) as? [String: Data]) ?? [:]
-        map[code] = data
-        if map.count > 60 {
-            for k in Array(map.keys).prefix(map.count - 60) { map.removeValue(forKey: k) }
+        cacheQueue.async {
+            var map = (UserDefaults.standard.dictionary(forKey: diskCacheKey) as? [String: Data]) ?? [:]
+            map[code] = data
+            if map.count > 60 {
+                for k in Array(map.keys).prefix(map.count - 60) { map.removeValue(forKey: k) }
+            }
+            UserDefaults.standard.set(map, forKey: diskCacheKey)
         }
-        UserDefaults.standard.set(map, forKey: diskCacheKey)
     }
 
     static func lookupProduct(barcode rawBarcode: String, session: URLSession = .shared) async -> (product: BarcodeProductResult?, errorMessage: String?) {
@@ -187,7 +196,7 @@ enum OpenFoodFactsService {
         let appVer = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0"
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
-        req.timeoutInterval = 14
+        req.timeoutInterval = 8
         req.setValue("Improving-iOS/\(appVer) (https://github.com/unaiiglesiaslda-design/improving-ios)", forHTTPHeaderField: "User-Agent")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
 
@@ -221,8 +230,12 @@ enum OpenFoodFactsService {
                 return (parsed, nil)
             } catch {
                 lastErr = "Error de red al consultar OpenFoodFacts: \(error.localizedDescription)"
+                let nsErr = error as NSError
+                if nsErr.domain == NSURLErrorDomain && (nsErr.code == NSURLErrorNotConnectedToInternet || nsErr.code == NSURLErrorNetworkConnectionLost) {
+                    break
+                }
                 if attempt == 0 {
-                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    try? await Task.sleep(nanoseconds: 400_000_000)
                 }
             }
         }
@@ -266,8 +279,16 @@ enum OpenFoodFactsService {
 
         var kcal100 = num(["energy-kcal_100g", "energy-kcal"])
         if kcal100 <= 0 {
-            let kj = num(["energy-kj_100g", "energy_100g", "energy"])
-            if kj > 0 { kcal100 = kj / 4.184 }
+            let kjExplicit = num(["energy-kj_100g", "energy-kj"])
+            if kjExplicit > 0 {
+                kcal100 = kjExplicit / 4.184
+            } else {
+                let rawEnergy = num(["energy_100g", "energy"])
+                if rawEnergy > 0 {
+                    let energyUnit = ((nutriments["energy_unit"] as? String) ?? "").lowercased()
+                    kcal100 = (energyUnit == "kcal") ? rawEnergy : (rawEnergy / 4.184)
+                }
+            }
         }
         let protein100 = num(["proteins_100g", "proteins"])
         let carbs100 = num(["carbohydrates_100g", "carbohydrates"])
@@ -283,9 +304,15 @@ enum OpenFoodFactsService {
         }
         let fiber100 = num(["fiber_100g", "fiber"])
         let satFat100 = num(["saturated-fat_100g", "saturated-fat"])
-        // OpenFoodFacts stores calcium in grams per 100g -> mg
+        // Check calcium_unit explicitly so small mg values (e.g. 3.5 mg) aren't multiplied x1000!
         let calciumRaw = num(["calcium_100g", "calcium"])
-        let calciumMg100 = calciumRaw > 5.0 ? calciumRaw : (calciumRaw * 1000.0)
+        let calciumUnit = ((nutriments["calcium_unit"] as? String) ?? "").lowercased()
+        let calciumMg100: Double = {
+            if calciumUnit == "mg" { return calciumRaw }
+            if calciumUnit == "g" { return calciumRaw * 1000.0 }
+            // OpenFoodFacts default `_100g` is grams unless clearly already mg (> 5)
+            return calciumRaw > 5.0 ? calciumRaw : (calciumRaw * 1000.0)
+        }()
 
         let defaultGrams: Double = {
             if let q = prod["serving_quantity"] as? NSNumber, q.doubleValue >= 5, q.doubleValue <= 1000 {
@@ -391,6 +418,7 @@ final class BarcodeScannerController: UIViewController {
     private var metadataOutput: AVCaptureMetadataOutput?
     private let sessionQueue = DispatchQueue(label: "com.improving.barcode.camera")
     private var configured = false
+    private var isViewVisible = false
     private var lastTorchEnabled: Bool? = nil
 
     override func viewDidLoad() {
@@ -402,27 +430,32 @@ final class BarcodeScannerController: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         previewLayer?.frame = view.bounds
-        // Restrict scan region to the centered viewfinder box (faster & prevents accidental edge scans!)
-        if let layer = previewLayer, let output = metadataOutput, view.bounds.width > 0, view.bounds.height > 0 {
-            let boxW = min(view.bounds.width * 0.78, 280)
-            let boxH: CGFloat = 150
-            let boxRect = CGRect(
-                x: (view.bounds.width - boxW) / 2,
-                y: (view.bounds.height - boxH) / 2,
-                width: boxW,
-                height: boxH
-            )
-            let roi = layer.metadataOutputRectConverted(fromLayerRect: boxRect)
-            if roi.width > 0 && roi.height > 0 {
-                output.rectOfInterest = roi
-            }
+        updateRegionOfInterest()
+    }
+
+    private func updateRegionOfInterest() {
+        guard let layer = previewLayer, view.bounds.width > 0, view.bounds.height > 0 else { return }
+        let boxW = min(view.bounds.width * 0.78, 280)
+        let boxH: CGFloat = 150
+        let boxRect = CGRect(
+            x: (view.bounds.width - boxW) / 2,
+            y: (view.bounds.height - boxH) / 2,
+            width: boxW,
+            height: boxH
+        )
+        let roi = layer.metadataOutputRectConverted(fromLayerRect: boxRect)
+        guard roi.width > 0 && roi.height > 0 else { return }
+        sessionQueue.async { [weak self] in
+            self?.metadataOutput?.rectOfInterest = roi
         }
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         sessionQueue.async { [weak self] in
-            guard let self, self.configured, !self.session.isRunning else { return }
+            guard let self else { return }
+            self.isViewVisible = true
+            guard self.configured, !self.session.isRunning else { return }
             self.session.startRunning()
         }
     }
@@ -431,8 +464,11 @@ final class BarcodeScannerController: UIViewController {
         super.viewWillDisappear(animated)
         setTorch(enabled: false)
         sessionQueue.async { [weak self] in
-            guard let self, self.session.isRunning else { return }
-            self.session.stopRunning()
+            guard let self else { return }
+            self.isViewVisible = false
+            if self.session.isRunning {
+                self.session.stopRunning()
+            }
         }
     }
 
@@ -509,9 +545,12 @@ final class BarcodeScannerController: UIViewController {
                 layer.frame = self.view.bounds
                 self.view.layer.insertSublayer(layer, at: 0)
                 self.previewLayer = layer
+                self.updateRegionOfInterest()
             }
 
-            self.session.startRunning()
+            if self.isViewVisible && !self.session.isRunning {
+                self.session.startRunning()
+            }
         }
     }
 }

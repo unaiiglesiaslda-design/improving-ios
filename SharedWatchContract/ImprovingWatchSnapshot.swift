@@ -837,13 +837,12 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
         }
         func decimate<T>(_ items: [T], maxCount: Int) -> [T] {
             guard items.count > maxCount, maxCount >= 2 else { return items }
-            let step = max(items.count / maxCount, 1)
             var out: [T] = []
-            for idx in stride(from: 0, to: items.count, by: step) {
-                out.append(items[idx])
-            }
-            if let last = items.last, out.count < maxCount + 1 {
-                out.append(last)
+            out.reserveCapacity(maxCount)
+            let lastIdx = items.count - 1
+            for i in 0..<maxCount {
+                let pos = Int((Double(i) * Double(lastIdx) / Double(maxCount - 1)).rounded())
+                out.append(items[min(max(pos, 0), lastIdx)])
             }
             return out
         }
@@ -907,6 +906,29 @@ struct ImprovingWatchSnapshot: Codable, Equatable, Sendable {
         lhs.updatedAt = epoch
         rhs.updatedAt = epoch
         return lhs == rhs
+    }
+
+    /// Compares ONLY complication-visible metrics (ignoring water glasses, habits, workout RPE, and updatedAt)
+    /// so local Watch quick-log taps don't burn watchOS WidgetKit's daily complication reload budget!
+    func complicationStateEquals(_ other: ImprovingWatchSnapshot) -> Bool {
+        dateIso == other.dateIso
+            && strainPct == other.strainPct
+            && recoveryPct == other.recoveryPct
+            && sleepPct == other.sleepPct
+            && energyPct == other.energyPct
+            && stressScore == other.stressScore
+            && optimalStrainLowPct == other.optimalStrainLowPct
+            && optimalStrainHighPct == other.optimalStrainHighPct
+            && caloriesToday == other.caloriesToday
+            && caloriesGoal == other.caloriesGoal
+            && nutrition?.score == other.nutrition?.score
+            && nutrition?.consumedKcal == other.nutrition?.consumedKcal
+            && nutrition?.fatG == other.nutrition?.fatG
+            && nutrition?.carbsG == other.nutrition?.carbsG
+            && nutrition?.proteinG == other.nutrition?.proteinG
+            && stressCurve24h?.count == other.stressCurve24h?.count
+            && energyCurve24h?.count == other.energyCurve24h?.count
+            && smartAlarm == other.smartAlarm
     }
 
     static let placeholder = ImprovingWatchSnapshot(
@@ -1046,6 +1068,7 @@ enum WatchSnapshotStore {
     }
 
     static func save(_ snapshot: ImprovingWatchSnapshot, reloadWidgets: Bool = true) {
+        let previous = reloadWidgets ? load() : nil
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         let groupId = resolveAppGroupId()
 
@@ -1058,6 +1081,9 @@ enum WatchSnapshotStore {
         UserDefaults.standard.set(data, forKey: storageKey)
 
         guard reloadWidgets else { return }
+        if let prev = previous, prev.complicationStateEquals(snapshot) {
+            return
+        }
         #if canImport(WidgetKit)
         WidgetCenter.shared.reloadAllTimelines()
         #endif

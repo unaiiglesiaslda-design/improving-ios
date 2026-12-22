@@ -68,17 +68,20 @@ extension ImprovingStore {
         return min(Self.diarioRequiredManualCount, totalVisibleSlots)
     }
 
-    /// Counts strictly MANUAL (non-automatic) Diario items completed on `dateIso` (tri-state ✓/✕ + mood + hydration).
+    /// Counts strictly MANUAL (non-automatic) visible Diario items completed on `dateIso` (tri-state ✓/✕ + mood + hydration).
     func manualCompletedCount(for dateIso: String) -> Int {
         let map = journalCheckinsByDate[dateIso] ?? [:]
         var count = 0
-        for id in allTrackableManualHabitIds {
+        for id in allTrackableManualHabitIds where !hiddenJournalHabitIds.contains(id) {
             if let st = map[id], st != .unset {
                 count += 1
             }
         }
-        if journalMoodByDate[dateIso] != nil { count += 1 }
-        if (hydrationGlassesByDate[dateIso] ?? 0) > 0 || (manualNutrientsByDate[dateIso]?["hidratacion_extra_ml"] ?? 0) > 0 {
+        if !hiddenJournalHabitIds.contains("mood"), journalMoodByDate[dateIso] != nil {
+            count += 1
+        }
+        if !hiddenJournalHabitIds.contains("hydration"),
+           ((hydrationGlassesByDate[dateIso] ?? 0) > 0 || (manualNutrientsByDate[dateIso]?["hidratacion_extra_ml"] ?? 0) > 0) {
             count += 1
         }
         return count
@@ -1110,6 +1113,11 @@ extension ImprovingStore {
                 dayMap["hidratacion_extra_ml"] = (dayMap["hidratacion_extra_ml"] ?? 0.0) + amount
                 manualNutrientsByDate[iso] = dayMap
             }
+        } else if bucket == "cafeina" {
+            // Route caffeine additions through the pharmacokinetic beverage timeline so NutrientDetailScreen,
+            // CaffeineWindowCard, totalCaffeineTodayMg, and Diario always stay 100% synchronized!
+            logQuickCaffeineDrink(title: "Café / Cafeína", mg: amount, emoji: "☕", for: iso)
+            return
         } else {
             var dayMap = manualNutrientsByDate[iso] ?? [:]
             dayMap[bucket] = (dayMap[bucket] ?? 0.0) + amount
@@ -2725,9 +2733,14 @@ extension ImprovingStore {
     }
 
     private func resolvedManualCaffeine(for dateIso: String) -> (mg: Double?, time: String?) {
-        let mg = journalQuantitiesByDate[dateIso]?["caffeine"] ?? (journalCheckinsByDate[dateIso]?["caffeine"] == .yes ? 95.0 : nil)
+        let journalMg = journalQuantitiesByDate[dateIso]?["caffeine"] ?? (journalCheckinsByDate[dateIso]?["caffeine"] == .yes ? 95.0 : nil)
+        let manualNutMg = manualNutrientsByDate[dateIso]?["cafeina"] ?? 0.0
+        let mealsCaff = (mealsByDate[dateIso] ?? []).compactMap(\.caffeineMg).reduce(0, +)
+        // Combine any legacy manual nutrient caffeine + excess Diario caffeine beyond what meals already account for
+        let journalExtra = max((journalMg ?? 0.0) - mealsCaff, 0.0)
+        let combinedExtra = manualNutMg + (mealsCaff > 0 ? journalExtra : (journalMg ?? 0.0))
         let tm = journalEventTimesByDate[dateIso]?["caffeine"]
-        return (mg, tm)
+        return (combinedExtra > 0.5 ? combinedExtra : nil, tm)
     }
 
     var caffeineAndMealTimingToday: CaffeineAndMealTimingSnapshot {
@@ -2765,9 +2778,13 @@ extension ImprovingStore {
         guard !prevMeals.isEmpty else { return 0 }
 
         var curList = mealsByDate[iso] ?? []
+        var existingSignatures = Set(curList.map { "\($0.title.lowercased())|\($0.timeLabel)|\($0.kcal)" })
+        var addedCount = 0
         for pm in prevMeals {
-            var copy = pm
-            copy = NutritionMealItem(
+            let sig = "\(pm.title.lowercased())|\(pm.timeLabel)|\(pm.kcal)"
+            guard !existingSignatures.contains(sig) else { continue }
+            existingSignatures.insert(sig)
+            let copy = NutritionMealItem(
                 id: UUID().uuidString,
                 title: pm.title,
                 timeLabel: pm.timeLabel,
@@ -2791,16 +2808,19 @@ extension ImprovingStore {
                 photoFilename: nil,
                 emoji: pm.emoji,
                 qualityFactors: pm.qualityFactors,
-                isFavorite: pm.isFavorite
+                isFavorite: pm.isFavorite,
+                ingredients: pm.ingredients
             )
             curList.append(copy)
+            addedCount += 1
         }
+        guard addedCount > 0 else { return 0 }
         mealsByDate[iso] = curList
         syncAutoJournalHabits(for: iso)
         invalidateSectionCoachingCache(sections: [.hoy, .energia])
         dataRevision += 1
         persistState()
-        return prevMeals.count
+        return addedCount
     }
 
     private func recipeQualityScore(_ recipe: NutritionRecipeTemplate) -> Int {
@@ -2927,7 +2947,9 @@ extension ImprovingStore {
         let bedMin = plan.bedtimeHour * 60 + plan.bedtimeMinute
         let cal = Calendar.current
         let nowComps = cal.dateComponents([.hour, .minute], from: Date())
-        let nowMin = (nowComps.hour ?? 12) * 60 + (nowComps.minute ?? 0)
+        let nowMin = dayOffset == 0
+            ? ((nowComps.hour ?? 12) * 60 + (nowComps.minute ?? 0))
+            : bedMin
         let man = resolvedManualCaffeine(for: iso)
         let twinHalfLife = personalSensitivityTwinSnapshot.caffeineHalfLifeHours
         return WhoopPhysiologyEngine.computeCaffeineWindowTimeline(
@@ -2966,8 +2988,24 @@ extension ImprovingStore {
         let iso = dateIso ?? selectedDateIso
         if id == "manual_caffeine" {
             setJournalCheck(habitId: "caffeine", state: .unset, for: iso)
-        } else {
-            deleteMeal(id: id, for: iso, deletePhotoFromDisk: false)
+            manualNutrientsByDate[iso]?.removeValue(forKey: "cafeina")
+            dataRevision += 1
+            persistState()
+            return
+        }
+        if var list = mealsByDate[iso], let idx = list.firstIndex(where: { $0.id == id }) {
+            let meal = list[idx]
+            if meal.isZeroCalorieCaffeineOnlyDrink {
+                deleteMeal(id: id, for: iso, deletePhotoFromDisk: false)
+            } else {
+                // Real meal with calories/macros: ONLY clear its caffeine without deleting the whole meal!
+                list[idx].caffeineMg = nil
+                mealsByDate[iso] = list
+                syncAutoJournalHabits(for: iso, clearMissingFromDeletedMeal: true, deletedHadCaffeine: true)
+                invalidateSectionCoachingCache(sections: [.hoy, .energia, .diario])
+                dataRevision += 1
+                persistState()
+            }
         }
     }
 

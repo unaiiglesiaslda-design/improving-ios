@@ -14,6 +14,10 @@ enum ProfilePhotoStorage {
         return c
     }()
 
+    static func clearCache() {
+        imageCache.removeAllObjects()
+    }
+
     private static var avatarsDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory

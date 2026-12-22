@@ -200,8 +200,9 @@ struct TrainingLoadOptimalBandChart: View {
                         }
                         .contentShape(Rectangle())
                         .gesture(
-                            DragGesture(minimumDistance: 0)
+                            DragGesture(minimumDistance: 12)
                                 .onChanged { val in
+                                    guard abs(val.translation.width) >= abs(val.translation.height) * 0.65 else { return }
                                     let tx = min(max(val.location.x, 0), w)
                                     if let nearest = points.indices.min(by: { abs(xFor($0) - tx) < abs(xFor($1) - tx) }) {
                                         if selectedIdx != nearest {
@@ -246,7 +247,7 @@ struct TrainingLoadOptimalBandChart: View {
                             .frame(width: 22)
 
                             ZStack(alignment: .top) {
-                                Capsule().fill(Color.white.opacity(0.12)).frame(width: 4.5, height: h - 14).offset(y: 7)
+                                Capsule().fill(BevelColors.chartTrackSubtle).frame(width: 4.5, height: h - 14).offset(y: 7)
                                 Capsule().fill(BevelColors.greenPrimary).frame(width: 4.5, height: segH).offset(y: min(yHigh, yLow))
                             }
                             .frame(width: 6)
@@ -274,7 +275,10 @@ struct TrainingLoadOptimalBandChart: View {
                 .foregroundColor(BevelColors.textMuted)
                 .padding(.trailing, 38)
             }
-            .onChange(of: points.count) { _, _ in selectedIdx = nil }
+            .onChange(of: points) { _, _ in
+                selectedIdx = nil
+                onPointSelected(nil)
+            }
         }
     }
 }
@@ -341,7 +345,7 @@ struct ActivityComparisonBarOrLineChart: View {
                                     if i < prevSeries.count && prevSeries[i] > 0 {
                                         let py = yFor(prevSeries[i])
                                         let pRect = CGRect(x: cx - barW * 0.55, y: py, width: barW * 0.5, height: max(sz.height - 8 - py, 2))
-                                        ctx.fill(Path(roundedRect: pRect, cornerRadius: 2.5), with: .color(Color.white.opacity(0.16)))
+                                        ctx.fill(Path(roundedRect: pRect, cornerRadius: 2.5), with: .color(BevelColors.textMuted.opacity(0.24)))
                                     }
                                     if curSeries[i] > 0 {
                                         let cy = yFor(curSeries[i])
@@ -360,7 +364,7 @@ struct ActivityComparisonBarOrLineChart: View {
                                         let pt = CGPoint(x: xFor(i), y: yFor(v))
                                         if i == 0 { pPath.move(to: pt) } else { pPath.addLine(to: pt) }
                                     }
-                                    ctx.stroke(pPath, with: .color(Color.white.opacity(0.24)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                                    ctx.stroke(pPath, with: .color(BevelColors.textMuted.opacity(0.32)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
                                 }
 
                                 // Current period stepped cumulative line + vertical area gradient
@@ -414,8 +418,9 @@ struct ActivityComparisonBarOrLineChart: View {
                                 var vp = Path()
                                 vp.move(to: CGPoint(x: sx, y: 0))
                                 vp.addLine(to: CGPoint(x: sx, y: sz.height))
-                                ctx.stroke(vp, with: .color(Color.white.opacity(0.30)), style: StrokeStyle(lineWidth: 1.2, dash: [4, 4]))
-                                ctx.fill(Path(ellipseIn: CGRect(x: sx - 5, y: sy - 5, width: 10, height: 10)), with: .color(.white))
+                                ctx.stroke(vp, with: .color(BevelColors.textPrimary.opacity(0.30)), style: StrokeStyle(lineWidth: 1.2, dash: [4, 4]))
+                                ctx.fill(Path(ellipseIn: CGRect(x: sx - 5, y: sy - 5, width: 10, height: 10)), with: .color(BevelColors.card))
+                                ctx.stroke(Path(ellipseIn: CGRect(x: sx - 5, y: sy - 5, width: 10, height: 10)), with: .color(accentEnd), lineWidth: 2)
                             }
                         }
 
@@ -436,8 +441,9 @@ struct ActivityComparisonBarOrLineChart: View {
                     }
                     .contentShape(Rectangle())
                     .gesture(
-                        DragGesture(minimumDistance: 0)
+                        DragGesture(minimumDistance: 12)
                             .onChanged { val in
+                                guard abs(val.translation.width) >= abs(val.translation.height) * 0.65 else { return }
                                 let tx = min(max(val.location.x, 0), w)
                                 if let nearest = curSeries.indices.min(by: { abs(xFor($0) - tx) < abs(xFor($1) - tx) }) {
                                     if selectedIdx != nearest {
@@ -664,7 +670,7 @@ struct Vo2AmberAreaChart: View {
                 HStack(spacing: 3) {
                     ForEach(0..<min(slots, 31), id: \.self) { _ in
                         Capsule()
-                            .fill(Color.white.opacity(0.24))
+                            .fill(BevelColors.textMuted.opacity(0.30))
                             .frame(height: 3)
                     }
                 }
@@ -833,7 +839,7 @@ struct HrZonesSixBarChart: View {
                                     .frame(height: mins > 0 ? max(frac * 158, 8) : 5)
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .strokeBorder(isSel ? Color.white.opacity(0.6) : .clear, lineWidth: 1.4)
+                                            .strokeBorder(isSel ? BevelColors.textPrimary.opacity(0.65) : .clear, lineWidth: 1.4)
                                     )
 
                                 HStack(spacing: 4) {
@@ -959,7 +965,7 @@ struct MiniHrZonesHistogram: View {
             ForEach(0..<6, id: \.self) { i in
                 let v = safe[i]
                 RoundedRectangle(cornerRadius: 3.5)
-                    .fill(v > 0 ? HrZonesSixBarChart.zoneColors[i] : Color.white.opacity(0.08))
+                    .fill(v > 0 ? HrZonesSixBarChart.zoneColors[i] : BevelColors.chartTrackSubtle)
                     .frame(height: v > 0 ? max(CGFloat(v) / CGFloat(maxM) * 40, 5) : 3)
                     .frame(maxWidth: .infinity)
             }
@@ -1040,8 +1046,14 @@ struct AnatomicalMuscleMapCanvas: View {
             ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.14, y: h * 0.48, width: w * 0.28, height: h * 0.07), cornerRadius: 6), with: .color(fillColor(for: .flexoresCadera)))
 
             // Quads + Adductors + Abductors (L/R)
-            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.21, y: h * 0.55, width: w * 0.16, height: h * 0.21), cornerRadius: 9), with: .color(fillColor(for: .cuadriceps)))
-            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.05, y: h * 0.55, width: w * 0.16, height: h * 0.21), cornerRadius: 9), with: .color(fillColor(for: .cuadriceps)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.21, y: h * 0.55, width: w * 0.14, height: h * 0.21), cornerRadius: 8), with: .color(fillColor(for: .cuadriceps)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.07, y: h * 0.55, width: w * 0.14, height: h * 0.21), cornerRadius: 8), with: .color(fillColor(for: .cuadriceps)))
+            // Adductors (inner thigh L/R)
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.07, y: h * 0.56, width: w * 0.055, height: h * 0.15), cornerRadius: 4), with: .color(fillColor(for: .aductores)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.015, y: h * 0.56, width: w * 0.055, height: h * 0.15), cornerRadius: 4), with: .color(fillColor(for: .aductores)))
+            // Abductors (outer hip/thigh L/R)
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.25, y: h * 0.52, width: w * 0.05, height: h * 0.12), cornerRadius: 4), with: .color(fillColor(for: .abductores)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.20, y: h * 0.52, width: w * 0.05, height: h * 0.12), cornerRadius: 4), with: .color(fillColor(for: .abductores)))
 
             // Calves / Shins (L/R)
             ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.19, y: h * 0.78, width: w * 0.12, height: h * 0.18), cornerRadius: 7), with: .color(fillColor(for: .pantorrillas)))
@@ -1064,9 +1076,11 @@ struct AnatomicalMuscleMapCanvas: View {
             // Torso base
             ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.22, y: h * 0.18, width: w * 0.44, height: h * 0.34), cornerRadius: w * 0.10), with: .color(base))
 
-            // Traps & Upper Back
+            // Traps, Upper Back & Rotator Cuff (Manguito Rotador)
             ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.14, y: h * 0.18, width: w * 0.28, height: h * 0.08), cornerRadius: 7), with: .color(fillColor(for: .trapecio)))
             ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.16, y: h * 0.25, width: w * 0.32, height: h * 0.07), cornerRadius: 6), with: .color(fillColor(for: .espaldaAlta)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx - w * 0.24, y: h * 0.24, width: w * 0.07, height: h * 0.06), cornerRadius: 4), with: .color(fillColor(for: .manguitoRotador)))
+            ctx.fill(Path(roundedRect: CGRect(x: cx + w * 0.17, y: h * 0.24, width: w * 0.07, height: h * 0.06), cornerRadius: 4), with: .color(fillColor(for: .manguitoRotador)))
 
             // Rear Shoulders & Triceps
             ctx.fill(Path(ellipseIn: CGRect(x: cx - w * 0.31, y: h * 0.18, width: w * 0.13, height: h * 0.10)), with: .color(fillColor(for: .hombros)))
@@ -1104,7 +1118,7 @@ struct MuscleMiniThumbnailView: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(Color.white.opacity(0.05))
+                .fill(BevelColors.cardSubtle)
                 .frame(width: 44, height: 44)
             Canvas { ctx, sz in
                 let cx = sz.width / 2
@@ -1158,8 +1172,8 @@ struct MuscleBatteryBarsView: View {
                 Capsule()
                     .fill(
                         isCalibrating
-                            ? (idx == 4 ? Color.white.opacity(0.45) : Color.white.opacity(0.18))
-                            : (isTip ? color : (lit ? color.opacity(0.48) : Color.white.opacity(0.10)))
+                            ? (idx == 4 ? BevelColors.textMuted.opacity(0.55) : BevelColors.textMuted.opacity(0.22))
+                            : (isTip ? color : (lit ? color.opacity(0.48) : BevelColors.chartTrackSubtle))
                     )
                     .frame(width: 8, height: 22)
             }

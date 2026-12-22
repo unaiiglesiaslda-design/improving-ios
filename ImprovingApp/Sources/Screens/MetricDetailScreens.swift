@@ -163,7 +163,7 @@ struct TrendMetricDetailScreen: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(window.canStepBackward ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
                     .frame(width: 32, height: 32)
-                    .background(Circle().fill(Color.white.opacity(window.canStepBackward ? 0.08 : 0.03)))
+                    .background(Circle().fill(window.canStepBackward ? BevelColors.cardSubtle : BevelColors.cardSubtle.opacity(0.45)))
             }
             .disabled(!window.canStepBackward)
 
@@ -187,7 +187,7 @@ struct TrendMetricDetailScreen: View {
                 }
             }
             .padding(3)
-            .background(Capsule().fill(Color.white.opacity(0.06)))
+            .background(Capsule().fill(BevelColors.cardSubtle))
 
             Button {
                 if window.canStepForward {
@@ -200,7 +200,7 @@ struct TrendMetricDetailScreen: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(window.canStepForward ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
                     .frame(width: 32, height: 32)
-                    .background(Circle().fill(Color.white.opacity(window.canStepForward ? 0.08 : 0.03)))
+                    .background(Circle().fill(window.canStepForward ? BevelColors.cardSubtle : BevelColors.cardSubtle.opacity(0.45)))
             }
             .disabled(!window.canStepForward)
         }
@@ -271,10 +271,19 @@ struct TrendMetricDetailScreen: View {
                 .monospacedDigit()
                 .foregroundColor(BevelColors.textPrimary)
             if let delta = row.delta {
-                let sign = delta >= 0 ? "+" : ""
-                let dTxt = isDurationMinutesTrend
-                    ? "\(sign)\(Int(delta.rounded()))m"
-                    : String(format: "%@%.1f", locale: Locale(identifier: "es_ES"), sign, delta)
+                let isIntTrend = (trend.id == "t_steps" || trend.id == "t_kcal")
+                let dTxt: String = {
+                    if isDurationMinutesTrend {
+                        let roundedMin = Int(delta.rounded())
+                        return roundedMin == 0 ? "0m" : "\(roundedMin > 0 ? "+" : "")\(roundedMin)m"
+                    }
+                    if isIntTrend {
+                        let roundedInt = Int(delta.rounded())
+                        return roundedInt == 0 ? "0" : "\(roundedInt > 0 ? "+" : "")\(roundedInt)"
+                    }
+                    if abs(delta) < 0.05 { return "0,0" }
+                    return String(format: "%+.1f", locale: Locale(identifier: "es_ES"), delta)
+                }()
                 let deltaColor: Color = {
                     guard abs(delta) >= 0.05 else { return BevelColors.textMuted }
                     if Self.neutralTrendIds.contains(trend.id) {
@@ -288,6 +297,8 @@ struct TrendMetricDetailScreen: View {
                     .font(ImprovingFont.caption(12))
                     .fontWeight(.semibold)
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                     .foregroundColor(deltaColor)
                     .frame(width: 64, alignment: .trailing)
             } else {
@@ -526,7 +537,7 @@ struct HealthMetricDetailScreen: View {
                                             .foregroundColor(active ? .white : BevelColors.textSecondary)
                                             .padding(.horizontal, 14)
                                             .padding(.vertical, 8)
-                                            .background(Capsule().fill(active ? Color(hex: 0x6A6E7A) : Color.white.opacity(0.06)))
+                                            .background(Capsule().fill(active ? Color(hex: 0x6A6E7A) : BevelColors.cardSubtle))
                                     }
                                 }
                             }
@@ -541,7 +552,8 @@ struct HealthMetricDetailScreen: View {
                             bandHigh: bandHigh,
                             averageText: avgVal.map { a in
                                 if kind == .sleepDuration {
-                                    return "Prom. \(Int(a)) h \(Int((a - floor(a)) * 60)) min"
+                                    let totMin = max(0, Int((a * 60.0).rounded()))
+                                    return String(format: "Prom. %d h %02d min", totMin / 60, totMin % 60)
                                 } else if kind == .wristTemperature {
                                     return "Prom. \(ImprovingStore.formatTempDelta(a, includeUnit: true))"
                                 } else {
@@ -551,7 +563,8 @@ struct HealthMetricDetailScreen: View {
                             accentColor: BevelColors.greenPrimary,
                             valueFormatter: { v in
                                 if kind == .sleepDuration {
-                                    return "\(Int(v)) h \(Int((v - floor(v)) * 60)) min"
+                                    let totMin = max(0, Int((v * 60.0).rounded()))
+                                    return String(format: "%d h %02d min", totMin / 60, totMin % 60)
                                 } else if kind == .wristTemperature {
                                     return ImprovingStore.formatTempDelta(v, includeUnit: true)
                                 } else {
@@ -581,7 +594,7 @@ struct HealthMetricDetailScreen: View {
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundColor(window.canStepBackward ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
                                     .frame(width: 32, height: 32)
-                                    .background(Circle().fill(Color.white.opacity(window.canStepBackward ? 0.08 : 0.03)))
+                                    .background(Circle().fill(window.canStepBackward ? BevelColors.cardSubtle : BevelColors.cardSubtle.opacity(0.45)))
                             }
                             .disabled(!window.canStepBackward)
 
@@ -606,14 +619,14 @@ struct HealthMetricDetailScreen: View {
                                 }
                             }
                             .padding(3)
-                            .background(Capsule().fill(Color.white.opacity(0.06)))
+                            .background(Capsule().fill(BevelColors.cardSubtle))
 
                             Button { showDateSheet = true } label: {
                                 Image(systemName: "calendar")
                                     .font(.system(size: 13))
                                     .foregroundColor(BevelColors.textPrimary)
                                     .frame(width: 32, height: 32)
-                                    .background(Circle().fill(Color.white.opacity(0.08)))
+                                    .background(Circle().fill(BevelColors.cardSubtle))
                             }
 
                             Button {
@@ -628,7 +641,7 @@ struct HealthMetricDetailScreen: View {
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundColor(window.canStepForward ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
                                     .frame(width: 32, height: 32)
-                                    .background(Circle().fill(Color.white.opacity(window.canStepForward ? 0.08 : 0.03)))
+                                    .background(Circle().fill(window.canStepForward ? BevelColors.cardSubtle : BevelColors.cardSubtle.opacity(0.45)))
                             }
                             .disabled(!window.canStepForward)
                         }
@@ -903,10 +916,12 @@ struct HealthMetricDetailScreen: View {
         }
         .task(id: "\(kind.rawValue)_\(store.selectedHealthRange)_\(store.selectedDateIso)_\(windowPageOffset)_\(store.coachAIEngine.rawValue)") {
             guard store.isAIEnabled else { return }
-            let valStr = displayVal.map {
-                kind == .sleepDuration
-                    ? "\(Int($0)) h \(Int(($0 - floor($0)) * 60)) min"
-                    : String(format: "%.1f %@", locale: Locale(identifier: "es_ES"), $0, kind.unit)
+            let valStr = displayVal.map { v in
+                if kind == .sleepDuration {
+                    let totMin = max(0, Int((v * 60.0).rounded()))
+                    return String(format: "%d h %02d min", totMin / 60, totMin % 60)
+                }
+                return String(format: "%.1f %@", locale: Locale(identifier: "es_ES"), v, kind.unit)
             } ?? "--"
             let rangeStr = kind == .sleepDuration
                 ? String(format: "%.1f h – %.1f h", locale: Locale(identifier: "es_ES"), bandLow, bandHigh)

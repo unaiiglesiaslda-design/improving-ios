@@ -303,7 +303,7 @@ struct WorkoutAIExerciseLoggerSheet: View {
                                         }
                                         GeometryReader { geo in
                                             ZStack(alignment: .leading) {
-                                                Capsule().fill(Color.white.opacity(0.08)).frame(height: 5)
+                                                Capsule().fill(BevelColors.chartTrackSubtle).frame(height: 5)
                                                 Capsule()
                                                     .fill(item.isPrimary ? BevelColors.amberStart : BevelColors.greenPrimary)
                                                     .frame(width: max(8, geo.size.width * CGFloat(item.sharePct) / 100.0), height: 5)
@@ -1299,14 +1299,15 @@ struct WorkoutZoneColoredHRChart: View {
         let thresholds: [(bpm: Int, color: Color)] = [
             (zoneBounds.z5Low, Color(hex: 0xEF4444)),
             (zoneBounds.z4Low, Color(hex: 0xF97316)),
-            (zoneBounds.z3Low, Color(hex: 0x34D399)),
-            (zoneBounds.z2Low, Color(hex: 0x60A5FA)),
-            (zoneBounds.z1Low, Color.white.opacity(0.55))
+            (zoneBounds.z3Low, Color(hex: 0xF59E0B)),
+            (zoneBounds.z2Low, Color(hex: 0x34D399)),
+            (zoneBounds.z1Low, Color(hex: 0x5882FA).opacity(0.70))
         ]
 
         let timeLabels: (String, String, String) = {
             if let f = samples.first, let l = samples.last {
-                let midMod = (f.minuteOfDay + l.minuteOfDay) / 2
+                let endAdj = l.minuteOfDay < f.minuteOfDay ? (l.minuteOfDay + 1440) : l.minuteOfDay
+                let midMod = ((f.minuteOfDay + endAdj) / 2) % 1440
                 let fmt: (Int) -> String = { String(format: "%02d:%02d", ($0 / 60) % 24, $0 % 60) }
                 return (fmt(f.minuteOfDay), fmt(midMod), fmt(l.minuteOfDay))
             }

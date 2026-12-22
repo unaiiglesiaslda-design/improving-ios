@@ -155,6 +155,7 @@ extension ImprovingStore {
         #endif
         // Clear displayed live HR immediately on background so unlocking post-workout NEVER shows a frozen peak HR!
         whoopLiveHrBpm = nil
+        helioTelemetry.liveHrBpm = nil
         whoopBleReader.setAppInBackground(true)
         drainBufferedWhoopOffloadChunks()
         if !pendingWhoopFusionDates.isEmpty {
@@ -464,8 +465,12 @@ extension ImprovingStore {
                         self.presentSyncBanner(.synced("Sincronizado"), autoDismissAfter: 2.1)
                     }
                 } else {
+                    let hasZeroByteFile = pendingURLs.contains { u in
+                        (((try? FileManager.default.attributesOfItem(atPath: u.path)[.size]) as? NSNumber)?.int64Value ?? 0) == 0
+                    }
                     let priorRetries = self.inboxRetryCountBySignature[sigKey] ?? 0
-                    if priorRetries < 2 {
+                    let maxRetries = hasZeroByteFile ? 4 : 2
+                    if priorRetries < maxRetries {
                         self.inboxRetryCountBySignature[sigKey] = priorRetries + 1
                         if force {
                             self.autoSyncStatusText = result.errorMessage ?? "Archivo detectado sin muestras válidas (\(newestFileName))"
@@ -473,14 +478,17 @@ extension ImprovingStore {
                         if showBanner || self.syncBannerState != .hidden {
                             self.presentSyncBanner(.hidden)
                         }
-                        // Bounded retry (max 2 attempts) in case Apple Shortcuts was still flushing `health_sync.json`
+                        // Bounded retry in case Apple Shortcuts was still flushing `health_sync.json`
                         Task { @MainActor [weak self] in
                             try? await Task.sleep(nanoseconds: 1_100_000_000)
                             self?.scanAutoSyncInboxIfNeeded(force: false, showBanner: showBanner)
                         }
                     } else {
                         self.inboxRetryCountBySignature.removeValue(forKey: sigKey)
-                        self.recordProcessedAutoSyncSignatures(pendingSigs)
+                        // Never permanently blacklist a 0-byte transient file while Shortcuts is still writing it
+                        if !hasZeroByteFile {
+                            self.recordProcessedAutoSyncSignatures(pendingSigs)
+                        }
                         self.autoSyncStatusText = result.errorMessage ?? "Archivo sin muestras válidas omitido (\(newestFileName))"
                         if showBanner || self.syncBannerState != .hidden {
                             self.presentSyncBanner(.hidden)
@@ -796,9 +804,12 @@ extension ImprovingStore {
                 let workoutsTotal = self.realHistory.values.reduce(0) { $0 + $1.workouts.count }
                 let now = Date()
                 self.lastForegroundHealthKitSyncAt = now
-                self.lastHealthKitPersistedSyncEpoch = now.timeIntervalSince1970
-                if self.customPersistenceURL == nil {
-                    UserDefaults.standard.set(self.lastHealthKitPersistedSyncEpoch, forKey: "improving_hk_last_sync_epoch_v1")
+                // Only advance the incremental HealthKit cursor when snapshots were actually returned (never when locked/empty!)
+                if !historySnaps.isEmpty {
+                    self.lastHealthKitPersistedSyncEpoch = now.timeIntervalSince1970
+                    if self.customPersistenceURL == nil {
+                        UserDefaults.standard.set(self.lastHealthKitPersistedSyncEpoch, forKey: "improving_hk_last_sync_epoch_v1")
+                    }
                 }
                 self.healthKitLastSyncText = "Al día \(Self.currentHHMM()) · \(realDays)d guardados · \(hrvDays) VFC · \(workoutsTotal) ent."
             } catch {
@@ -818,9 +829,11 @@ extension ImprovingStore {
         ingestHealthKitSnapshots(snaps)
         let now = Date()
         lastForegroundHealthKitSyncAt = now
-        lastHealthKitPersistedSyncEpoch = now.timeIntervalSince1970
-        if customPersistenceURL == nil {
-            UserDefaults.standard.set(lastHealthKitPersistedSyncEpoch, forKey: "improving_hk_last_sync_epoch_v1")
+        if !snaps.isEmpty {
+            lastHealthKitPersistedSyncEpoch = now.timeIntervalSince1970
+            if customPersistenceURL == nil {
+                UserDefaults.standard.set(lastHealthKitPersistedSyncEpoch, forKey: "improving_hk_last_sync_epoch_v1")
+            }
         }
         let realDays = realHistory.count
         let hrvDays = realHistory.values.filter { $0.hrvMs != nil }.count
@@ -1581,10 +1594,12 @@ extension ImprovingStore {
         }
 
         let watchHasTodaySleep = (watchRawByDate[todayIso]?.asleepMinutes ?? 0) >= RealBiometricDaySummary.minimumPrimarySleepMinutes
-        let whoopOvernightBins = whoopSensorCacheByDate[todayIso]?.binsByMinute.values
-            .filter { $0.minuteOfDay < 540 && $0.hrSampleCount > 0 }
-            .count ?? 0
-        let whoopHasTodaySleep = whoopOvernightBins >= 36 || ((realHistory[todayIso]?.hasRecordedSleep ?? false) && !watchHasTodaySleep)
+        let whoopOvernightBins = DualSensorFusionEngine.overnightBins(forWakeDateIso: todayIso, cache: whoopSensorCacheByDate)
+            .filter { ($0.offWristSec ?? 0) < 180 && $0.hrSampleCount > 0 }
+            .count
+        let todaySleepFromWhoop = (realHistory[todayIso]?.hasRecordedSleep ?? false)
+            && (realHistory[todayIso]?.sleepSession?.sourceName?.lowercased().contains("whoop") == true)
+        let whoopHasTodaySleep = whoopOvernightBins >= 36 || todaySleepFromWhoop
 
         let input = SensorWearEvaluationInput(
             nowEpoch: nowEp,

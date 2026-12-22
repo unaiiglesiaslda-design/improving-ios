@@ -14,10 +14,10 @@ struct WatchStressDetailView: View {
         let score = snap?.stressScore
         let dateTxt = snap?.shortDateLabel ?? snap?.dateLabel ?? "Hoy"
         let lastHrv = snap?.lastDaytimeHrvMs ?? snap?.hrvMs ?? liveHr.latestHrvMs
-        let lastHr = liveHr.currentBpm ?? liveBpm ?? snap?.lastDaytimeHrBpm ?? snap?.restingHrBpm.map { Int($0.rounded()) } ?? liveHr.latestRestingHrBpm.map { Int($0.rounded()) }
-        let highMin = snap?.stressHighMin ?? 0
-        let medMin = snap?.stressMediumMin ?? 0
-        let lowMin = snap?.stressLowMin ?? 0
+        let lastHr = liveHr.currentBpm ?? liveBpm ?? snap?.lastDaytimeHrBpm
+        let highMin: Int? = snap?.stressHighMin
+        let medMin: Int? = snap?.stressMediumMin
+        let lowMin: Int? = snap?.stressLowMin
         let curve = snap?.stressCurve24h ?? []
 
         ScrollView {
@@ -97,7 +97,7 @@ struct WatchStressDetailView: View {
         )
     }
 
-    private func stressZoneRow(color: Color, label: String, minutes: Int) -> some View {
+    private func stressZoneRow(color: Color, label: String, minutes: Int?) -> some View {
         HStack {
             HStack(spacing: 6) {
                 Circle().fill(color).frame(width: 7, height: 7)
@@ -106,7 +106,7 @@ struct WatchStressDetailView: View {
                     .foregroundColor(.white)
             }
             Spacer()
-            Text(WatchPalette.formatHoursMinutes(minutes))
+            Text(minutes.map { WatchPalette.formatHoursMinutes($0) } ?? "—")
                 .font(.system(size: 14.5, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundColor(WatchPalette.textSecondary)
@@ -123,8 +123,8 @@ struct WatchEnergyDetailView: View {
         let snap = (store.snapshot?.isStale() == true) ? nil : store.snapshot
         let energy = snap?.energyPct
         let dateTxt = snap?.shortDateLabel ?? snap?.dateLabel ?? "Hoy"
-        let charged = snap?.energyChargedPct ?? 0
-        let drained = snap?.energyDrainedPct ?? 0
+        let charged: Int? = snap?.energyChargedPct
+        let drained: Int? = snap?.energyDrainedPct
         let events = snap?.energyEvents24h ?? []
         let curve = snap?.energyCurve24h ?? []
 
@@ -160,7 +160,7 @@ struct WatchEnergyDetailView: View {
                 // +Charged | -Drained split summary (Photo 034)
                 HStack(spacing: 0) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("+\(charged)%")
+                        Text(charged.map { "+\($0)%" } ?? "—")
                             .font(.system(size: 21, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .foregroundColor(WatchPalette.energyLime)
@@ -176,7 +176,7 @@ struct WatchEnergyDetailView: View {
                         .padding(.horizontal, 8)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("-\(drained)%")
+                        Text(drained.map { "-\($0)%" } ?? "—")
                             .font(.system(size: 21, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .foregroundColor(WatchPalette.strainCoral)

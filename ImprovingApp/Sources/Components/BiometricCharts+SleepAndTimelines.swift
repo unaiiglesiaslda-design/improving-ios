@@ -140,7 +140,8 @@ struct Timeline24hChart: View {
                                     vp.move(to: CGPoint(x: sx, y: 0))
                                     vp.addLine(to: CGPoint(x: sx, y: size.height))
                                     ctx.stroke(vp, with: .color(BevelColors.textPrimary.opacity(0.32)), style: StrokeStyle(lineWidth: 1.3, dash: [5, 4]))
-                                    ctx.fill(Path(ellipseIn: CGRect(x: sx - 5.5, y: sy - 5.5, width: 11, height: 11)), with: .color(.white))
+                                    ctx.fill(Path(ellipseIn: CGRect(x: sx - 5.5, y: sy - 5.5, width: 11, height: 11)), with: .color(BevelColors.card))
+                                    ctx.stroke(Path(ellipseIn: CGRect(x: sx - 5.5, y: sy - 5.5, width: 11, height: 11)), with: .color(BevelColors.textPrimary), lineWidth: 2)
                                 }
                             }
 
@@ -183,8 +184,9 @@ struct Timeline24hChart: View {
                         }
                         .contentShape(Rectangle())
                         .gesture(
-                            DragGesture(minimumDistance: 0)
+                            DragGesture(minimumDistance: 12)
                                 .onChanged { val in
+                                    guard abs(val.translation.width) >= abs(val.translation.height) * 0.65 else { return }
                                     let frac = min(max(val.location.x / max(w, 1), 0), 1)
                                     let targetMin = Double(frac) * 1440.0
                                     if let nearest = samples.enumerated().min(by: { abs(Double($0.element.minuteOfDay) - targetMin) < abs(Double($1.element.minuteOfDay) - targetMin) }) {
@@ -217,7 +219,7 @@ struct Timeline24hChart: View {
                 .foregroundColor(BevelColors.textMuted)
                 .padding(.trailing, 26)
             }
-            .onChange(of: samples.count) { _, _ in selectedIdx = nil }
+            .onChange(of: samples) { _, _ in selectedIdx = nil }
         }
     }
 }
@@ -521,7 +523,8 @@ struct OvernightVitalChart: View {
                                     v.move(to: CGPoint(x: sx, y: 0))
                                     v.addLine(to: CGPoint(x: sx, y: size.height))
                                     ctx.stroke(v, with: .color(BevelColors.chartAxisStroke), style: StrokeStyle(lineWidth: 1.3, dash: [4, 4]))
-                                    ctx.fill(Path(ellipseIn: CGRect(x: sx - 5.5, y: sy - 5.5, width: 11, height: 11)), with: .color(.white))
+                                    ctx.fill(Path(ellipseIn: CGRect(x: sx - 5.5, y: sy - 5.5, width: 11, height: 11)), with: .color(BevelColors.card))
+                                    ctx.stroke(Path(ellipseIn: CGRect(x: sx - 5.5, y: sy - 5.5, width: 11, height: 11)), with: .color(accent), lineWidth: 2)
                                 }
                             }
 
@@ -542,8 +545,9 @@ struct OvernightVitalChart: View {
                         }
                         .contentShape(Rectangle())
                         .gesture(
-                            DragGesture(minimumDistance: 0)
+                            DragGesture(minimumDistance: 12)
                                 .onChanged { val in
+                                    guard abs(val.translation.width) >= abs(val.translation.height) * 0.65 else { return }
                                     let tx = min(max(val.location.x, 0), w)
                                     if let nearest = samples.indices.min(by: { abs(xFor($0) - tx) < abs(xFor($1) - tx) }) {
                                         if selectedIdx != nearest {
@@ -641,6 +645,7 @@ struct OvernightVitalChart: View {
                 .padding(.trailing, 28)
             }
             .onChange(of: tab) { _, _ in selectedIdx = nil }
+            .onChange(of: samples) { _, _ in selectedIdx = nil }
         }
     }
 }
@@ -653,21 +658,30 @@ struct SleepStagesHypnogramBar: View {
 
     var body: some View {
         let total = max(deepMin + remMin + lightMin + awakeMin, 1)
+        let segmentCount = (deepMin > 0 ? 1 : 0) + (remMin > 0 ? 1 : 0) + (lightMin > 0 ? 1 : 0) + (awakeMin > 0 ? 1 : 0)
+        let spacing: CGFloat = 3
         GeometryReader { geo in
-            HStack(spacing: 3) {
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(BevelColors.indigoEnd)
-                    .frame(width: geo.size.width * CGFloat(deepMin) / CGFloat(total))
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(BevelColors.periwinkleStart)
-                    .frame(width: geo.size.width * CGFloat(remMin) / CGFloat(total))
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(BevelColors.skyBlue)
-                    .frame(width: geo.size.width * CGFloat(lightMin) / CGFloat(total))
+            let availW = max(geo.size.width - CGFloat(max(segmentCount - 1, 0)) * spacing, 1)
+            HStack(spacing: spacing) {
+                if deepMin > 0 {
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(BevelColors.indigoEnd)
+                        .frame(width: availW * CGFloat(deepMin) / CGFloat(total))
+                }
+                if remMin > 0 {
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(BevelColors.periwinkleStart)
+                        .frame(width: availW * CGFloat(remMin) / CGFloat(total))
+                }
+                if lightMin > 0 {
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(BevelColors.skyBlue)
+                        .frame(width: availW * CGFloat(lightMin) / CGFloat(total))
+                }
                 if awakeMin > 0 {
                     RoundedRectangle(cornerRadius: 5)
                         .fill(BevelColors.coralHigh)
-                        .frame(width: geo.size.width * CGFloat(awakeMin) / CGFloat(total))
+                        .frame(width: availW * CGFloat(awakeMin) / CGFloat(total))
                 }
             }
         }

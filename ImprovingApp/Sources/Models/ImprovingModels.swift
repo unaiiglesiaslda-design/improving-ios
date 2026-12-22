@@ -2443,6 +2443,7 @@ enum CoachUndoPayload: Codable, Equatable, Hashable {
     case restoreRoutine(routine: WorkoutRoutineTemplate)
     case deleteCoachMemory(note: String)
     case restoreCoachMemories(notes: [String])
+    case restoreCoachMemoryRecords(records: [CoachMemoryRecord], legacyNotes: [String])
     case restoreGoalAndSleepMode(goalMode: GlobalGoalMode, sleepGoalPct: Int, autoDeload: Bool? = nil)
     case restoreGoalEventPlan(previous: GoalEventPlan?)
     case deleteCalendarEvent(eventId: String, title: String)

@@ -198,8 +198,9 @@ struct HealthMetricBaselineChart: View {
                         }
                         .contentShape(Rectangle())
                         .gesture(
-                            DragGesture(minimumDistance: 0)
+                            DragGesture(minimumDistance: 12)
                                 .onChanged { val in
+                                    guard abs(val.translation.width) >= abs(val.translation.height) * 0.65 else { return }
                                     let touchX = min(max(val.location.x, 0), w)
                                     // Snap cleanly to the nearest REAL data point
                                     if let nearest = validPairs.min(by: { abs(xFor($0.idx) - touchX) < abs(xFor($1.idx) - touchX) }) {
@@ -224,14 +225,20 @@ struct HealthMetricBaselineChart: View {
                     }
                     .frame(height: 178)
 
+                    let formatYAxis: (Double) -> String = { val in
+                        if abs(chartMax) >= 300 {
+                            return "\(Int(val.rounded()))"
+                        }
+                        return String(format: "%.1f", locale: Locale(identifier: "es_ES"), val)
+                    }
                     VStack(alignment: .trailing) {
-                        Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), chartMax - chartSpan * 0.1))
+                        Text(formatYAxis(chartMax - chartSpan * 0.1))
                         Spacer()
-                        Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), chartMax - chartSpan * 0.37))
+                        Text(formatYAxis(chartMax - chartSpan * 0.37))
                         Spacer()
-                        Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), chartMax - chartSpan * 0.64))
+                        Text(formatYAxis(chartMax - chartSpan * 0.64))
                         Spacer()
-                        Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), chartMax - chartSpan * 0.9))
+                        Text(formatYAxis(chartMax - chartSpan * 0.9))
                     }
                     .font(ImprovingFont.caption(10.5))
                     .monospacedDigit()
@@ -263,6 +270,12 @@ struct HealthMetricBaselineChart: View {
             .onChange(of: dates) { _, _ in
                 selectedIdx = nil
                 animatedDisplayVal = realVals.last ?? 0
+                onPointSelected(nil, nil, nil)
+            }
+            .onChange(of: optionalPoints) { _, newPts in
+                // Also reset scrubber & animated value when switching metrics (e.g. HRV -> RHR) on identical dates!
+                selectedIdx = nil
+                animatedDisplayVal = newPts.compactMap { $0 }.last ?? 0
                 onPointSelected(nil, nil, nil)
             }
         }
@@ -509,7 +522,7 @@ struct FiveSegmentRangeBar: View {
 
                         Image(systemName: "arrowtriangle.down.fill")
                             .font(.system(size: 10))
-                            .foregroundColor(.white)
+                            .foregroundColor(BevelColors.textPrimary)
                             .offset(x: max(4, min(geo.size.width - 14, geo.size.width * CGFloat(pointerFraction) - 5)), y: 0)
                     }
                 }
@@ -760,13 +773,13 @@ struct BioAgeCurvedDial: View {
 
                     let cRad = chronoDeg * .pi / 180.0
                     let cPt = CGPoint(x: center.x + cos(cRad) * radius * 0.93, y: center.y + sin(cRad) * radius * 0.93)
-                    ctx.fill(Path(ellipseIn: CGRect(x: cPt.x - 3.5, y: cPt.y - 3.5, width: 7, height: 7)), with: .color(.white.opacity(0.85)))
+                    ctx.fill(Path(ellipseIn: CGRect(x: cPt.x - 3.5, y: cPt.y - 3.5, width: 7, height: 7)), with: .color(BevelColors.textPrimary.opacity(0.85)))
 
                     let bRad = bioDeg * .pi / 180.0
                     let bPt = CGPoint(x: center.x + cos(bRad) * radius * 0.93, y: center.y + sin(bRad) * radius * 0.93)
                     let bRect = CGRect(x: bPt.x - 7, y: bPt.y - 7, width: 14, height: 14)
                     ctx.fill(Path(ellipseIn: bRect), with: .color(accent))
-                    ctx.stroke(Path(ellipseIn: bRect), with: .color(.white), lineWidth: 3)
+                    ctx.stroke(Path(ellipseIn: bRect), with: .color(BevelColors.card), lineWidth: 3)
                 }
                 .frame(height: 215)
 

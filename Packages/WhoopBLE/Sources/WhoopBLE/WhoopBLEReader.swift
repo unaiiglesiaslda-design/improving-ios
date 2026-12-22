@@ -1743,8 +1743,16 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         if let drift = strapClockDriftSeconds, abs(drift) > 86_400 {
             if !clockCorrectionAttemptedThisLink {
                 sendSetClockNow(reasonDrift: drift)
+                emit(.log("⚠ Reloj WHOOP desincronizado (\(drift)s): corrección enviada, descarga pospuesta"))
+                // Safety fallback: if GET_CLOCK after SET_CLOCK never replies, still run deferred info/battery/realtime HR!
+                bleQueue.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+                    guard let self, self.connectionState == .ready, !self.isOffloadingHistory, !self.autoOffloadDispatchedThisLink else { return }
+                    self.armRealtimeHrIfIdle()
+                }
+            } else {
+                emit(.log("⚠ Reloj WHOOP sigue desincronizado (\(drift)s): descarga omitida, activando telemetría en vivo"))
+                armRealtimeHrIfIdle()
             }
-            emit(.log("⚠ Reloj WHOOP desincronizado (\(drift)s): corrección enviada, descarga pospuesta"))
             return
         }
 

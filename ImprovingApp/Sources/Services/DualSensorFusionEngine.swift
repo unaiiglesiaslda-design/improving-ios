@@ -158,16 +158,17 @@ enum DualSensorFusionEngine {
             var hist5BpmSec: [Int: Int] = [:]
             var minuteSums: [Int: (sum: Double, count: Int)] = [:]
         }
-        var sortedHr: [HRSample] = []
-        sortedHr.reserveCapacity(streams.hr.count)
+        var hrByTs: [Int: HRSample] = [:]
+        hrByTs.reserveCapacity(streams.hr.count)
         for sample in streams.hr where (28...235).contains(sample.bpm) && isPlausibleTs(sample.ts) {
             if isOffWristTimestamp(sample.ts) {
                 recordEventOffWristSecond(sample.ts)
                 continue
             }
-            sortedHr.append(sample)
+            // Deduplicate exact same-second re-offload collisions inside a single batch
+            hrByTs[sample.ts] = sample
         }
-        sortedHr.sort { $0.ts < $1.ts }
+        let sortedHr = hrByTs.values.sorted { $0.ts < $1.ts }
 
         var hrByKey: [String: [Int: HrAccum]] = [:]
         for idx in 0..<sortedHr.count {
@@ -457,8 +458,27 @@ enum DualSensorFusionEngine {
                     } else {
                         // Same-authority merge (e.g. chunk-boundary split across two historical chunks OR two live packets!)
                         if let h = hrAcc, h.count > 0 {
+                            let incomingAvg = h.sum / Double(h.count)
+                            let isExactReplayOverlap: Bool = {
+                                guard isHistoricalOffload && existingAuth else { return false }
+                                // Same sample count & nearly identical stats -> idempotent re-offload of same chunk
+                                if existing.hrSampleCount == h.count
+                                    && abs(existing.avgHrBpm - incomingAvg) <= 0.3
+                                    && abs(existing.minHrBpm - h.minV) <= 1.0
+                                    && abs(existing.maxHrBpm - h.maxV) <= 1.0 {
+                                    return true
+                                }
+                                // If RR span overlaps > 50% of the incoming window, this is a re-offload overlap, not a disjoint split
+                                if let oldS = existing.rrSpanStartSec, let oldE = existing.rrSpanEndSec,
+                                   let newS = incomingRrSpanStart, let newE = incomingRrSpanEnd {
+                                    let overlap = max(0, min(oldE, newE) - max(oldS, newS))
+                                    let newDur = max(1, newE - newS)
+                                    if overlap * 2 >= newDur { return true }
+                                }
+                                return false
+                            }()
                             let combinedCount = existing.hrSampleCount + h.count
-                            if combinedCount <= 320 {
+                            if !isExactReplayOverlap && combinedCount <= 320 {
                                 // True chunk-boundary split: additively combine exact weighted sums, histograms & 1-min slots!
                                 let prevSum = existing.hrSumBpm ?? (existing.avgHrBpm * Double(existing.hrSampleCount))
                                 let newSum = prevSum + h.sum
@@ -483,11 +503,11 @@ enum DualSensorFusionEngine {
                                     }
                                     existing.minuteHrValues = mergedM
                                 }
-                            } else if h.count >= existing.hrSampleCount {
-                                // Idempotent re-offload overlap: keep denser complete bin
+                            } else if h.count > existing.hrSampleCount {
+                                // Idempotent re-offload overlap: keep strictly denser complete bin without doubling counts!
                                 existing.hrSumBpm = h.sum
                                 existing.hrSampleCount = h.count
-                                existing.avgHrBpm = AppleHealthExportImporter.round1(h.sum / Double(h.count))
+                                existing.avgHrBpm = AppleHealthExportImporter.round1(incomingAvg)
                                 existing.minHrBpm = AppleHealthExportImporter.round1(min(existing.minHrBpm, h.minV))
                                 existing.maxHrBpm = AppleHealthExportImporter.round1(max(existing.maxHrBpm, h.maxV))
                                 if let incH = incomingHist { existing.hrBpm5HistogramSec = incH }

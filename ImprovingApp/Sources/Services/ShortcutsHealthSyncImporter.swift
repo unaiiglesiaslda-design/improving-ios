@@ -84,16 +84,18 @@ enum ShortcutsHealthSyncImporter {
         autoSyncInboxURL.appendingPathComponent("shortcuts_latest.json")
     }
 
-    /// Writes an envelope produced by `SyncAppleHealthShortcutIntent` atomically and notifies the running app.
+    /// Writes an envelope produced by `SyncAppleHealthShortcutIntent` atomically and optionally notifies the running app.
     @discardableResult
-    static func saveEnvelopeToInbox(_ envelope: ShortcutsSyncEnvelope) -> URL? {
+    static func saveEnvelopeToInbox(_ envelope: ShortcutsSyncEnvelope, postNotification: Bool = true) -> URL? {
         let url = latestShortcutsEnvelopeURL
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted]
         guard let data = try? enc.encode(envelope) else { return nil }
         do {
             try data.write(to: url, options: .atomic)
-            NotificationCenter.default.post(name: .improvingShortcutsSyncDidArrive, object: url)
+            if postNotification {
+                NotificationCenter.default.post(name: .improvingShortcutsSyncDidArrive, object: url)
+            }
             return url
         } catch {
             return nil
@@ -180,7 +182,10 @@ enum ShortcutsHealthSyncImporter {
 
     static func isShortcutsOrJsonHealthFile(url: URL) -> Bool {
         let ext = url.pathExtension.lowercased()
-        return ext == "json" || ext == "txt"
+        if ext == "json" || ext == "txt" { return true }
+        let name = url.lastPathComponent.lowercased()
+        if ext.isEmpty && (name.contains("health") || name.contains("sync")) { return true }
+        return false
     }
 
     static func parseFileURL(
@@ -339,7 +344,7 @@ enum ShortcutsHealthSyncImporter {
         )
     }
 
-    private static func envelopeHasAnyContent(_ e: ShortcutsSyncEnvelope) -> Bool {
+    static func envelopeHasAnyContent(_ e: ShortcutsSyncEnvelope) -> Bool {
         let lists: [[String]?] = [
             e.hrValues, e.hrvValues, e.rhrValues, e.respValues, e.spo2Values,
             e.tempValues, e.stepsValues, e.kcalValues, e.vo2Values, e.hrrValues,
@@ -376,11 +381,17 @@ enum ShortcutsHealthSyncImporter {
         if k == "spo2" || k.contains("oxygen") || k.contains("oxigeno") || k.contains("saturacion") { return .spo2 }
         if k == "temp" || k.contains("temperat") || k.contains("wrist") || k.contains("muneca") { return .temp }
         if k == "steps" || k.contains("step") || k.contains("paso") { return .steps }
+        // Reject basal/resting calories so they never contaminate active kcal sums!
+        if k.contains("basal") || k.contains("resting energy") || k.contains("energia en reposo") || k.contains("calorias en reposo") || k.contains("calorias basales") {
+            return nil
+        }
         if k == "kcal" || k == "calories" || k.contains("active energy") || k.contains("energia activa") || k.contains("calorias") { return .kcal }
         if k == "vo2" || k.contains("vo2") || k.contains("capacidad aerobica") { return .vo2 }
         if k == "hrr" || k.contains("heart rate recovery") || k.contains("recuperacion de fc") || k.contains("recuperacion cardiaca") { return .hrr }
         if k.contains("flight") || k.contains("pisos") || k.contains("escaleras") { return .flights }
         if k.contains("elevat") || k.contains("desnivel") || k.contains("altitud") { return .elevationM }
+        // Check swimming BEFORE generic `distanc` so "swimming_distance" maps to swimming (meters->km)!
+        if k.contains("swim") || k.contains("natacion") { return .swimmingDistanceKm }
         if k.contains("distanc") || k == "km" { return .distanceKm }
         if k.contains("power") || k.contains("potencia") { return .powerW }
         if k.contains("cadenc") { return .cadenceRpm }
@@ -388,7 +399,6 @@ enum ShortcutsHealthSyncImporter {
         if k.contains("body fat") || k.contains("grasa") { return .bodyFat }
         if k.contains("lean") || k.contains("masa magra") { return .leanMass }
         if k.contains("glucos") || k.contains("glucemi") { return .glucose }
-        if k.contains("swim") || k.contains("natacion") { return .swimmingDistanceKm }
         if k.contains("daylight") || k.contains("luz natural") || k.contains("luz solar") { return .daylight }
         if k.contains("audio") || k.contains("ruido") || k.contains("noise") { return .audio }
         return nil
@@ -415,7 +425,6 @@ enum ShortcutsHealthSyncImporter {
                 .components(separatedBy: "\n")
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             while lines.last?.isEmpty == true { lines.removeLast() }
-            while lines.first?.isEmpty == true { lines.removeFirst() }
             return lines
         }
         return raw.flatMap { item -> [String] in
@@ -661,6 +670,19 @@ enum ShortcutsHealthSyncImporter {
 
         let lowName = name.lowercased()
         if lowName.contains("sleep") {
+            let lowUnits = units.lowercased()
+            func sleepDurationSec(_ rawVal: Double) -> Int64 {
+                if lowUnits.contains("min") {
+                    return Int64((rawVal * 60.0).rounded())
+                }
+                if lowUnits == "s" || lowUnits.contains("sec") || lowUnits.contains("seg") {
+                    return Int64(rawVal.rounded())
+                }
+                if lowUnits.contains("hr") || lowUnits.contains("hour") || lowUnits == "h" {
+                    return Int64((rawVal * 3600.0).rounded())
+                }
+                return Int64((rawVal > 15 ? rawVal * 60.0 : rawVal * 3600.0).rounded())
+            }
             for r in rows {
                 let startStr = (r["sleepStart"] as? String) ?? (r["inBedStart"] as? String) ?? (r["startDate"] as? String) ?? (r["date"] as? String)
                 let endStr = (r["sleepEnd"] as? String) ?? (r["inBedEnd"] as? String) ?? (r["endDate"] as? String)
@@ -668,32 +690,43 @@ enum ShortcutsHealthSyncImporter {
                    let s = parseFlexibleDate(ss), let e = parseFlexibleDate(es) {
                     let sEp = Int64(s.date.timeIntervalSince1970)
                     let eEp = Int64(e.date.timeIntervalSince1970)
-                    if eEp > sEp {
-                        let day = mutableDay(iso: e.wall.iso, in: &days)
-                        day.sleepSourceName = day.sleepSourceName ?? "Apple Health"
-                        day.inBedIntervals.append(sEp...eEp)
-                        if let deepHrs = anyToDouble(r["deep"]), deepHrs > 0 {
-                            let dSec = Int64((deepHrs > 15 ? deepHrs * 60 : deepHrs * 3600).rounded())
-                            day.deepIntervals.append(sEp...(sEp + dSec))
-                        }
-                        if let remHrs = anyToDouble(r["rem"]), remHrs > 0 {
-                            let rSec = Int64((remHrs > 15 ? remHrs * 60 : remHrs * 3600).rounded())
-                            let base = (day.deepIntervals.last?.upperBound ?? sEp)
-                            day.remIntervals.append(base...(base + rSec))
-                        }
-                        if let coreHrs = anyToDouble(r["core"]), coreHrs > 0 {
-                            let cSec = Int64((coreHrs > 15 ? coreHrs * 60 : coreHrs * 3600).rounded())
-                            let base = (day.remIntervals.last?.upperBound ?? day.deepIntervals.last?.upperBound ?? sEp)
-                            day.coreIntervals.append(base...(base + cSec))
-                        }
-                        if let awakeHrs = anyToDouble(r["awake"]), awakeHrs > 0 {
-                            let aSec = Int64((awakeHrs > 15 ? awakeHrs * 60 : awakeHrs * 3600).rounded())
-                            day.awakeIntervals.append(max(eEp - aSec, sEp)...eEp)
-                        }
-                        if let asleepHrs = anyToDouble(r["asleep"] ?? r["totalSleep"]), asleepHrs > 0 {
-                            let aSec = Int64((asleepHrs > 15 ? asleepHrs * 60 : asleepHrs * 3600).rounded())
-                            day.asleepAnyIntervals.append(sEp...(sEp + aSec))
-                        }
+                    guard eEp > sEp else { continue }
+                    let hasAggregateCols = (r["deep"] != nil || r["rem"] != nil || r["core"] != nil || r["awake"] != nil || r["asleep"] != nil || r["totalSleep"] != nil)
+                    if !hasAggregateCols, let stageStr = (r["value"] as? String) ?? (r["stage"] as? String), !stageStr.isEmpty {
+                        addSleepInterval(
+                            startEpoch: sEp,
+                            endEpoch: eEp,
+                            endDayIso: e.wall.iso,
+                            stageRaw: stageStr,
+                            sourceName: (r["source"] as? String) ?? "Apple Health",
+                            into: &days
+                        )
+                        continue
+                    }
+                    let day = mutableDay(iso: e.wall.iso, in: &days)
+                    day.sleepSourceName = day.sleepSourceName ?? "Apple Health"
+                    day.inBedIntervals.append(sEp...eEp)
+                    if let deepVal = anyToDouble(r["deep"]), deepVal > 0 {
+                        let dSec = sleepDurationSec(deepVal)
+                        day.deepIntervals.append(sEp...(sEp + dSec))
+                    }
+                    if let remVal = anyToDouble(r["rem"]), remVal > 0 {
+                        let rSec = sleepDurationSec(remVal)
+                        let base = (day.deepIntervals.last?.upperBound ?? sEp)
+                        day.remIntervals.append(base...(base + rSec))
+                    }
+                    if let coreVal = anyToDouble(r["core"]), coreVal > 0 {
+                        let cSec = sleepDurationSec(coreVal)
+                        let base = (day.remIntervals.last?.upperBound ?? day.deepIntervals.last?.upperBound ?? sEp)
+                        day.coreIntervals.append(base...(base + cSec))
+                    }
+                    if let awakeVal = anyToDouble(r["awake"]), awakeVal > 0 {
+                        let aSec = sleepDurationSec(awakeVal)
+                        day.awakeIntervals.append(max(eEp - aSec, sEp)...eEp)
+                    }
+                    if let asleepVal = anyToDouble(r["asleep"] ?? r["totalSleep"]), asleepVal > 0 {
+                        let aSec = sleepDurationSec(asleepVal)
+                        day.asleepAnyIntervals.append(sEp...(sEp + aSec))
                     }
                 }
             }
@@ -1031,7 +1064,8 @@ enum ShortcutsHealthSyncImporter {
         case .audio:
             if (20.0...130.0).contains(num) { day.audioSamplesDb.append((ep, num)) }
         case .distanceKm:
-            let km = (lowUnit.contains("mi") ? num * 1.60934 : ((lowUnit.contains(" m") || lowUnit == "m") && !lowUnit.contains("km") ? num / 1000.0 : num))
+            let isMeters = (lowUnit == "m" || lowUnit.contains(" m") || lowUnit.hasSuffix("m") || lowUnit.contains("meter") || lowUnit.contains("metro")) && !lowUnit.contains("km") && !lowUnit.contains("mi")
+            let km = lowUnit.contains("mi") ? num * 1.60934 : (isMeters ? num / 1000.0 : num)
             if (0.0...300.0).contains(km) {
                 day.distanceKmSum += km
                 day.hasDistanceKm = true

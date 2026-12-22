@@ -3957,7 +3957,7 @@ enum WhoopPhysiologyEngine {
                 minuteOfDay: tMin
             ))
         }
-        if intakes.isEmpty, let manMg = manualCaffeineMg, manMg > 0 {
+        if let manMg = manualCaffeineMg, manMg > 0 {
             let lbl = manualCaffeineTime ?? CaffeineWindowTimelineSnapshot.formatMinuteOfDay(wake + 120)
             var tMin = parseTimeLabelToMinutes(lbl) ?? (wake + 120)
             if tMin < wake - 120 { tMin += 1440 }

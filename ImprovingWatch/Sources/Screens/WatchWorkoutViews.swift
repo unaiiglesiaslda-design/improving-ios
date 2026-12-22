@@ -110,9 +110,12 @@ struct WatchWorkoutLauncherView: View {
 struct WatchActiveWorkoutView: View {
     @EnvironmentObject var store: WatchStore
     @EnvironmentObject var wm: WatchWorkoutManager
+    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
     @State private var selectedPage: Int = 0
     @State private var crownField: CrownEditField = .weight
+    @FocusState private var isCrownFocused: Bool
     @State private var selectedRpe: Int = 7
+    @State private var showDiscardConfirm: Bool = false
 
     enum CrownEditField {
         case weight
@@ -129,16 +132,38 @@ struct WatchActiveWorkoutView: View {
         }
         .tabViewStyle(.page)
         .onAppear { selectedPage = 1 }
+        .overlay {
+            if wm.isFinishing {
+                ZStack {
+                    Color.black.opacity(0.82).ignoresSafeArea()
+                    VStack(spacing: 8) {
+                        ProgressView()
+                            .tint(WatchPalette.recoveryGreen)
+                        Text("Guardando entreno…")
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundColor(.white)
+                    }
+                }
+            }
+        }
         .sheet(isPresented: $wm.showRpeSheet) {
             rpeFinishSheet
+        }
+        .alert("¿Descartar entreno?", isPresented: $showDiscardConfirm) {
+            Button("Descartar", role: .destructive) {
+                wm.discardWorkout()
+            }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text("Se perderán la sesión de Salud y las series registradas.")
         }
     }
 
     private var metricsPage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 7) {
-                // Header: Elapsed Time + HR Zone Pill
-                TimelineView(.periodic(from: .now, by: 1.0)) { _ in
+                // Header: Elapsed Time + HR Zone Pill (throttled in AOD / pause to protect battery)
+                TimelineView(.periodic(from: .now, by: (wm.isPaused || isLuminanceReduced) ? 15.0 : 1.0)) { _ in
                     let secs = Int(wm.elapsedSeconds)
                     HStack {
                         Text(formatHMS(secs))
@@ -250,6 +275,8 @@ struct WatchActiveWorkoutView: View {
             HStack(spacing: 6) {
                 Button {
                     crownField = .weight
+                    isCrownFocused = true
+                    WKInterfaceDevice.current().play(.click)
                 } label: {
                     VStack(spacing: 1) {
                         Text("KG")
@@ -271,6 +298,8 @@ struct WatchActiveWorkoutView: View {
 
                 Button {
                     crownField = .reps
+                    isCrownFocused = true
+                    WKInterfaceDevice.current().play(.click)
                 } label: {
                     VStack(spacing: 1) {
                         Text("REPS")
@@ -291,6 +320,7 @@ struct WatchActiveWorkoutView: View {
                 .buttonStyle(.plain)
             }
             .focusable(true)
+            .focused($isCrownFocused)
             .digitalCrownRotation(
                 Binding<Double>(
                     get: { crownField == .weight ? wm.draftWeightKg : wm.draftReps },
@@ -408,38 +438,63 @@ struct WatchActiveWorkoutView: View {
                 .tint(WatchPalette.recoveryGreen)
                 .buttonStyle(.borderedProminent)
             }
+            .disabled(wm.isFinishing)
 
             Button("Descartar", role: .destructive) {
-                wm.discardWorkout()
+                WKInterfaceDevice.current().play(.click)
+                showDiscardConfirm = true
             }
             .font(.system(size: 11, weight: .semibold))
+            .disabled(wm.isFinishing)
         }
         .padding(.horizontal, 6)
     }
 
     private var rpeFinishSheet: some View {
-        VStack(spacing: 8) {
-            Text("Esfuerzo (RPE)")
-                .font(.system(size: 13, weight: .bold, design: .rounded))
-            Text("\(selectedRpe) / 10")
-                .font(.system(size: 24, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundColor(selectedRpe >= 8 ? WatchPalette.recoveryRed : WatchPalette.strainAmber)
-
-            HStack(spacing: 12) {
-                Button("-") { selectedRpe = max(1, selectedRpe - 1) }
-                    .buttonStyle(.bordered)
-                Button("+") { selectedRpe = min(10, selectedRpe + 1) }
-                    .buttonStyle(.bordered)
+        let rpeDesc: String = {
+            switch selectedRpe {
+            case 1...3: return "Suave"
+            case 4...5: return "Moderado"
+            case 6...7: return "Exigente"
+            case 8...9: return "Muy duro"
+            default: return "Máximo"
             }
+        }()
+        return ScrollView {
+            VStack(spacing: 8) {
+                Text("Esfuerzo (RPE)")
+                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                Text("\(selectedRpe) / 10")
+                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(selectedRpe >= 8 ? WatchPalette.recoveryRed : WatchPalette.strainAmber)
+                Text(rpeDesc)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundColor(WatchPalette.textSecondary)
 
-            Button("Guardar entreno") {
-                wm.finishWorkout(rpe: selectedRpe, store: store)
+                HStack(spacing: 12) {
+                    Button("-") {
+                        WKInterfaceDevice.current().play(.click)
+                        selectedRpe = max(1, selectedRpe - 1)
+                    }
+                    .buttonStyle(.bordered)
+                    Button("+") {
+                        WKInterfaceDevice.current().play(.click)
+                        selectedRpe = min(10, selectedRpe + 1)
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+                Button("Guardar entreno") {
+                    WKInterfaceDevice.current().play(.success)
+                    wm.finishWorkout(rpe: selectedRpe, store: store)
+                }
+                .tint(WatchPalette.recoveryGreen)
+                .buttonStyle(.borderedProminent)
+                .disabled(wm.isFinishing)
             }
-            .tint(WatchPalette.recoveryGreen)
-            .buttonStyle(.borderedProminent)
+            .padding()
         }
-        .padding()
     }
 
     private func formatHMS(_ totalSec: Int) -> String {

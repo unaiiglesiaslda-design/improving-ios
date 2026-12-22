@@ -359,14 +359,16 @@ struct WatchActivityDetailView: View {
                             .font(.system(size: 16, weight: .bold, design: .rounded))
                             .foregroundColor(.white)
 
-                        let maxSec = max(act.splits.map(\.durationSec).max() ?? 1, 1)
-                        let minSec = max(act.splits.map(\.durationSec).min() ?? 1, 1)
+                        let pacesSec: [Int] = act.splits.map { Self.parsePaceSeconds($0.paceText) ?? max($0.durationSec, 1) }
+                        let maxSec = max(pacesSec.max() ?? 1, 1)
+                        let minSec = max(pacesSec.min() ?? 1, 1)
                         let span = max(Double(maxSec - minSec), 1.0)
 
-                        ForEach(act.splits) { sp in
+                        ForEach(Array(act.splits.enumerated()), id: \.element.id) { idx, sp in
+                            let spPace = pacesSec[idx]
                             let frac = maxSec == minSec
                                 ? 0.65
-                                : (0.28 + 0.72 * (Double(sp.durationSec - minSec) / span))
+                                : (0.28 + 0.72 * (Double(spPace - minSec) / span))
                             HStack(spacing: 8) {
                                 Text(sp.label)
                                     .font(.system(size: 14, weight: .semibold, design: .rounded))
@@ -465,6 +467,16 @@ struct WatchActivityDetailView: View {
             bestIdx = i
         }
         return bestIdx
+    }
+
+    private static func parsePaceSeconds(_ paceText: String) -> Int? {
+        let digitsAndColon = paceText.filter { $0.isNumber || $0 == ":" }
+        let parts = digitsAndColon.split(separator: ":")
+        guard parts.count == 2, let mins = Int(parts[0]), let secs = Int(parts[1]), mins >= 0, secs >= 0 else {
+            return nil
+        }
+        let total = mins * 60 + secs
+        return total > 0 ? total : nil
     }
 }
 
@@ -857,7 +869,12 @@ struct WatchSleepDetailView: View {
                 Divider().opacity(0.25)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(sd.map { WatchPalette.formatHoursMinutes($0.asleepMinutes) } ?? (snap?.sleepDurationText ?? "—"))
+                    let cleanDuration: String = {
+                        if let detail = sd { return WatchPalette.formatHoursMinutes(detail.asleepMinutes) }
+                        if let txt = snap?.sleepDurationText, txt != "--", !txt.isEmpty { return txt }
+                        return "—"
+                    }()
+                    Text(cleanDuration)
                         .font(.system(size: 21, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundColor(.white)
@@ -1060,50 +1077,49 @@ struct WatchCardioLoadDetailView: View {
                         .foregroundColor(WatchPalette.textSecondary)
                 }
 
-                WatchCardioLoadChartView(
-                    points: cardio?.points ?? [0, 0],
-                    optLow: cardio?.optLowSeries ?? [],
-                    optHigh: cardio?.optHighSeries ?? [],
-                    showNodes: true,
-                    height: 76
-                )
+                if let c = cardio, !c.points.isEmpty {
+                    WatchCardioLoadChartView(
+                        points: c.points,
+                        optLow: c.optLowSeries,
+                        optHigh: c.optHighSeries,
+                        showNodes: true,
+                        height: 76
+                    )
 
-                WatchIntervalPill(
-                    rangeText: "\(cardio?.optimalLow ?? 0)-\(cardio?.optimalHigh ?? 0)",
-                    bandColor: WatchPalette.cardioLavender
-                )
+                    WatchIntervalPill(
+                        rangeText: "\(c.optimalLow)-\(c.optimalHigh)",
+                        bandColor: WatchPalette.cardioLavender
+                    )
 
-                let stateRows: [WatchCardioLoadStateRow] = {
-                    if let s = cardio?.states, !s.isEmpty { return s }
-                    return [
-                        WatchCardioLoadStateRow(id: "Calibrando", title: "Calibrando", colorKey: "gray", percent: 100),
-                        WatchCardioLoadStateRow(id: "Desentrenamiento", title: "Desentrenamiento", colorKey: "orange", percent: 0),
-                        WatchCardioLoadStateRow(id: "Pico de forma", title: "Pico de forma", colorKey: "sky", percent: 0),
-                        WatchCardioLoadStateRow(id: "Manteniéndose", title: "Manteniéndose", colorKey: "lavender", percent: 0),
-                        WatchCardioLoadStateRow(id: "Productivo", title: "Productivo", colorKey: "green", percent: 0),
-                        WatchCardioLoadStateRow(id: "Fatigado", title: "Fatigado", colorKey: "pink", percent: 0),
-                        WatchCardioLoadStateRow(id: "Entrenamiento excesivo", title: "Entrenamiento excesivo", colorKey: "magenta", percent: 0)
-                    ]
-                }()
-                VStack(spacing: 9) {
-                    ForEach(stateRows) { st in
-                        HStack(alignment: .firstTextBaseline, spacing: 7) {
-                            Circle()
-                                .fill(WatchPalette.cardioStateColor(st.colorKey))
-                                .frame(width: 7.5, height: 7.5)
-                            Text(st.title)
-                                .font(.system(size: 14, weight: .bold, design: .rounded))
-                                .foregroundColor(.white)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 4)
-                            Text("\(st.percent)%")
-                                .font(.system(size: 14, weight: .semibold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundColor(WatchPalette.textSecondary)
+                    if !c.states.isEmpty {
+                        VStack(spacing: 9) {
+                            ForEach(c.states) { st in
+                                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                                    Circle()
+                                        .fill(WatchPalette.cardioStateColor(st.colorKey))
+                                        .frame(width: 7.5, height: 7.5)
+                                    Text(st.title)
+                                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                                        .foregroundColor(.white)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Spacer(minLength: 4)
+                                    Text("\(st.percent)%")
+                                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundColor(WatchPalette.textSecondary)
+                                }
+                            }
                         }
+                        .padding(.top, 4)
                     }
+                } else {
+                    Text("Sincroniza entrenamientos en iPhone para calcular tu carga cardíaca y rango óptimo.")
+                        .font(.system(size: 12, design: .rounded))
+                        .foregroundColor(WatchPalette.textSecondary)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.06)))
                 }
-                .padding(.top, 4)
             }
             .padding(.horizontal, 6)
             .padding(.bottom, 14)

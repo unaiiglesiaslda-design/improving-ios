@@ -26,12 +26,13 @@ struct WorkoutLiveActivityAttributes: ActivityAttributes {
         var asymmetryPct: Double?
         var isPaused: Bool
         var pausedElapsedSec: Int? = nil
+        var activeTimerStartDate: Date? = nil
 
         enum CodingKeys: String, CodingKey {
             case workoutTitle, exerciseName, weightKg, liveHrBpm, zoneIndex, activeKcal
             case completedSetsCount, currentRepCount, currentPhaseLabel, lastConcentricVelMs
             case estimatedRir, avgDepthPct, isResting, restTargetHrBpm, restIsReady
-            case dualWristActive, asymmetryPct, isPaused, pausedElapsedSec
+            case dualWristActive, asymmetryPct, isPaused, pausedElapsedSec, activeTimerStartDate
         }
 
         init(
@@ -53,7 +54,8 @@ struct WorkoutLiveActivityAttributes: ActivityAttributes {
             dualWristActive: Bool,
             asymmetryPct: Double?,
             isPaused: Bool,
-            pausedElapsedSec: Int? = nil
+            pausedElapsedSec: Int? = nil,
+            activeTimerStartDate: Date? = nil
         ) {
             self.workoutTitle = workoutTitle
             self.exerciseName = exerciseName
@@ -74,6 +76,7 @@ struct WorkoutLiveActivityAttributes: ActivityAttributes {
             self.asymmetryPct = asymmetryPct
             self.isPaused = isPaused
             self.pausedElapsedSec = pausedElapsedSec
+            self.activeTimerStartDate = activeTimerStartDate
         }
 
         init(from decoder: Decoder) throws {
@@ -97,6 +100,7 @@ struct WorkoutLiveActivityAttributes: ActivityAttributes {
             asymmetryPct = try c.decodeIfPresent(Double.self, forKey: .asymmetryPct)
             isPaused = try c.decode(Bool.self, forKey: .isPaused)
             pausedElapsedSec = try c.decodeIfPresent(Int.self, forKey: .pausedElapsedSec)
+            activeTimerStartDate = try c.decodeIfPresent(Date.self, forKey: .activeTimerStartDate)
         }
     }
 

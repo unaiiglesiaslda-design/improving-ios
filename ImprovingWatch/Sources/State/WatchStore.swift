@@ -231,7 +231,7 @@ final class WatchStore: NSObject, ObservableObject {
             snap.waterGlassesToday = nextVal
             if var nut = snap.nutrition {
                 if let idx = nut.nutrientGoals.firstIndex(where: { $0.id == "water" }) {
-                    nut.nutrientGoals[idx].consumed = nextVal * 250
+                    nut.nutrientGoals[idx].consumed = max(nut.nutrientGoals[idx].consumed + delta * 250, 0)
                 }
                 snap.nutrition = nut
             }
@@ -545,7 +545,14 @@ final class WatchStore: NSObject, ObservableObject {
             outSnap.smartAlarm = self.localSmartAlarmConfig
             if snap.dateIso == currentIsoDay() {
                 outSnap.waterGlassesToday = self.localWaterGlasses
-                outSnap.checkedHabitIds = Array(self.localCheckedHabitIds)
+                outSnap.checkedHabitIds = Array(self.localCheckedHabitIds).sorted()
+                // Also sync `journalHabits[i].isChecked` so unchecking a habit NEVER snaps back to true!
+                if var habits = outSnap.journalHabits {
+                    for i in habits.indices {
+                        habits[i].isChecked = self.localCheckedHabitIds.contains(habits[i].id)
+                    }
+                    outSnap.journalHabits = habits
+                }
             }
             outSnap.activeLightsOutEpoch = self.localActiveLightsOutEpoch
         } else {

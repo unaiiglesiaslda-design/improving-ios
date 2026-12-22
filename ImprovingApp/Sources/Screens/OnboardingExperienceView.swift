@@ -179,10 +179,14 @@ struct OnboardingExperienceView: View {
                     await MainActor.run {
                         draftProfile.profilePhotoPath = savedName
                         savingPhoto = false
+                        selectedPhotoItem = nil
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     }
                 } else {
-                    await MainActor.run { savingPhoto = false }
+                    await MainActor.run {
+                        savingPhoto = false
+                        selectedPhotoItem = nil
+                    }
                 }
             }
         }
@@ -593,9 +597,9 @@ private struct SensorsAndPrivacyStepView: View {
                         tint: BevelColors.skyBlue,
                         softBg: BevelColors.skySoftBg,
                         title: "Atajos en Segundo Plano",
-                        subtitle: "Sincronización automática sin cuenta Apple Developer y sin salir de Improving.",
-                        badge: "Incluido",
-                        active: true,
+                        subtitle: "Sincronización automática con la app Atajos de iOS (se configura en Dispositivos).",
+                        badge: "En Ajustes",
+                        active: false,
                         action: onContinue
                     )
 
@@ -603,10 +607,10 @@ private struct SensorsAndPrivacyStepView: View {
                         icon: "wave.3.right.circle.fill",
                         tint: BevelColors.periwinkleStart,
                         softBg: BevelColors.indigoSoftBg,
-                        title: "WHOOP 4.0 / 5.0 Bluetooth",
-                        subtitle: "Conexión BLE directa en tiempo real desde Dispositivos y Ajustes.",
-                        badge: "Listo",
-                        active: true,
+                        title: "WHOOP 4.0 / 5.0 y Helio Strap BLE",
+                        subtitle: "Enlaza tu pulsera por Bluetooth directo desde la pestaña Dispositivos y Ajustes.",
+                        badge: "En Ajustes",
+                        active: false,
                         action: onContinue
                     )
 
@@ -698,8 +702,9 @@ private struct ProfileCalibrationStepView: View {
     var body: some View {
         let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: profile)
         let exactAge = Int(profile.effectiveAgeYears.rounded(.down))
-        let sleepH = Int(norms.sleepTargetHours)
-        let sleepM = Int(((norms.sleepTargetHours - Double(sleepH)) * 60.0).rounded())
+        let totalSleepMin = Int((norms.sleepTargetHours * 60.0).rounded())
+        let sleepH = totalSleepMin / 60
+        let sleepM = totalSleepMin % 60
 
         VStack(spacing: 0) {
             ScrollView(showsIndicators: false) {
@@ -891,7 +896,7 @@ private struct ProfileCalibrationStepView: View {
                             normCell("FC MÁX.", "\(norms.maxHrBpm) ppm")
                             normCell("VFC BASE", "\(Int(norms.hrvExpectedMs.rounded())) ms")
                             normCell("SUEÑO", "\(sleepH)h \(String(format: "%02d", sleepM))m")
-                            normCell("TMB / DÍA", "\(norms.maintenanceCaloriesKcal) kcal")
+                            normCell("KCAL / DÍA", "\(norms.maintenanceCaloriesKcal) kcal")
                             normCell("AGUA", String(format: "%.1f L", locale: Locale(identifier: "es_ES"), norms.hydrationGoalLiters))
                             normCell("PESO IDEAL", "\(Int(norms.healthyWeightLowKg.rounded()))–\(Int(norms.healthyWeightHighKg.rounded())) kg")
                         }

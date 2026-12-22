@@ -599,6 +599,7 @@ final class CoachVoiceSynthesizer: NSObject, ObservableObject, AVSpeechSynthesiz
 
     @Published var speakingMessageId: String? = nil
     private let synthesizer = AVSpeechSynthesizer()
+    private var activeUtterance: AVSpeechUtterance? = nil
 
     override init() {
         super.init()
@@ -616,21 +617,27 @@ final class CoachVoiceSynthesizer: NSObject, ObservableObject, AVSpeechSynthesiz
     func speak(text: String, messageId: String) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
-        if synthesizer.isSpeaking {
-            synthesizer.stopSpeaking(at: .immediate)
-        }
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-        try? AVAudioSession.sharedInstance().setActive(true)
 
         let utterance = AVSpeechUtterance(string: clean)
         utterance.voice = AVSpeechSynthesisVoice(language: "es-ES")
         utterance.rate = 0.51
         utterance.pitchMultiplier = 1.0
+
+        // Register the new active utterance BEFORE stopping the previous one so the old
+        // `didCancel` callback never clears `speakingMessageId` for the newly started message!
+        activeUtterance = utterance
         speakingMessageId = messageId
+
+        if synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .immediate)
+        }
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        try? AVAudioSession.sharedInstance().setActive(true)
         synthesizer.speak(utterance)
     }
 
     func stop() {
+        activeUtterance = nil
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
@@ -642,16 +649,20 @@ final class CoachVoiceSynthesizer: NSObject, ObservableObject, AVSpeechSynthesiz
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         DispatchQueue.main.async {
+            guard self.activeUtterance === utterance else { return }
+            self.activeUtterance = nil
             self.speakingMessageId = nil
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         DispatchQueue.main.async {
+            guard self.activeUtterance === utterance else { return }
+            self.activeUtterance = nil
             self.speakingMessageId = nil
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }
 

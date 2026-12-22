@@ -125,6 +125,7 @@ final class HelioStrapBLEReader: NSObject {
     private var userInitiatedDisconnect: Bool = false
     private var pendingAutoScan: Bool = false
     private var lastHrReceivedAt: Date = .distantPast
+    private var staleHrNotified: Bool = false
 
     private(set) var savedPeripheralUUID: UUID?
     private(set) var savedDeviceName: String
@@ -226,6 +227,11 @@ final class HelioStrapBLEReader: NSObject {
         if let match = connected.first(where: { $0.identifier == savedId }) {
             peripheralsById[match.identifier] = match
             connect(peripheral: match, isAutoReconnect: true)
+            return
+        }
+        // 3. Fallback after iPhone reboot when CoreBluetooth hasn't cached the peripheral UUID yet
+        if !cm.isScanning {
+            performScan(on: cm, timeoutSeconds: 12.0)
         }
     }
 
@@ -303,7 +309,8 @@ final class HelioStrapBLEReader: NSObject {
                 isLikelyHelio: isHelio,
                 isSystemConnected: true
             )
-            if let saved = savedPeripheralUUID, saved == p.identifier, activePeripheral?.state != .connected {
+            if let saved = savedPeripheralUUID, saved == p.identifier,
+               activePeripheral?.state != .connected && activePeripheral?.state != .connecting {
                 emitLog("Helio Strap guardada detectada en iOS (\(resolvedName)); reconectando…")
                 connect(peripheral: p, isAutoReconnect: true)
             }
@@ -371,11 +378,13 @@ final class HelioStrapBLEReader: NSObject {
 
     private func startStaleHrWatchdog() {
         staleHrWatchdogTask?.cancel()
+        staleHrNotified = false
         staleHrWatchdogTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
                 guard let self, self.isConnected else { break }
-                if Date().timeIntervalSince(self.lastHrReceivedAt) > 25.0 && self.lastHrReceivedAt != .distantPast {
+                if !self.staleHrNotified && Date().timeIntervalSince(self.lastHrReceivedAt) > 25.0 && self.lastHrReceivedAt != .distantPast {
+                    self.staleHrNotified = true
                     self.onLiveHeartRate?(nil, [], .unsupported, Date())
                 }
             }
@@ -431,6 +440,7 @@ extension HelioStrapBLEReader: CBCentralManagerDelegate {
                 p.delegate = self
                 if p.state == .connected {
                     self.onConnectionStateChanged?(.connected)
+                    self.startStaleHrWatchdog()
                     p.discoverServices([
                         Self.heartRateServiceUUID,
                         Self.batteryServiceUUID,
@@ -467,7 +477,8 @@ extension HelioStrapBLEReader: CBCentralManagerDelegate {
             self.publishDiscoveredList()
 
             if let savedId = self.savedPeripheralUUID, savedId == peripheral.identifier,
-               !self.userInitiatedDisconnect, self.activePeripheral?.state != .connected {
+               !self.userInitiatedDisconnect,
+               self.activePeripheral?.state != .connected && self.activePeripheral?.state != .connecting {
                 self.connect(peripheral: peripheral, isAutoReconnect: true)
             }
         }
@@ -510,9 +521,14 @@ extension HelioStrapBLEReader: CBCentralManagerDelegate {
 
     nonisolated func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         let errDesc = error?.localizedDescription
+        let disconnectedId = peripheral.identifier
         MainActor.assumeIsolated {
+            // Ignore stale disconnect callbacks from a previously swapped-out peripheral!
+            guard self.activePeripheral == nil || self.activePeripheral?.identifier == disconnectedId else { return }
+            self.activePeripheral = nil
             self.staleHrWatchdogTask?.cancel()
             self.staleHrWatchdogTask = nil
+            self.staleHrNotified = false
             self.onLiveHeartRate?(nil, [], .unsupported, Date())
             if self.userInitiatedDisconnect {
                 self.onConnectionStateChanged?(.idle)
@@ -585,6 +601,7 @@ extension HelioStrapBLEReader: CBPeripheralDelegate {
                     : HelioStrapBleClassifier.filterValidRrIntervals(parsed.rr)
                 if cleanHr != nil {
                     self.lastHrReceivedAt = now
+                    self.staleHrNotified = false
                 }
                 self.onLiveHeartRate?(cleanHr, cleanRr, parsed.contact, now)
             } else if uuid == Self.batteryLevelUUID, let pct = bytes.first {

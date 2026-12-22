@@ -376,10 +376,10 @@ struct LiveStrengthVbtScreen: View {
         BevelCard(cornerRadius: 18) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
-                    Image(systemName: "sparkles")
+                    Image(systemName: store.isAIEnabled ? "sparkles" : "figure.strengthtraining.traditional")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(BevelColors.periwinkleStart)
-                    Text("EJERCICIO LIBRE CON IA Y CARGA")
+                        .foregroundColor(store.isAIEnabled ? BevelColors.periwinkleStart : BevelColors.emeraldEnd)
+                    Text(store.isAIEnabled ? "EJERCICIO LIBRE CON IA Y CARGA" : "EJERCICIO Y CARGA")
                         .font(ImprovingFont.microLabel(10.5))
                         .foregroundColor(BevelColors.textMuted)
                     Spacer()
@@ -417,32 +417,34 @@ struct LiveStrengthVbtScreen: View {
                         .padding(11)
                         .background(RoundedRectangle(cornerRadius: 11).fill(BevelColors.cardSubtle))
 
-                    Button {
-                        AppHaptics.selection()
-                        live.interpretExerciseWithAI(query: exerciseInput, store: store, forceRefresh: true)
-                        exerciseInput = live.selectedExerciseName
-                        weightInput = live.selectedWeightKg
-                    } label: {
-                        HStack(spacing: 4) {
-                            if live.isInterpretingExerciseWithAI {
-                                ProgressView()
-                                    .scaleEffect(0.75)
-                                    .tint(.white)
-                            } else {
-                                Image(systemName: "sparkles")
-                                    .font(.system(size: 12, weight: .bold))
+                    if store.isAIEnabled {
+                        Button {
+                            AppHaptics.selection()
+                            live.interpretExerciseWithAI(query: exerciseInput, store: store, forceRefresh: true)
+                            exerciseInput = live.selectedExerciseName
+                            weightInput = live.selectedWeightKg
+                        } label: {
+                            HStack(spacing: 4) {
+                                if live.isInterpretingExerciseWithAI {
+                                    ProgressView()
+                                        .scaleEffect(0.75)
+                                        .tint(.white)
+                                } else {
+                                    Image(systemName: "sparkles")
+                                        .font(.system(size: 12, weight: .bold))
+                                }
+                                Text(live.isInterpretingExerciseWithAI ? "…" : "IA")
+                                    .font(ImprovingFont.caption(12))
+                                    .fontWeight(.bold)
                             }
-                            Text(live.isInterpretingExerciseWithAI ? "…" : "IA")
-                                .font(ImprovingFont.caption(12))
-                                .fontWeight(.bold)
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 11)
+                            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.periwinkleStart))
                         }
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 11)
-                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.periwinkleStart))
+                        .buttonStyle(.plain)
+                        .disabled(exerciseInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || live.isInterpretingExerciseWithAI)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(exerciseInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || live.isInterpretingExerciseWithAI)
                 }
 
                 // AI Biomechanical Profile Readout (Detected muscles, bilateral mode, MVT, cue)
@@ -1299,9 +1301,10 @@ struct LiveStrengthVbtScreen: View {
             _ = live.finishAndSaveWorkout(into: store)
             onClose()
         } label: {
+            let totalSetsToSave = live.totalCompletedSetsCount + (live.currentSetReps.isEmpty ? 0 : 1)
             let label = live.targetWorkoutIdToAttach != nil
-                ? "Guardar series en este entrenamiento (\(live.totalCompletedSetsCount))"
-                : "Finalizar y guardar entreno (\(live.totalCompletedSetsCount) series)"
+                ? "Guardar series en este entrenamiento (\(totalSetsToSave))"
+                : "Finalizar y guardar entreno (\(totalSetsToSave) \(totalSetsToSave == 1 ? "serie" : "series"))"
             Text(label)
                 .font(ImprovingFont.cardTitle(15))
                 .foregroundColor(.white)
@@ -1427,6 +1430,9 @@ struct LiveStrengthVbtScreen: View {
 
     private func formatClockMMSS(_ sec: Int) -> String {
         let s = max(sec, 0)
+        if s >= 3600 {
+            return String(format: "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
+        }
         return String(format: "%02d:%02d", s / 60, s % 60)
     }
 }
@@ -1449,7 +1455,7 @@ private struct LiveVbtPhaseCanvas: View {
                 var grid = Path()
                 grid.move(to: CGPoint(x: padX, y: y))
                 grid.addLine(to: CGPoint(x: padX + w, y: y))
-                ctx.stroke(grid, with: .color(.white.opacity(0.07)), style: StrokeStyle(lineWidth: 0.7, dash: [4, 4]))
+                ctx.stroke(grid, with: .color(BevelColors.divider), style: StrokeStyle(lineWidth: 0.7, dash: [4, 4]))
             }
 
             guard points.count >= 2 else { return }
@@ -1494,7 +1500,7 @@ private struct LiveVbtPhaseCanvas: View {
             if let lastPt = points.indices.last {
                 let c = pointXY(index: lastPt)
                 let dot = Path(ellipseIn: CGRect(x: c.x - 4, y: c.y - 4, width: 8, height: 8))
-                ctx.fill(dot, with: .color(.white))
+                ctx.fill(dot, with: .color(BevelColors.textPrimary))
             }
         }
     }
@@ -1562,7 +1568,7 @@ private struct LoadVelocityProfileCanvas: View {
             for pt in estimate.points {
                 let c = xy(load: pt.loadKg, vel: pt.bestVelMs)
                 let dot = Path(ellipseIn: CGRect(x: c.x - 4, y: c.y - 4, width: 8, height: 8))
-                ctx.fill(dot, with: .color(.white))
+                ctx.fill(dot, with: .color(BevelColors.textPrimary))
                 ctx.stroke(dot, with: .color(BevelColors.skyBlue), lineWidth: 1.8)
             }
         }
@@ -1665,9 +1671,14 @@ struct CompletedSetVbtDetailSheet: View {
                                 .padding(.vertical, 4)
                                 .background(Capsule().fill(BevelColors.greenSoftBg))
                         }
-                        if onUpdateSet != nil {
+                        if let onUpdateSet {
                             Button {
-                                AppHaptics.selection()
+                                if isEditingValues {
+                                    AppHaptics.success()
+                                    onUpdateSet(draftWeightKg, draftReps)
+                                } else {
+                                    AppHaptics.selection()
+                                }
                                 withAnimation(.easeInOut(duration: 0.2)) {
                                     isEditingValues.toggle()
                                 }
@@ -1863,15 +1874,16 @@ struct CompletedSetVbtDetailSheet: View {
                         if let idx = scrubbedIndex, samples.count > 1, samples.indices.contains(idx) {
                             let x = 10 + max(geo.size.width - 20, 1) * CGFloat(idx) / CGFloat(samples.count - 1)
                             Rectangle()
-                                .fill(Color.white.opacity(0.65))
+                                .fill(BevelColors.textPrimary.opacity(0.65))
                                 .frame(width: 1.2)
                                 .position(x: x, y: geo.size.height / 2)
                         }
                     }
                     .contentShape(Rectangle())
                     .gesture(
-                        DragGesture(minimumDistance: 0)
+                        DragGesture(minimumDistance: 12)
                             .onChanged { val in
+                                guard abs(val.translation.width) >= abs(val.translation.height) * 0.65 else { return }
                                 let frac = min(max((val.location.x - 10) / max(geo.size.width - 20, 1), 0), 1)
                                 scrubbedIndex = min(max(Int((frac * Double(samples.count - 1)).rounded()), 0), samples.count - 1)
                             }

@@ -325,14 +325,25 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     }
 
     func togglePause() {
-        guard let session else { return }
+        guard let session, !isFinishing else { return }
         if isPaused {
             session.resume()
             isPaused = false
+            startImuMotionCaptureIfStrength()
+            if isStrengthMode && !activeSessionId.isEmpty {
+                watchStore?.sendLiveWorkoutTelemetry(buildCurrentLivePayload())
+            }
             WKInterfaceDevice.current().play(.start)
         } else {
             session.pause()
             isPaused = true
+            if motionManager.isDeviceMotionActive {
+                motionManager.stopDeviceMotionUpdates()
+            }
+            motionBuffer.clear()
+            if isStrengthMode && !activeSessionId.isEmpty {
+                watchStore?.sendLiveWorkoutTelemetry(buildCurrentLivePayload())
+            }
             WKInterfaceDevice.current().play(.stop)
         }
     }
@@ -419,7 +430,8 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         let finalKcal = max(activeKcal, durationMin * 5)
         let title = workoutTitle
         let setsCopy = completedSets
-        let sendStrength = isStrengthMode && !setsCopy.isEmpty
+        // Keep strength sessions routed through the strength logger even if user didn't tap sets on wrist!
+        let sendStrength = isStrengthMode
         let avgHr = hrSampleCount > 0 ? Int((hrSampleSum / Double(hrSampleCount)).rounded()) : liveHrBpm
         let distCopy: Double? = distanceKm > 0.02 ? distanceKm : nil
 
@@ -464,6 +476,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
     }
 
     func discardWorkout() {
+        guard !isFinishing else { return }
         stopRestTimer()
         stopLivePhoneStreaming(notifyEnded: true)
         showRpeSheet = false
@@ -545,6 +558,18 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         )
     }
 
+    private func startImuMotionCaptureIfStrength() {
+        guard isStrengthMode, !isPaused, motionManager.isDeviceMotionAvailable else { return }
+        if motionManager.isDeviceMotionActive { return }
+        motionBuffer.clear()
+        motionManager.deviceMotionUpdateInterval = 1.0 / 100.0
+        let ring = motionBuffer
+        motionManager.startDeviceMotionUpdates(to: motionQueue) { dm, _ in
+            guard let dm else { return }
+            ring.appendFrom100Hz(dm)
+        }
+    }
+
     private func startLivePhoneStreaming() {
         stopLivePhoneStreaming(notifyEnded: false)
         guard isStrengthMode else {
@@ -555,21 +580,24 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
         watchStore?.sendLiveWorkoutStarted(buildCurrentLivePayload())
 
         // 2. Start true 100 Hz CoreMotion IMU capture for 200 Hz Bilateral Fusion (WHOOP 100 Hz + Watch 100 Hz)
-        if motionManager.isDeviceMotionAvailable {
-            motionBuffer.clear()
-            motionManager.deviceMotionUpdateInterval = 1.0 / 100.0
-            let ring = motionBuffer
-            motionManager.startDeviceMotionUpdates(to: motionQueue) { dm, _ in
-                guard let dm else { return }
-                ring.appendFrom100Hz(dm)
-            }
-        }
+        startImuMotionCaptureIfStrength()
 
         // 3. Stream live HR/Kcal/Zone + compact binary-packed 100 Hz IMU batches every 0.45 s (~630 B/packet)
         telemetryBroadcastTask = Task { @MainActor [weak self] in
+            var pausedTicks = 0
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 450_000_000)
                 guard let self, self.isActive else { break }
+                if self.isPaused {
+                    // While paused: do NOT stream 100 Hz IMU or hammer iPhone ActivityKit; send a light keepalive every ~5s
+                    pausedTicks += 1
+                    if pausedTicks >= 11 {
+                        pausedTicks = 0
+                        self.watchStore?.sendLiveWorkoutTelemetry(self.buildCurrentLivePayload())
+                    }
+                    continue
+                }
+                pausedTicks = 0
                 let batch = self.motionBuffer.drain()
                 let encoded = batch.isEmpty ? nil : WatchPackedImuCodec.encode(batch)
                 let payload = self.buildCurrentLivePayload(

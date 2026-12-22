@@ -17,9 +17,9 @@ private struct ResolvedWidgetMacros {
     let hasData: Bool
 
     static func from(_ snap: ImprovingWatchSnapshot?) -> ResolvedWidgetMacros {
-        guard let snap, !snap.isStale() else {
+        guard let snap else {
             return ResolvedWidgetMacros(
-                consumedKcal: 0, goalKcal: max(snap?.caloriesGoal ?? 0, 0), weeklyKcal7d: [0, 0, 0, 0, 0, 0, 0],
+                consumedKcal: 0, goalKcal: 0, weeklyKcal7d: [0, 0, 0, 0, 0, 0, 0],
                 fatG: 0, fatGoalG: 0, carbsG: 0, carbsGoalG: 0, proteinG: 0, proteinGoalG: 0,
                 score: nil, hasData: false
             )
@@ -75,7 +75,7 @@ struct ImprovingCaloriesWidgetView: View {
 
     var body: some View {
         let m = ResolvedWidgetMacros.from(entry.freshSnapshot)
-        let pctText = m.hasData ? "\(min(m.kcalPct, 100))" : "—"
+        let pctText = m.hasData ? "\(m.kcalPct)" : "—"
 
         Group {
             switch family {
@@ -317,7 +317,7 @@ struct ImprovingNutritionScoreWidgetView: View {
                         .tint(LinearGradient(colors: [WatchWidgetPalette.nutritionPink, WatchWidgetPalette.nutritionPeriwinkle], startPoint: .leading, endPoint: .trailing))
                     }
             case .accessoryInline:
-                Text(m.score.map { "Nutrición \($0)/100" } ?? "Nutrición bloqueada")
+                Text(m.score.map { "Nutrición \($0)/100" } ?? (m.hasData ? "Nutrición bloqueada" : "Nutrición —"))
             default:
                 SegmentedRadialGauge(
                     value: m.score,

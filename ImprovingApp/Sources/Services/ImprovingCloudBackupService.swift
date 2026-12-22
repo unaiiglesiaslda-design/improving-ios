@@ -37,6 +37,7 @@ enum ImprovingCloudBackupError: LocalizedError {
     case decompressionFailed
     case cloudUnavailable
     case remoteVaultNotFound
+    case missingVaultKey
 
     var errorDescription: String? {
         switch self {
@@ -48,6 +49,8 @@ enum ImprovingCloudBackupError: LocalizedError {
             return "No hay ningún destino de iCloud configurado todavía."
         case .remoteVaultNotFound:
             return "Todavía no existe ninguna copia cifrada en tu carpeta de iCloud."
+        case .missingVaultKey:
+            return "No se encontró todavía tu clave de cifrado en el Llavero de iCloud. Comprueba que Llavero de iCloud esté activo y espera unos segundos, o restaura desde una copia .improvingbak."
         }
     }
 }
@@ -67,10 +70,17 @@ enum ImprovingCloudBackupService {
 
     // MARK: - 1. AES-256-GCM + LZFSE Envelope Encryption (Pure & Testable)
 
+    static func loadExistingVaultKey() -> SymmetricKey? {
+        guard let raw = KeychainSecretStore.loadSynchronizableData(account: vaultKeyAccount),
+              raw.count == 32 else {
+            return nil
+        }
+        return SymmetricKey(data: raw)
+    }
+
     static func loadOrCreateVaultKey() -> SymmetricKey {
-        if let raw = KeychainSecretStore.loadSynchronizableData(account: vaultKeyAccount),
-           raw.count == 32 {
-            return SymmetricKey(data: raw)
+        if let existing = loadExistingVaultKey() {
+            return existing
         }
         let fresh = SymmetricKey(size: .bits256)
         let raw = fresh.withUnsafeBytes { Data($0) }
@@ -257,7 +267,11 @@ enum ImprovingCloudBackupService {
             guard let data = readData else {
                 return .failure(ImprovingCloudBackupError.remoteVaultNotFound)
             }
-            let key = loadOrCreateVaultKey()
+            // Read-only key lookup on download: NEVER overwrite iCloud Keychain with a fresh random key
+            // when the device hasn't finished syncing Keychain yet!
+            guard let key = loadExistingVaultKey() else {
+                return .failure(ImprovingCloudBackupError.missingVaultKey)
+            }
             let snap = try decryptSnapshot(from: data, using: key)
             return .success(snap)
         } catch {
@@ -269,7 +283,8 @@ enum ImprovingCloudBackupService {
 
     static func mergeSnapshots(
         local: ImprovingStore.PersistedSnapshot,
-        remote: ImprovingStore.PersistedSnapshot
+        remote: ImprovingStore.PersistedSnapshot,
+        preferRemoteSettings: Bool = false
     ) -> ImprovingStore.PersistedSnapshot {
         var merged = local
         merged.hasImportedOrPairedRealData = local.hasImportedOrPairedRealData || remote.hasImportedOrPairedRealData
@@ -285,13 +300,23 @@ enum ImprovingCloudBackupService {
         }
         merged.realHistory = bio
 
-        // 2. Merge WHOOP 5-min sensor caches (keep day with more bins)
+        // 2. Merge WHOOP 5-min sensor caches at bin granularity so disjoint bins from two devices are both preserved!
         var wCache = local.whoopSensorCacheByDate ?? [:]
         for (iso, rCache) in (remote.whoopSensorCacheByDate ?? [:]) {
-            if let lCache = wCache[iso] {
-                if rCache.binsByMinute.count > lCache.binsByMinute.count {
-                    wCache[iso] = rCache
+            if var lCache = wCache[iso] {
+                for (minKey, rBin) in rCache.binsByMinute {
+                    if let lBin = lCache.binsByMinute[minKey] {
+                        let rScore = rBin.hrSampleCount + rBin.rrBeatCount + (rBin.spo2SampleCount > 0 ? 1 : 0) + (rBin.skinTempSampleCount > 0 ? 1 : 0)
+                        let lScore = lBin.hrSampleCount + lBin.rrBeatCount + (lBin.spo2SampleCount > 0 ? 1 : 0) + (lBin.skinTempSampleCount > 0 ? 1 : 0)
+                        if rScore > lScore {
+                            lCache.binsByMinute[minKey] = rBin
+                        }
+                    } else {
+                        lCache.binsByMinute[minKey] = rBin
+                    }
                 }
+                lCache.lastUpdatedEpoch = max(lCache.lastUpdatedEpoch, rCache.lastUpdatedEpoch)
+                wCache[iso] = lCache
             } else {
                 wCache[iso] = rCache
             }
@@ -398,7 +423,29 @@ enum ImprovingCloudBackupService {
         if merged.personalVagalResonanceRpm == nil {
             merged.personalVagalResonanceRpm = remote.personalVagalResonanceRpm
         }
-        merged.coachThreads = Array(unionById(local.coachThreads ?? [], remote.coachThreads ?? [], id: \.id).prefix(30))
+        // Merge Coach threads AND merge individual messages by id inside shared threads so neither device loses replies
+        var mergedThreads: [CoachChatThread] = []
+        var threadIdxById: [String: Int] = [:]
+        for t in (local.coachThreads ?? []) {
+            threadIdxById[t.id] = mergedThreads.count
+            mergedThreads.append(t)
+        }
+        for rt in (remote.coachThreads ?? []) {
+            if let idx = threadIdxById[rt.id] {
+                var lt = mergedThreads[idx]
+                lt.messages = unionById(lt.messages, rt.messages, id: \.id)
+                if lt.title.isEmpty && !rt.title.isEmpty { lt.title = rt.title }
+                if rt.dateIso > lt.dateIso { lt.dateIso = rt.dateIso }
+                if !rt.updatedAtLabel.isEmpty && rt.messages.count > mergedThreads[idx].messages.count {
+                    lt.updatedAtLabel = rt.updatedAtLabel
+                }
+                mergedThreads[idx] = lt
+            } else {
+                threadIdxById[rt.id] = mergedThreads.count
+                mergedThreads.append(rt)
+            }
+        }
+        merged.coachThreads = Array(mergedThreads.prefix(30))
 
         var memSet = Set(local.coachMemoryNotes ?? [])
         var mems = local.coachMemoryNotes ?? []
@@ -439,9 +486,62 @@ enum ImprovingCloudBackupService {
             merged.coachEpisodes = Array(epById.values.sorted { $0.updatedAtEpoch > $1.updatedAtEpoch }.prefix(12))
         }
 
-        // If local profile never completed onboarding, inherit remote profile cleanly
-        if !local.userProfile.onboardingCompleted && remote.userProfile.onboardingCompleted {
+        // Inherit remote profile & user preferences cleanly on new-device restores or when local settings are empty/default
+        let localLooksFresh = preferRemoteSettings
+            || !local.userProfile.onboardingCompleted
+            || (local.realHistory.isEmpty && local.mealsByDate.isEmpty && local.userProfile.fullName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+        if localLooksFresh && remote.userProfile.onboardingCompleted {
             merged.userProfile = remote.userProfile
+        } else if merged.userProfile.fullName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && !remote.userProfile.fullName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            merged.userProfile = remote.userProfile
+        }
+
+        if merged.customNutritionGoals == nil { merged.customNutritionGoals = remote.customNutritionGoals }
+        if merged.activeGoalEventPlan == nil { merged.activeGoalEventPlan = remote.activeGoalEventPlan }
+        if (merged.weatherCityName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true),
+           let rCity = remote.weatherCityName, !rCity.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            merged.weatherCityName = rCity
+        }
+        if (merged.googleCalendarIcsUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true),
+           let rIcs = remote.googleCalendarIcsUrl, !rIcs.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            merged.googleCalendarIcsUrl = rIcs
+        }
+
+        if localLooksFresh {
+            if let rGoals = remote.customNutritionGoals { merged.customNutritionGoals = rGoals }
+            if let rCycle = remote.cycleTrackingSettings { merged.cycleTrackingSettings = rCycle }
+            if let rPlan = remote.activeGoalEventPlan { merged.activeGoalEventPlan = rPlan }
+            if let rGlobal = remote.globalGoalMode { merged.globalGoalMode = rGlobal }
+            if let rDeload = remote.autoDeloadModeActive { merged.autoDeloadModeActive = rDeload }
+            if let rDyn = remote.dynamicStrainNutritionEnabled { merged.dynamicStrainNutritionEnabled = rDyn }
+            if let rNotif = remote.notificationSettings { merged.notificationSettings = rNotif }
+            merged.smartAlarmEnabled = remote.smartAlarmEnabled
+            merged.wakeOffsetMinutes = remote.wakeOffsetMinutes
+            merged.sleepGoalPct = remote.sleepGoalPct
+            if let rLayout = remote.homeLayout { merged.homeLayout = rLayout }
+            if !remote.visibleTabs.isEmpty { merged.visibleTabs = remote.visibleTabs }
+            if let rHrv = remote.hrvCalculationMethod { merged.hrvCalculationMethod = rHrv }
+            if let rMindful = remote.useMindfulMorningHrv { merged.useMindfulMorningHrv = rMindful }
+            if let rFusion = remote.dualSensorFusionMode { merged.dualSensorFusionMode = rFusion }
+            if let rAutoSw = remote.autoSensorModeSwitchingEnabled { merged.autoSensorModeSwitchingEnabled = rAutoSw }
+            if let rTone = remote.coachPersonalityTone { merged.coachPersonalityTone = rTone }
+            if let rDetail = remote.coachDetailLevel { merged.coachDetailLevel = rDetail }
+            if let rEngine = remote.coachAIEngine { merged.coachAIEngine = rEngine }
+            if let rVoice = remote.voiceReadoutAutoEnabled { merged.voiceReadoutAutoEnabled = rVoice }
+            if let rCalEn = remote.calendarSyncEnabled { merged.calendarSyncEnabled = rCalEn }
+            if let rCalPriv = remote.calendarPrivacyMode { merged.calendarPrivacyMode = rCalPriv }
+            if let rCalIds = remote.selectedCalendarIds { merged.selectedCalendarIds = rCalIds }
+            if let rCalWrites = remote.calendarAllowCoachWrites { merged.calendarAllowCoachWrites = rCalWrites }
+            if let rCalEmpty = remote.calendarSelectionExplicitlyEmpty { merged.calendarSelectionExplicitlyEmpty = rCalEmpty }
+            if let rModel = remote.preferredWhoopModelRaw { merged.preferredWhoopModelRaw = rModel }
+            if let rWhoopBr = remote.whoopBroadcastHrEnabled { merged.whoopBroadcastHrEnabled = rWhoopBr }
+            if let rWhoopAl = remote.whoopFirmwareAlarmSyncEnabled { merged.whoopFirmwareAlarmSyncEnabled = rWhoopAl }
+            if let rWhoopHp = remote.whoopWorkoutHapticsEnabled { merged.whoopWorkoutHapticsEnabled = rWhoopHp }
+            if let rDlmo = remote.whoopCircadianDlmoHapticEnabled { merged.whoopCircadianDlmoHapticEnabled = rDlmo }
+            if let rPlace = remote.whoopWearPlacementMode { merged.whoopWearPlacementMode = rPlace }
+            merged.isDarkMode = remote.isDarkMode
         }
         return merged
     }

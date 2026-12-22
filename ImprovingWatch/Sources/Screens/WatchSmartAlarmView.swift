@@ -156,14 +156,15 @@ struct WatchSmartAlarmView: View {
                             .font(.system(size: 12.5, weight: .bold, design: .rounded))
                             .foregroundColor(WatchPalette.recoveryGreen)
                     }
-                    Text(countdownText(to: alarmManager.armedState.windowStartDate ?? target))
-                        .font(.system(size: 10.5, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundColor(WatchPalette.textSecondary)
+                    TimelineView(.periodic(from: .now, by: 30)) { ctx in
+                        Text(countdownText(to: alarmManager.armedState.windowStartDate ?? target, now: ctx.date))
+                            .font(.system(size: 10.5, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(WatchPalette.textSecondary)
+                    }
 
                     Button(role: .destructive) {
                         alarmManager.disarm()
-                        alarmManager.cancelLightsOut()
                     } label: {
                         Text("Detener")
                             .font(.system(size: 15, weight: .bold, design: .rounded))
@@ -311,8 +312,8 @@ struct WatchSmartAlarmView: View {
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(WatchPalette.cardSurface))
     }
 
-    private func countdownText(to date: Date) -> String {
-        let sec = max(Int(date.timeIntervalSinceNow), 0)
+    private func countdownText(to date: Date, now: Date = Date()) -> String {
+        let sec = max(Int(date.timeIntervalSince(now)), 0)
         if sec <= 5 { return "Ventana activa ahora" }
         let h = sec / 3600
         let m = (sec % 3600) / 60
@@ -349,10 +350,12 @@ struct WatchSmartAlarmRingingView: View {
                 .font(.system(size: 28))
                 .foregroundColor(WatchPalette.strainAmber)
 
-            Text(Date(), style: .time)
-                .font(.system(size: 34, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundColor(.white)
+            TimelineView(.periodic(from: .now, by: 15)) { ctx in
+                Text(ctx.date, style: .time)
+                    .font(.system(size: 34, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(.white)
+            }
 
             Text(reasonText)
                 .font(.system(size: 11, weight: .semibold, design: .rounded))
@@ -404,71 +407,68 @@ private struct WatchAlarmTimePickerSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 8) {
-                    HStack(spacing: 4) {
-                        Picker("Hora", selection: $hour) {
-                            ForEach(0..<24, id: \.self) { h in
-                                Text(String(format: "%02d", h))
-                                    .font(.system(size: 20, weight: .bold, design: .rounded))
-                                    .monospacedDigit()
-                                    .tag(h)
-                            }
+            VStack(spacing: 6) {
+                HStack(spacing: 4) {
+                    Picker("Hora", selection: $hour) {
+                        ForEach(0..<24, id: \.self) { h in
+                            Text(String(format: "%02d", h))
+                                .font(.system(size: 19, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .tag(h)
                         }
-                        .labelsHidden()
-                        .pickerStyle(.wheel)
-                        .frame(height: 66)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.wheel)
+                    .frame(height: 54)
 
-                        Text(":")
-                            .font(.system(size: 20, weight: .bold, design: .rounded))
-                            .foregroundColor(WatchPalette.textSecondary)
+                    Text(":")
+                        .font(.system(size: 19, weight: .bold, design: .rounded))
+                        .foregroundColor(WatchPalette.textSecondary)
 
-                        Picker("Min", selection: $minute) {
-                            ForEach(0..<60, id: \.self) { m in
-                                Text(String(format: "%02d", m))
-                                    .font(.system(size: 20, weight: .bold, design: .rounded))
-                                    .monospacedDigit()
-                                    .tag(m)
-                            }
+                    Picker("Min", selection: $minute) {
+                        ForEach(0..<60, id: \.self) { m in
+                            Text(String(format: "%02d", m))
+                                .font(.system(size: 19, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .tag(m)
                         }
-                        .labelsHidden()
-                        .pickerStyle(.wheel)
-                        .frame(height: 66)
                     }
-                    .padding(.horizontal, 4)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(WatchPalette.cardSurface))
-
-                    HStack(spacing: 6) {
-                        Button("-15m") { shiftMinutes(-15) }
-                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                            .buttonStyle(.bordered)
-                        Button("-5m") { shiftMinutes(-5) }
-                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                            .buttonStyle(.bordered)
-                        Button("+5m") { shiftMinutes(5) }
-                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                            .buttonStyle(.bordered)
-                        Button("+15m") { shiftMinutes(15) }
-                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                            .buttonStyle(.bordered)
-                    }
-
-                    Button {
-                        WKInterfaceDevice.current().play(.success)
-                        onSave(hour, minute)
-                        dismiss()
-                    } label: {
-                        Text("Guardar \(String(format: "%02d:%02d", hour, minute))")
-                            .font(.system(size: 14, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(WatchPalette.sleepIndigo)
+                    .labelsHidden()
+                    .pickerStyle(.wheel)
+                    .frame(height: 54)
                 }
                 .padding(.horizontal, 4)
-                .padding(.bottom, 8)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(WatchPalette.cardSurface))
+
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 4) {
+                    Button("-15m") { shiftMinutes(-15) }
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .buttonStyle(.bordered)
+                    Button("+15m") { shiftMinutes(15) }
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .buttonStyle(.bordered)
+                    Button("-5m") { shiftMinutes(-5) }
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .buttonStyle(.bordered)
+                    Button("+5m") { shiftMinutes(5) }
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .buttonStyle(.bordered)
+                }
+
+                Button {
+                    WKInterfaceDevice.current().play(.success)
+                    onSave(hour, minute)
+                    dismiss()
+                } label: {
+                    Text("Guardar \(String(format: "%02d:%02d", hour, minute))")
+                        .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(WatchPalette.sleepIndigo)
             }
+            .padding(.horizontal, 4)
             .navigationTitle("Hora límite")
             .navigationBarTitleDisplayMode(.inline)
         }

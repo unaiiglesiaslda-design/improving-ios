@@ -822,7 +822,7 @@ struct RectangularTimelineChartView: View {
                         .font(.system(size: 8.5, weight: .semibold, design: .rounded))
                         .foregroundColor(WatchWidgetPalette.subtleWhite)
                     Spacer(minLength: 0)
-                    if let lv = liveVal, !filtered.isEmpty {
+                    if let lv = liveVal {
                         Text("\(lv)")
                             .font(.system(size: 10.5, weight: .bold, design: .rounded))
                             .monospacedDigit()
@@ -835,20 +835,38 @@ struct RectangularTimelineChartView: View {
                 }
                 .frame(width: 19)
             }
+            .overlay {
+                if filtered.isEmpty {
+                    Text("Sin datos")
+                        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                        .foregroundColor(WatchWidgetPalette.mutedWhite)
+                        .padding(.trailing, 20)
+                }
+            }
 
-            // Bottom subtle green recharge track in Energy All-Day (Photo 10)
+            // Bottom subtle green recharge track projected into the visible window [windowStartMin, windowEndMin]
             if isEnergyMode && !filtered.isEmpty {
                 GeometryReader { geo in
                     let w = max(geo.size.width - 22, 1)
+                    let projectedSpans: [(x0: CGFloat, width: CGFloat)] = rechargeSpans.prefix(4).compactMap { sp in
+                        let spanStartMin = sp.startFrac * 1440.0
+                        let spanEndMin = sp.endFrac * 1440.0
+                        let clippedStart = max(spanStartMin, Double(windowStartMin))
+                        let clippedEnd = min(spanEndMin, Double(windowEndMin))
+                        guard clippedEnd > clippedStart else { return nil }
+                        let f0 = min(max((clippedStart - Double(windowStartMin)) / spanMin, 0.0), 1.0)
+                        let f1 = min(max((clippedEnd - Double(windowStartMin)) / spanMin, f0), 1.0)
+                        let x0 = w * CGFloat(f0)
+                        let sw = min(max(w * CGFloat(f1 - f0), 4), max(w - x0, 0))
+                        return sw > 0.5 ? (x0, sw) : nil
+                    }
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.white.opacity(0.12)).frame(width: w, height: 2.5)
-                        ForEach(Array(rechargeSpans.prefix(4).enumerated()), id: \.offset) { _, sp in
-                            let x0 = w * CGFloat(min(max(sp.startFrac, 0), 1))
-                            let sw = max(w * CGFloat(max(sp.endFrac - sp.startFrac, 0.04)), 6)
+                        ForEach(Array(projectedSpans.enumerated()), id: \.offset) { _, seg in
                             Capsule()
                                 .fill(renderingMode == .fullColor ? WatchWidgetPalette.energyHigh.opacity(0.55) : Color.white.opacity(0.45))
-                                .frame(width: min(sw, w - x0), height: 2.5)
-                                .offset(x: x0)
+                                .frame(width: seg.width, height: 2.5)
+                                .offset(x: seg.x0)
                                 .widgetAccentable()
                         }
                     }
@@ -902,7 +920,8 @@ struct RectangularWeeklyCaloriesBarView: View {
         GeometryReader { geo in
             let w = geo.size.width
             let h = geo.size.height
-            let goalY = h * CGFloat(1.0 - goalFrac)
+            let barAreaH = max(h * 0.86, 1)
+            let goalY = max(min((h - 1.0) - barAreaH * CGFloat(goalFrac), h - 8.0), 8.0)
 
             ZStack(alignment: .bottomLeading) {
                 // 7 vertical bars (past 6 muted, today bright lavender)

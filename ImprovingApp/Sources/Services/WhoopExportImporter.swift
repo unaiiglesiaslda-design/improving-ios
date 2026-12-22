@@ -45,6 +45,13 @@ enum WhoopExportImporter {
         }
 
         let whoopRes = namedCsvs.isEmpty ? nil : parseNamedCsvs(namedCsvs)
+        // If a non-ZIP file (e.g. generic .csv or extensionless Shortcuts/Health Auto Export file) had no WHOOP CSV columns,
+        // fall back to ShortcutsHealthSyncImporter so valid inbox sync files are never rejected!
+        if (whoopRes?.days.isEmpty ?? true) && !whoopUrls.isEmpty {
+            for u in whoopUrls where !u.lastPathComponent.lowercased().hasSuffix(".zip") {
+                shortcutsUrls.append(u)
+            }
+        }
         var merged: [String: RealBiometricDaySummary] = [:]
         var parsedFiles: [String] = []
         var totalWorkouts = 0

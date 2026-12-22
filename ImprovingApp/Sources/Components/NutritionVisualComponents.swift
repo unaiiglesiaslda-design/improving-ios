@@ -183,9 +183,9 @@ private struct ForkCutlerySilhouette: View {
     var body: some View {
         Canvas { ctx, sz in
             let grad = Gradient(colors: [
-                Color.white.opacity(BevelColors.isDarkMode ? 0.30 : 0.24),
-                Color.white.opacity(BevelColors.isDarkMode ? 0.18 : 0.14),
-                Color.white.opacity(BevelColors.isDarkMode ? 0.24 : 0.18)
+                BevelColors.textPrimary.opacity(BevelColors.isDarkMode ? 0.30 : 0.22),
+                BevelColors.textPrimary.opacity(BevelColors.isDarkMode ? 0.18 : 0.13),
+                BevelColors.textPrimary.opacity(BevelColors.isDarkMode ? 0.24 : 0.17)
             ])
             let fill = GraphicsContext.Shading.linearGradient(grad, startPoint: .zero, endPoint: CGPoint(x: 0, y: sz.height))
 
@@ -219,9 +219,9 @@ private struct KnifeCutlerySilhouette: View {
     var body: some View {
         Canvas { ctx, sz in
             let grad = Gradient(colors: [
-                Color.white.opacity(BevelColors.isDarkMode ? 0.30 : 0.24),
-                Color.white.opacity(BevelColors.isDarkMode ? 0.18 : 0.14),
-                Color.white.opacity(BevelColors.isDarkMode ? 0.24 : 0.18)
+                BevelColors.textPrimary.opacity(BevelColors.isDarkMode ? 0.30 : 0.22),
+                BevelColors.textPrimary.opacity(BevelColors.isDarkMode ? 0.18 : 0.13),
+                BevelColors.textPrimary.opacity(BevelColors.isDarkMode ? 0.24 : 0.17)
             ])
             let fill = GraphicsContext.Shading.linearGradient(grad, startPoint: .zero, endPoint: CGPoint(x: 0, y: sz.height))
 

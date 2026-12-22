@@ -8,6 +8,7 @@ struct HomeLayoutEditorSheet: View {
     let onClose: () -> Void
 
     @State private var activeTab: Int = 0
+    @State private var showResetHomeLayoutConfirm: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -154,7 +155,7 @@ struct HomeLayoutEditorSheet: View {
 
                     Button {
                         UISelectionFeedbackGenerator().selectionChanged()
-                        store.resetHomeLayout()
+                        showResetHomeLayoutConfirm = true
                     } label: {
                         Text("Restaurar orden y tarjetas por defecto")
                             .font(ImprovingFont.caption(13))
@@ -167,7 +168,17 @@ struct HomeLayoutEditorSheet: View {
                 .padding(16)
             }
             .background(BevelColors.canvas)
-        .scrollDismissesKeyboard(.interactively)
+            .scrollDismissesKeyboard(.interactively)
+            .confirmationDialog(
+                "¿Restaurar el diseño por defecto de Inicio?",
+                isPresented: $showResetHomeLayoutConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Restaurar diseño", role: .destructive) {
+                    store.resetHomeLayout()
+                }
+                Button("Cancelar", role: .cancel) {}
+            }
             .navigationTitle("Editar Inicio")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -245,7 +256,7 @@ struct AllCategoriesDirectoryScreen: View {
                 DirectoryRow(id: "v_sleep_need", title: "Necesidad de sueño y Alarma", subtitle: "Deuda y despertar inteligente", valueText: "\(store.tonightSleepNeedBreakdown.totalMin / 60)h \(store.tonightSleepNeedBreakdown.totalMin % 60)m", icon: "alarm.fill", accent: BevelColors.periwinkleStart) { onNavigate(.sleepNeedDetail) }
             ]),
             DirectorySection(id: "nutrition", title: "Nutrición e Hidratación", rows: [
-                DirectoryRow(id: "n_main", title: "Panel de Nutrición", subtitle: "\(store.mealsToday.count) comida(s) hoy · \(nutTotals.kcal) kcal", valueText: nutTotals.score.map { "\($0)/100" } ?? "--", icon: "fork.knife", accent: NutritionPalette.scoreLavender) { onNavigate(.nutricion) },
+                DirectoryRow(id: "n_main", title: "Panel de Nutrición", subtitle: "\(nutTotals.mealCount) comida(s) hoy · \(nutTotals.kcal) kcal", valueText: nutTotals.score.map { "\($0)/100" } ?? "--", icon: "fork.knife", accent: NutritionPalette.scoreLavender) { onNavigate(.nutricion) },
                 DirectoryRow(id: "n_net", title: "Energía neta", subtitle: "Ingerido vs gasto total", valueText: "\(netInfo.net > 0 ? "+" : "")\(netInfo.net) kcal", icon: "plus.forwardslash.minus", accent: NutritionPalette.burnedOrange) {
                     store.selectedNutritionTrendTab = .netEnergy
                     onNavigate(.nutritionTrends)
@@ -389,6 +400,7 @@ struct AllCategoriesDirectoryScreen: View {
                 .padding(.top, 4)
                 .padding(.bottom, 150)
             }
+            .scrollDismissesKeyboard(.interactively)
         }
         .background(BevelColors.canvas.ignoresSafeArea())
     }

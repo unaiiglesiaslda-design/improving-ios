@@ -279,9 +279,12 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         sqlite3_close_v2(dstDb)
 
         if ok {
-            try? fm.removeItem(at: targetURL)
             do {
-                try fm.moveItem(at: tmpURL, to: targetURL)
+                if fm.fileExists(atPath: targetURL.path) {
+                    _ = try fm.replaceItemAt(targetURL, withItemAt: tmpURL)
+                } else {
+                    try fm.moveItem(at: tmpURL, to: targetURL)
+                }
                 #if os(iOS)
                 try? fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: targetURL.path)
                 #endif
@@ -434,13 +437,21 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         guard !fileProtectionApplied else { return }
         let fm = FileManager.default
         let attrs: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        var allPresentAndProtected = true
         for suffix in ["", "-wal", "-shm"] {
             let path = dbURL.path + suffix
             if fm.fileExists(atPath: path) {
-                try? fm.setAttributes(attrs, ofItemAtPath: path)
+                if (try? fm.setAttributes(attrs, ofItemAtPath: path)) == nil {
+                    allPresentAndProtected = false
+                }
+            } else {
+                // `-wal` / `-shm` are created lazily on first write; keep retrying until they exist too.
+                allPresentAndProtected = false
             }
         }
-        fileProtectionApplied = true
+        if allPresentAndProtected {
+            fileProtectionApplied = true
+        }
         #endif
     }
 
@@ -466,12 +477,16 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         guard execLocked("BEGIN IMMEDIATE TRANSACTION;") else { return false }
         var ok = true
 
-        if let core = batch.corePayload, let data = try? enc.encode(core) {
-            let fp = Self.blobFingerprint(data)
-            let prev = rowFingerprints["kv_state"]?["core_v4"]
-            if prev == nil || prev! != fp {
-                ok = ok && upsertKeyBlobLocked(db: db, table: "kv_state", keyCol: "key", key: "core_v4", updatedAt: now, data: data)
-                if ok { rowFingerprints["kv_state", default: [:]]["core_v4"] = fp }
+        if let core = batch.corePayload {
+            if let data = try? enc.encode(core) {
+                let fp = Self.blobFingerprint(data)
+                let prev = rowFingerprints["kv_state"]?["core_v4"]
+                if prev == nil || prev! != fp {
+                    ok = ok && upsertKeyBlobLocked(db: db, table: "kv_state", keyCol: "key", key: "core_v4", updatedAt: now, data: data)
+                    if ok { rowFingerprints["kv_state", default: [:]]["core_v4"] = fp }
+                }
+            } else {
+                ok = false
             }
         }
 
@@ -515,8 +530,14 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         }
 
         if ok {
-            _ = execLocked("COMMIT;")
-            applyFileProtectionLocked()
+            let committed = execLocked("COMMIT;")
+            if committed {
+                applyFileProtectionLocked()
+            } else {
+                _ = execLocked("ROLLBACK;")
+                rowFingerprints.removeAll()
+                ok = false
+            }
         } else {
             _ = execLocked("ROLLBACK;")
             rowFingerprints.removeAll()
@@ -607,10 +628,17 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             }
         }
         if ok {
-            _ = execLocked("COMMIT;")
-            if maxChunkId != nil {
-                // Non-blocking passive WAL checkpoint off the BLE ACK path keeps the WAL compact during large backlogs.
-                _ = sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_PASSIVE, nil, nil)
+            let committed = execLocked("COMMIT;")
+            if committed {
+                applyFileProtectionLocked()
+                if maxChunkId != nil {
+                    // Non-blocking passive WAL checkpoint off the BLE ACK path keeps the WAL compact during large backlogs.
+                    _ = sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_PASSIVE, nil, nil)
+                }
+            } else {
+                _ = execLocked("ROLLBACK;")
+                rowFingerprints.removeAll()
+                ok = false
             }
         } else {
             _ = execLocked("ROLLBACK;")
@@ -644,19 +672,22 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         }
         rowFingerprints["kv_state", default: [:]]["core_v4"] = Self.blobFingerprint(coreData)
 
+        var readCorrupted = false
         let bioDays: [String: RealBiometricDaySummary] = loadAllRowsLocked(
             db: db,
             table: "biometric_days",
             sql: "SELECT date_iso, payload FROM biometric_days;",
             type: RealBiometricDaySummary.self,
-            decoder: dec
+            decoder: dec,
+            corrupted: &readCorrupted
         )
         var whoopDays: [String: WhoopBleDailySensorCache] = loadAllRowsLocked(
             db: db,
             table: "whoop_sensor_days",
             sql: "SELECT date_iso, payload FROM whoop_sensor_days;",
             type: WhoopBleDailySensorCache.self,
-            decoder: dec
+            decoder: dec,
+            corrupted: &readCorrupted
         )
         // Replay any un-compacted WAL chunks from an interrupted historical offload (100% zero-loss recovery!)
         var chunkStmt: OpaquePointer?
@@ -682,7 +713,8 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
                         streams,
                         family: env.family,
                         cache: &whoopDays,
-                        isHistoricalOffload: true
+                        isHistoricalOffload: true,
+                        enforceStrictWallClockCeiling: true
                     )
                     replayedDates.formUnion(touched)
                 } else if let rec = try? dec.decode(SQLitePendingWhoopChunk.self, from: data) {
@@ -691,7 +723,8 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
                         rec.streams,
                         family: family,
                         cache: &whoopDays,
-                        isHistoricalOffload: true
+                        isHistoricalOffload: true,
+                        enforceStrictWallClockCeiling: true
                     )
                     replayedDates.formUnion(touched)
                 }
@@ -723,8 +756,13 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
                     }
                 }
                 if compactOk {
-                    _ = execLocked("COMMIT;")
-                    _ = sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_PASSIVE, nil, nil)
+                    if execLocked("COMMIT;") {
+                        applyFileProtectionLocked()
+                        _ = sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_PASSIVE, nil, nil)
+                    } else {
+                        _ = execLocked("ROLLBACK;")
+                        rowFingerprints.removeAll()
+                    }
                 } else {
                     _ = execLocked("ROLLBACK;")
                     rowFingerprints.removeAll()
@@ -736,22 +774,30 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             table: "watch_raw_days",
             sql: "SELECT date_iso, payload FROM watch_raw_days;",
             type: WatchRawDaySnapshot.self,
-            decoder: dec
+            decoder: dec,
+            corrupted: &readCorrupted
         )
         let mealDays: [String: [NutritionMealItem]] = loadAllRowsLocked(
             db: db,
             table: "meals_by_day",
             sql: "SELECT date_iso, payload FROM meals_by_day;",
             type: [NutritionMealItem].self,
-            decoder: dec
+            decoder: dec,
+            corrupted: &readCorrupted
         )
         let journalDays: [String: SQLiteJournalDayRecord] = loadAllRowsLocked(
             db: db,
             table: "journal_by_day",
             sql: "SELECT date_iso, payload FROM journal_by_day;",
             type: SQLiteJournalDayRecord.self,
-            decoder: dec
+            decoder: dec,
+            corrupted: &readCorrupted
         )
+        if readCorrupted {
+            // Surface partial SQLite corruption as nil so `loadPersistedState()` triggers automatic `.sqlite.bak` recovery!
+            rowFingerprints.removeAll()
+            return nil
+        }
         let threads: [CoachChatThread] = loadOrderedCoachThreadsLocked(db: db, decoder: dec)
 
         var checkins: [String: [String: JournalCheckState]] = [:]
@@ -876,14 +922,18 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         let core = Self.extractCorePayload(from: snap)
         let journalDays = Self.buildJournalDayRecords(from: snap)
 
+        guard let coreData = try? enc.encode(core) else {
+            return false
+        }
+
         guard execLocked("BEGIN IMMEDIATE TRANSACTION;") else { return false }
         rowFingerprints.removeAll()
         var ok = true
         for tbl in ["biometric_days", "whoop_sensor_days", "whoop_pending_chunks", "watch_raw_days", "meals_by_day", "journal_by_day", "coach_threads"] {
             ok = ok && execLocked("DELETE FROM \(tbl);")
         }
-        if ok, let coreData = try? enc.encode(core) {
-            ok = ok && upsertKeyBlobLocked(db: db, table: "kv_state", keyCol: "key", key: "core_v4", updatedAt: now, data: coreData)
+        if ok {
+            ok = upsertKeyBlobLocked(db: db, table: "kv_state", keyCol: "key", key: "core_v4", updatedAt: now, data: coreData)
             if ok { rowFingerprints["kv_state", default: [:]]["core_v4"] = Self.blobFingerprint(coreData) }
         }
         if ok && !snap.realHistory.isEmpty {
@@ -906,8 +956,14 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         }
 
         if ok {
-            _ = execLocked("COMMIT;")
-            applyFileProtectionLocked()
+            let committed = execLocked("COMMIT;")
+            if committed {
+                applyFileProtectionLocked()
+            } else {
+                _ = execLocked("ROLLBACK;")
+                rowFingerprints.removeAll()
+                ok = false
+            }
         } else {
             _ = execLocked("ROLLBACK;")
             rowFingerprints.removeAll()
@@ -1102,7 +1158,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         defer { sqlite3_finalize(stmt) }
         var tableMap = rowFingerprints[table] ?? [:]
         for (key, value) in dict {
-            guard let data = try? encoder.encode(value) else { continue }
+            guard let data = try? encoder.encode(value) else { return false }
             let fp = Self.blobFingerprint(data)
             if let prev = tableMap[key], prev == fp { continue }
             sqlite3_reset(stmt)
@@ -1126,7 +1182,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         defer { sqlite3_finalize(stmt) }
         var tableMap = rowFingerprints["whoop_sensor_days"] ?? [:]
         for (iso, cache) in dict {
-            guard let data = try? encoder.encode(cache) else { continue }
+            guard let data = try? encoder.encode(cache) else { return false }
             let fp = Self.blobFingerprint(data)
             if let prev = tableMap[iso], prev == fp { continue }
             sqlite3_reset(stmt)
@@ -1191,22 +1247,41 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         return Data(bytes: ptr, count: len)
     }
 
-    private func loadAllRowsLocked<T: Decodable>(db: OpaquePointer, table: String, sql: String, type: T.Type, decoder: JSONDecoder) -> [String: T] {
+    private func loadAllRowsLocked<T: Decodable>(
+        db: OpaquePointer,
+        table: String,
+        sql: String,
+        type: T.Type,
+        decoder: JSONDecoder,
+        corrupted: inout Bool
+    ) -> [String: T] {
         var out: [String: T] = [:]
         var tableMap: [String: (Int, UInt64)] = [:]
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return out }
-        defer { sqlite3_finalize(stmt) }
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            guard let keyCStr = sqlite3_column_text(stmt, 0),
-                  let blobPtr = sqlite3_column_blob(stmt, 1) else { continue }
-            let key = String(cString: keyCStr)
-            let len = Int(sqlite3_column_bytes(stmt, 1))
-            let data = Data(bytes: blobPtr, count: len)
-            if let decoded = try? decoder.decode(type, from: data) {
-                out[key] = decoded
-                tableMap[key] = Self.blobFingerprint(data)
+        let prepRc = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
+        guard prepRc == SQLITE_OK, let stmt else {
+            if prepRc == SQLITE_CORRUPT || prepRc == SQLITE_NOTADB || prepRc == SQLITE_IOERR {
+                corrupted = true
             }
+            return out
+        }
+        defer { sqlite3_finalize(stmt) }
+        var stepRc = sqlite3_step(stmt)
+        while stepRc == SQLITE_ROW {
+            if let keyCStr = sqlite3_column_text(stmt, 0),
+               let blobPtr = sqlite3_column_blob(stmt, 1) {
+                let key = String(cString: keyCStr)
+                let len = Int(sqlite3_column_bytes(stmt, 1))
+                let data = Data(bytes: blobPtr, count: len)
+                if let decoded = try? decoder.decode(type, from: data) {
+                    out[key] = decoded
+                    tableMap[key] = Self.blobFingerprint(data)
+                }
+            }
+            stepRc = sqlite3_step(stmt)
+        }
+        if stepRc != SQLITE_DONE {
+            corrupted = true
         }
         rowFingerprints[table] = tableMap
         return out

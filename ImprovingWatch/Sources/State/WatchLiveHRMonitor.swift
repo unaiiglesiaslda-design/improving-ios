@@ -21,12 +21,23 @@ final class WatchLiveHRMonitor: ObservableObject {
     private let healthStore = HKHealthStore()
     private var activeQuery: HKAnchoredObjectQuery? = nil
     private var didRequestAuth = false
+    private var authInFlight = false
+    private var lastVitalsRefreshAt: Date = .distantPast
 
     func start() {
         guard HKHealthStore.isHealthDataAvailable() else { return }
         guard let hrType = HKQuantityType.quantityType(forIdentifier: .heartRate) else { return }
 
+        // Expire stale live HR readings (> 30 min old) so yesterday's BPM never shows as "live"
+        if let lastDt = lastSampleDate, Date().timeIntervalSince(lastDt) > 1800 {
+            currentBpm = nil
+            lastSampleDate = nil
+        }
+
         if !didRequestAuth {
+            // Guard against back-to-back `.onAppear` / `.scenePhase` calls racing before user approves!
+            guard !authInFlight else { return }
+            authInFlight = true
             var readTypes: Set<HKObjectType> = [hrType]
             let ids: [HKQuantityTypeIdentifier] = [
                 .heartRateVariabilitySDNN,
@@ -44,14 +55,15 @@ final class WatchLiveHRMonitor: ObservableObject {
             if let sleepType = HKCategoryType.categoryType(forIdentifier: .sleepAnalysis) {
                 readTypes.insert(sleepType)
             }
-            didRequestAuth = true
             healthStore.requestAuthorization(toShare: nil, read: readTypes) { [weak self] ok, _ in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
+                    self.authInFlight = false
+                    self.didRequestAuth = true
                     self.healthKitAuthorized = ok
                     if ok {
                         self.launchAnchoredHrQuery(hrType: hrType)
-                        self.refreshWristVitals()
+                        self.refreshWristVitals(force: true)
                     }
                 }
             }
@@ -59,7 +71,7 @@ final class WatchLiveHRMonitor: ObservableObject {
             if activeQuery == nil {
                 launchAnchoredHrQuery(hrType: hrType)
             }
-            refreshWristVitals()
+            refreshWristVitals(force: false)
         }
     }
 
@@ -70,21 +82,29 @@ final class WatchLiveHRMonitor: ObservableObject {
         }
     }
 
-    func refreshWristVitals() {
+    func refreshWristVitals(force: Bool = false) {
         guard HKHealthStore.isHealthDataAvailable() else { return }
-        fetchLatestQuantity(.heartRateVariabilitySDNN, unit: HKUnit.secondUnit(with: .milli), lookbackHours: 36) { [weak self] v in
-            if let v, (5...300).contains(v) { self?.latestHrvMs = (v * 10.0).rounded() / 10.0 }
+        let now = Date()
+        if !force && now.timeIntervalSince(lastVitalsRefreshAt) < 45 { return }
+        lastVitalsRefreshAt = now
+
+        // Restrict vitals to TODAY's calendar day so yesterday's vitals NEVER leak past midnight!
+        let startOfToday = Calendar.current.startOfDay(for: now)
+        fetchLatestQuantitySince(.heartRateVariabilitySDNN, unit: HKUnit.secondUnit(with: .milli), since: startOfToday) { [weak self] v in
+            if let v, (5...300).contains(v) { self?.latestHrvMs = (v * 10.0).rounded() / 10.0 } else { self?.latestHrvMs = nil }
         }
-        fetchLatestQuantity(.restingHeartRate, unit: HKUnit.count().unitDivided(by: .minute()), lookbackHours: 36) { [weak self] v in
-            if let v, (30...140).contains(v) { self?.latestRestingHrBpm = (v * 10.0).rounded() / 10.0 }
+        fetchLatestQuantitySince(.restingHeartRate, unit: HKUnit.count().unitDivided(by: .minute()), since: startOfToday) { [weak self] v in
+            if let v, (30...140).contains(v) { self?.latestRestingHrBpm = (v * 10.0).rounded() / 10.0 } else { self?.latestRestingHrBpm = nil }
         }
-        fetchLatestQuantity(.respiratoryRate, unit: HKUnit.count().unitDivided(by: .minute()), lookbackHours: 36) { [weak self] v in
-            if let v, (6...40).contains(v) { self?.latestRespRateRpm = (v * 10.0).rounded() / 10.0 }
+        fetchLatestQuantitySince(.respiratoryRate, unit: HKUnit.count().unitDivided(by: .minute()), since: startOfToday) { [weak self] v in
+            if let v, (6...40).contains(v) { self?.latestRespRateRpm = (v * 10.0).rounded() / 10.0 } else { self?.latestRespRateRpm = nil }
         }
-        fetchLatestQuantity(.oxygenSaturation, unit: HKUnit.percent(), lookbackHours: 36) { [weak self] v in
+        fetchLatestQuantitySince(.oxygenSaturation, unit: HKUnit.percent(), since: startOfToday) { [weak self] v in
             if let v {
                 let pct = v <= 1.0 ? v * 100.0 : v
-                if (70...100).contains(pct) { self?.latestSpo2Pct = (pct * 10.0).rounded() / 10.0 }
+                if (70...100).contains(pct) { self?.latestSpo2Pct = (pct * 10.0).rounded() / 10.0 } else { self?.latestSpo2Pct = nil }
+            } else {
+                self?.latestSpo2Pct = nil
             }
         }
         fetchTodayCumulativeSum(.activeEnergyBurned, unit: .kilocalorie()) { [weak self] v in
@@ -97,7 +117,7 @@ final class WatchLiveHRMonitor: ObservableObject {
 
     private func launchAnchoredHrQuery(hrType: HKQuantityType) {
         guard activeQuery == nil else { return }
-        let startLookback = Date().addingTimeInterval(-4 * 3600)
+        let startLookback = Date().addingTimeInterval(-30 * 60)
         let pred = HKQuery.predicateForSamples(withStart: startLookback, end: nil, options: .strictStartDate)
 
         let query = HKAnchoredObjectQuery(
@@ -115,14 +135,13 @@ final class WatchLiveHRMonitor: ObservableObject {
         healthStore.execute(query)
     }
 
-    private func fetchLatestQuantity(
+    private func fetchLatestQuantitySince(
         _ id: HKQuantityTypeIdentifier,
         unit: HKUnit,
-        lookbackHours: Double,
+        since start: Date,
         completion: @escaping @MainActor (Double?) -> Void
     ) {
         guard let qType = HKQuantityType.quantityType(forIdentifier: id) else { return }
-        let start = Date().addingTimeInterval(-lookbackHours * 3600)
         let pred = HKQuery.predicateForSamples(withStart: start, end: nil, options: .strictStartDate)
         let sort = NSSortDescriptor(key: HKSampleSortIdentifierEndDate, ascending: false)
         let query = HKSampleQuery(sampleType: qType, predicate: pred, limit: 1, sortDescriptors: [sort]) { _, samples, _ in

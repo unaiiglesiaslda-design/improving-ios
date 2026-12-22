@@ -2495,7 +2495,7 @@ struct EstresScreen: View {
                                 .foregroundColor(BevelColors.textSecondary)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 5)
-                                .background(Capsule().fill(Color.white.opacity(0.06)))
+                                .background(Capsule().fill(BevelColors.cardSubtle))
                         }
                     }
                 }
@@ -2811,7 +2811,7 @@ struct EnergiaScreen: View {
                                         Text(avail.hasEnergyData ? "\(store.energyPercent)" : "--")
                                             .font(ImprovingFont.displayLarge(34))
                                             .monospacedDigit()
-                                            .foregroundColor(.white)
+                                            .foregroundColor(avail.hasEnergyData ? .white : BevelColors.textPrimary)
                                         if avail.hasEnergyData {
                                             Text("%")
                                                 .font(ImprovingFont.sectionTitle(18))
@@ -2820,13 +2820,13 @@ struct EnergiaScreen: View {
                                     }
                                     Image(systemName: "bolt.fill")
                                         .font(.system(size: 13))
-                                        .foregroundColor(.white.opacity(0.9))
+                                        .foregroundColor(avail.hasEnergyData ? .white.opacity(0.9) : BevelColors.textSecondary)
                                 }
                                 .frame(width: 196)
                             }
 
                             RoundedRectangle(cornerRadius: 4)
-                                .fill(Color.white.opacity(0.2))
+                                .fill(batteryFillColor.opacity(0.45))
                                 .frame(width: 7, height: 30)
                         }
 

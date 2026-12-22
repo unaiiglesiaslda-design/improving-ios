@@ -51,9 +51,7 @@ struct WatchHomeDashboardView: View {
 
                 // 3 Hero Tinted Capsule Rings (Photo 001)
                 HStack(spacing: 5) {
-                    NavigationLink {
-                        WatchEffortDetailView()
-                    } label: {
+                    NavigationLink(value: WatchDeepLinkRoute.effort) {
                         WatchHeroCapsuleRingView(
                             value: strain,
                             sfSymbol: "flame.fill",
@@ -69,9 +67,7 @@ struct WatchHomeDashboardView: View {
                     }
                     .buttonStyle(.plain)
 
-                    NavigationLink {
-                        WatchRecoveryDetailView()
-                    } label: {
+                    NavigationLink(value: WatchDeepLinkRoute.recovery) {
                         WatchHeroCapsuleRingView(
                             value: recovery,
                             sfSymbol: "leaf.fill",
@@ -85,9 +81,7 @@ struct WatchHomeDashboardView: View {
                     }
                     .buttonStyle(.plain)
 
-                    NavigationLink {
-                        WatchSleepDetailView()
-                    } label: {
+                    NavigationLink(value: WatchDeepLinkRoute.sleep) {
                         WatchHeroCapsuleRingView(
                             value: sleep,
                             sfSymbol: "moon.fill",
@@ -105,9 +99,7 @@ struct WatchHomeDashboardView: View {
                 // 2. Estrés y Energía (Photo 002)
                 sectionHeader("Estrés y Energía")
 
-                NavigationLink {
-                    WatchStressDetailView(liveBpm: liveBpm)
-                } label: {
+                NavigationLink(value: WatchDeepLinkRoute.stress) {
                     HStack(spacing: 8) {
                         WatchSegmentedArcGauge(
                             valuePct: stress,
@@ -159,9 +151,7 @@ struct WatchHomeDashboardView: View {
                 }
                 .buttonStyle(.plain)
 
-                NavigationLink {
-                    WatchEnergyDetailView()
-                } label: {
+                NavigationLink(value: WatchDeepLinkRoute.energy) {
                     WatchSegmentedEnergyBar(pct: energy)
                         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
@@ -204,13 +194,20 @@ struct WatchHomeDashboardView: View {
                                 .minimumScaleFactor(0.8)
                         }
 
-                        WatchCardioLoadChartView(
-                            points: cardio?.points ?? [0, 0],
-                            optLow: cardio?.optLowSeries ?? [],
-                            optHigh: cardio?.optHighSeries ?? [],
-                            showNodes: false,
-                            height: 48
-                        )
+                        if let c = cardio, !c.points.isEmpty {
+                            WatchCardioLoadChartView(
+                                points: c.points,
+                                optLow: c.optLowSeries,
+                                optHigh: c.optHighSeries,
+                                showNodes: false,
+                                height: 48
+                            )
+                        } else {
+                            Text("Sincroniza entrenos para calibrar")
+                                .font(.system(size: 11, design: .rounded))
+                                .foregroundColor(WatchPalette.textMuted)
+                                .padding(.vertical, 6)
+                        }
                     }
                     .padding(10)
                     .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(WatchPalette.cardSurface))
@@ -227,16 +224,12 @@ struct WatchHomeDashboardView: View {
                 let goal = (!isStale ? (nut?.goalKcal ?? snap?.caloriesGoal) : nil) ?? 0
                 let hasNutritionToday = !isStale && (nut != nil || (snap?.caloriesToday ?? 0) > 0)
                 let diffKcal = goal - consumed
-                let nutLocked = (nut?.score == nil)
-                NavigationLink {
-                    WatchNutritionDetailView()
-                } label: {
+                let nutLocked = hasNutritionToday && (nut?.score == nil)
+                NavigationLink(value: WatchDeepLinkRoute.nutrition) {
                     HStack(spacing: 6) {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 4) {
-                                Image(systemName: "apple.logo")
-                                    .font(.system(size: 13))
-                                    .foregroundColor(.white)
+                                WatchWholeAppleIcon(color: .white, size: 13)
                                 Text(hasNutritionToday && goal > 0 ? "\(abs(diffKcal))" : "—")
                                     .font(.system(size: 18, weight: .bold, design: .rounded))
                                     .monospacedDigit()
@@ -344,7 +337,7 @@ struct WatchHomeDashboardView: View {
         }
         .sheet(isPresented: $store.showJournalModal) {
             NavigationStack {
-                WatchQuickLogView(isModal: true)
+                WatchQuickLogView()
             }
         }
         .onAppear {

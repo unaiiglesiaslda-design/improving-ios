@@ -130,10 +130,16 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
 
     private override init() {
         super.init()
-        if let saved = WatchSmartAlarmArmedState.load() {
+        if var saved = WatchSmartAlarmArmedState.load() {
+            // Never claim active `.monitoring` after a cold launch/reboot without a live WKExtendedRuntimeSession.
+            if saved.isMonitoring || saved.isRinging {
+                saved.isMonitoring = false
+                saved.isRinging = false
+                WatchSmartAlarmArmedState.save(saved, reloadWidgets: false)
+            }
             self.armedState = saved
             if saved.isArmed, let ws = saved.windowStartDate, let target = saved.targetWakeDate, target > Date() {
-                self.phase = saved.isMonitoring ? .monitoring(windowStart: ws, target: target) : .armed(windowStart: ws, target: target)
+                self.phase = .armed(windowStart: ws, target: target)
             }
         }
     }
@@ -208,8 +214,8 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
         statusMessage = "Alarma armada · \(effectiveConfig.windowRangeText)"
         WKInterfaceDevice.current().play(.success)
 
-        // Confirm armed session back to iPhone so iPhone UI displays real Watch status
-        watchStore?.reportSmartAlarmArmed(
+        // Confirm armed session back to iPhone so iPhone UI displays real Watch status (even from cold Shortcuts launch)
+        sendArmedNotificationToPhone(
             config: effectiveConfig,
             windowStart: schedule.windowStartDate,
             target: schedule.targetWakeDate,
@@ -242,10 +248,21 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
         let cfg = explicitConfig ?? watchStore?.effectiveSmartAlarmConfig ?? snap?.smartAlarm
         let rhr = snap?.restingHrForZones ?? snap?.restingHrBpm ?? 55.0
 
-        watchStore?.reportLightsOutStarted(at: now)
+        if let store = watchStore {
+            store.reportLightsOutStarted(at: now)
+        } else {
+            sendLightsOutToPhoneFallback(at: now)
+        }
 
         if armAlarmIfEnabled, let activeCfg = cfg, activeCfg.enabled {
             let res = arm(config: activeCfg, baselineRhr: rhr, lightsOutOverride: now)
+            // Always persist lightsOutDate locally even if arm() declined (e.g. >36h horizon)
+            if armedState.lightsOutDate != now {
+                var updated = armedState
+                updated.lightsOutDate = now
+                updated.updatedAt = now
+                persistArmedState(updated)
+            }
             statusMessage = "Luces apagadas \(Self.hhmmString(now)) · \(res)"
             return statusMessage ?? res
         }
@@ -659,10 +676,14 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
             effectiveWindowMinutes: 0,
             withinWatch36hHorizon: true
         )
+        let snap = watchStore?.snapshot ?? WatchSnapshotStore.load()
+        let rhr = snap?.restingHrForZones ?? snap?.restingHrBpm ?? 55.0
         let session = WKExtendedRuntimeSession()
         session.delegate = self
         self.activeSession = session
+        self.activeConfig = cfg
         self.activeSchedule = snoozeSched
+        self.detector = SmartSleepPhaseDetector(config: cfg, schedule: snoozeSched, baselineSleepingHrBpm: rhr)
         session.start(at: nextStart)
 
         let snoozeState = WatchSmartAlarmArmedState(
@@ -680,6 +701,12 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
         phase = .armed(windowStart: nextStart, target: nextTarget)
         statusMessage = "Pospuesta +\(snoozeMin) min"
         WKInterfaceDevice.current().play(.click)
+        sendArmedNotificationToPhone(
+            config: cfg,
+            windowStart: nextTarget,
+            target: nextTarget,
+            lightsOutDate: armedState.lightsOutDate
+        )
     }
 
     func acknowledgeWakeSummary() {
@@ -715,6 +742,52 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
     private func persistArmedState(_ state: WatchSmartAlarmArmedState) {
         armedState = state
         WatchSmartAlarmArmedState.save(state, reloadWidgets: true)
+    }
+
+    private func sendArmedNotificationToPhone(
+        config: WatchSmartAlarmConfig,
+        windowStart: Date,
+        target: Date,
+        lightsOutDate: Date?
+    ) {
+        if let store = watchStore {
+            store.reportSmartAlarmArmed(
+                config: config,
+                windowStart: windowStart,
+                target: target,
+                lightsOutDate: lightsOutDate
+            )
+            return
+        }
+        guard WCSession.isSupported() else { return }
+        let s = WCSession.default
+        guard s.activationState == .activated else { return }
+        let ev = WatchInboundEvent(
+            kind: .smartAlarmArmed,
+            dateIso: Self.isoDayString(target),
+            smartAlarmConfig: config,
+            alarmWindowStartEpoch: windowStart.timeIntervalSince1970,
+            alarmTargetWakeEpoch: target.timeIntervalSince1970,
+            lightsOutEpoch: lightsOutDate?.timeIntervalSince1970
+        )
+        if let payload = ev.encodedUserInfo() {
+            s.transferUserInfo(payload)
+        }
+    }
+
+    private func sendLightsOutToPhoneFallback(at date: Date) {
+        guard WCSession.isSupported() else { return }
+        let s = WCSession.default
+        guard s.activationState == .activated else { return }
+        let wakeIso = SmartWakeEngine.wakeDateIso(forLightsOut: date)
+        let ev = WatchInboundEvent(
+            kind: .lightsOutStarted,
+            dateIso: wakeIso,
+            lightsOutEpoch: date.timeIntervalSince1970
+        )
+        if let payload = ev.encodedUserInfo() {
+            s.transferUserInfo(payload)
+        }
     }
 
     nonisolated private static func wkHaptic(forTier tier: Int) -> WKHapticType {

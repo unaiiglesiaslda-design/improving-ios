@@ -448,6 +448,9 @@ struct LabReportScannerSheet: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                             }
 
+                            let canRunExtraction = store.isAIEnabled
+                                ? (!pageJpegs.isEmpty || !extractedPdfText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                : !extractedPdfText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             Button { runLabExtraction() } label: {
                                 HStack(spacing: 8) {
                                     if isAnalyzing {
@@ -462,9 +465,9 @@ struct LabReportScannerSheet: View {
                                 .foregroundColor(.white)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
-                                .background(Capsule().fill((pageJpegs.isEmpty && extractedPdfText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) ? Color.gray.opacity(0.45) : BevelColors.indigoEnd))
+                                .background(Capsule().fill(canRunExtraction ? BevelColors.indigoEnd : Color.gray.opacity(0.45)))
                             }
-                            .disabled(isAnalyzing || (store.isAIEnabled ? (pageJpegs.isEmpty && extractedPdfText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) : extractedPdfText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                            .disabled(isAnalyzing || !canRunExtraction)
 
                             if let err = errorMsg {
                                 Text(err)
@@ -706,17 +709,26 @@ struct LabBiomarkerBarRow: View {
     var ageDeltaYears: Double? = nil
 
     private var pointerFraction: Double {
+        // Align piecewise to exact visual 3-segment track: Low [0.00..0.20], Green [0.20..0.76], High [0.76..1.00]
         if let lo = item.refMin, let hi = item.refMax, hi > lo {
             let span = hi - lo
-            let extendedLow = lo - span * 0.25
-            let extendedHigh = hi + span * 0.25
-            return min(max((item.value - extendedLow) / (extendedHigh - extendedLow), 0.04), 0.96)
+            let margin = max(span * 0.35, 1e-6)
+            if item.value < lo {
+                let frac = max(0.0, 1.0 - (lo - item.value) / margin)
+                return max(0.03, frac * 0.19)
+            } else if item.value > hi {
+                let frac = min(1.0, (item.value - hi) / margin)
+                return min(0.97, 0.77 + frac * 0.20)
+            } else {
+                let norm = (item.value - lo) / span
+                return 0.21 + norm * 0.54
+            }
         }
         switch item.status {
-        case .low: return 0.16
+        case .low: return 0.12
         case .normal: return 0.48
-        case .optimal: return 0.62
-        case .high: return 0.86
+        case .optimal: return 0.58
+        case .high: return 0.88
         }
     }
 

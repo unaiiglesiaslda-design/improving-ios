@@ -282,26 +282,56 @@ extension ImprovingStore {
             sessions: priorSleepPairs,
             method: priorBioHrvMethod
         )
-        let priorWeekTrailing = Array(prior30.suffix(7))
-        var priorZ13 = 0
-        var priorZ45 = 0
-        var priorStrength = 0
-        for item in priorWeekTrailing {
+        // Average weekly zones & strength across all active weeks of prior30 (instead of a single trailing week!)
+        var priorZ13Total = 0
+        var priorZ45Total = 0
+        var priorStrengthTotal = 0
+        var priorDaysWithData = 0
+        for item in prior30 {
             guard let d = item.summary else { continue }
+            priorDaysWithData += 1
             let zm = d.hrZoneMinutes
-            priorZ13 += (zm.count > 0 ? zm[0] : 0) + (zm.count > 1 ? zm[1] : 0) + (zm.count > 2 ? zm[2] : 0)
-            priorZ45 += (zm.count > 3 ? zm[3] : 0) + (zm.count > 4 ? zm[4] : 0)
+            priorZ13Total += (zm.count > 0 ? zm[0] : 0) + (zm.count > 1 ? zm[1] : 0) + (zm.count > 2 ? zm[2] : 0)
+            priorZ45Total += (zm.count > 3 ? zm[3] : 0) + (zm.count > 4 ? zm[4] : 0)
             let sWorkouts = d.workouts.filter { $0.categoryLabel == "Fuerza" || ($0.totalSets ?? 0) > 0 }
-            priorStrength += d.strengthMinutes > 0 ? d.strengthMinutes : sWorkouts.reduce(0) { $0 + $1.durationMin }
+            priorStrengthTotal += d.strengthMinutes > 0 ? d.strengthMinutes : sWorkouts.reduce(0) { $0 + $1.durationMin }
         }
+        let priorWeeksScale = max(Double(priorDaysWithData) / 7.0, 1.0)
+        let priorZ13 = Int((Double(priorZ13Total) / priorWeeksScale).rounded())
+        let priorZ45 = Int((Double(priorZ45Total) / priorWeeksScale).rounded())
+        let priorStrength = Int((Double(priorStrengthTotal) / priorWeeksScale).rounded())
         let hasPriorZones = (priorZ13 + priorZ45) > 0
         let hasPriorStrength = priorStrength > 0
-        let latestLabAgeDays: Int? = {
-            guard let latestIso = labReports.sorted(by: { $0.dateIso > $1.dateIso }).first?.dateIso,
-                  let reportDate = AppFormatters.parseIsoDay(latestIso) else { return nil }
-            let days = Calendar.current.dateComponents([.day], from: reportDate, to: Date()).day ?? 0
-            return max(days, 0)
-        }()
+
+        let priorVo2 = priorSummaries.compactMap(\.vo2Max).last ?? cur.vo2Val
+        let priorWeight = priorSummaries.compactMap(\.bodyWeightKg).last ?? latestBodyWeightKg
+        let priorBodyFat = priorSummaries.compactMap(\.bodyFatPct).last ?? latestBodyFatPct
+
+        // Compare wearable-only physiological trajectories across aligned 30d vs prior-30d windows so static
+        // bloodwork (which doesn't change week-to-week) never distorts the 30-day Pace of Aging delta!
+        let curRecent30 = Array(last60.suffix(30)).compactMap(\.summary)
+        let curBioHrvMethod = inferDominantBioAgeHrvMethod(in: curRecent30)
+        let zoneProg = longevityZoneProgress
+        let hasCurZones = (zoneProg.weeklyZone1To3Minutes + zoneProg.weeklyZone4To5Minutes) > 0
+        let hasCurStrength = zoneProg.weeklyStrengthMinutes > 0
+
+        let curWearableEval = WhoopPhysiologyEngine.computeBiologicalAge(
+            profile: userProfile,
+            meanRhr: cur.meanRhr,
+            meanHrv: cur.meanHrv,
+            meanSleepHours: cur.meanSleep,
+            meanSteps: cur.meanSteps,
+            vo2Max: cur.vo2Val,
+            latestWeightKg: latestBodyWeightKg,
+            latestBodyFatPct: latestBodyFatPct,
+            labBiomarkers: [],
+            sleepConsistencyPct: sleepConsistencyPct,
+            weeklyZone1To3Min: hasCurZones ? zoneProg.weeklyZone1To3Minutes : nil,
+            weeklyZone4To5Min: hasCurZones ? zoneProg.weeklyZone4To5Minutes : nil,
+            weeklyStrengthMin: hasCurStrength ? zoneProg.weeklyStrengthMinutes : nil,
+            hrvMethod: curBioHrvMethod,
+            labReportAgeDays: nil
+        )
         let priorEval: BiologicalAgeEvaluation? = hasPrior
             ? WhoopPhysiologyEngine.computeBiologicalAge(
                 profile: userProfile,
@@ -309,20 +339,20 @@ extension ImprovingStore {
                 meanHrv: pHrv.isEmpty ? nil : pHrv.reduce(0, +) / Double(pHrv.count),
                 meanSleepHours: pSleep.isEmpty ? nil : pSleep.reduce(0, +) / Double(pSleep.count),
                 meanSteps: pSteps.isEmpty ? nil : pSteps.reduce(0, +) / pSteps.count,
-                vo2Max: cur.vo2Val,
-                latestWeightKg: latestBodyWeightKg,
-                latestBodyFatPct: latestBodyFatPct,
-                labBiomarkers: latestBiomarkersByName,
+                vo2Max: priorVo2,
+                latestWeightKg: priorWeight,
+                latestBodyFatPct: priorBodyFat,
+                labBiomarkers: [],
                 sleepConsistencyPct: priorSleepConsistency,
                 weeklyZone1To3Min: hasPriorZones ? priorZ13 : nil,
                 weeklyZone4To5Min: hasPriorZones ? priorZ45 : nil,
                 weeklyStrengthMin: hasPriorStrength ? priorStrength : nil,
                 hrvMethod: priorBioHrvMethod,
-                labReportAgeDays: latestLabAgeDays
+                labReportAgeDays: nil
             )
             : nil
 
-        return WhoopPhysiologyEngine.computePaceOfAging(currentEval: cur.eval, priorEval: priorEval)
+        return WhoopPhysiologyEngine.computePaceOfAging(currentEval: curWearableEval, priorEval: priorEval)
     }
 
     private func inferDominantBioAgeHrvMethod(in summaries: [RealBiometricDaySummary]) -> HRVCalculationMethod {
@@ -1432,25 +1462,41 @@ extension ImprovingStore {
 
     func restoreFullBackup(from url: URL) -> Result<String, Error> {
         do {
-            let unpacked = try AppBackupService.unpackBackupFile(at: url)
-            let snap = try JSONDecoder().decode(PersistedSnapshot.self, from: unpacked.snapshotData)
-            applyPersistedSnapshot(snap)
+            let parsed = try AppBackupService.parseBackupFile(at: url)
+            let snap = try JSONDecoder().decode(PersistedSnapshot.self, from: parsed.snapshotData)
+            let priorSnap = buildPersistedSnapshot()
+            applyPersistedSnapshot(snap, fromDisk: false)
             let fullSnap = buildPersistedSnapshot()
             let sqlite = sqliteStore
             pendingPersistWorkItem?.cancel()
             pendingPersistWorkItem = nil
+            var dbOk = false
+            var bakOk = false
             persistenceQueue.sync {
-                _ = sqlite.replaceEntireDatabase(from: fullSnap)
-                _ = sqlite.writeHotBackup()
+                dbOk = sqlite.replaceEntireDatabase(from: fullSnap)
+                if dbOk {
+                    bakOk = sqlite.writeHotBackup()
+                }
             }
+            guard dbOk else {
+                // Roll back in-memory state if SQLite failed to persist the restored backup
+                applyPersistedSnapshot(priorSnap, fromDisk: false)
+                return .failure(NSError(
+                    domain: "ImprovingSQLiteStore",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "No se pudo escribir la copia restaurada en la base de datos SQLite (comprueba el espacio libre)."]
+                ))
+            }
+            let photoCounts = AppBackupService.writeRestoredPhotos(from: parsed)
             whoopBleReader.resetSyncWatermarks()
             markAllDomainsPersisted()
             refreshStorageAndCloudStatus()
             refreshSmartNotificationSchedules(promptPermission: false)
             publishWidgetSnapshot(triggerReload: true, forceReload: true)
-            let photoCount = unpacked.restoredMealPhotos + unpacked.restoredAvatarPhotos
+            let photoCount = photoCounts.mealPhotos + photoCounts.avatarPhotos
             let daysCount = realHistory.count
-            return .success("Copia restaurada: \(daysCount) días, \(mealsByDate.values.reduce(0) { $0 + $1.count }) comidas, \(labReports.count) analíticas y \(photoCount) fotos.")
+            let bakSuffix = bakOk ? "" : " (aviso: no se pudo actualizar .bak)"
+            return .success("Copia restaurada: \(daysCount) días, \(mealsByDate.values.reduce(0) { $0 + $1.count }) comidas, \(labReports.count) analíticas y \(photoCount) fotos\(bakSuffix).")
         } catch {
             return .failure(error)
         }
@@ -1745,6 +1791,14 @@ extension ImprovingStore {
             includeMeals: includeMeals,
             includeJournal: includeJournal
         )
+        // Record any newly added keys into `previous*Keys` synchronously BEFORE dispatching async writes
+        // so a rapid add → delete (while batch 1 is still in flight) ALWAYS emits a SQLite DELETE instead of resurrecting!
+        if let k = built.bioKeys { previousRealHistoryKeys.formUnion(k) }
+        if let k = built.whoopKeys { previousWhoopCacheKeys.formUnion(k) }
+        if let k = built.watchRawKeys { previousWatchRawKeys.formUnion(k) }
+        if let k = built.mealKeys { previousMealKeys.formUnion(k) }
+        if let k = built.journalKeys { previousJournalKeys.formUnion(k) }
+
         let batch = built.batch
         publishWidgetSnapshot(triggerReload: true)
 
@@ -1997,8 +2051,77 @@ extension ImprovingStore {
             refreshStorageAndCloudStatus()
             return
         }
-        if !hasImportedOrPairedRealData && realHistory.isEmpty && ImprovingCloudBackupService.remoteVaultExistsOrIsUbiquitous() {
-            restoreAndMergeFromEncryptedCloudNow()
+        // Always perform a non-destructive download-and-merge when a remote vault already exists,
+        // preventing a fresh or second device from ever silently overwriting years of remote history!
+        if ImprovingCloudBackupService.remoteVaultExistsOrIsUbiquitous() {
+            if !hasImportedOrPairedRealData && realHistory.isEmpty {
+                restoreAndMergeFromEncryptedCloudNow()
+                return
+            }
+            if cloudSyncStatus.isSyncing && !force { return }
+            cloudSyncTask?.cancel()
+            cloudSyncStatus.isSyncing = true
+            cloudSyncStatus.statusMessage = "Fusionando y cifrando bóveda en iCloud..."
+            let sqlite = sqliteStore
+            let nowEpoch = Date().timeIntervalSince1970
+            lastCloudSyncUploadAt = nowEpoch
+
+            cloudSyncTask = Task { @MainActor [weak self] in
+                let downloadRes: Result<PersistedSnapshot, Error> = await Task.detached(priority: .utility) {
+                    ImprovingCloudBackupService.downloadEncryptedSnapshot()
+                }.value
+                guard let self, !Task.isCancelled else { return }
+
+                let snapToUpload: PersistedSnapshot
+                switch downloadRes {
+                case .success(let remoteSnap):
+                    // Capture fresh local snapshot AFTER download completes so concurrent writes are never lost
+                    let freshLocal = self.buildPersistedSnapshot()
+                    let merged = ImprovingCloudBackupService.mergeSnapshots(local: freshLocal, remote: remoteSnap)
+                    // Only apply back to memory/SQLite if remote contributed new days/meals/threads
+                    if merged.realHistory.count > freshLocal.realHistory.count
+                        || merged.mealsByDate.values.reduce(0, { $0 + $1.count }) > freshLocal.mealsByDate.values.reduce(0, { $0 + $1.count })
+                        || (merged.whoopSensorCacheByDate?.count ?? 0) > (freshLocal.whoopSensorCacheByDate?.count ?? 0)
+                        || (merged.labReports?.count ?? 0) > (freshLocal.labReports?.count ?? 0) {
+                        self.applyPersistedSnapshot(merged, fromDisk: false)
+                        let rebuilt = self.buildPersistedSnapshot()
+                        self.persistenceQueue.async {
+                            if sqlite.replaceEntireDatabase(from: rebuilt) {
+                                _ = sqlite.writeHotBackup()
+                            }
+                        }
+                        self.markAllDomainsPersisted()
+                        snapToUpload = rebuilt
+                    } else {
+                        snapToUpload = merged
+                    }
+                case .failure(ImprovingCloudBackupError.remoteVaultNotFound):
+                    snapToUpload = self.buildPersistedSnapshot()
+                case .failure(let err):
+                    // NEVER blindly overwrite an existing remote vault we failed to read/decrypt (e.g. missing Keychain sync)!
+                    self.cloudSyncStatus.isSyncing = false
+                    self.cloudSyncStatus.statusMessage = "Sincronización pausada para proteger tu copia remota: \(err.localizedDescription)"
+                    return
+                }
+
+                let uploadRes: Result<Int64, Error> = await Task.detached(priority: .utility) {
+                    ImprovingCloudBackupService.uploadEncryptedSnapshot(snapToUpload)
+                }.value
+                guard !Task.isCancelled else { return }
+                self.cloudSyncStatus.isSyncing = false
+                switch uploadRes {
+                case .success(let bytes):
+                    let kb = String(format: "%.1f KB", Double(bytes) / 1024.0)
+                    self.cloudSyncStatus.lastSyncedAt = ImprovingCloudBackupService.lastSyncedDate() ?? Date()
+                    self.cloudSyncStatus.lastVaultSizeBytes = bytes
+                    self.cloudSyncStatus.statusMessage = "Bóveda cifrada AES-256 sincronizada en iCloud (\(kb))."
+                    self.persistenceQueue.async {
+                        sqlite.setSyncMetadata(key: "icloud_last_upload_epoch", value: String(Int64(nowEpoch)))
+                    }
+                case .failure(let err):
+                    self.cloudSyncStatus.statusMessage = "Error iCloud: \(err.localizedDescription)"
+                }
+            }
             return
         }
         if cloudSyncStatus.isSyncing && !force { return }
@@ -2041,7 +2164,6 @@ extension ImprovingStore {
         cloudSyncTask?.cancel()
         cloudSyncStatus.isSyncing = true
         cloudSyncStatus.statusMessage = "Descargando y descifrando copia desde iCloud..."
-        let localSnap = buildPersistedSnapshot()
         let sqlite = sqliteStore
 
         cloudSyncTask = Task { @MainActor [weak self] in
@@ -2051,7 +2173,14 @@ extension ImprovingStore {
             guard let self, !Task.isCancelled else { return }
             switch downloadRes {
             case .success(let remoteSnap):
-                let merged = ImprovingCloudBackupService.mergeSnapshots(local: localSnap, remote: remoteSnap)
+                // Capture fresh local snapshot AFTER download completes so concurrent BLE/meal/journal mutations are preserved!
+                let freshLocalSnap = self.buildPersistedSnapshot()
+                let preferRemotePrefs = freshLocalSnap.realHistory.isEmpty && freshLocalSnap.mealsByDate.isEmpty
+                let merged = ImprovingCloudBackupService.mergeSnapshots(
+                    local: freshLocalSnap,
+                    remote: remoteSnap,
+                    preferRemoteSettings: preferRemotePrefs
+                )
                 self.applyPersistedSnapshot(merged, fromDisk: false)
                 let finalSnap = self.buildPersistedSnapshot()
                 let bioRev = self.biometricsRevision
@@ -2284,9 +2413,9 @@ extension ImprovingStore {
         if let keylessOn = snap.allowKeylessAIFallback { allowKeylessAIFallback = keylessOn }
         if let redactOn = snap.redactPIIFromAI { redactPIIFromAI = redactOn }
         if let hkPrev = snap.healthKitPreviouslyAuthorized { healthKitPreviouslyAuthorized = hkPrev }
-        if let naps = snap.napMinutesByDate { napMinutesByDate = naps }
-        if let jQuants = snap.journalQuantitiesByDate { journalQuantitiesByDate = jQuants }
-        if let cMem = snap.coachMemoryNotes { coachMemoryNotes = cMem }
+        if let naps = snap.napMinutesByDate { napMinutesByDate = naps } else if !fromDisk { napMinutesByDate = [:] }
+        if let jQuants = snap.journalQuantitiesByDate { journalQuantitiesByDate = jQuants } else if !fromDisk { journalQuantitiesByDate = [:] }
+        if let cMem = snap.coachMemoryNotes { coachMemoryNotes = cMem } else if !fromDisk { coachMemoryNotes = [] }
         if let structuredMems = snap.coachMemories, !structuredMems.isEmpty {
             coachMemories = structuredMems
             coachMemoryNotes = structuredMems.filter { !$0.isArchived && !$0.isExpired() }.map(\.content)
@@ -2395,7 +2524,7 @@ extension ImprovingStore {
         wakeOffsetMinutes = snap.wakeOffsetMinutes
         sleepGoalPct = snap.sleepGoalPct
         if !snap.visibleTabs.isEmpty { visibleTabs = Set(snap.visibleTabs) }
-        if let cached = snap.sectionCoachingCache { sectionCoachingCache = cached }
+        if let cached = snap.sectionCoachingCache { sectionCoachingCache = cached } else if !fromDisk { sectionCoachingCache = [:] }
         if let sigs = snap.processedAutoSyncSignatures {
             processedAutoSyncSignaturesOrder = sigs
             processedAutoSyncSignatures = Set(sigs)
@@ -2410,16 +2539,16 @@ extension ImprovingStore {
             }
         }
         if let autoRun = snap.autoRunShortcutOnOpen { autoRunShortcutOnOpen = autoRun }
-        if let routines = snap.workoutRoutines { workoutRoutines = routines }
-        if let logs = snap.strengthLogs { strengthLogs = logs }
-        if let manualNut = snap.manualNutrientsByDate { manualNutrientsByDate = manualNut }
-        if let hiddenIds = snap.hiddenJournalHabitIds { hiddenJournalHabitIds = Set(hiddenIds) }
-        if let customHabits = snap.customJournalHabits { customJournalHabits = customHabits }
-        if let notes = snap.journalNotesByDate { journalNotesByDate = notes }
-        if let evTimes = snap.journalEventTimesByDate { journalEventTimesByDate = evTimes }
+        if let routines = snap.workoutRoutines { workoutRoutines = routines } else if !fromDisk { workoutRoutines = [] }
+        if let logs = snap.strengthLogs { strengthLogs = logs } else if !fromDisk { strengthLogs = [] }
+        if let manualNut = snap.manualNutrientsByDate { manualNutrientsByDate = manualNut } else if !fromDisk { manualNutrientsByDate = [:] }
+        if let hiddenIds = snap.hiddenJournalHabitIds { hiddenJournalHabitIds = Set(hiddenIds) } else if !fromDisk { hiddenJournalHabitIds = [] }
+        if let customHabits = snap.customJournalHabits { customJournalHabits = customHabits } else if !fromDisk { customJournalHabits = [] }
+        if let notes = snap.journalNotesByDate { journalNotesByDate = notes } else if !fromDisk { journalNotesByDate = [:] }
+        if let evTimes = snap.journalEventTimesByDate { journalEventTimesByDate = evTimes } else if !fromDisk { journalEventTimesByDate = [:] }
         if let notifCfg = snap.notificationSettings { notificationSettings = notifCfg }
-        if let library = snap.savedFoodsLibrary { savedFoodsLibrary = library }
-        if let nutGoals = snap.customNutritionGoals { customNutritionGoals = nutGoals }
+        if let library = snap.savedFoodsLibrary { savedFoodsLibrary = library } else if !fromDisk { savedFoodsLibrary = [] }
+        if let nutGoals = snap.customNutritionGoals { customNutritionGoals = nutGoals } else if !fromDisk { customNutritionGoals = nil }
         if let layout = snap.homeLayout { homeLayout = layout }
         if let threads = snap.coachThreads {
             coachThreads = threads
@@ -2439,8 +2568,8 @@ extension ImprovingStore {
             activeCoachThreadId = nil
             coachMessages = []
         }
-        if let labs = snap.labReports { labReports = labs }
-        if let wkCache = snap.weeklyAiInsightsCache { weeklyAiInsightsCache = wkCache }
+        if let labs = snap.labReports { labReports = labs } else if !fromDisk { labReports = [] }
+        if let wkCache = snap.weeklyAiInsightsCache { weeklyAiInsightsCache = wkCache } else if !fromDisk { weeklyAiInsightsCache = [:] }
         if fromDisk {
             isRestoringPersistedState = false
             previousRealHistoryKeys = Set(realHistory.keys)

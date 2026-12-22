@@ -231,9 +231,9 @@ struct ImprovingResumenWidgetView: View {
                     .font(.system(size: 11, weight: .bold, design: .rounded))
                     .foregroundColor(.white)
                 Spacer()
-                Text(entry.hasLiveSnapshot ? s.dateLabel : "Abrir app")
+                Text(!entry.hasLiveSnapshot ? "Abrir app" : (entry.isStaleDay ? "Sincronizar" : s.dateLabel))
                     .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                    .foregroundColor(.white.opacity(0.62))
+                    .foregroundColor(entry.isStaleDay ? WidgetPalette.strain : .white.opacity(0.62))
                     .lineLimit(1)
             }
 
@@ -297,9 +297,9 @@ struct ImprovingResumenWidgetView: View {
         return HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 5) {
-                    let isLiveToday = entry.hasLiveSnapshot && !entry.isStaleDay
-                    Circle().fill(isLiveToday ? WidgetPalette.recovery : WidgetPalette.strain).frame(width: 7, height: 7)
-                    Text(isLiveToday ? "Improving · \(s.dateLabel) · \(syncTimeLabel)" : (entry.isStaleDay ? "Nuevo día · Sincronizar" : "Abre Improving para sincronizar"))
+                    let hasRealSync = entry.hasLiveSnapshot && !entry.isStaleDay && (s.recoveryPct != nil || s.sleepPct != nil || s.energyPct != nil || (s.strainPct ?? 0) > 0 || s.hrvMs != nil)
+                    Circle().fill(hasRealSync ? WidgetPalette.recovery : WidgetPalette.strain).frame(width: 7, height: 7)
+                    Text(hasRealSync ? "Improving · \(s.dateLabel) · \(syncTimeLabel)" : (entry.isStaleDay ? "Nuevo día · Sincronizar" : "Abre Improving para sincronizar"))
                         .font(.system(size: 11, weight: .bold, design: .rounded))
                         .foregroundColor(.white)
                         .lineLimit(1)
@@ -398,7 +398,7 @@ struct ImprovingResumenWidgetView: View {
                 Text(val.map { "\($0)" } ?? "--")
                     .font(.system(size: 15, weight: .bold, design: .rounded))
                     .monospacedDigit()
-                Text(s.recoveryPct != nil ? "REC" : (s.energyPct != nil ? "BAT" : "SUE"))
+                Text(s.recoveryPct != nil ? "REC" : (s.energyPct != nil ? "BAT" : (s.sleepPct != nil ? "SUE" : "REC")))
                     .font(.system(size: 7, weight: .bold, design: .rounded))
                     .opacity(0.75)
             }
@@ -490,8 +490,15 @@ struct ImprovingNutricionWidgetView: View {
 
             Spacer(minLength: 0)
 
-            let rem = max(s.caloriesGoal - s.caloriesToday, 0)
-            Text(!entry.hasLiveSnapshot ? "Abre Improving" : (entry.isStaleDay ? "Nuevo día · Sincroniza" : (s.caloriesToday == 0 ? "Sin comidas hoy" : "Faltan \(rem) kcal")))
+            let deltaKcal = s.caloriesGoal - s.caloriesToday
+            let footerStatus: String = {
+                if !entry.hasLiveSnapshot { return "Abre Improving" }
+                if entry.isStaleDay { return "Nuevo día · Sincroniza" }
+                if s.caloriesToday == 0 { return "Sin comidas hoy" }
+                if s.caloriesGoal > 0 && deltaKcal < 0 { return "+\(abs(deltaKcal)) kcal sobre meta" }
+                return "Faltan \(max(deltaKcal, 0)) kcal"
+            }()
+            Text(footerStatus)
                 .font(.system(size: 10, weight: .semibold, design: .rounded))
                 .foregroundColor(.white.opacity(0.68))
                 .lineLimit(1)
@@ -569,8 +576,16 @@ struct ImprovingWorkoutLiveActivityWidget: Widget {
                             .padding(.vertical, 2)
                             .background(Capsule().fill(WidgetPalette.recovery.opacity(0.18)))
                     }
-                    if s.isPaused, let pSec = s.pausedElapsedSec {
-                        Text(String(format: "PAUSA %02d:%02d", pSec / 60, pSec % 60))
+                    if s.isPaused {
+                        let pTxt: String = {
+                            guard let pSec = s.pausedElapsedSec else { return "PAUSA" }
+                            let clamped = max(pSec, 0)
+                            if clamped >= 3600 {
+                                return String(format: "PAUSA %d:%02d:%02d", clamped / 3600, (clamped % 3600) / 60, clamped % 60)
+                            }
+                            return String(format: "PAUSA %02d:%02d", clamped / 60, clamped % 60)
+                        }()
+                        Text(pTxt)
                             .font(.system(size: 12.5, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .foregroundColor(WidgetPalette.strain)
@@ -579,7 +594,7 @@ struct ImprovingWorkoutLiveActivityWidget: Widget {
                             .font(.system(size: 11, weight: .heavy, design: .rounded))
                             .foregroundColor(WidgetPalette.strain)
                     } else {
-                        Text(context.attributes.startedAt, style: .timer)
+                        Text(s.activeTimerStartDate ?? context.attributes.startedAt, style: .timer)
                             .font(.system(size: 13.5, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .foregroundColor(.white)
@@ -667,13 +682,25 @@ struct ImprovingWorkoutLiveActivityWidget: Widget {
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     VStack(alignment: .trailing, spacing: 2) {
-                        if s.isPaused, let pSec = s.pausedElapsedSec {
-                            Text(String(format: "PAUSA %02d:%02d", pSec / 60, pSec % 60))
+                        if s.isPaused {
+                            let pTxt: String = {
+                                guard let pSec = s.pausedElapsedSec else { return "PAUSA" }
+                                let clamped = max(pSec, 0)
+                                if clamped >= 3600 {
+                                    return String(format: "PAUSA %d:%02d:%02d", clamped / 3600, (clamped % 3600) / 60, clamped % 60)
+                                }
+                                return String(format: "PAUSA %02d:%02d", clamped / 60, clamped % 60)
+                            }()
+                            Text(pTxt)
                                 .font(.system(size: 12, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundColor(WidgetPalette.strain)
+                        } else if context.isStale {
+                            Text("DESCONECTADO")
+                                .font(.system(size: 10.5, weight: .heavy, design: .rounded))
+                                .foregroundColor(WidgetPalette.strain)
                         } else {
-                            Text(context.attributes.startedAt, style: .timer)
+                            Text(s.activeTimerStartDate ?? context.attributes.startedAt, style: .timer)
                                 .font(.system(size: 13, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundColor(.white)

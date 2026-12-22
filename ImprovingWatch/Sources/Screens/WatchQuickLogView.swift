@@ -5,7 +5,6 @@ import WatchKit
 /// Mirrors iPhone Diario habits bidirectionally + +/- water glass logging + 2-min guided haptic breathing.
 /// Works instantaneously even offline via `WatchStore`'s local optimistic state + guaranteed `transferUserInfo` sync.
 struct WatchQuickLogView: View {
-    var isModal: Bool = false
     @EnvironmentObject var store: WatchStore
     @State private var showBreatheSheet = false
 
@@ -152,9 +151,11 @@ struct WatchQuickLogView: View {
 
 private struct WatchBreatheSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @State private var startedAt: Date = Date()
     @State private var remainingSec: Int = 120
     @State private var phaseInhale: Bool = true
     @State private var runTask: Task<Void, Never>? = nil
+    private let totalDurationSec: Int = 120
 
     var body: some View {
         VStack(spacing: 10) {
@@ -195,23 +196,31 @@ private struct WatchBreatheSheet: View {
 
     private func startBreathingLoop() {
         runTask?.cancel()
+        let start = Date()
+        startedAt = start
+        remainingSec = totalDurationSec
+        phaseInhale = true
         runTask = Task { @MainActor in
-            var phaseTick = 0
+            var lastPhaseIdx = 0
             WKInterfaceDevice.current().play(.start)
-            while !Task.isCancelled && remainingSec > 0 {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 500_000_000)
                 guard !Task.isCancelled else { break }
-                remainingSec -= 1
-                phaseTick += 1
-                if phaseTick >= 4 {
-                    phaseTick = 0
-                    phaseInhale.toggle()
-                    WKInterfaceDevice.current().play(phaseInhale ? .directionUp : .directionDown)
+                let elapsed = max(Int(Date().timeIntervalSince(start)), 0)
+                let rem = max(totalDurationSec - elapsed, 0)
+                remainingSec = rem
+                if rem <= 0 {
+                    WKInterfaceDevice.current().play(.success)
+                    dismiss()
+                    break
                 }
-            }
-            if !Task.isCancelled && remainingSec <= 0 {
-                WKInterfaceDevice.current().play(.success)
-                dismiss()
+                let phaseIdx = elapsed / 4
+                if phaseIdx != lastPhaseIdx {
+                    lastPhaseIdx = phaseIdx
+                    let inhaleNow = (phaseIdx % 2 == 0)
+                    phaseInhale = inhaleNow
+                    WKInterfaceDevice.current().play(inhaleNow ? .directionUp : .directionDown)
+                }
             }
         }
     }

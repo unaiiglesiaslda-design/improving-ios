@@ -1557,6 +1557,7 @@ extension ImprovingStore {
             guard let match = str("match_text"), !match.isEmpty else {
                 return (encodeToolResponse(["ok": false, "error": "Indica el recuerdo a borrar o actualizar."]), nil)
             }
+            let prevRecords = coachMemories
             let prevMemories = coachMemoryNotes
             let matchFold = fold(match)
             if let memIdx = coachMemories.firstIndex(where: { !$0.isArchived && (fold($0.content).contains(matchFold) || matchFold.contains(fold($0.content))) }) {
@@ -1573,7 +1574,7 @@ extension ImprovingStore {
                         badgeColorHex: 0x60A5FA,
                         title: "Recuerdo actualizado",
                         detail: "\(oldNote) → \(cleanNew)",
-                        undoPayload: .restoreCoachMemories(notes: prevMemories)
+                        undoPayload: .restoreCoachMemoryRecords(records: prevRecords, legacyNotes: prevMemories)
                     )
                     return (encodeToolResponse(["ok": true, "updated_from": oldNote, "updated_to": cleanNew]), action)
                 } else {
@@ -1588,7 +1589,7 @@ extension ImprovingStore {
                         badgeColorHex: 0xF97316,
                         title: "Recuerdo eliminado",
                         detail: oldNote,
-                        undoPayload: .restoreCoachMemories(notes: prevMemories)
+                        undoPayload: .restoreCoachMemoryRecords(records: prevRecords, legacyNotes: prevMemories)
                     )
                     return (encodeToolResponse(["ok": true, "deleted_memory": oldNote]), action)
                 }
@@ -1606,7 +1607,7 @@ extension ImprovingStore {
                     badgeColorHex: 0x60A5FA,
                     title: "Recuerdo actualizado",
                     detail: "\(oldNote) → \(newNote)",
-                    undoPayload: .restoreCoachMemories(notes: prevMemories)
+                    undoPayload: .restoreCoachMemoryRecords(records: prevRecords, legacyNotes: prevMemories)
                 )
                 return (encodeToolResponse(["ok": true, "updated_from": oldNote, "updated_to": newNote]), action)
             } else {
@@ -1618,7 +1619,7 @@ extension ImprovingStore {
                     badgeColorHex: 0xF97316,
                     title: "Recuerdo eliminado",
                     detail: oldNote,
-                    undoPayload: .restoreCoachMemories(notes: prevMemories)
+                    undoPayload: .restoreCoachMemoryRecords(records: prevRecords, legacyNotes: prevMemories)
                 )
                 return (encodeToolResponse(["ok": true, "deleted_memory": oldNote]), action)
             }
@@ -1626,30 +1627,35 @@ extension ImprovingStore {
         case "update_strength_routine":
             let rId = str("routine_id")
             let matchName = str("match_name").map(fold)
+            let hasExplicitSelector = !(rId ?? "").isEmpty || !(matchName ?? "").isEmpty
             let targetRoutine: WorkoutRoutineTemplate? = {
-                if let id = rId, !id.isEmpty, let found = workoutRoutines.first(where: { $0.id == id }) { return found }
+                if let id = rId, !id.isEmpty {
+                    return workoutRoutines.first(where: { $0.id == id })
+                }
                 if let mn = matchName, !mn.isEmpty {
                     return workoutRoutines.first(where: { fold($0.name) == mn })
-                        ?? workoutRoutines.first(where: { fold($0.name).contains(mn) })
+                        ?? workoutRoutines.first(where: { fold($0.name).contains(mn) || mn.contains(fold($0.name)) })
                 }
-                return workoutRoutines.first
+                // Never silently mutate an arbitrary routine when multiple routines exist!
+                return workoutRoutines.count == 1 ? workoutRoutines.first : nil
             }()
             guard let original = targetRoutine else {
-                return (encodeToolResponse(["ok": false, "error": "No encontré ninguna rutina guardada para actualizar."]), nil)
+                let names = workoutRoutines.prefix(6).map(\.name).joined(separator: ", ")
+                let msg = hasExplicitSelector
+                    ? "No encontré ninguna rutina que coincida con esa búsqueda. Rutinas disponibles: \(names.isEmpty ? "ninguna" : names)."
+                    : (workoutRoutines.isEmpty ? "No tienes rutinas guardadas todavía." : "Tienes varias rutinas (\(names)); indica el nombre o ID exacto de la que quieres editar.")
+                return (encodeToolResponse(["ok": false, "error": msg]), nil)
             }
-            func resolveMuscleUpd(_ raw: String?) -> MuscleGroupKind {
-                let low = fold(raw ?? "")
-                if low.contains("pecho") || low.contains("pector") { return .pectorales }
-                if low.contains("dorsal") || low.contains("espalda") { return .dorsales }
-                if low.contains("hombro") || low.contains("deltoid") { return .hombros }
-                if low.contains("cuadr") || low.contains("pierna") { return .cuadriceps }
-                if low.contains("isquio") || low.contains("femoral") { return .isquiotibiales }
-                if low.contains("glute") { return .gluteos }
-                if low.contains("bicep") { return .biceps }
-                if low.contains("tricep") { return .triceps }
-                if low.contains("abdom") || low.contains("core") { return .abdominales }
-                if low.contains("gemelo") || low.contains("pantorr") { return .pantorrillas }
-                return .pectorales
+            func resolveRoutineMuscles(_ rawMuscle: String?, exerciseName: String) -> (primary: [MuscleGroupKind], secondary: [MuscleGroupKind]) {
+                let inferred = GeminiCoachService.inferBiomechanicalMuscles(for: exerciseName)
+                if let raw = rawMuscle?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty,
+                   let explicit = GeminiCoachService.resolveMuscleKind(raw) {
+                    let sec = inferred.map(\.muscle).filter { $0 != explicit }
+                    return ([explicit], Array(sec.prefix(2)))
+                }
+                let prim = inferred.filter(\.isPrimary).map(\.muscle)
+                let sec = inferred.filter { !$0.isPrimary }.map(\.muscle)
+                return (prim.isEmpty ? [inferred.first?.muscle ?? .dorsales] : prim, sec)
             }
             var updated = original
             if let nn = str("new_name"), !nn.isEmpty { updated.name = nn }
@@ -1661,15 +1667,15 @@ extension ImprovingStore {
                     let wRaw = (item["weight_kg"] as? Double) ?? Double(item["weight_kg"] as? Int ?? 0)
                     let snap = exercisePerformanceSnapshot(for: exName)
                     let weight = wRaw > 0 ? wRaw : (snap.totalHistoricalSets > 0 ? snap.suggestedWeightKg : 20.0)
-                    let m = resolveMuscleUpd(item["primary_muscle"] as? String)
+                    let resolvedM = resolveRoutineMuscles(item["primary_muscle"] as? String, exerciseName: exName)
                     return WorkoutRoutineExercise(
                         id: UUID().uuidString,
                         name: exName,
                         targetSets: sets,
                         targetReps: reps,
                         defaultWeightKg: weight,
-                        primaryMuscles: [m],
-                        secondaryMuscles: []
+                        primaryMuscles: resolvedM.primary,
+                        secondaryMuscles: resolvedM.secondary
                     )
                 }
                 if !parsedEx.isEmpty { updated.exercises = parsedEx }
@@ -1797,19 +1803,16 @@ extension ImprovingStore {
                 return (encodeToolResponse(["ok": false, "error": "Indica un nombre y al menos un ejercicio para crear la rutina."]), nil)
             }
             let cat = str("category") ?? "Fuerza"
-            func resolveMuscle(_ raw: String?) -> MuscleGroupKind {
-                let low = fold(raw ?? "")
-                if low.contains("pecho") || low.contains("pector") { return .pectorales }
-                if low.contains("dorsal") || low.contains("espalda") { return .dorsales }
-                if low.contains("hombro") || low.contains("deltoid") { return .hombros }
-                if low.contains("cuadr") || low.contains("pierna") { return .cuadriceps }
-                if low.contains("isquio") || low.contains("femoral") { return .isquiotibiales }
-                if low.contains("glute") { return .gluteos }
-                if low.contains("bicep") { return .biceps }
-                if low.contains("tricep") { return .triceps }
-                if low.contains("abdom") || low.contains("core") { return .abdominales }
-                if low.contains("gemelo") || low.contains("pantorr") { return .pantorrillas }
-                return .pectorales
+            func resolveCreateMuscles(_ rawMuscle: String?, exerciseName: String) -> (primary: [MuscleGroupKind], secondary: [MuscleGroupKind]) {
+                let inferred = GeminiCoachService.inferBiomechanicalMuscles(for: exerciseName)
+                if let raw = rawMuscle?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty,
+                   let explicit = GeminiCoachService.resolveMuscleKind(raw) {
+                    let sec = inferred.map(\.muscle).filter { $0 != explicit }
+                    return ([explicit], Array(sec.prefix(2)))
+                }
+                let prim = inferred.filter(\.isPrimary).map(\.muscle)
+                let sec = inferred.filter { !$0.isPrimary }.map(\.muscle)
+                return (prim.isEmpty ? [inferred.first?.muscle ?? .dorsales] : prim, sec)
             }
             let exercises: [WorkoutRoutineExercise] = rawExercises.prefix(8).compactMap { item in
                 guard let exName = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !exName.isEmpty else { return nil }
@@ -1818,15 +1821,15 @@ extension ImprovingStore {
                 let wRaw = (item["weight_kg"] as? Double) ?? Double(item["weight_kg"] as? Int ?? 0)
                 let snap = exercisePerformanceSnapshot(for: exName)
                 let weight = wRaw > 0 ? wRaw : (snap.totalHistoricalSets > 0 ? snap.suggestedWeightKg : 20.0)
-                let m = resolveMuscle(item["primary_muscle"] as? String)
+                let resolvedM = resolveCreateMuscles(item["primary_muscle"] as? String, exerciseName: exName)
                 return WorkoutRoutineExercise(
                     id: UUID().uuidString,
                     name: exName,
                     targetSets: sets,
                     targetReps: reps,
                     defaultWeightKg: weight,
-                    primaryMuscles: [m],
-                    secondaryMuscles: []
+                    primaryMuscles: resolvedM.primary,
+                    secondaryMuscles: resolvedM.secondary
                 )
             }
             guard !exercises.isEmpty else {
@@ -2168,6 +2171,12 @@ extension ImprovingStore {
             for note in notes where !coachMemories.contains(where: { !$0.isArchived && $0.content == note }) {
                 _ = addStructuredCoachMemory(content: note, origin: .userManual, threadId: activeCoachThreadId)
             }
+            syncLegacyCoachMemoryNotes()
+            persistState()
+
+        case .restoreCoachMemoryRecords(let records, let legacyNotes):
+            coachMemories = records
+            coachMemoryNotes = legacyNotes
             syncLegacyCoachMemoryNotes()
             persistState()
 

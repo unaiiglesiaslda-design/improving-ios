@@ -15,6 +15,9 @@ struct FitnessScreen: View {
     @State private var showCardioZoneCoachSheet: Bool = false
     @State private var showVagalResonanceSheet: Bool = false
     @State private var showOrthostaticTestSheet: Bool = false
+    @State private var carouselVisibleOffset: Int? = nil
+    @State private var scrollToTodayTrigger: Int = 0
+    @State private var calendarDayToken: Int = 0
 
     private func formatHMS(_ totalMinutes: Int) -> String {
         let h = totalMinutes / 60
@@ -30,8 +33,25 @@ struct FitnessScreen: View {
     }
 
     var body: some View {
+        let _ = calendarDayToken
         let cal = Calendar.current
         let todayStart = cal.startOfDay(for: Date())
+        let earliestPastDays: Int = {
+            guard let minIso = store.activeHistory.keys.min(),
+                  let minDate = store.isoFormatter.date(from: minIso),
+                  let diff = cal.dateComponents([.day], from: minDate, to: todayStart).day else {
+                return 730
+            }
+            return max(730, diff + 30)
+        }()
+        let scrolledSubtitleLabel: String = {
+            if let visOff = carouselVisibleOffset, visOff < -5,
+               let visDt = cal.date(byAdding: .day, value: visOff, to: todayStart) {
+                return AppFormatters.monthYearEs.string(from: visDt).capitalized
+            }
+            return store.dateLabel
+        }()
+        let isScrolledAwayFromToday = store.dayOffset > 0 || (carouselVisibleOffset ?? 0) < -5
         let wdFmt = AppFormatters.weekdaySingleEs
 
         // 1. Real 30-day current & previous period cumulative series (Zero Fabricated Numbers!)
@@ -146,13 +166,15 @@ struct FitnessScreen: View {
                                 Text("Fitness")
                                     .font(ImprovingFont.sectionTitle(18.5))
                                     .foregroundColor(BevelColors.textPrimary)
-                                if store.dayOffset > 0 {
+                                if isScrolledAwayFromToday {
                                     Button {
                                         AppHaptics.selection()
                                         store.selectDayOffset(0)
+                                        carouselVisibleOffset = 0
+                                        scrollToTodayTrigger += 1
                                     } label: {
                                         HStack(spacing: 4) {
-                                            Text(store.dateLabel)
+                                            Text(scrolledSubtitleLabel)
                                                 .font(ImprovingFont.caption(11))
                                                 .foregroundColor(BevelColors.textSecondary)
                                             Text("· Hoy")
@@ -187,9 +209,14 @@ struct FitnessScreen: View {
                         ScrollableDayCarousel(
                             selectedDayOffset: store.dayOffset,
                             futureDaysCount: 1,
+                            minPastDays: earliestPastDays,
+                            scrollToTodayTrigger: scrollToTodayTrigger,
                             spacing: 6,
                             horizontalPadding: 16,
-                            stripHeight: 108
+                            stripHeight: 108,
+                            onVisibleDayChanged: { vis in
+                                carouselVisibleOffset = vis
+                            }
                         ) { offset in
                             let dt = cal.date(byAdding: .day, value: offset, to: todayStart) ?? todayStart
                             let pastOffset = max(0, -offset)
@@ -757,6 +784,9 @@ struct FitnessScreen: View {
             .padding(.bottom, 155)
         }
         .background(BevelColors.canvas)
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            calendarDayToken += 1
+        }
         .sheet(isPresented: $showCalendarSheet) {
             DatePickerSheetView(
                 selectedDate: Binding(

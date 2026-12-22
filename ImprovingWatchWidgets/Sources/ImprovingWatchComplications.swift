@@ -36,7 +36,7 @@ struct ImprovingWatchTimelineProvider: TimelineProvider {
         let snap = WatchSnapshotStore.load()
         let entry = ImprovingWatchEntry(date: now, snapshot: snap, isPreview: false)
         let midnightEntry = ImprovingWatchEntry(date: nextMidnight, snapshot: snap, isPreview: false)
-        let nextRefresh = cal.date(byAdding: .minute, value: 20, to: now) ?? now.addingTimeInterval(1200)
+        let nextRefresh = cal.date(byAdding: .minute, value: 60, to: now) ?? now.addingTimeInterval(3600)
         completion(Timeline(entries: [entry, midnightEntry], policy: .after(nextRefresh)))
     }
 }
@@ -395,7 +395,7 @@ struct ImprovingWatchRingsWidgetView: View {
 
                     summaryRingColumn(
                         value: rec,
-                        label: "Recuperación",
+                        label: "Recup.",
                         colors: WatchWidgetPalette.recoveryColors(for: rec),
                         track: recTint
                     )
@@ -512,14 +512,31 @@ struct ImprovingWatchAlarmWidgetView: View {
         armedState?.isCurrentlyValid(for: alarmConfig, now: entry.date) == true
     }
 
+    private static func hhmm(_ date: Date) -> String {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+    }
+
     var body: some View {
         let cfg = alarmConfig
-        let enabled = cfg?.enabled == true
+        let armed = armedState
+        let effectiveEnabled = (cfg?.enabled == true) || isArmed
         let tint: Color = isArmed
             ? WatchWidgetPalette.recoveryGreen
-            : (enabled ? WatchWidgetPalette.sleepStart : .secondary)
-        let targetText = enabled ? (cfg?.targetTimeText ?? "--:--") : "Off"
-        let rangeText = enabled ? (cfg?.windowRangeText ?? "--:--") : "Desactivada"
+            : (effectiveEnabled ? WatchWidgetPalette.sleepStart : .secondary)
+        let targetText: String = {
+            if let t = armed?.targetWakeDate, isArmed { return Self.hhmm(t) }
+            return effectiveEnabled ? (cfg?.targetTimeText ?? "--:--") : "Off"
+        }()
+        let rangeText: String = {
+            if isArmed, let t = armed?.targetWakeDate {
+                if let ws = armed?.windowStartDate, t.timeIntervalSince(ws) >= 60 {
+                    return "\(Self.hhmm(ws))–\(Self.hhmm(t))"
+                }
+                return Self.hhmm(t)
+            }
+            return effectiveEnabled ? (cfg?.windowRangeText ?? "--:--") : "Desactivada"
+        }()
 
         Group {
             switch family {
@@ -530,7 +547,7 @@ struct ImprovingWatchAlarmWidgetView: View {
                             .font(.system(size: 11, weight: .bold))
                             .foregroundColor(tint)
                             .widgetAccentable()
-                        Text(isArmed ? "Alarma armada" : (enabled ? "Armar en Watch" : "Alarma"))
+                        Text(isArmed ? "Alarma armada" : (effectiveEnabled ? "Armar en Watch" : "Alarma"))
                             .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                             .foregroundColor(tint)
                             .lineLimit(1)
@@ -541,7 +558,7 @@ struct ImprovingWatchAlarmWidgetView: View {
                         .monospacedDigit()
                         .foregroundColor(.white)
                         .lineLimit(1)
-                    Text(enabled ? (cfg?.mode.title ?? "Sueño ligero") : "Toca para configurar")
+                    Text(effectiveEnabled ? (cfg?.mode.title ?? "Sueño ligero") : "Toca para configurar")
                         .font(.system(size: 9.5, design: .rounded))
                         .foregroundColor(.white.opacity(0.65))
                         .lineLimit(1)
@@ -562,7 +579,7 @@ struct ImprovingWatchAlarmWidgetView: View {
                     }
 
             case .accessoryInline:
-                Text(isArmed ? "⏰ \(rangeText) ✓" : (enabled ? "⏰ \(rangeText)" : "⏰ Alarma Off"))
+                Text(isArmed ? "⏰ \(rangeText) ✓" : (effectiveEnabled ? "⏰ \(rangeText)" : "⏰ Alarma Off"))
 
             default:
                 ZStack {
@@ -574,7 +591,7 @@ struct ImprovingWatchAlarmWidgetView: View {
                     VStack(spacing: 1) {
                         Image(systemName: isArmed ? "alarm.waves.left.and.right" : "alarm")
                             .font(.system(size: 12, weight: .bold))
-                            .foregroundColor(renderingMode == .fullColor ? tint : (enabled ? .white : .white.opacity(0.5)))
+                            .foregroundColor(renderingMode == .fullColor ? tint : (effectiveEnabled ? .white : .white.opacity(0.5)))
                             .widgetAccentable()
                         Text(targetText)
                             .font(.system(size: 11, weight: .bold, design: .rounded))

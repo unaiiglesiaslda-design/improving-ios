@@ -1626,7 +1626,12 @@ final class ImprovingStore {
         manualNutrientAmount(for: "Hidratación")
     }
     var totalCaffeineTodayMg: Double {
-        mealsToday.compactMap(\.caffeineMg).reduce(0, +) + manualNutrientAmount(for: "Cafeína")
+        let iso = selectedDateIso
+        let mealsCaff = mealsToday.compactMap(\.caffeineMg).reduce(0, +)
+        let manualNut = manualNutrientAmount(for: "Cafeína")
+        let journalMg = journalQuantitiesByDate[iso]?["caffeine"] ?? (journalCheckinsByDate[iso]?["caffeine"] == .yes ? 95.0 : 0.0)
+        let journalExtra = mealsCaff > 0 ? max(journalMg - mealsCaff, 0.0) : journalMg
+        return mealsCaff + manualNut + journalExtra
     }
     var totalAlcoholTodayDrinks: Double {
         mealsToday.compactMap(\.alcoholDrinks).reduce(0, +) + manualNutrientAmount(for: "Alcohol")

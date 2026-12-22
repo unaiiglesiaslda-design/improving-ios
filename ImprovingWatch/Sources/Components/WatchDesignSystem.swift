@@ -177,10 +177,10 @@ struct WatchHeroCapsuleRingView: View {
                     .trim(from: 0, to: progress)
                     .stroke(
                         AngularGradient(
-                            gradient: Gradient(colors: ringColors),
+                            gradient: Gradient(colors: ringColors + [ringColors.first ?? .clear]),
                             center: .center,
-                            startAngle: .degrees(-90),
-                            endAngle: .degrees(270)
+                            startAngle: .degrees(0),
+                            endAngle: .degrees(360)
                         ),
                         style: StrokeStyle(lineWidth: 5.5, lineCap: .round)
                     )
@@ -241,6 +241,35 @@ struct WatchHeroCapsuleRingView: View {
     }
 }
 
+// MARK: - 1.5 Whole Fruit Apple Silhouette (HIG-safe replacement for restricted `apple.logo`)
+
+struct WatchWholeAppleIcon: View {
+    var color: Color = .white
+    var size: CGFloat = 13
+
+    var body: some View {
+        Canvas { ctx, sz in
+            let w = sz.width
+            let h = sz.height
+            var leaf = Path()
+            leaf.move(to: CGPoint(x: w * 0.50, y: h * 0.25))
+            leaf.addQuadCurve(to: CGPoint(x: w * 0.68, y: h * 0.06), control: CGPoint(x: w * 0.52, y: h * 0.09))
+            leaf.addQuadCurve(to: CGPoint(x: w * 0.50, y: h * 0.25), control: CGPoint(x: w * 0.66, y: h * 0.22))
+            ctx.fill(leaf, with: .color(color))
+
+            var apple = Path()
+            apple.move(to: CGPoint(x: w * 0.50, y: h * 0.30))
+            apple.addCurve(to: CGPoint(x: w * 0.88, y: h * 0.54), control1: CGPoint(x: w * 0.64, y: h * 0.22), control2: CGPoint(x: w * 0.88, y: h * 0.32))
+            apple.addCurve(to: CGPoint(x: w * 0.50, y: h * 0.90), control1: CGPoint(x: w * 0.88, y: h * 0.78), control2: CGPoint(x: w * 0.66, y: h * 0.96))
+            apple.addCurve(to: CGPoint(x: w * 0.12, y: h * 0.54), control1: CGPoint(x: w * 0.34, y: h * 0.96), control2: CGPoint(x: w * 0.12, y: h * 0.78))
+            apple.addCurve(to: CGPoint(x: w * 0.50, y: h * 0.30), control1: CGPoint(x: w * 0.12, y: h * 0.32), control2: CGPoint(x: w * 0.36, y: h * 0.22))
+            apple.closeSubpath()
+            ctx.fill(apple, with: .color(color))
+        }
+        .frame(width: size, height: size)
+    }
+}
+
 // MARK: - 2. Large Detail Ring (Photos 007, 021, 023)
 
 struct WatchLargeDetailRingView: View {
@@ -281,10 +310,10 @@ struct WatchLargeDetailRingView: View {
                 .trim(from: 0, to: progress)
                 .stroke(
                     AngularGradient(
-                        gradient: Gradient(colors: ringColors),
+                        gradient: Gradient(colors: ringColors + [ringColors.first ?? .clear]),
                         center: .center,
-                        startAngle: .degrees(-90),
-                        endAngle: .degrees(270)
+                        startAngle: .degrees(0),
+                        endAngle: .degrees(360)
                     ),
                     style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                 )

@@ -1207,7 +1207,9 @@ extension GeminiCoachService {
             : "Extrae todos los biomarcadores numéricos reales de esta analítica de sangre:\n\n\(String(trimmedText.prefix(24000)))"
 
         if allowCloudAI && !cleanKey.isEmpty {
-            let candidates = await resolveCandidateModels(apiKey: cleanKey, selectedModel: selectedModel, forceDiscovery: false)
+            let candidates = !pageImagesData.isEmpty
+                ? await resolveVisionCandidateModels(apiKey: cleanKey, selectedModel: selectedModel, forceDiscovery: false)
+                : await resolveCandidateModels(apiKey: cleanKey, selectedModel: selectedModel, forceDiscovery: false)
             for m in candidates.prefix(3) {
                 let res = await callGeminiMultiImageJson(
                     prompt: userPrompt,
@@ -1276,7 +1278,18 @@ extension GeminiCoachService {
             "contents": [["role": "user", "parts": userParts]],
             "generationConfig": genConfig
         ]
-        let resp = await sendSingleGeminiGenerateRequest(url: url, apiKey: apiKey, body: body, timeout: 52)
+        var resp = await sendSingleGeminiGenerateRequest(url: url, apiKey: apiKey, body: body, timeout: 52)
+        // Some model revisions reject `thinkingConfig` with HTTP 400; retry cleanly without it!
+        if resp.parts == nil && resp.statusCode == 400 && genConfig["thinkingConfig"] != nil {
+            var retryConfig = genConfig
+            retryConfig.removeValue(forKey: "thinkingConfig")
+            let retryBody: [String: Any] = [
+                "system_instruction": ["parts": [["text": sysPrompt]]],
+                "contents": [["role": "user", "parts": userParts]],
+                "generationConfig": retryConfig
+            ]
+            resp = await sendSingleGeminiGenerateRequest(url: url, apiKey: apiKey, body: retryBody, timeout: 52)
+        }
         guard let parts = resp.parts else { return (nil, resp.statusCode) }
         let joined = parts.compactMap { part -> String? in
             if (part["thought"] as? Bool) == true { return nil }

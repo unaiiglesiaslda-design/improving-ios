@@ -807,7 +807,7 @@ struct AtmosphericHeroHeader<Content: View>: View {
                                     .font(.system(size: 11, weight: .bold))
                                     .foregroundColor(BevelColors.textSecondary)
                                     .frame(width: 26, height: 26)
-                                    .background(Circle().fill(Color.white.opacity(0.08)))
+                                    .background(Circle().fill(BevelColors.cardSubtle))
                             }
                         }
                         Text(subtitle)
@@ -819,7 +819,7 @@ struct AtmosphericHeroHeader<Content: View>: View {
                                     .font(.system(size: 11, weight: .bold))
                                     .foregroundColor(canGoNextDay ? BevelColors.textSecondary : BevelColors.textMuted.opacity(0.35))
                                     .frame(width: 26, height: 26)
-                                    .background(Circle().fill(Color.white.opacity(canGoNextDay ? 0.08 : 0.03)))
+                                    .background(Circle().fill(BevelColors.cardSubtle.opacity(canGoNextDay ? 1.0 : 0.45)))
                             }
                             .disabled(!canGoNextDay)
                         }
@@ -1574,7 +1574,7 @@ struct LiveAiCoachingCard: View {
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundColor(BevelColors.textMuted)
                                 .frame(width: 26, height: 26)
-                                .background(Circle().fill(Color.white.opacity(0.06)))
+                                .background(Circle().fill(BevelColors.cardSubtle))
                         }
                         .accessibilityLabel("Actualizar mensaje de coaching")
 
@@ -1588,7 +1588,7 @@ struct LiveAiCoachingCard: View {
                                 .font(.system(size: 10.5, weight: .bold))
                                 .foregroundColor(BevelColors.textMuted)
                                 .frame(width: 26, height: 26)
-                                .background(Circle().fill(Color.white.opacity(0.06)))
+                                .background(Circle().fill(BevelColors.cardSubtle))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Quitar mensaje")
@@ -1669,15 +1669,19 @@ struct LiveAiCoachingCard: View {
 struct ScrollableDayCarousel<DayCell: View>: View {
     let selectedDayOffset: Int
     var futureDaysCount: Int = 1
+    var minPastDays: Int = 730
+    var scrollToTodayTrigger: Int = 0
     var spacing: CGFloat = 5
     var horizontalPadding: CGFloat = 16
     var stripHeight: CGFloat = 92
+    var onVisibleDayChanged: ((Int) -> Void)? = nil
     @ViewBuilder let dayCell: (_ offsetFromToday: Int) -> DayCell
 
     @State private var didPerformInitialScroll: Bool = false
+    @State private var scrolledOffsetId: Int? = nil
 
     private var maxPastDays: Int {
-        max(365, selectedDayOffset + 60)
+        max(minPastDays, selectedDayOffset + 90)
     }
 
     private func targetScrollId(for offset: Int) -> Int {
@@ -1704,9 +1708,16 @@ struct ScrollableDayCarousel<DayCell: View>: View {
                                 .id(offset)
                         }
                     }
+                    .scrollTargetLayout()
                     .padding(.horizontal, horizontalPadding)
                 }
+                .scrollPosition(id: $scrolledOffsetId, anchor: .center)
                 .defaultScrollAnchor(.trailing)
+                .onChange(of: scrolledOffsetId) { _, newId in
+                    if let v = newId {
+                        onVisibleDayChanged?(v)
+                    }
+                }
                 .onAppear {
                     let target = targetScrollId(for: selectedDayOffset)
                     let anchor = targetAnchor(for: selectedDayOffset)
@@ -1723,6 +1734,11 @@ struct ScrollableDayCarousel<DayCell: View>: View {
                     let anchor = targetAnchor(for: newOffset)
                     withAnimation(.easeInOut(duration: 0.25)) {
                         proxy.scrollTo(target, anchor: anchor)
+                    }
+                }
+                .onChange(of: scrollToTodayTrigger) { _, _ in
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        proxy.scrollTo(futureDaysCount, anchor: .trailing)
                     }
                 }
             }

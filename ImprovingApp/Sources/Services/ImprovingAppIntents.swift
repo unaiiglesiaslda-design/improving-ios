@@ -95,6 +95,12 @@ struct SyncAppleHealthShortcutIntent: AppIntent {
     @Parameter(title: "Fechas de Distancia en bicicleta")
     var cyclingDistanceDates: [String]?
 
+    @Parameter(title: "Distancia natación (m o km)")
+    var swimmingDistanceValues: [String]?
+
+    @Parameter(title: "Fechas de Distancia natación")
+    var swimmingDistanceDates: [String]?
+
     @Parameter(title: "Pisos subidos (desnivel)")
     var flightsValues: [String]?
 
@@ -140,6 +146,12 @@ struct SyncAppleHealthShortcutIntent: AppIntent {
     @Parameter(title: "Calorías de Entrenamientos")
     var workoutKcals: [String]?
 
+    @Parameter(title: "Distancias de Entrenamientos")
+    var workoutDistances: [String]?
+
+    @Parameter(title: "Líneas de Entrenamientos (opcional)")
+    var workoutLines: [String]?
+
     @Parameter(title: "JSON o texto libre (opcional)", description: "Alternativa: pega aquí un Diccionario JSON o líneas tipo 'hrv|fecha|valor'")
     var rawTextOrJson: String?
 
@@ -172,6 +184,8 @@ struct SyncAppleHealthShortcutIntent: AppIntent {
             distanceDates: distanceDates,
             cyclingDistanceValues: cyclingDistanceValues,
             cyclingDistanceDates: cyclingDistanceDates,
+            swimmingDistanceValues: swimmingDistanceValues,
+            swimmingDistanceDates: swimmingDistanceDates,
             flightsValues: flightsValues,
             flightsDates: flightsDates,
             weightValues: weightValues,
@@ -190,10 +204,15 @@ struct SyncAppleHealthShortcutIntent: AppIntent {
             workoutEnds: workoutEnds,
             workoutDurations: workoutDurations,
             workoutKcals: workoutKcals,
+            workoutDistances: workoutDistances,
+            workoutLines: workoutLines,
             rawTextOrJson: rawTextOrJson
         )
 
-        guard ShortcutsHealthSyncImporter.saveEnvelopeToInbox(envelope) != nil else {
+        guard ShortcutsHealthSyncImporter.envelopeHasAnyContent(envelope) else {
+            return .result(value: "No se recibieron muestras. Ejecuta esta acción desde tu atajo «Sync Improving» en la app Atajos.")
+        }
+        guard ShortcutsHealthSyncImporter.saveEnvelopeToInbox(envelope, postNotification: false) != nil else {
             return .result(value: "No se pudo guardar la sincronización en Improving.")
         }
         // Immediately parse, merge into persisted store & refresh WidgetKit even when app is closed!

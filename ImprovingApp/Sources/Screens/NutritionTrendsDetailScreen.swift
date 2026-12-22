@@ -313,13 +313,33 @@ struct NutritionTrendsDetailScreen: View {
                         .foregroundColor(BevelColors.textPrimary)
                 case .macroBalance:
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        Text(macroPercentMode ? (totalMacroG > 0 ? "100" : "0") : "\(totalMacroG)")
-                            .font(ImprovingFont.displayLarge(34))
-                            .monospacedDigit()
-                            .foregroundColor(BevelColors.textPrimary)
-                        Text(macroPercentMode ? "%" : "g")
-                            .font(ImprovingFont.sectionTitle(21))
-                            .foregroundColor(BevelColors.textSecondary)
+                        if macroPercentMode {
+                            let fK = todayTotals.fatG * 9.0
+                            let cK = todayTotals.carbsG * 4.0
+                            let pK = todayTotals.proteinG * 4.0
+                            let totK = fK + cK + pK
+                            if totK > 0 {
+                                let pPct = Int((pK / totK * 100.0).rounded())
+                                let cPct = Int((cK / totK * 100.0).rounded())
+                                let fPct = max(0, 100 - pPct - cPct)
+                                Text("\(pPct)P · \(cPct)C · \(fPct)G")
+                                    .font(ImprovingFont.sectionTitle(22))
+                                    .monospacedDigit()
+                                    .foregroundColor(BevelColors.textPrimary)
+                            } else {
+                                Text("—")
+                                    .font(ImprovingFont.displayLarge(34))
+                                    .foregroundColor(BevelColors.textMuted)
+                            }
+                        } else {
+                            Text("\(totalMacroG)")
+                                .font(ImprovingFont.displayLarge(34))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textPrimary)
+                            Text("g")
+                                .font(ImprovingFont.sectionTitle(21))
+                                .foregroundColor(BevelColors.textSecondary)
+                        }
                     }
                 case .netEnergy:
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -389,7 +409,7 @@ struct NutritionTrendsDetailScreen: View {
                             var line = Path()
                             line.move(to: CGPoint(x: 0, y: h * gy))
                             line.addLine(to: CGPoint(x: w, y: h * gy))
-                            ctx.stroke(line, with: .color(Color.white.opacity(0.06)), lineWidth: 0.8)
+                            ctx.stroke(line, with: .color(BevelColors.divider), lineWidth: 0.8)
                         }
 
                         var path = Path()
@@ -470,7 +490,7 @@ struct NutritionTrendsDetailScreen: View {
                         var line = Path()
                         line.move(to: CGPoint(x: 0, y: h * frac))
                         line.addLine(to: CGPoint(x: w, y: h * frac))
-                        ctx.stroke(line, with: .color(Color.white.opacity(0.06)), lineWidth: 0.8)
+                        ctx.stroke(line, with: .color(BevelColors.divider), lineWidth: 0.8)
                     }
 
                     let count = max(points.count, 1)
@@ -558,7 +578,7 @@ struct NutritionTrendsDetailScreen: View {
                         var line = Path()
                         line.move(to: CGPoint(x: 0, y: h * frac))
                         line.addLine(to: CGPoint(x: w, y: h * frac))
-                        ctx.stroke(line, with: .color(Color.white.opacity(0.06)), lineWidth: 0.8)
+                        ctx.stroke(line, with: .color(BevelColors.divider), lineWidth: 0.8)
                     }
 
                     let count = max(points.count, 1)
@@ -633,14 +653,16 @@ struct NutritionTrendsDetailScreen: View {
     private var rangeControlBar: some View {
         HStack(spacing: 8) {
             Button {
+                guard windowPageOffset < 24 else { return }
                 UISelectionFeedbackGenerator().selectionChanged()
                 windowPageOffset += 1
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundColor(BevelColors.textPrimary)
+                    .foregroundColor(windowPageOffset < 24 ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
                     .frame(width: 32, height: 32)
             }
+            .disabled(windowPageOffset >= 24)
 
             HStack(spacing: 2) {
                 ForEach(rangeOptions, id: \.self) { opt in
@@ -714,11 +736,12 @@ struct NutritionTrendsDetailScreen: View {
 
                     ForEach(Array(periods.enumerated()), id: \.offset) { idx, pDays in
                         let series = trailingScores(days: pDays)
+                        let distinctLogged = distinctLoggedScoreDays(days: pDays)
                         let valid = series.compactMap { $0 }
                         let delta: Int? = {
-            guard valid.count >= 2, let first = valid.first, let last = valid.last else { return nil }
-            return Int((last - first).rounded())
-        }()
+                            guard distinctLogged >= 2, valid.count >= 2, let first = valid.first, let last = valid.last else { return nil }
+                            return Int((last - first).rounded())
+                        }()
 
                         HStack {
                             Text("\(pDays) día(s)")
@@ -746,7 +769,7 @@ struct NutritionTrendsDetailScreen: View {
 
                             Spacer()
 
-                            if valid.count >= 2 {
+                            if delta != nil {
                                 let isPos = (delta ?? 0) >= 0
                                 TrendSparklineWithBand(
                                     optionalPoints: series,
@@ -756,7 +779,7 @@ struct NutritionTrendsDetailScreen: View {
                                 .frame(width: 90, height: 22)
                             } else {
                                 Capsule()
-                                    .fill(Color.white.opacity(0.16))
+                                    .fill(BevelColors.divider)
                                     .frame(width: 86, height: 2)
                             }
                         }
@@ -953,8 +976,7 @@ struct NutritionTrendsDetailScreen: View {
                     .padding(.bottom, 8)
 
                     ForEach(Array(periods.enumerated()), id: \.offset) { idx, pDays in
-                        let val = aggregateNetEnergy(days: pDays, total: showTotalInsteadOfAvg)
-                        let eq = netEnergyBalanceLabel(val)
+                        let optVal = aggregateNetEnergy(days: pDays, total: showTotalInsteadOfAvg)
 
                         HStack {
                             Text("\(pDays) día(s)")
@@ -962,20 +984,33 @@ struct NutritionTrendsDetailScreen: View {
                                 .foregroundColor(BevelColors.textSecondary)
                                 .frame(width: 82, alignment: .leading)
 
-                            Text(val > 0 ? "+\(val) kcal" : "\(val) kcal")
-                                .font(ImprovingFont.cardTitle(15))
-                                .monospacedDigit()
-                                .foregroundColor(BevelColors.textPrimary)
-
-                            Spacer()
-
-                            HStack(spacing: 6) {
-                                Image(systemName: eq.icon)
-                                    .font(.system(size: 15))
-                                    .foregroundColor(eq.color)
-                                Text(eq.label)
-                                    .font(ImprovingFont.cardTitle(14))
+                            if let val = optVal {
+                                let eq = netEnergyBalanceLabel(val)
+                                Text(val > 0 ? "+\(val) kcal" : "\(val) kcal")
+                                    .font(ImprovingFont.cardTitle(15))
+                                    .monospacedDigit()
                                     .foregroundColor(BevelColors.textPrimary)
+
+                                Spacer()
+
+                                HStack(spacing: 6) {
+                                    Image(systemName: eq.icon)
+                                        .font(.system(size: 15))
+                                        .foregroundColor(eq.color)
+                                    Text(eq.label)
+                                        .font(ImprovingFont.cardTitle(14))
+                                        .foregroundColor(BevelColors.textPrimary)
+                                }
+                            } else {
+                                Text("—")
+                                    .font(ImprovingFont.cardTitle(15))
+                                    .foregroundColor(BevelColors.textMuted)
+
+                                Spacer()
+
+                                Text("Sin registro")
+                                    .font(ImprovingFont.caption(13))
+                                    .foregroundColor(BevelColors.textMuted)
                             }
                         }
                         .padding(.horizontal, 16)
@@ -1061,7 +1096,21 @@ struct NutritionTrendsDetailScreen: View {
         }
     }
 
-    private func aggregateNetEnergy(days: Int, total: Bool) -> Int {
+    private func distinctLoggedScoreDays(days: Int) -> Int {
+        let cal = Calendar.current
+        let anchor = cal.startOfDay(for: store.selectedDate)
+        var count = 0
+        for back in 0..<(days + 6) {
+            guard let dt = cal.date(byAdding: .day, value: -back, to: anchor) else { continue }
+            let iso = store.isoFormatter.string(from: dt)
+            if store.nutritionScore(for: iso) != nil {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    private func aggregateNetEnergy(days: Int, total: Bool) -> Int? {
         let cal = Calendar.current
         let anchor = cal.startOfDay(for: store.selectedDate)
         var sum = 0
@@ -1075,7 +1124,7 @@ struct NutritionTrendsDetailScreen: View {
             sum += dayNet.net
             count += 1
         }
-        guard count > 0 else { return 0 }
+        guard count > 0 else { return nil }
         return total ? sum : Int((Double(sum) / Double(count)).rounded())
     }
 

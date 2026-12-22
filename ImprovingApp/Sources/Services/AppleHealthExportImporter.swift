@@ -2120,7 +2120,10 @@ enum AppleHealthExportImporter {
             case "HKQuantityTypeIdentifierBloodPressureDiastolic":
                 if (35.0...150.0).contains(num) { day.diastolicValues.append(num) }
             case "HKQuantityTypeIdentifierTimeInDaylight":
-                let mins = unitStr.lowercased().contains("hr") ? num * 60.0 : (unitStr.lowercased().contains("s") ? num / 60.0 : num)
+                let lowU = unitStr.lowercased()
+                let mins: Double = (lowU.contains("hr") || lowU == "h")
+                    ? num * 60.0
+                    : (lowU.contains("min") ? num : ((lowU == "s" || lowU.contains("sec")) ? num / 60.0 : num))
                 if (0.0...1440.0).contains(mins) {
                     day.daylightMinSum += mins
                     day.hasDaylight = true

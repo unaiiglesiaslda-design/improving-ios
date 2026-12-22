@@ -148,8 +148,8 @@ enum CircadianDigitalTwinEngine {
         // Collect real physiological phase markers (HR nadir & sleep wake/midpoint)
         var tMinAnchorCandidates: [Int] = []
         var realNadirCount = 0
-        var weekdayMidpoints: [Double] = []
-        var weekendMidpoints: [Double] = []
+        var weekdayMidpointsMod: [Int] = []
+        var weekendMidpointsMod: [Int] = []
 
         for iso in trailIsos14 {
             guard let day = history[iso], day.hasRecordedSleep,
@@ -159,14 +159,12 @@ enum CircadianDigitalTwinEngine {
             let midEp = (sEp + eEp) / 2
             let midDate = Date(timeIntervalSince1970: TimeInterval(midEp))
             let midComps = calendar.dateComponents([.hour, .minute, .weekday], from: midDate)
-            let rawMidMod = Double((midComps.hour ?? 3) * 60 + (midComps.minute ?? 0))
-            // Unwrap around midnight so 23:30 (-30) and 03:30 (+210) average cleanly
-            let unwrappedMid = rawMidMod > 12 * 60 ? rawMidMod - 1440.0 : rawMidMod
+            let rawMidMod = (((midComps.hour ?? 3) * 60 + (midComps.minute ?? 0)) % 1440 + 1440) % 1440
             let wd = midComps.weekday ?? 2 // 1 = Sun, 7 = Sat
             if wd == 1 || wd == 7 {
-                weekendMidpoints.append(unwrappedMid)
+                weekendMidpointsMod.append(rawMidMod)
             } else {
-                weekdayMidpoints.append(unwrappedMid)
+                weekdayMidpointsMod.append(rawMidMod)
             }
 
             if trailIsos7.contains(iso) {
@@ -188,11 +186,13 @@ enum CircadianDigitalTwinEngine {
         // which is occluded by sleeves/strap fit and is not a calibrated ambient light sensor.
         guard !tMinAnchorCandidates.isEmpty else { return nil }
 
-        let baselineTMinMod = circularMeanMinuteOfDay(tMinAnchorCandidates)
+        // Exclude today's anchor from the habitual baseline so today's phase shift is not diluted by itself!
+        let priorAnchors = tMinAnchorCandidates.count >= 2 ? Array(tMinAnchorCandidates.dropLast()) : tMinAnchorCandidates
+        let baselineTMinMod = circularMeanMinuteOfDay(priorAnchors)
         let targetDayStart = Int64(calendar.startOfDay(for: targetDate).timeIntervalSince1970)
         let todayIso = AppFormatters.isoDayString(from: now, calendar: calendar)
 
-        // Compare most recent night's T_min vs trailing 7-day baseline T_min to measure real physiological phase shift
+        // Compare most recent night's T_min vs prior trailing baseline T_min to measure real physiological phase shift
         let latestTMinMod = tMinAnchorCandidates.last ?? baselineTMinMod
         let resolvedTMinMod = latestTMinMod
         let phaseShift = tMinAnchorCandidates.count >= 2
@@ -206,12 +206,12 @@ enum CircadianDigitalTwinEngine {
         let peakStart = ((resolvedTMinMod + 10 * 60 + 30) % 1440 + 1440) % 1440
         let peakEnd = ((resolvedTMinMod + 13 * 60) % 1440 + 1440) % 1440
 
-        // Social jetlag (weekend vs weekday midpoint diff)
+        // Social jetlag (circular weekend vs weekday midpoint diff — safe across midnight AND noon!)
         let socialJetlagMin: Int? = {
-            guard !weekdayMidpoints.isEmpty && !weekendMidpoints.isEmpty else { return nil }
-            let wdMean = weekdayMidpoints.reduce(0.0, +) / Double(weekdayMidpoints.count)
-            let weMean = weekendMidpoints.reduce(0.0, +) / Double(weekendMidpoints.count)
-            return Int(abs(weMean - wdMean).rounded())
+            guard !weekdayMidpointsMod.isEmpty && !weekendMidpointsMod.isEmpty else { return nil }
+            let wdMean = circularMeanMinuteOfDay(weekdayMidpointsMod)
+            let weMean = circularMeanMinuteOfDay(weekendMidpointsMod)
+            return abs(signedCircularMinuteDiff(from: wdMean, to: weMean))
         }()
 
         // Intersect Peak Strength Window with real Apple/Google Calendar free slots today!
@@ -344,12 +344,17 @@ enum CircadianDigitalTwinEngine {
     }
 
     private static func circularMeanMinuteOfDay(_ minutes: [Int]) -> Int {
+        guard !minutes.isEmpty else { return 240 }
         var sinSum = 0.0
         var cosSum = 0.0
         for m in minutes {
             let ang = Double(((m % 1440) + 1440) % 1440) / 1440.0 * 2.0 * Double.pi
             sinSum += sin(ang)
             cosSum += cos(ang)
+        }
+        // Guard exact antipodal cancellation (e.g. 00:00 and 12:00) where atan2(0, 0) would collapse to midnight
+        guard hypot(sinSum, cosSum) > 1e-6 else {
+            return ((minutes.last ?? 240) % 1440 + 1440) % 1440
         }
         var meanAng = atan2(sinSum, cosSum)
         if meanAng < 0 { meanAng += 2.0 * Double.pi }
@@ -371,7 +376,8 @@ enum CircadianDigitalTwinEngine {
     ) -> (startMin: Int, endMin: Int, label: String)? {
         guard let brief = calendarBrief else { return nil }
         let peakS = TimeInterval(dayStartEpoch + Int64(peakStartMin) * 60)
-        let peakE = TimeInterval(dayStartEpoch + Int64(peakEndMin) * 60)
+        let peakEndOffsetMin = peakEndMin > peakStartMin ? peakEndMin : (peakEndMin + 1440)
+        let peakE = TimeInterval(dayStartEpoch + Int64(peakEndOffsetMin) * 60)
         guard peakE > peakS else { return nil }
 
         let dayDate = Date(timeIntervalSince1970: TimeInterval(dayStartEpoch))

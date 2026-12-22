@@ -68,6 +68,9 @@ struct DiarioScreen: View {
     @State private var editingTimeTarget: DiarioTimeEditTarget? = nil
     @State private var noteDraft: String = ""
     @State private var noteSavedFeedback: Bool = false
+    @State private var carouselVisibleOffset: Int? = nil
+    @State private var scrollToTodayTrigger: Int = 0
+    @State private var calendarDayToken: Int = 0
     @FocusState private var isNoteFocused: Bool
 
     var body: some View {
@@ -100,8 +103,25 @@ struct DiarioScreen: View {
         ]
 
         // Calendar helpers for the scrollable day carousel
+        let _ = calendarDayToken
         let cal = Calendar.current
         let todayStart = cal.startOfDay(for: Date())
+        let earliestPastDays: Int = {
+            guard let minIso = store.activeHistory.keys.min(),
+                  let minDate = store.isoFormatter.date(from: minIso),
+                  let diff = cal.dateComponents([.day], from: minDate, to: todayStart).day else {
+                return 730
+            }
+            return max(730, diff + 30)
+        }()
+        let headerMonthLabel: String = {
+            if let visOff = carouselVisibleOffset,
+               let visDt = cal.date(byAdding: .day, value: visOff, to: todayStart) {
+                return AppFormatters.monthYearEs.string(from: visDt).capitalized
+            }
+            return store.monthYearLabel
+        }()
+        let isScrolledAwayFromToday = store.dayOffset > 0 || (carouselVisibleOffset ?? 0) < -5
         let wdFmt = AppFormatters.weekdayShortEs
         let shortDayFmt = AppFormatters.dMMM
         let prevNightDate = cal.date(byAdding: .day, value: -1, to: store.selectedDate) ?? store.selectedDate
@@ -154,16 +174,18 @@ struct DiarioScreen: View {
                         Text("Diario")
                             .font(ImprovingFont.displayLarge(28))
                             .foregroundColor(BevelColors.textPrimary)
-                        Text(store.monthYearLabel)
+                        Text(headerMonthLabel)
                             .font(ImprovingFont.body(14))
                             .foregroundColor(BevelColors.textSecondary)
                     }
                     Spacer()
                     HStack(spacing: 8) {
-                        if store.dayOffset > 0 {
+                        if isScrolledAwayFromToday {
                             Button {
                                 AppHaptics.selection()
                                 store.selectDayOffset(0)
+                                carouselVisibleOffset = 0
+                                scrollToTodayTrigger += 1
                             } label: {
                                 Text("Hoy")
                                     .font(ImprovingFont.caption(12))
@@ -205,13 +227,18 @@ struct DiarioScreen: View {
                 }
                 .padding(.horizontal, 16)
 
-                // Scrollable horizontal day carousel: freely swipeable across 365+ days + 1-tap selection
+                // Scrollable horizontal day carousel: freely swipeable across full history + 1-tap selection
                 ScrollableDayCarousel(
                     selectedDayOffset: store.dayOffset,
                     futureDaysCount: 1,
+                    minPastDays: earliestPastDays,
+                    scrollToTodayTrigger: scrollToTodayTrigger,
                     spacing: 4,
                     horizontalPadding: 16,
-                    stripHeight: 88
+                    stripHeight: 88,
+                    onVisibleDayChanged: { vis in
+                        carouselVisibleOffset = vis
+                    }
                 ) { offset in
                     let dt = cal.date(byAdding: .day, value: offset, to: todayStart) ?? todayStart
                     let pastOffset = max(0, -offset)
@@ -345,7 +372,7 @@ struct DiarioScreen: View {
                                     Text("✓ Guardada")
                                         .font(ImprovingFont.caption(11))
                                         .foregroundColor(BevelColors.greenPrimary)
-                                } else if !noteDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                } else if noteDraft.trimmingCharacters(in: .whitespacesAndNewlines) != store.journalNote() {
                                     Button("Guardar") {
                                         isNoteFocused = false
                                         store.setJournalNote(noteDraft)
@@ -547,6 +574,9 @@ struct DiarioScreen: View {
             .scrollDismissesKeyboard(.interactively)
         }
         .background(BevelColors.canvas)
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            calendarDayToken += 1
+        }
         .sheet(isPresented: $showCalendarSheet) {
             DatePickerSheetView(
                 selectedDate: Binding(
@@ -604,9 +634,20 @@ struct DiarioScreen: View {
             noteDraft = store.journalNote()
             noteSavedFeedback = false
         }
-        .onChange(of: store.selectedDateIso) { _, newIso in
+        .onChange(of: store.selectedDateIso) { oldIso, newIso in
+            // Flush any unsaved draft into `oldIso` before switching days so notes are never silently lost!
+            let trimmed = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed != store.journalNote(for: oldIso) {
+                store.setJournalNote(noteDraft, for: oldIso)
+            }
             noteDraft = store.journalNote(for: newIso)
             noteSavedFeedback = false
+        }
+        .onDisappear {
+            let trimmed = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed != store.journalNote() {
+                store.setJournalNote(noteDraft)
+            }
         }
         .onChange(of: isNoteFocused) { _, focused in
             if !focused {

@@ -543,7 +543,7 @@ struct CardioMetricDetailScreen: View {
             .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(BevelColors.card))
             .overlay(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(active ? Color.white.opacity(0.42) : BevelColors.cardBorder, lineWidth: active ? 1.3 : 0.8)
+                    .strokeBorder(active ? BevelColors.textPrimary.opacity(0.42) : BevelColors.cardBorder, lineWidth: active ? 1.3 : 0.8)
             )
         }
     }
@@ -967,7 +967,7 @@ struct CardioMetricDetailScreen: View {
                                 Text(domTitle)
                                     .font(ImprovingFont.displayLarge(26))
                                     .foregroundColor(grandTotal > 0 ? BevelColors.textPrimary : BevelColors.textMuted)
-                                Text(formatShortDate(store.selectedDateIso))
+                                Text(windowPageOffset > 0 || selectedRange != "7D" ? win.rangeTitle : formatShortDate(store.selectedDateIso))
                                     .font(ImprovingFont.caption(13.5))
                                     .foregroundColor(BevelColors.textSecondary)
                             }
@@ -1144,7 +1144,7 @@ struct CardioMetricDetailScreen: View {
                                 Text(totalM > 0 ? "Zona \(activeIdx)" : "Sin datos")
                                     .font(ImprovingFont.displayLarge(28))
                                     .foregroundColor(totalM > 0 ? BevelColors.textPrimary : BevelColors.textMuted)
-                                Text(formatShortDate(store.selectedDateIso))
+                                Text(windowPageOffset > 0 || selectedRange != "7D" ? win.rangeTitle : formatShortDate(store.selectedDateIso))
                                     .font(ImprovingFont.caption(13.5))
                                     .foregroundColor(BevelColors.textSecondary)
                             }
@@ -1278,7 +1278,20 @@ struct CardioMetricDetailScreen: View {
         let prevMuscAnalysis = store.trainingLoadAnalysis(tab: .muscular, spanDays: spanDays, windowPageOffset: windowPageOffset + 1)
 
         let curWorkoutsDated: [(iso: String, workout: EffortEventItem)] = win.isos.flatMap { iso in
-            (store.activeHistory[iso]?.workouts ?? []).map { (iso, $0) }
+            (store.activeHistory[iso]?.workouts ?? [])
+                .filter { w in
+                    let isStr = w.categoryLabel == "Fuerza" || (w.totalSets ?? 0) > 0 || !(w.loggedExercises ?? []).isEmpty
+                    guard isStr else { return false }
+                    if includeAllMuscles { return true }
+                    if let exs = w.loggedExercises, exs.contains(where: { $0.muscleBreakdown.contains(where: { $0.muscle.rawValue == selectedMuscleDropdown }) }) {
+                        return true
+                    }
+                    if let tms = w.targetMuscles, tms.contains(where: { $0.rawValue == selectedMuscleDropdown }) {
+                        return true
+                    }
+                    return false
+                }
+                .map { (iso, $0) }
         }
         let groupedHistory = groupWorkoutsByMonth(curWorkoutsDated)
 
@@ -1506,7 +1519,7 @@ struct CardioMetricDetailScreen: View {
             .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(BevelColors.card))
             .overlay(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(active ? Color.white.opacity(0.42) : BevelColors.cardBorder, lineWidth: active ? 1.3 : 0.8)
+                    .strokeBorder(active ? BevelColors.textPrimary.opacity(0.42) : BevelColors.cardBorder, lineWidth: active ? 1.3 : 0.8)
             )
         }
     }
@@ -1630,27 +1643,27 @@ struct CardioMetricDetailScreen: View {
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundColor(BevelColors.textPrimary)
                                     .frame(width: 34, height: 34)
-                                    .background(Circle().fill(Color.white.opacity(0.06)))
+                                    .background(Circle().fill(BevelColors.cardSubtle))
                             }
                             Text(dateBarText)
                                 .font(ImprovingFont.cardTitle(14))
                                 .foregroundColor(BevelColors.textPrimary)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 9)
-                                .background(Capsule().fill(Color.white.opacity(0.06)))
+                                .background(Capsule().fill(BevelColors.cardSubtle))
                             Button { muscleDateOffset = 0 } label: {
                                 Image(systemName: "calendar")
                                     .font(.system(size: 13))
                                     .foregroundColor(BevelColors.textPrimary)
                                     .frame(width: 34, height: 34)
-                                    .background(Circle().fill(Color.white.opacity(0.06)))
+                                    .background(Circle().fill(BevelColors.cardSubtle))
                             }
                             Button { muscleDateOffset = max(0, muscleDateOffset - 1) } label: {
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundColor(muscleDateOffset > 0 ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
                                     .frame(width: 34, height: 34)
-                                    .background(Circle().fill(Color.white.opacity(0.06)))
+                                    .background(Circle().fill(BevelColors.cardSubtle))
                             }
                             .disabled(muscleDateOffset == 0)
                         }
@@ -1844,7 +1857,7 @@ struct CardioMetricDetailScreen: View {
                 .foregroundColor(active ? .white : BevelColors.textSecondary)
                 .padding(.horizontal, 15)
                 .padding(.vertical, 9)
-                .background(Capsule().fill(active ? Color(hex: 0x6A6E7A) : Color.white.opacity(0.06)))
+                .background(Capsule().fill(active ? Color(hex: 0x6A6E7A) : BevelColors.cardSubtle))
         }
     }
 
@@ -1864,7 +1877,7 @@ struct CardioMetricDetailScreen: View {
             }
             .padding(.horizontal, 13)
             .padding(.vertical, 8)
-            .background(Capsule().fill(active ? Color(hex: 0x6A6E7A) : Color.white.opacity(0.06)))
+            .background(Capsule().fill(active ? Color(hex: 0x6A6E7A) : BevelColors.cardSubtle))
         }
     }
 
@@ -1874,7 +1887,7 @@ struct CardioMetricDetailScreen: View {
             Text(val).font(ImprovingFont.cardTitle(14)).monospacedDigit().foregroundColor(BevelColors.textPrimary).frame(width: 44, alignment: .leading)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.08)).frame(height: 8)
+                    Capsule().fill(BevelColors.trackGroove).frame(height: 8)
                     if pct > 0 {
                         Capsule().fill(color).frame(width: max(8, geo.size.width * CGFloat(pct) / 100.0), height: 8)
                     }

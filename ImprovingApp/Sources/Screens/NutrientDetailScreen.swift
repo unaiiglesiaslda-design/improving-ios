@@ -21,7 +21,8 @@ struct NutrientDetailScreen: View {
         let spec = nutrientSpec(for: low, norms: norms, goals: goals)
         let mealsVal = spec.mealsContribution
         let manualVal = store.manualNutrientAmount(for: key)
-        let totalVal = mealsVal + manualVal
+        // For caffeine, unify with the exact pharmacokinetic total (meals + manual + Diario) so top gauge and CaffeineWindowCard always agree!
+        let totalVal = low.contains("cafe") ? store.totalCaffeineTodayMg : (mealsVal + manualVal)
         let frac = spec.goal > 0 ? min(max(totalVal / spec.goal, 0.0), 1.0) : 0.0
 
         ZStack(alignment: .bottom) {
@@ -88,7 +89,7 @@ struct NutrientDetailScreen: View {
                         let r = min(sz.width * 0.36, sz.height * 0.72)
                         var track = Path()
                         track.addArc(center: center, radius: r, startAngle: .degrees(165), endAngle: .degrees(375), clockwise: false)
-                        ctx.stroke(track, with: .color(Color.white.opacity(0.08)), style: StrokeStyle(lineWidth: 14, lineCap: .round))
+                        ctx.stroke(track, with: .color(BevelColors.chartTrackSubtle), style: StrokeStyle(lineWidth: 14, lineCap: .round))
 
                         if totalVal > 0 {
                             let arcFrac = max(frac, 0.02)
@@ -99,7 +100,7 @@ struct NutrientDetailScreen: View {
 
                             let rad = endDeg * .pi / 180.0
                             let pt = CGPoint(x: center.x + r * cos(rad), y: center.y + r * sin(rad))
-                            ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 8, y: pt.y - 8, width: 16, height: 16)), with: .color(.white))
+                            ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 8, y: pt.y - 8, width: 16, height: 16)), with: .color(BevelColors.card))
                             ctx.stroke(Path(ellipseIn: CGRect(x: pt.x - 8, y: pt.y - 8, width: 16, height: 16)), with: .color(spec.accentColor), lineWidth: 3)
                         }
                     }
@@ -246,9 +247,10 @@ struct NutrientDetailScreen: View {
                     .padding(14)
                     .background(RoundedRectangle(cornerRadius: 14).fill(BevelColors.card))
 
+                let parsedCustomAmount = Double(customAmountText.replacingOccurrences(of: ",", with: ".")) ?? 0
                 Button {
-                    let val = Double(customAmountText.replacingOccurrences(of: ",", with: ".")) ?? 0
-                    if val > 0 { store.addNutrientAmount(key: key, amount: val) }
+                    guard parsedCustomAmount > 0 else { return }
+                    store.addNutrientAmount(key: key, amount: parsedCustomAmount)
                     showCustomInputSheet = false
                 } label: {
                     Text("Guardar \(spec.unit)")
@@ -256,8 +258,9 @@ struct NutrientDetailScreen: View {
                         .foregroundColor(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
-                        .background(Capsule().fill(BevelColors.emeraldEnd))
+                        .background(Capsule().fill(parsedCustomAmount > 0 ? BevelColors.emeraldEnd : BevelColors.textMuted.opacity(0.35)))
                 }
+                .disabled(parsedCustomAmount <= 0)
                 Spacer()
             }
             .padding(20)

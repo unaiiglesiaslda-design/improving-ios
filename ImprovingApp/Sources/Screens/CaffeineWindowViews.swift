@@ -131,14 +131,20 @@ struct CaffeinePhaseTimelineBar: View {
             }
             .frame(height: 30)
 
-            // 4-Segment Phase Bar + White Live Current-Time Pointer (▼)
+            // 4-Segment Phase Bar + Adaptive Live Current-Time Pointer (▼)
             GeometryReader { geo in
                 let w = max(geo.size.width, 1)
                 let gap: CGFloat = 4
-                let seg1W = max(w * dFrac - gap, 10)
-                let seg2W = max(w * (oFrac - dFrac) - gap, 24)
-                let seg3W = max(w * (cFrac - oFrac) - gap, 16)
-                let seg4W = max(w * (1.0 - cFrac) - gap, 28)
+                let avail = max(w - gap * 3, 4)
+                let raw1 = max(dFrac, 0.04)
+                let raw2 = max(oFrac - dFrac, 0.12)
+                let raw3 = max(cFrac - oFrac, 0.06)
+                let raw4 = max(1.0 - cFrac, 0.10)
+                let rawSum = raw1 + raw2 + raw3 + raw4
+                let seg1W = avail * (raw1 / rawSum)
+                let seg2W = avail * (raw2 / rawSum)
+                let seg3W = avail * (raw3 / rawSum)
+                let seg4W = max(avail - seg1W - seg2W - seg3W, 4)
 
                 let delayCol: Color = isCompactCard ? BevelColors.trackGroove : Color(hex: 0xFF6B4A)
                 let optTrackCol: Color = isCompactCard ? Color(hex: 0x1D4B30) : Color(hex: 0x2CE680)
@@ -177,19 +183,18 @@ struct CaffeinePhaseTimelineBar: View {
 
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .fill(lateCol)
-                            .frame(maxWidth: .infinity, minHeight: 18, maxHeight: 18)
-                            .frame(minWidth: seg4W)
+                            .frame(width: seg4W, height: 18)
                     }
 
-                    // White downward triangle live position marker
+                    // High-contrast downward triangle live position marker (works in both Dark & Light Mode)
                     Path { p in
                         p.move(to: CGPoint(x: markerX - 6, y: -3))
                         p.addLine(to: CGPoint(x: markerX + 6, y: -3))
                         p.addLine(to: CGPoint(x: markerX, y: 7))
                         p.closeSubpath()
                     }
-                    .fill(Color.white)
-                    .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                    .fill(BevelColors.textPrimary)
+                    .shadow(color: .black.opacity(0.28), radius: 2, y: 1)
                 }
             }
             .frame(height: 20)
@@ -328,7 +333,8 @@ private struct CaffeineDecayCurveChart: View {
                 let glowRect = CGRect(x: nowX - 7, y: nowY - 7, width: 14, height: 14)
                 ctx.fill(Path(ellipseIn: glowRect), with: .color(BevelColors.periwinkleStart.opacity(0.38)))
                 let dotRect = CGRect(x: nowX - 4, y: nowY - 4, width: 8, height: 8)
-                ctx.fill(Path(ellipseIn: dotRect), with: .color(.white))
+                ctx.fill(Path(ellipseIn: dotRect), with: .color(BevelColors.card))
+                ctx.stroke(Path(ellipseIn: dotRect), with: .color(BevelColors.periwinkleStart), lineWidth: 2.2)
             }
             .frame(height: 158)
 
@@ -353,6 +359,7 @@ struct CaffeineWindowDetailSheet: View {
     @State private var showQuickLogger: Bool = false
     @State private var activeGuide: CaffeineGuideArticle? = nil
     @State private var loggedToastMessage: String? = nil
+    @State private var pendingDeleteIntake: CaffeineLoggedIntake? = nil
 
     private struct CaffeineGuideArticle: Identifiable {
         let id: String
@@ -446,6 +453,31 @@ struct CaffeineWindowDetailSheet: View {
             }
             .sheet(isPresented: $showQuickLogger) {
                 CaffeineQuickLoggerSheet(store: store, onClose: { showQuickLogger = false })
+            }
+            .confirmationDialog(
+                "¿Quitar esta toma de cafeína?",
+                isPresented: Binding(
+                    get: { pendingDeleteIntake != nil },
+                    set: { if !$0 { pendingDeleteIntake = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("Quitar cafeína", role: .destructive) {
+                    if let target = pendingDeleteIntake {
+                        store.deleteCaffeineIntake(id: target.id)
+                    }
+                    pendingDeleteIntake = nil
+                }
+                Button("Cancelar", role: .cancel) {
+                    pendingDeleteIntake = nil
+                }
+            } message: {
+                if let target = pendingDeleteIntake {
+                    let isFullMeal = store.mealsToday.first(where: { $0.id == target.id }).map { !$0.isZeroCalorieCaffeineOnlyDrink } ?? false
+                    Text(isFullMeal
+                         ? "Solo se quitará la cafeína (\(Int(target.mg.rounded())) mg) de «\(target.title)»; tus calorías y macros de la comida se conservan."
+                         : "Se eliminará «\(target.title)» (\(Int(target.mg.rounded())) mg).")
+                }
             }
             .sheet(item: $activeGuide) { g in
                 NavigationStack {
@@ -590,17 +622,19 @@ struct CaffeineWindowDetailSheet: View {
     }
 
     private func loggedIntakesSection(_ snap: CaffeineWindowTimelineSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: store.userProfile)
+        let dailyLimitMg = max(Int(norms.caffeineLimitMg.rounded()), 200)
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Tomas registradas hoy")
+                Text(store.dayOffset == 0 ? "Tomas registradas hoy" : "Tomas registradas · \(store.dateLabel)")
                     .font(ImprovingFont.sectionTitle(17))
                     .foregroundColor(BevelColors.textPrimary)
                 Spacer()
-                Text("\(Int(snap.totalTodayMg.rounded())) / 400 mg")
+                Text("\(Int(snap.totalTodayMg.rounded())) / \(dailyLimitMg) mg")
                     .font(ImprovingFont.caption(12))
                     .fontWeight(.bold)
                     .monospacedDigit()
-                    .foregroundColor(snap.totalTodayMg > 400 ? BevelColors.coralHigh : BevelColors.periwinkleStart)
+                    .foregroundColor(snap.totalTodayMg > Double(dailyLimitMg) ? BevelColors.coralHigh : BevelColors.periwinkleStart)
             }
 
             BevelCard(cornerRadius: 18) {
@@ -622,7 +656,7 @@ struct CaffeineWindowDetailSheet: View {
                             Spacer()
                             Button {
                                 AppHaptics.selection()
-                                store.deleteCaffeineIntake(id: intake.id)
+                                pendingDeleteIntake = intake
                             } label: {
                                 Image(systemName: "trash")
                                     .font(.system(size: 13))

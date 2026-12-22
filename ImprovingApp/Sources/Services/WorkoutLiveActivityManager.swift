@@ -36,6 +36,7 @@ final class WorkoutLiveActivityManager {
         asymmetryPct: Double?,
         isPaused: Bool,
         pausedElapsedSec: Int? = nil,
+        activeTimerStartDate: Date? = nil,
         force: Bool = false
     ) {
         #if os(iOS) && canImport(ActivityKit)
@@ -61,7 +62,8 @@ final class WorkoutLiveActivityManager {
             dualWristActive: dualWristActive,
             asymmetryPct: asymmetryPct,
             isPaused: isPaused,
-            pausedElapsedSec: pausedElapsedSec
+            pausedElapsedSec: pausedElapsedSec,
+            activeTimerStartDate: activeTimerStartDate
         )
 
         if let existing = currentActivity,

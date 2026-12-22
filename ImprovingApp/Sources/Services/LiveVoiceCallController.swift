@@ -528,6 +528,7 @@ final class LiveAudioDuplexIO: @unchecked Sendable {
     private var pcmAccumulator = Data()
     private var pendingPlaybackBuffers: Int = 0
     private var isRunning: Bool = false
+    private var isStopped: Bool = true
     private var isMutedFlag: Bool = false
     private var desiredSpeaker: Bool = true
     private var voiceProcessingActive: Bool = false
@@ -537,6 +538,7 @@ final class LiveAudioDuplexIO: @unchecked Sendable {
     var onMicChunk16k: (@Sendable (Data, Float) -> Void)?
     var onOutputLevel: (@Sendable (Float) -> Void)?
     var onPlaybackDrained: (@Sendable () -> Void)?
+    var onInterruptionEndedWithoutResume: (@Sendable () -> Void)?
 
     deinit {
         removeObservers()
@@ -578,6 +580,7 @@ final class LiveAudioDuplexIO: @unchecked Sendable {
         stop()
         stateLock.lock()
         desiredSpeaker = useSpeaker
+        isStopped = false
         stateLock.unlock()
 
         do {
@@ -733,8 +736,15 @@ final class LiveAudioDuplexIO: @unchecked Sendable {
     }
 
     func stop() {
+        // Flip isStopped BEFORE removing observers & draining ioQueue so any already-queued
+        // interruption .ended or configurationChange block aborts and NEVER reactivates the mic after hangup!
+        stateLock.lock()
+        isStopped = true
+        stateLock.unlock()
         removeObservers()
-        teardownEngineOnly()
+        ioQueue.sync {
+            self.teardownEngineOnly()
+        }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
@@ -772,11 +782,12 @@ final class LiveAudioDuplexIO: @unchecked Sendable {
                 self.ioQueue.async { [weak self] in
                     guard let self else { return }
                     self.stateLock.lock()
+                    let stopped = self.isStopped
                     let running = self.isRunning
                     let spk = self.desiredSpeaker
                     let useVP = self.voiceProcessingActive
                     self.stateLock.unlock()
-                    guard running else { return }
+                    guard !stopped && running else { return }
                     self.teardownEngineOnly()
                     if (try? self.buildAndStartEngine(useVoiceProcessing: useVP, useSpeaker: spk)) != nil {
                         self.installObservers()
@@ -802,13 +813,18 @@ final class LiveAudioDuplexIO: @unchecked Sendable {
             if type == .ended {
                 let rawOpts = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
                 let opts = AVAudioSession.InterruptionOptions(rawValue: rawOpts)
-                guard opts.contains(.shouldResume) else { return }
                 self.ioQueue.async { [weak self] in
                     guard let self else { return }
                     self.stateLock.lock()
+                    let stopped = self.isStopped
                     let spk = self.desiredSpeaker
                     let useVP = self.voiceProcessingActive
                     self.stateLock.unlock()
+                    guard !stopped else { return }
+                    guard opts.contains(.shouldResume) else {
+                        self.onInterruptionEndedWithoutResume?()
+                        return
+                    }
                     self.teardownEngineOnly()
                     if (try? self.buildAndStartEngine(useVoiceProcessing: useVP, useSpeaker: spk)) != nil {
                         self.installObservers()
@@ -1452,6 +1468,13 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
                 if self.state == .speaking {
                     self.state = self.isMuted ? .muted : .listening
                 }
+            }
+        }
+        audioIO.onInterruptionEndedWithoutResume = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isEndingCall, self.mode == .geminiLive else { return }
+                self.showTransientToast("Audio pausado por interrupción del sistema. Toca Reintentar para reanudar.")
+                self.state = .error("Audio pausado tras interrupción del sistema.")
             }
         }
         try audioIO.start(useSpeaker: useSpeaker)

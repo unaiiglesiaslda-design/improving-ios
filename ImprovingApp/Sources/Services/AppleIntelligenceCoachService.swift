@@ -85,7 +85,7 @@ actor AppleIntelligenceCoachService {
                         let formatted = abs(d.rounded() - d) < 0.05 ? "\(Int(d.rounded()))" : String(format: "%.1f", d)
                         kpis.append("\(label) \(formatted)\(suffix)")
                         return
-                    } else if let s = today[k] as? String, !s.isEmpty, s != "NO_DISPONIBLE" {
+                    } else if let s = today[k] as? String, !s.isEmpty, s != "NO_DISPONIBLE", s != "PENDIENTE_REGISTRO_SUENO" {
                         kpis.append("\(label) \(s)\(suffix)")
                         return
                     }
@@ -112,11 +112,28 @@ actor AppleIntelligenceCoachService {
         }
 
         if let base = (root["lineas_base_7d_30d"] as? [String: Any]) ?? (root["medias_7d"] as? [String: Any]) ?? (root["tendencias_7d"] as? [String: Any]) {
+            let priorityKeys = [
+                "vfc_media_7d", "vfc_media_30d",
+                "fcr_media_7d", "fcr_media_30d",
+                "recuperacion_media_7d", "recuperacion_media_30d",
+                "sueno_medio_7d_min", "strain_medio_7d_pct", "pasos_medios_7d"
+            ]
             var bParts: [String] = []
-            for (k, v) in base.sorted(by: { $0.key < $1.key }).prefix(6) {
+            var usedKeys: Set<String> = []
+            for key in priorityKeys where bParts.count < 6 {
+                guard let v = base[key] else { continue }
                 let s = "\(v)"
-                if !s.isEmpty && s != "NO_DISPONIBLE" && s != "SIN_DATOS" {
-                    bParts.append("\(k)=\(s)")
+                if !s.isEmpty && s != "NO_DISPONIBLE" && s != "SIN_DATOS" && s != "PENDIENTE_REGISTRO_SUENO" {
+                    bParts.append("\(key)=\(s)")
+                    usedKeys.insert(key)
+                }
+            }
+            if bParts.count < 6 {
+                for (k, v) in base.sorted(by: { $0.key < $1.key }) where !usedKeys.contains(k) && bParts.count < 6 {
+                    let s = "\(v)"
+                    if !s.isEmpty && s != "NO_DISPONIBLE" && s != "SIN_DATOS" && s != "PENDIENTE_REGISTRO_SUENO" {
+                        bParts.append("\(k)=\(s)")
+                    }
                 }
             }
             if !bParts.isEmpty {
@@ -125,7 +142,7 @@ actor AppleIntelligenceCoachService {
         }
 
         if let workouts = (root["entrenamientos_ultimos_7d"] as? [[String: Any]]) ?? (root["entrenos_recientes"] as? [[String: Any]]), !workouts.isEmpty {
-            let wStr = workouts.prefix(3).compactMap { w -> String? in
+            let wStr = workouts.suffix(3).reversed().compactMap { w -> String? in
                 guard let t = w["titulo"] as? String ?? w["title"] as? String else { return nil }
                 let min = (w["duracion_min"] as? NSNumber)?.intValue ?? (w["minutos"] as? NSNumber)?.intValue ?? 0
                 return min > 0 ? "\(t) (\(min)m)" : t

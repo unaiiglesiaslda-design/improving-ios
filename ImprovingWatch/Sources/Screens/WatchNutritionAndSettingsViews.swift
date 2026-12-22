@@ -10,13 +10,14 @@ struct WatchNutritionDetailView: View {
 
     var body: some View {
         let snap = (store.snapshot?.isStale() == true) ? nil : store.snapshot
+        let hasSyncedNutrition = (snap?.nutrition != nil) || ((snap?.caloriesToday ?? 0) > 0)
         let nut = resolvedNutrition(from: snap)
 
         TabView(selection: $pageIndex) {
             // Page 0: Score Gauge / Lock + Consumed kcal + 7d bar strip + Macros (Photos 042..044)
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    let isLocked = (nut.score == nil)
+                    let isLocked = hasSyncedNutrition && (nut.score == nil)
                     VStack(spacing: 6) {
                         WatchSegmentedArcGauge(
                             valuePct: nut.score,
@@ -24,7 +25,7 @@ struct WatchNutritionDetailView: View {
                             diameter: 120,
                             isStressSpectrum: false,
                             isLocked: isLocked,
-                            subtitle: isLocked ? nil : "Nutrición"
+                            subtitle: isLocked ? nil : (hasSyncedNutrition ? "Nutrición" : "Sin sincronizar")
                         )
 
                         if isLocked {
@@ -39,13 +40,19 @@ struct WatchNutritionDetailView: View {
                             .font(.system(size: 12.5, design: .rounded))
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
+                        } else if !hasSyncedNutrition {
+                            Text("Sincroniza con iPhone para ver tus calorías y objetivos de hoy.")
+                                .font(.system(size: 12, design: .rounded))
+                                .foregroundColor(WatchPalette.textSecondary)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.top, 2)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("\(nut.consumedKcal)/\(nut.goalKcal) kcal")
+                        Text(nut.goalKcal > 0 ? "\(nut.consumedKcal)/\(nut.goalKcal) kcal" : "— kcal")
                             .font(.system(size: 20, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .foregroundColor(.white)
@@ -56,7 +63,9 @@ struct WatchNutritionDetailView: View {
                     .padding(.top, 4)
 
                     // 7-day kcal mini bar strip with dashed goal line (Photo 043)
-                    weeklyKcalBars(values: nut.weeklyKcal7d, goal: max(nut.goalKcal, 1000))
+                    if nut.goalKcal > 0 {
+                        weeklyKcalBars(values: nut.weeklyKcal7d, goal: max(nut.goalKcal, 500))
+                    }
 
                     Divider().opacity(0.25)
 
@@ -66,21 +75,21 @@ struct WatchNutritionDetailView: View {
                             symbol: "drop.fill",
                             color: WatchPalette.fatBlue,
                             label: "Grasas",
-                            valueText: "\(nut.fatG)/\(nut.fatGoalG)g"
+                            valueText: nut.fatGoalG > 0 ? "\(nut.fatG)/\(nut.fatGoalG)g" : "—"
                         )
                         Divider().opacity(0.18)
                         macroRow(
                             symbol: "leaf.fill",
                             color: WatchPalette.carbsGold,
                             label: "Carbos",
-                            valueText: "\(nut.carbsG)/\(nut.carbsGoalG)g"
+                            valueText: nut.carbsGoalG > 0 ? "\(nut.carbsG)/\(nut.carbsGoalG)g" : "—"
                         )
                         Divider().opacity(0.18)
                         macroRow(
                             symbol: "fork.knife",
                             color: WatchPalette.proteinPink,
                             label: "Proteína",
-                            valueText: "\(nut.proteinG)/\(nut.proteinGoalG)g"
+                            valueText: nut.proteinGoalG > 0 ? "\(nut.proteinG)/\(nut.proteinGoalG)g" : "—"
                         )
                     }
                 }
@@ -108,9 +117,7 @@ struct WatchNutritionDetailView: View {
                                 .foregroundColor(WatchPalette.strainCoral)
                         }
                         HStack(spacing: 4) {
-                            Image(systemName: "apple.logo")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundColor(WatchPalette.sleepIndigo)
+                            WatchWholeAppleIcon(color: WatchPalette.sleepIndigo, size: 13)
                             Text("\(nut.consumedKcal)")
                                 .font(.system(size: 17, weight: .bold, design: .rounded))
                                 .monospacedDigit()
@@ -373,22 +380,14 @@ struct WatchNutritionDetailView: View {
         let vals: [Int] = values.count == 7
             ? values
             : (Array(repeating: 0, count: max(7 - values.count, 0)) + Array(values.suffix(7)))
-        let maxV = max(max(vals.max() ?? goal, goal), 1000)
-        let goalLabel = String(format: "%.0fk", Double(goal) / 1000.0)
+        let maxV = max(max(vals.max() ?? goal, goal), 500)
+        let goalFrac = min(max(Double(goal) / Double(maxV), 0.15), 1.0)
+        let goalLabel = String(format: "%.1fk", locale: Locale(identifier: "es_ES"), Double(goal) / 1000.0)
+        let chartH: CGFloat = 44.0
+        let barMaxH: CGFloat = 34.0
+        let goalY = max(min(chartH - barMaxH * CGFloat(goalFrac), chartH - 7.0), 7.0)
 
-        return ZStack(alignment: .bottom) {
-            VStack {
-                HStack(spacing: 4) {
-                    WatchDashedHorizontalLine()
-                        .stroke(WatchPalette.nutritionLavender.opacity(0.55), style: StrokeStyle(lineWidth: 1.2, dash: [2.2, 3.2]))
-                        .frame(height: 1.5)
-                    Text(goalLabel)
-                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                        .foregroundColor(WatchPalette.nutritionLavender)
-                }
-                Spacer()
-            }
-
+        return ZStack(alignment: .bottomLeading) {
             HStack(alignment: .bottom, spacing: 5) {
                 ForEach(0..<7, id: \.self) { i in
                     let v = vals[i]
@@ -397,12 +396,25 @@ struct WatchNutritionDetailView: View {
                     Capsule()
                         .fill(isToday ? WatchPalette.nutritionLavender : Color.white.opacity(v > 0 ? 0.36 : 0.16))
                         .frame(maxWidth: .infinity)
-                        .frame(height: max(CGFloat(frac) * 34.0, 4))
+                        .frame(height: max(CGFloat(frac) * barMaxH, 4))
                 }
             }
-            .padding(.trailing, 22)
+            .padding(.trailing, 28)
+
+            GeometryReader { geo in
+                HStack(spacing: 4) {
+                    WatchDashedHorizontalLine()
+                        .stroke(WatchPalette.nutritionLavender.opacity(0.55), style: StrokeStyle(lineWidth: 1.2, dash: [2.2, 3.2]))
+                        .frame(height: 1.5)
+                    Text(goalLabel)
+                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(WatchPalette.nutritionLavender)
+                }
+                .position(x: geo.size.width / 2.0, y: goalY)
+            }
         }
-        .frame(height: 44)
+        .frame(height: chartH)
     }
 
     private func macroRow(symbol: String, color: Color, label: String, valueText: String) -> some View {
@@ -426,40 +438,29 @@ struct WatchNutritionDetailView: View {
         let waterMl = store.effectiveWaterGlasses * 250
         let waterGoalMl = store.effectiveWaterGoal * 250
         if var n = snap?.nutrition {
-            if let idx = n.nutrientGoals.firstIndex(where: { $0.id == "water" }) {
-                n.nutrientGoals[idx].consumed = waterMl
-            }
             if n.burnedKcal <= 0, let hkKcal = liveHr.todayActiveKcal, hkKcal > 0 {
                 n.burnedKcal = hkKcal
             }
             return n
         }
-        let goal = snap?.caloriesGoal ?? 2044
+        let goal = snap?.caloriesGoal ?? 0
         let consumed = snap?.caloriesToday ?? 0
         return WatchNutritionDetail(
             score: nil,
-            unlockKcalThreshold: max(Int((Double(goal) * 0.30).rounded()), 300),
+            unlockKcalThreshold: goal > 0 ? max(Int((Double(goal) * 0.30).rounded()), 300) : 0,
             consumedKcal: consumed,
             goalKcal: goal,
             burnedKcal: snap?.totalBurnedKcal ?? liveHr.todayActiveKcal ?? 0,
             weeklyKcal7d: [0, 0, 0, 0, 0, 0, consumed],
             fatG: 0,
-            fatGoalG: 68,
+            fatGoalG: 0,
             carbsG: 0,
-            carbsGoalG: 204,
+            carbsGoalG: 0,
             proteinG: 0,
-            proteinGoalG: 153,
+            proteinGoalG: 0,
             meals: [],
-            factors: [
-                WatchFoodFactorRow(id: "veg", emoji: "🥬", title: "Verdura", score: 0, progress: 0, isNegative: false),
-                WatchFoodFactorRow(id: "grains", emoji: "🌾", title: "Cereales integrales", score: 0, progress: 0, isNegative: false),
-                WatchFoodFactorRow(id: "fruit", emoji: "🍎", title: "Fruta", score: 0, progress: 0, isNegative: false),
-                WatchFoodFactorRow(id: "fats", emoji: "🥑", title: "Grasas saludables", score: 0, progress: 0, isNegative: false)
-            ],
+            factors: [],
             nutrientGoals: [
-                WatchNutrientGoalRow(id: "prot", title: "Proteína", consumed: 0, goal: 153, unit: "g"),
-                WatchNutrientGoalRow(id: "carbs", title: "Carbohidratos", consumed: 0, goal: 204, unit: "g"),
-                WatchNutrientGoalRow(id: "fat", title: "Grasas", consumed: 0, goal: 68, unit: "g"),
                 WatchNutrientGoalRow(id: "water", title: "Hidratación", consumed: waterMl, goal: waterGoalMl, unit: "ml")
             ]
         )
@@ -548,7 +549,7 @@ struct WatchSettingsView: View {
                 .buttonStyle(.plain)
 
                 NavigationLink {
-                    WatchQuickLogView(isModal: false)
+                    WatchQuickLogView()
                 } label: {
                     settingsRow(icon: "list.clipboard.fill", tint: WatchPalette.recoveryGreen, title: "Diario y agua", detail: "\(store.effectiveWaterGlasses)/\(store.effectiveWaterGoal) vasos")
                 }

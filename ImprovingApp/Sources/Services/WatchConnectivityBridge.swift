@@ -112,8 +112,28 @@ final class WatchConnectivityBridge: NSObject {
         switch event.kind {
         case .addWaterGlass:
             let delta = event.waterDelta ?? 1
-            let current = activeStore.hydrationGlassesByDate[iso] ?? 0
-            activeStore.hydrationGlassesByDate[iso] = min(max(current + delta, 0), 30)
+            let currentGlasses = activeStore.hydrationGlassesByDate[iso] ?? 0
+            if delta >= 0 {
+                activeStore.hydrationGlassesByDate[iso] = min(currentGlasses + delta, 30)
+            } else {
+                let toRemove = abs(delta)
+                if currentGlasses >= toRemove {
+                    activeStore.hydrationGlassesByDate[iso] = currentGlasses - toRemove
+                } else {
+                    // Spill remaining decrement into ml-based hydration so `-1 vaso` works even when hydration was logged in ml!
+                    let leftoverGlasses = toRemove - currentGlasses
+                    activeStore.hydrationGlassesByDate[iso] = 0
+                    let extraMl = activeStore.manualNutrientsByDate[iso]?["hidratacion_extra_ml"] ?? 0.0
+                    let nextExtra = max(extraMl - Double(leftoverGlasses) * 250.0, 0.0)
+                    if nextExtra > 0 {
+                        var dayMap = activeStore.manualNutrientsByDate[iso] ?? [:]
+                        dayMap["hidratacion_extra_ml"] = nextExtra
+                        activeStore.manualNutrientsByDate[iso] = dayMap
+                    } else {
+                        activeStore.manualNutrientsByDate[iso]?.removeValue(forKey: "hidratacion_extra_ml")
+                    }
+                }
+            }
             activeStore.dataRevision += 1
             activeStore.persistState()
             activeStore.pushWatchSnapshotNow(force: true)

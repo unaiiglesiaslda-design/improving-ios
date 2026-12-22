@@ -6022,4 +6022,137 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(store.coachMessages[1].appliedActions.first?.id, "act_call_1")
         XCTAssertEqual(store.coachThreads.first?.messages.count, 2)
     }
+
+    @MainActor
+    func testV175FullAuditFixesRegressionSuite() async throws {
+        // 1. iCloud mergeSnapshots: WHOOP 5-min bin granularity + Coach thread message union + preferRemoteSettings
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_v175_audit_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+
+        var localSnap = store.buildPersistedSnapshot()
+        var remoteSnap = store.buildPersistedSnapshot()
+        let bin600 = WhoopBleFiveMinBin(minuteOfDay: 600, epochSec: 1_764_320_000, avgHrBpm: 62, minHrBpm: 58, maxHrBpm: 68, hrSampleCount: 280, isHistoricalAuthoritative: true)
+        let bin605 = WhoopBleFiveMinBin(minuteOfDay: 605, epochSec: 1_764_320_300, avgHrBpm: 64, minHrBpm: 60, maxHrBpm: 70, hrSampleCount: 280, isHistoricalAuthoritative: true)
+        localSnap.whoopSensorCacheByDate = ["2026-12-20": WhoopBleDailySensorCache(dateIso: "2026-12-20", deviceFamilyRaw: "whoop4", binsByMinute: [600: bin600], lastUpdatedEpoch: 1_764_320_100)]
+        remoteSnap.whoopSensorCacheByDate = ["2026-12-20": WhoopBleDailySensorCache(dateIso: "2026-12-20", deviceFamilyRaw: "whoop4", binsByMinute: [605: bin605], lastUpdatedEpoch: 1_764_320_400)]
+
+        let msgLocal = CoachChatMessage(id: "m_local", isUser: true, verdictTitle: nil, text: "Hola local", bullets: [], timestampLabel: "09:00", isSuggestionChip: false)
+        let msgRemote = CoachChatMessage(id: "m_remote", isUser: false, verdictTitle: nil, text: "Hola remoto", bullets: [], timestampLabel: "09:01", isSuggestionChip: false)
+        localSnap.coachThreads = [CoachChatThread(id: "th_shared", title: "Chat", dateIso: "2026-12-20", updatedAtLabel: "09:00", messages: [msgLocal])]
+        remoteSnap.coachThreads = [CoachChatThread(id: "th_shared", title: "Chat", dateIso: "2026-12-20", updatedAtLabel: "09:01", messages: [msgRemote])]
+        remoteSnap.isDarkMode = false
+        remoteSnap.sleepGoalPct = 100
+
+        let merged = ImprovingCloudBackupService.mergeSnapshots(local: localSnap, remote: remoteSnap, preferRemoteSettings: true)
+        XCTAssertEqual(merged.whoopSensorCacheByDate?["2026-12-20"]?.binsByMinute.count, 2, "WHOOP 5-min bins from both devices must merge at bin granularity")
+        XCTAssertEqual(Set(merged.coachThreads?.first(where: { $0.id == "th_shared" })?.messages.map(\.id) ?? []), Set(["m_local", "m_remote"]))
+        XCTAssertEqual(merged.isDarkMode, false)
+        XCTAssertEqual(merged.sleepGoalPct, 100)
+
+        // 2. SpanishNutritionDatabase Tier A <100g saved-food scaling (e.g. 30g scoop = 120 kcal / 24g protein)
+        let scoopSaved = SavedFoodLibraryItem(
+            id: "fav_whey",
+            kind: .favorite,
+            emoji: "🥤",
+            title: "Proteína Whey Isolate",
+            kcal: 120,
+            proteinG: 24,
+            carbsG: 2,
+            fatG: 1,
+            qualityScore: 88
+        )
+        let rawScoop = MealIngredientItem.fromAbsoluteTotals(
+            name: "Proteína Whey Isolate",
+            grams: 30,
+            kcal: 100,
+            proteinG: 20,
+            carbsG: 3,
+            fatG: 1
+        )
+        let grounded = await SpanishNutritionDatabase.groundIngredients([rawScoop], savedFoods: [scoopSaved], allowNetwork: false)
+        XCTAssertEqual(grounded.groundedCount, 1)
+        XCTAssertEqual(grounded.items.first?.kcal, 120, "30g scoop must preserve full 120 kcal instead of dividing by 100g")
+        XCTAssertEqual(grounded.items.first?.proteinG ?? 0, 24.0, accuracy: 0.2)
+
+        // 3. Unified Caffeine: food meal + quick caffeine add via addNutrientAmount("cafeina")
+        let todayIso = store.selectedDateIso
+        let chocoMeal = NutritionMealItem(id: "meal_choco", title: "Tarta de chocolate", timeLabel: "13:30", kcal: 420, proteinG: 8, carbsG: 52, fatG: 20, qualityScore: 54, caffeineMg: 45)
+        store.saveMeal(chocoMeal, for: todayIso)
+        store.addNutrientAmount(key: "cafeina", amount: 80, dateIso: todayIso)
+        XCTAssertEqual(store.totalCaffeineTodayMg, 125.0, accuracy: 0.5)
+        XCTAssertEqual(store.mealsByDate[todayIso]?.count, 2, "Adding caffeine via NutrientDetailScreen must create a 0-kcal drink so timeline & total stay unified")
+
+        // 4. Hidden Diario habits excluded from manualCompletedCount
+        store.setJournalCheck(habitId: "caffeine", state: .yes)
+        store.setJournalCheck(habitId: "creatine", state: .yes)
+        let beforeHide = store.manualCompletedCount(for: todayIso)
+        store.hiddenJournalHabitIds.insert("caffeine")
+        let afterHide = store.manualCompletedCount(for: todayIso)
+        XCTAssertEqual(afterHide, beforeHide - 1, "Hidden habits must not inflate manualCompletedCount")
+
+        // 5. AppleIntelligenceCoachService compact summary prioritizes core baselines & newest 3 workouts
+        let sampleCtx: [String: Any] = [
+            "metricas_hoy": ["recuperacion_pct": 82, "sueno_duracion": "PENDIENTE_REGISTRO_SUENO", "vfc_ms": 74],
+            "lineas_base_7d_30d": [
+                "alcohol_dias": 0, "azucar_dias": 1, "cafeina_dias": 4, "calorias_media": 2100,
+                "creatina_dias": 6, "estres_medio": 28, "fcr_media_7d": 51, "vfc_media_7d": 76
+            ],
+            "entrenamientos_ultimos_7d": [
+                ["titulo": "Antiguo1", "duracion_min": 30],
+                ["titulo": "Antiguo2", "duracion_min": 30],
+                ["titulo": "Reciente3", "duracion_min": 45],
+                ["titulo": "Reciente4", "duracion_min": 50],
+                ["titulo": "MasNuevo5", "duracion_min": 60]
+            ]
+        ]
+        let ctxData = try JSONSerialization.data(withJSONObject: sampleCtx)
+        let ctxStr = String(data: ctxData, encoding: .utf8) ?? "{}"
+        let compact = AppleIntelligenceCoachService.buildCompactBiometricSummary(from: ctxStr, userName: "Aitor")
+        XCTAssertFalse(compact.contains("PENDIENTE_REGISTRO_SUENO"))
+        XCTAssertTrue(compact.contains("vfc_media_7d=76"))
+        XCTAssertTrue(compact.contains("fcr_media_7d=51"))
+        XCTAssertTrue(compact.contains("MasNuevo5"))
+        XCTAssertFalse(compact.contains("Antiguo1"))
+
+        // 6. ShortcutsHealthSyncImporter: empty envelope guard, swimming before distance, basal rejection, meter conversion, Health Auto Export sleep units
+        XCTAssertFalse(ShortcutsHealthSyncImporter.envelopeHasAnyContent(ShortcutsSyncEnvelope()))
+        let haeJson = """
+        {
+          "data": {
+            "metrics": [
+              {"name": "swimming_distance", "units": "m", "data": [{"date": "2026-12-20 10:00:00 +0100", "qty": 1500}]},
+              {"name": "resting_energy", "units": "kcal", "data": [{"date": "2026-12-20 12:00:00 +0100", "qty": 1700}]},
+              {"name": "active_energy", "units": "kcal", "data": [{"date": "2026-12-20 12:00:00 +0100", "qty": 420}]},
+              {"name": "walking_running_distance", "units": "500m", "data": [{"date": "2026-12-20 18:00:00 +0100", "qty": 500}]},
+              {"name": "sleep_analysis", "units": "min", "data": [
+                {"sleepStart": "2026-12-19 23:30:00 +0100", "sleepEnd": "2026-12-20 07:30:00 +0100", "deep": 12, "rem": 90, "core": 300, "awake": 10}
+              ]}
+            ]
+          }
+        }
+        """
+        let haeRes = ShortcutsHealthSyncImporter.parseRawText(haeJson)
+        let haeDay = try XCTUnwrap(haeRes.days["2026-12-20"])
+        XCTAssertEqual(haeDay.activeKcal ?? 0, 420, "Resting/basal energy must never contaminate activeKcal")
+        XCTAssertEqual(haeDay.distanceKm ?? 0, 2.0, accuracy: 0.15, "1500m swim + 500m walk = 2.0 km")
+        XCTAssertEqual((haeDay.sleepSession?.deepSeconds ?? 0) / 60, 12, "12 min with units='min' must stay 12 min, not 12 hours")
+
+        // 7. WatchSnapshot complicationStateEquals ignores non-complication edits & compacted preserves endpoints
+        var snapA = ImprovingWatchSnapshot.placeholder
+        var snapB = snapA
+        snapB.waterGlassesToday += 1
+        snapB.checkedHabitIds.append("creatine")
+        XCTAssertTrue(snapA.complicationStateEquals(snapB), "Water/habit toggles should not trigger unnecessary Watch WidgetKit reloads")
+        snapB.recoveryPct = (snapA.recoveryPct ?? 50) - 5
+        XCTAssertFalse(snapA.complicationStateEquals(snapB))
+
+        var bigSnap = ImprovingWatchSnapshot.placeholder
+        bigSnap.stressCurve24h = (0..<280).map { WatchSeriesPoint(minuteOfDay: $0 * 5, value: Double($0 % 100)) }
+        let compacted = bigSnap.compacted(maxBytes: 12_000)
+        XCTAssertEqual(compacted.stressCurve24h?.first?.minuteOfDay, 0)
+        XCTAssertEqual(compacted.stressCurve24h?.last?.minuteOfDay, 279 * 5)
+    }
 }

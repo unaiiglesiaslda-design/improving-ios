@@ -89,13 +89,21 @@ extension ImprovingStore {
             icsDigests = await service.fetchIcsDigests(urlString: trimmedIcs, privacyMode: privacy, daysAhead: 7)
         }
 
-        // Merge & deduplicate (overlapping slot + identical start/end & title or category)
+        // Merge & deduplicate (overlapping slot + identical start/end & matching non-empty title or identical category+duration)
         var combined = eventKitDigests
         for item in icsDigests {
             let duplicate = combined.contains { existing in
                 abs(existing.startEpoch - item.startEpoch) < 120
                     && abs(existing.endEpoch - item.endEpoch) < 120
-                    && (existing.redactedTitle == item.redactedTitle || existing.category == item.category)
+                    && {
+                        if let t1 = existing.redactedTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           let t2 = item.redactedTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !t1.isEmpty, !t2.isEmpty {
+                            return t1.caseInsensitiveCompare(t2) == .orderedSame
+                        }
+                        // In `.categoriesOnly`, redactedTitle is nil on both sides: never treat `nil == nil` as a title match!
+                        return existing.category == item.category && existing.calendarName == item.calendarName
+                    }()
             }
             if !duplicate {
                 combined.append(item)
@@ -115,12 +123,12 @@ extension ImprovingStore {
 
         let ekCount = activeDeviceCalsEmpty ? 0 : (selectedCalendarIds.isEmpty ? cals.count : selectedCalendarIds.count)
         let activeCount = ekCount + (!trimmedIcs.isEmpty ? 1 : 0)
-        let sourceLabel = sources.isEmpty ? "Calendario" : sources.joined(separator: " + ")
+        let sourceLabel = sources.isEmpty ? "Sin calendarios activos" : sources.joined(separator: " + ")
 
         let snapshot = CalendarContextAnalyzer.buildSnapshot(
             events: combined,
             sourceLabel: sourceLabel,
-            activeSourcesCount: max(1, activeCount),
+            activeSourcesCount: activeCount,
             now: now
         )
         calendarContextSnapshot = snapshot
@@ -149,6 +157,7 @@ extension ImprovingStore {
             selectedCalendarIds.insert(calendarId)
         }
         calendarSelectionExplicitlyEmpty = selectedCalendarIds.isEmpty
+        persistState()
         Task { await refreshCalendarContext(force: true) }
     }
 
@@ -157,7 +166,25 @@ extension ImprovingStore {
         calendarPrivacyMode = mode
         if mode == .disabled {
             calendarContextSnapshot = nil
+        } else if mode == .categoriesOnly, var snap = calendarContextSnapshot {
+            // Immediately strip cached raw titles even if a refresh is currently in flight!
+            func redactBrief(_ brief: CalendarDayBrief) -> CalendarDayBrief {
+                var b = brief
+                b.topMilestoneTitle = nil
+                b.events = b.events.map { ev in
+                    var e = ev
+                    e.redactedTitle = nil
+                    return e
+                }
+                return b
+            }
+            snap.todayBrief = redactBrief(snap.todayBrief)
+            snap.tomorrowBrief = redactBrief(snap.tomorrowBrief)
+            snap.upcomingDays = snap.upcomingDays.map(redactBrief)
+            snap.upcomingMilestones = []
+            calendarContextSnapshot = snap
         }
+        persistState()
         Task { await refreshCalendarContext(force: true) }
     }
 
@@ -168,6 +195,7 @@ extension ImprovingStore {
         if !cleaned.isEmpty {
             calendarSyncEnabled = true
         }
+        persistState()
         await refreshCalendarContext(force: true)
     }
 
@@ -191,6 +219,7 @@ extension ImprovingStore {
         guard privacy != .disabled,
               let calSnap = calendarContextSnapshot,
               let day,
+              day.dateIso == calSnap.todayBrief.dateIso,
               !day.stressSamples5m.isEmpty else {
             return nil
         }

@@ -85,35 +85,47 @@ struct MisAlimentosSheet: View {
                                 miniField("Prot", text: $newProtein)
                             }
 
+                            let cleanNewTitle = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let previewF = max(0, Int(newFat) ?? 0)
+                            let previewC = max(0, Int(newCarbs) ?? 0)
+                            let previewP = max(0, Int(newProtein) ?? 0)
+                            let previewK = max(0, Int(newKcal) ?? (previewP * 4 + previewC * 4 + previewF * 9))
+                            let canSaveNewFood = !cleanNewTitle.isEmpty && (previewK > 0 || previewP > 0 || previewC > 0 || previewF > 0)
+
                             Button {
-                                let clean = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                                guard !clean.isEmpty else { return }
-                                let f = max(0, Int(newFat) ?? 0)
-                                let c = max(0, Int(newCarbs) ?? 0)
-                                let p = max(0, Int(newProtein) ?? 0)
-                                let k = max(0, Int(newKcal) ?? (p * 4 + c * 4 + f * 9))
+                                guard canSaveNewFood else { return }
+                                let computedQuality = SpanishNutritionDatabase.computeQualityScore(
+                                    items: [],
+                                    proteinG: Double(previewP),
+                                    fiberG: 0,
+                                    sugarG: 0,
+                                    sodiumMg: 0,
+                                    alcoholDrinks: 0
+                                )
                                 let item = SavedFoodLibraryItem(
                                     id: UUID().uuidString,
                                     kind: selectedKind,
-                                    emoji: GeminiCoachService.inferEmoji(forTitle: clean),
-                                    title: clean,
-                                    kcal: k,
-                                    proteinG: p,
-                                    carbsG: c,
-                                    fatG: f,
-                                    qualityScore: 84,
-                                    qualityFactors: GeminiCoachService.inferQualityFactors(title: clean, qualityScore: 84)
+                                    emoji: GeminiCoachService.inferEmoji(forTitle: cleanNewTitle),
+                                    title: cleanNewTitle,
+                                    kcal: previewK,
+                                    proteinG: previewP,
+                                    carbsG: previewC,
+                                    fatG: previewF,
+                                    qualityScore: computedQuality,
+                                    qualityFactors: GeminiCoachService.inferQualityFactors(title: cleanNewTitle, qualityScore: computedQuality)
                                 )
                                 store.saveFoodToLibrary(item)
                                 newTitle = ""; newKcal = ""; newFat = ""; newCarbs = ""; newProtein = ""
+                                AppHaptics.success()
                             } label: {
                                 Text("Guardar en Mis alimentos")
                                     .font(ImprovingFont.cardTitle(13.5))
                                     .foregroundColor(.white)
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 11)
-                                    .background(Capsule().fill(BevelColors.emeraldEnd))
+                                    .background(Capsule().fill(canSaveNewFood ? BevelColors.emeraldEnd : BevelColors.textMuted.opacity(0.35)))
                             }
+                            .disabled(!canSaveNewFood)
                         }
                         .padding(14)
                     }
@@ -150,7 +162,7 @@ struct MisAlimentosSheet: View {
                                         store.logLibraryFoodToday(item)
                                         onClose()
                                     } label: {
-                                        Text("+ Hoy")
+                                        Text(store.dayOffset == 0 ? "+ Hoy" : "+ \(store.dateLabel)")
                                             .font(ImprovingFont.caption(12))
                                             .fontWeight(.bold)
                                             .foregroundColor(.white)
@@ -225,6 +237,10 @@ struct NutritionGoalsSheet: View {
     @State private var fatText: String = ""
     @State private var carbsText: String = ""
     @State private var protText: String = ""
+    @State private var initialKcal: Int = 0
+    @State private var initialFat: Int = 0
+    @State private var initialCarbs: Int = 0
+    @State private var initialProt: Int = 0
 
     var body: some View {
         let autoNorms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: store.userProfile)
@@ -251,7 +267,21 @@ struct NutritionGoalsSheet: View {
 
                             Toggle(isOn: Binding(
                                 get: { store.dynamicStrainNutritionEnabled },
-                                set: { store.setDynamicStrainNutrition(enabled: $0) }
+                                set: { enabled in
+                                    store.setDynamicStrainNutrition(enabled: enabled)
+                                    if enabled {
+                                        // Refresh displayed targets to reflect Carb Cycling immediately
+                                        let g = store.effectiveNutritionGoals
+                                        kcalText = "\(g.kcal)"
+                                        fatText = "\(g.fatG)"
+                                        carbsText = "\(g.carbsG)"
+                                        protText = "\(g.proteinG)"
+                                        initialKcal = g.kcal
+                                        initialFat = g.fatG
+                                        initialCarbs = g.carbsG
+                                        initialProt = g.proteinG
+                                    }
+                                }
                             )) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("Carb Cycling dinámico por Strain")
@@ -268,13 +298,30 @@ struct NutritionGoalsSheet: View {
                     }
 
                     Button {
-                        let g = CustomNutritionGoals(
-                            caloriesKcal: Int(kcalText),
-                            fatG: Int(fatText),
-                            carbsG: Int(carbsText),
-                            proteinG: Int(protText)
-                        )
-                        store.updateNutritionGoals(g)
+                        let parsedK = Int(kcalText)
+                        let parsedF = Int(fatText)
+                        let parsedC = Int(carbsText)
+                        let parsedP = Int(protText)
+                        let userEditedValues = (parsedK != initialKcal)
+                            || (parsedF != initialFat)
+                            || (parsedC != initialCarbs)
+                            || (parsedP != initialProt)
+                        if !userEditedValues && !store.hasCustomNutritionGoalOverrides {
+                            // Keep automatic / Dynamic Strain Carb Cycling targets active instead of writing manual overrides!
+                            store.updateNutritionGoals(CustomNutritionGoals())
+                        } else if userEditedValues {
+                            let clampedK = parsedK.map { max(800, min($0, 12000)) }
+                            let clampedF = parsedF.map { max(20, min($0, 400)) }
+                            let clampedC = parsedC.map { max(20, min($0, 1200)) }
+                            let clampedP = parsedP.map { max(30, min($0, 450)) }
+                            let g = CustomNutritionGoals(
+                                caloriesKcal: clampedK,
+                                fatG: clampedF,
+                                carbsG: clampedC,
+                                proteinG: clampedP
+                            )
+                            store.updateNutritionGoals(g)
+                        }
                         onClose()
                     } label: {
                         Text("Guardar objetivos")
@@ -311,6 +358,10 @@ struct NutritionGoalsSheet: View {
                 fatText = "\(g.fatG)"
                 carbsText = "\(g.carbsG)"
                 protText = "\(g.proteinG)"
+                initialKcal = g.kcal
+                initialFat = g.fatG
+                initialCarbs = g.carbsG
+                initialProt = g.proteinG
             }
         }
     }
@@ -444,12 +495,18 @@ struct FullNutritionTimelineSheet: View {
                             let dayMeals = store.mealsByDate[iso] ?? []
                             if !dayMeals.isEmpty {
                                 let totals = store.nutritionDayTotals(for: iso)
+                                let prettyDate: String = {
+                                    if let dt = store.isoFormatter.date(from: iso) {
+                                        return AppFormatters.dMMMyyyy.string(from: dt)
+                                    }
+                                    return iso
+                                }()
                                 HStack {
-                                    Text(iso)
+                                    Text(prettyDate)
                                         .font(ImprovingFont.cardTitle(15))
                                         .foregroundColor(BevelColors.textPrimary)
                                     Spacer()
-                                    Text("\(totals.kcal) kcal · Calidad \(totals.score ?? 0)")
+                                    Text(totals.score.map { "\(totals.kcal) kcal · Calidad \($0)" } ?? "\(totals.kcal) kcal")
                                         .font(ImprovingFont.caption(12.5))
                                         .foregroundColor(BevelColors.textSecondary)
                                 }
@@ -583,6 +640,8 @@ struct MealComposerSheet: View {
     @State private var refinementText: String = ""
     @State private var showQuickAddIngredient: Bool = false
     @State private var quickAddIngredientText: String = ""
+    @State private var quickAddFeedback: String? = nil
+    @State private var saveValidationError: String? = nil
 
     @State private var titleDraft: String = ""
     @State private var emojiDraft: String = "🍽️"
@@ -965,25 +1024,32 @@ struct MealComposerSheet: View {
                                 }
 
                                 if showQuickAddIngredient {
-                                    HStack(spacing: 8) {
-                                        TextField("Ej: 10g aceite de oliva, 1 huevo…", text: $quickAddIngredientText)
-                                            .font(ImprovingFont.caption(13))
-                                            .foregroundColor(BevelColors.textPrimary)
-                                            .padding(9)
-                                            .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack(spacing: 8) {
+                                            TextField("Ej: 10g aceite de oliva, 1 huevo…", text: $quickAddIngredientText)
+                                                .font(ImprovingFont.caption(13))
+                                                .foregroundColor(BevelColors.textPrimary)
+                                                .padding(9)
+                                                .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
 
-                                        Button {
-                                            addQuickIngredientFromSpanishDB()
-                                        } label: {
-                                            Text("Sumar")
-                                                .font(ImprovingFont.caption(12))
-                                                .fontWeight(.bold)
-                                                .foregroundColor(.white)
-                                                .padding(.horizontal, 12)
-                                                .padding(.vertical, 9)
-                                                .background(Capsule().fill(BevelColors.emeraldEnd))
+                                            Button {
+                                                addQuickIngredientFromSpanishDB()
+                                            } label: {
+                                                Text("Sumar")
+                                                    .font(ImprovingFont.caption(12))
+                                                    .fontWeight(.bold)
+                                                    .foregroundColor(.white)
+                                                    .padding(.horizontal, 12)
+                                                    .padding(.vertical, 9)
+                                                    .background(Capsule().fill(BevelColors.emeraldEnd))
+                                            }
+                                            .disabled(quickAddIngredientText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                         }
-                                        .disabled(quickAddIngredientText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                        if let fb = quickAddFeedback {
+                                            Text(fb)
+                                                .font(ImprovingFont.caption(11))
+                                                .foregroundColor(BevelColors.amberStart)
+                                        }
                                     }
                                 }
 
@@ -1094,6 +1160,12 @@ struct MealComposerSheet: View {
                     }
 
                     // 3. Save & Delete Buttons
+                    if let errMsg = saveValidationError {
+                        Text(errMsg)
+                            .font(ImprovingFont.caption(12))
+                            .fontWeight(.semibold)
+                            .foregroundColor(BevelColors.coralHigh)
+                    }
                     Button { saveCurrentMeal() } label: {
                         Text(existingMeal == nil ? "Guardar comida" : "Guardar cambios")
                             .font(ImprovingFont.cardTitle(15))
@@ -1457,6 +1529,23 @@ struct MealComposerSheet: View {
         activePortionScale = 1.0
         if !ingredientsDraft.isEmpty {
             recalculateFieldsFromIngredients()
+        } else {
+            // Reset numeric totals cleanly when the last ingredient is removed so stale macros don't linger
+            kcalDraft = "0"
+            proteinDraft = "0"
+            carbsDraft = "0"
+            fatDraft = "0"
+            caffeineDraft = "0"
+            alcoholDraft = "0"
+            calciumDraft = "0"
+            fiberDraft = nil
+            sugarDraft = nil
+            sodiumDraft = nil
+            potassiumDraft = nil
+            magnesiumDraft = nil
+            ironDraft = nil
+            vitaminDDraft = nil
+            omega3Draft = nil
         }
     }
 
@@ -1482,8 +1571,11 @@ struct MealComposerSheet: View {
             baselineIngredients = ingredientsDraft
             activePortionScale = 1.0
             quickAddIngredientText = ""
+            quickAddFeedback = nil
             showQuickAddIngredient = false
             recalculateFieldsFromIngredients()
+        } else {
+            quickAddFeedback = "No se encontró «\(q)» en la base rápida. Prueba con un nombre más simple (ej. «1 huevo» o «10g aceite»)."
         }
     }
 
@@ -1760,6 +1852,13 @@ struct MealComposerSheet: View {
         let caff = max(0, Double(caffeineDraft.replacingOccurrences(of: ",", with: ".")) ?? 0)
         let alc = max(0, Double(alcoholDraft.replacingOccurrences(of: ",", with: ".")) ?? 0)
         let calc = max(0, Double(calciumDraft.replacingOccurrences(of: ",", with: ".")) ?? 0)
+        let hasAnyName = !titleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !naturalDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if kcal == 0 && p == 0 && c == 0 && f == 0 && caff == 0 && alc == 0 && calc == 0 && !hasAnyName {
+            saveValidationError = "Introduce el nombre o algún dato nutricional antes de guardar."
+            return
+        }
+        saveValidationError = nil
         let qScore = Int(qualityDraft.rounded())
 
         var savedFilename: String? = existingMeal?.photoFilename
@@ -1824,6 +1923,8 @@ struct MealComposerSheet: View {
                 calciumMg: item.calciumMg,
                 qualityFactors: finalFactors
             ))
+        } else if existingMeal?.isFavorite == true {
+            store.removeFoodFromLibrary(id: "fav_\(item.id)")
         }
         onClose()
     }
@@ -2026,7 +2127,9 @@ struct BarcodeScannerSheet: View {
                                             .background(Capsule().fill(abs(gramsAmount - preset) < 1 ? BevelColors.indigoEnd : BevelColors.cardSubtle))
                                         }
                                     }
-                                    Slider(value: $gramsAmount, in: 10...500, step: 5)
+                                    let minSliderG = min(10.0, max(5.0, prod.defaultGrams))
+                                    let maxSliderG = max(500.0, ceil(max(gramsAmount, prod.defaultGrams) / 50.0) * 50.0)
+                                    Slider(value: $gramsAmount, in: minSliderG...maxSliderG, step: 5)
                                         .tint(BevelColors.greenPrimary)
                                 }
 
@@ -2048,6 +2151,20 @@ struct BarcodeScannerSheet: View {
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 13)
                                         .background(Capsule().fill(BevelColors.emeraldEnd))
+                                }
+
+                                Button {
+                                    UISelectionFeedbackGenerator().selectionChanged()
+                                    foundProduct = nil
+                                    manualCode = ""
+                                    errorText = nil
+                                } label: {
+                                    Label("Escanear otro producto", systemImage: "barcode.viewfinder")
+                                        .font(ImprovingFont.caption(13))
+                                        .fontWeight(.semibold)
+                                        .foregroundColor(BevelColors.skyBlue)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
                                 }
                             }
                             .padding(16)
@@ -2077,7 +2194,7 @@ struct BarcodeScannerSheet: View {
                 isLookingUp = false
                 if let p = res.product {
                     foundProduct = p
-                    gramsAmount = p.defaultGrams
+                    gramsAmount = min(max(p.defaultGrams, 5.0), 1000.0)
                     errorText = nil
                 } else {
                     foundProduct = nil

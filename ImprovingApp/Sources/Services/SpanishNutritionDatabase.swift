@@ -449,8 +449,8 @@ enum SpanishNutritionDatabase {
                 let fn = normalize($0.title)
                 return !fn.isEmpty && (fn == normName || (fn.count >= 5 && (normName.contains(fn) || fn.contains(normName))))
             }) {
-                // Scale personal favorite proportionally if user has a single-item dish
-                let safeG = max(item.grams, 100.0)
+                // Convert saved-food absolute serving macros to per-100g accurately for ANY portion size (including < 100g scoops!)
+                let safeG = max(item.grams, 1.0)
                 let inv = 100.0 / safeG
                 result[idx].kcalPer100g = Double(fav.kcal) * inv
                 result[idx].proteinPer100g = Double(fav.proteinG) * inv

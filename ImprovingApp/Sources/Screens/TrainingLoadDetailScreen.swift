@@ -195,9 +195,9 @@ struct TrainingLoadDetailScreen: View {
 
                         FitnessRangeControlBar(
                             selectedRange: $selectedRange,
-                            canStepBackward: true,
+                            canStepBackward: windowPageOffset < 24,
                             canStepForward: windowPageOffset > 0,
-                            onStepBackward: { windowPageOffset += 1; scrubbedPoint = nil },
+                            onStepBackward: { windowPageOffset = min(windowPageOffset + 1, 24); scrubbedPoint = nil },
                             onStepForward: { windowPageOffset = max(0, windowPageOffset - 1); scrubbedPoint = nil },
                             onRangeChanged: { windowPageOffset = 0; scrubbedPoint = nil }
                         )
@@ -244,7 +244,7 @@ struct TrainingLoadDetailScreen: View {
 
                                         GeometryReader { geo in
                                             ZStack(alignment: .leading) {
-                                                Capsule().fill(Color.white.opacity(0.08)).frame(height: 8)
+                                                Capsule().fill(BevelColors.chartTrackSubtle).frame(height: 8)
                                                 if row.percent > 0 {
                                                     Capsule()
                                                         .fill(row.state == .calibrating ? Color(hex: 0x9CA3AF) : row.state.accentColor)
@@ -321,7 +321,7 @@ struct TrainingLoadDetailScreen: View {
                 .foregroundColor(active ? .white : BevelColors.textSecondary)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 9.5)
-                .background(Capsule().fill(active ? Color(hex: 0x6A6E7A) : Color.white.opacity(0.06)))
+                .background(Capsule().fill(active ? Color(hex: 0x6A6E7A) : BevelColors.cardSubtle))
         }
     }
 }

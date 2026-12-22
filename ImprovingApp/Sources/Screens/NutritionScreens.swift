@@ -12,6 +12,10 @@ enum MealPhotoStorage {
         return c
     }()
 
+    static func clearCache() {
+        imageCache.removeAllObjects()
+    }
+
     private static var folderURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
@@ -532,10 +536,10 @@ struct NutricionScreen: View {
                         HStack(spacing: 8) {
                             HStack(spacing: 0) {
                                 Capsule()
-                                    .fill(Color.white.opacity(0.28))
+                                    .fill(BevelColors.textMuted.opacity(0.35))
                                     .frame(width: 14, height: 4)
                                 RoundedRectangle(cornerRadius: 1)
-                                    .fill(Color.white.opacity(0.45))
+                                    .fill(BevelColors.textSecondary.opacity(0.65))
                                     .frame(width: 2, height: 11)
                             }
                             Text("Umbral seguro")
@@ -789,7 +793,7 @@ struct NutricionScreen: View {
                 dash.addLine(to: CGPoint(x: w, y: goalY))
                 ctx.stroke(
                     dash,
-                    with: .color(Color.white.opacity(0.42)),
+                    with: .color(BevelColors.textSecondary.opacity(0.45)),
                     style: StrokeStyle(lineWidth: 1.2, dash: [2.2, 3.0])
                 )
 
@@ -801,7 +805,7 @@ struct NutricionScreen: View {
                     let bh = v > 0 ? max(4, h * CGFloat(frac)) : 2
                     let x = CGFloat(i) * slot + (slot - barW) / 2
                     let rect = CGRect(x: x, y: h - bh, width: barW, height: bh)
-                    let col = v > 0 ? NutritionPalette.scoreLavender.opacity(0.45) : Color.white.opacity(0.08)
+                    let col = v > 0 ? NutritionPalette.scoreLavender.opacity(0.45) : BevelColors.chartTrackSubtle
                     ctx.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(col))
                 }
             }
@@ -893,9 +897,9 @@ struct NutricionScreen: View {
 
     private func timelineMealRow(meal: NutritionMealItem) -> some View {
         let impactBadge: (icon: String, bg: Color) = {
-            if meal.qualityScore >= 75 { return ("arrow.up", NutritionPalette.scoreViolet) }
-            if meal.qualityScore >= 50 { return ("minus", Color(hex: 0x4A4E5C)) }
-            return ("arrow.down", NutritionPalette.scoreViolet)
+            if meal.qualityScore >= 75 { return ("arrow.up", BevelColors.greenPrimary) }
+            if meal.qualityScore >= 50 { return ("minus", Color(hex: 0x6B7280)) }
+            return ("arrow.down", BevelColors.coralHigh)
         }()
 
         return HStack(spacing: 12) {
@@ -1245,9 +1249,11 @@ struct FastingAndMicronutrientsSection: View {
                                 let frac = min(item.progressFraction, 1.0)
                                 ZStack(alignment: .leading) {
                                     Capsule().fill(BevelColors.chartTrackSubtle).frame(height: 6)
-                                    Capsule()
-                                        .fill(item.isUpperLimit && item.currentValue > item.targetValue ? BevelColors.coralHigh : col)
-                                        .frame(width: max(6, w * CGFloat(frac)), height: 6)
+                                    if item.currentValue > 0 {
+                                        Capsule()
+                                            .fill(item.isUpperLimit && item.currentValue > item.targetValue ? BevelColors.coralHigh : col)
+                                            .frame(width: max(6, w * CGFloat(frac)), height: 6)
+                                    }
                                 }
                             }
                             .frame(height: 6)
@@ -1264,6 +1270,7 @@ struct MultiIngredientRecipeBuilderSheet: View {
     var store: ImprovingStore
     let onClose: () -> Void
 
+    @State private var draftRecipeId: String = UUID().uuidString
     @State private var recipeTitle: String = "Bowl proteico post-entreno"
     @State private var recipeEmoji: String = "🍲"
     @State private var servings: Int = 2
@@ -1279,15 +1286,17 @@ struct MultiIngredientRecipeBuilderSheet: View {
     @State private var ingCarbs: Int = 15
     @State private var ingFat: Int = 5
     @State private var ingFiberG: Double = 0.0
+    @State private var recipeSavedToast: String? = nil
 
     var body: some View {
         let draftTemplate = NutritionRecipeTemplate(
-            id: UUID().uuidString,
+            id: draftRecipeId,
             title: recipeTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Receta casera" : recipeTitle,
             emoji: recipeEmoji,
             servings: max(servings, 1),
             ingredients: ingredients
         )
+        let canSaveDraft = !ingredients.isEmpty && (draftTemplate.kcalPerServing > 0 || draftTemplate.proteinPerServing > 0 || draftTemplate.carbsPerServing > 0 || draftTemplate.fatPerServing > 0)
 
         NavigationStack {
             ScrollView {
@@ -1343,12 +1352,12 @@ struct MultiIngredientRecipeBuilderSheet: View {
                                 .font(ImprovingFont.caption(12))
                             Stepper("Calorías: \(ingKcal) kcal", value: $ingKcal, in: 0...1500, step: 25)
                                 .font(ImprovingFont.caption(12))
-                            HStack {
-                                Stepper("P: \(ingProt)g", value: $ingProt, in: 0...150, step: 2)
-                                Stepper("C: \(ingCarbs)g", value: $ingCarbs, in: 0...200, step: 5)
-                                Stepper("G: \(ingFat)g", value: $ingFat, in: 0...100, step: 2)
+                            VStack(spacing: 6) {
+                                Stepper("Proteína: \(ingProt) g", value: $ingProt, in: 0...150, step: 2)
+                                Stepper("Carbohidratos: \(ingCarbs) g", value: $ingCarbs, in: 0...200, step: 5)
+                                Stepper("Grasas: \(ingFat) g", value: $ingFat, in: 0...100, step: 2)
                             }
-                            .font(ImprovingFont.caption(11.5))
+                            .font(ImprovingFont.caption(12))
                             Stepper(String(format: "Fibra: %.1f g", locale: Locale(identifier: "es_ES"), ingFiberG), value: $ingFiberG, in: 0...60, step: 0.5)
                                 .font(ImprovingFont.caption(11.5))
 
@@ -1397,9 +1406,18 @@ struct MultiIngredientRecipeBuilderSheet: View {
                         }
                     }
 
+                    if let toast = recipeSavedToast {
+                        Text(toast)
+                            .font(ImprovingFont.caption(12))
+                            .fontWeight(.semibold)
+                            .foregroundColor(BevelColors.greenPrimary)
+                    }
+
                     HStack(spacing: 10) {
                         Button {
+                            guard canSaveDraft else { return }
                             store.saveNutritionRecipe(draftTemplate)
+                            recipeSavedToast = "✓ Receta guardada en «Mis recetas»."
                             AppHaptics.success()
                         } label: {
                             Text("Guardar en Recetas")
@@ -1409,19 +1427,25 @@ struct MultiIngredientRecipeBuilderSheet: View {
                                 .padding(.vertical, 13)
                                 .background(RoundedRectangle(cornerRadius: 14).fill(BevelColors.card))
                         }
+                        .disabled(!canSaveDraft)
+                        .opacity(canSaveDraft ? 1.0 : 0.45)
+
                         Button {
+                            guard canSaveDraft else { return }
                             store.saveNutritionRecipe(draftTemplate)
                             store.logRecipeServing(draftTemplate, servingsCount: 1.0)
                             AppHaptics.success()
                             onClose()
                         } label: {
-                            Text("Registrar 1 ración hoy")
+                            Text(store.dayOffset == 0 ? "Registrar 1 ración hoy" : "Registrar 1 ración")
                                 .font(ImprovingFont.cardTitle(13.5))
                                 .foregroundColor(.white)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 13)
                                 .background(RoundedRectangle(cornerRadius: 14).fill(BevelColors.emeraldEnd))
                         }
+                        .disabled(!canSaveDraft)
+                        .opacity(canSaveDraft ? 1.0 : 0.45)
                     }
 
                     if !store.nutritionRecipes.isEmpty {
@@ -1452,6 +1476,17 @@ struct MultiIngredientRecipeBuilderSheet: View {
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
                                     .background(Capsule().fill(BevelColors.indigoEnd))
+
+                                    Button {
+                                        AppHaptics.selection()
+                                        store.deleteNutritionRecipe(id: rec.id)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.system(size: 13))
+                                            .foregroundColor(BevelColors.coralHigh)
+                                            .frame(width: 32, height: 32)
+                                    }
+                                    .accessibilityLabel("Eliminar receta")
                                 }
                                 .padding(12)
                             }
