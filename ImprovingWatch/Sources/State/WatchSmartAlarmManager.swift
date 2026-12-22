@@ -765,10 +765,10 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
         let ev = WatchInboundEvent(
             kind: .smartAlarmArmed,
             dateIso: Self.isoDayString(target),
-            smartAlarmConfig: config,
-            alarmWindowStartEpoch: windowStart.timeIntervalSince1970,
-            alarmTargetWakeEpoch: target.timeIntervalSince1970,
-            lightsOutEpoch: lightsOutDate?.timeIntervalSince1970
+            alarmConfig: config,
+            alarmWindowStartDate: windowStart,
+            alarmTargetDate: target,
+            lightsOutDate: lightsOutDate
         )
         if let payload = ev.encodedUserInfo() {
             s.transferUserInfo(payload)
@@ -783,7 +783,7 @@ final class WatchSmartAlarmManager: NSObject, ObservableObject {
         let ev = WatchInboundEvent(
             kind: .lightsOutStarted,
             dateIso: wakeIso,
-            lightsOutEpoch: date.timeIntervalSince1970
+            lightsOutDate: date
         )
         if let payload = ev.encodedUserInfo() {
             s.transferUserInfo(payload)
