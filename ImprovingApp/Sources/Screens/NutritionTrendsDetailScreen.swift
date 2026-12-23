@@ -220,7 +220,7 @@ struct NutritionTrendsDetailScreen: View {
             }
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            if store.isAIEnabled {
+            if store.shouldShowEmbeddedAiMessages {
                 FloatingMetricAiCoachOverlay(
                     metricKey: "nut_trend_\(activeTab.rawValue)_\(store.selectedDateIso)",
                     metricTitle: activeTab.rawValue,

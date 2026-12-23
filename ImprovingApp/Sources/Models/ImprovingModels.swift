@@ -37,6 +37,7 @@ enum OverlayRoute: String, Equatable, Hashable, Identifiable {
     case sleepSessionDetail
     case sleepNeedDetail
     case estres
+    case estresMentalFisico
     case energia
     case nutricion
     case nutrientDetail
@@ -59,6 +60,7 @@ enum OverlayRoute: String, Equatable, Hashable, Identifiable {
 enum HomeSectionKind: String, CaseIterable, Codable, Identifiable, Hashable {
     case heroRings = "Anillos principales"
     case stressEnergy = "Estrés y Energía"
+    case mentalPhysicalStress = "Estrés Mental y Físico"
     case healthMonitor = "Monitor de salud"
     case cardioLoad = "Carga cardíaca"
     case nutrition = "Nutrición"
@@ -71,6 +73,7 @@ enum HomeSectionKind: String, CaseIterable, Codable, Identifiable, Hashable {
         switch self {
         case .heroRings: return "circle.circle.fill"
         case .stressEnergy: return "bolt.heart.fill"
+        case .mentalPhysicalStress: return "brain.head.profile"
         case .healthMonitor: return "waveform.path.ecg"
         case .cardioLoad: return "figure.run"
         case .nutrition: return "fork.knife"
@@ -83,6 +86,7 @@ enum HomeSectionKind: String, CaseIterable, Codable, Identifiable, Hashable {
         switch self {
         case .heroRings: return "Esfuerzo, Recuperación, Sueño y Coaching IA"
         case .stressEnergy: return "Dial de estrés intradía y Batería Corporal"
+        case .mentalPhysicalStress: return "Separa estrés mental en reposo de carga física por movimiento"
         case .healthMonitor: return "FR, FCR, VFC, SpO₂, Temperatura y Sueño"
         case .cardioLoad: return "Carga cardiovascular EWMA de los últimos días"
         case .nutrition: return "Alimentos de hoy, puntuación y macros"
@@ -94,7 +98,7 @@ enum HomeSectionKind: String, CaseIterable, Codable, Identifiable, Hashable {
 
 struct HomeLayoutPreferences: Codable, Equatable, Hashable {
     var sectionOrder: [HomeSectionKind] = HomeSectionKind.allCases
-    var hiddenSections: [HomeSectionKind] = []
+    var hiddenSections: [HomeSectionKind] = [.mentalPhysicalStress]
     var hiddenHealthMetrics: [HealthMetricKind] = []
     var isCompactMode: Bool = false
 
@@ -104,7 +108,7 @@ struct HomeLayoutPreferences: Codable, Equatable, Hashable {
 
     init(
         sectionOrder: [HomeSectionKind] = HomeSectionKind.allCases,
-        hiddenSections: [HomeSectionKind] = [],
+        hiddenSections: [HomeSectionKind] = [.mentalPhysicalStress],
         hiddenHealthMetrics: [HealthMetricKind] = [],
         isCompactMode: Bool = false
     ) {
@@ -116,8 +120,15 @@ struct HomeLayoutPreferences: Codable, Equatable, Hashable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        sectionOrder = try c.decodeIfPresent([HomeSectionKind].self, forKey: .sectionOrder) ?? HomeSectionKind.allCases
-        hiddenSections = try c.decodeIfPresent([HomeSectionKind].self, forKey: .hiddenSections) ?? []
+        let decodedOrder = try c.decodeIfPresent([HomeSectionKind].self, forKey: .sectionOrder) ?? HomeSectionKind.allCases
+        var decodedHidden = try c.decodeIfPresent([HomeSectionKind].self, forKey: .hiddenSections) ?? []
+        // Legacy snapshots saved before `.mentalPhysicalStress` existed keep the user's current Home layout
+        // untouched until they explicitly enable the second stress card in "Editar Inicio".
+        if !decodedOrder.contains(.mentalPhysicalStress) && !decodedHidden.contains(.mentalPhysicalStress) {
+            decodedHidden.append(.mentalPhysicalStress)
+        }
+        sectionOrder = decodedOrder
+        hiddenSections = decodedHidden
         hiddenHealthMetrics = try c.decodeIfPresent([HealthMetricKind].self, forKey: .hiddenHealthMetrics) ?? []
         isCompactMode = try c.decodeIfPresent(Bool.self, forKey: .isCompactMode) ?? false
     }
@@ -125,7 +136,11 @@ struct HomeLayoutPreferences: Codable, Equatable, Hashable {
     var normalizedOrder: [HomeSectionKind] {
         var result = sectionOrder.filter { HomeSectionKind.allCases.contains($0) }
         for kind in HomeSectionKind.allCases where !result.contains(kind) {
-            result.append(kind)
+            if kind == .mentalPhysicalStress, let idx = result.firstIndex(of: .stressEnergy) {
+                result.insert(kind, at: idx + 1)
+            } else {
+                result.append(kind)
+            }
         }
         return result
     }
@@ -2407,6 +2422,7 @@ struct CoachAppSettingsSnapshot: Codable, Equatable, Hashable {
     var coachAutoMemoryMode: CoachAutoMemoryMode
     var voiceReadoutAutoEnabled: Bool
     var redactPIIFromAI: Bool
+    var hideAiMessages: Bool? = nil
     var dualSensorFusionMode: DualSensorFusionMode
     var autoSensorModeSwitchingEnabled: Bool
     var hrvCalculationMethod: HRVCalculationMethod

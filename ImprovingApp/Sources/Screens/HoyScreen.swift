@@ -688,6 +688,12 @@ struct HoyScreen: View {
         cardioSeries: [Double?],
         weeklySummary: WeeklyReviewReport
     ) -> some View {
+        let visibleOrderedSections = store.homeLayout.normalizedOrder.filter { store.homeLayout.isSectionVisible($0) }
+        let stressIdx = visibleOrderedSections.firstIndex(of: .stressEnergy)
+        let mentalIdx = visibleOrderedSections.firstIndex(of: .mentalPhysicalStress)
+        let pairMentalInsideStressBlock = (stressIdx != nil && mentalIdx != nil && abs((stressIdx ?? 0) - (mentalIdx ?? 0)) == 1)
+        let mentalBeforeClassicStress = pairMentalInsideStressBlock && (mentalIdx ?? 0) < (stressIdx ?? 0)
+
         switch section {
         case .heroRings:
             let compact = store.homeLayout.isCompactMode
@@ -755,7 +761,7 @@ struct HoyScreen: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, compact ? 12 : 18)
 
-                    if store.isAIEnabled && !store.isCoachingMessageDismissed(for: .hoy) {
+                    if store.shouldShowEmbeddedAiMessages && !store.isCoachingMessageDismissed(for: .hoy) {
                         Divider().background(BevelColors.divider)
 
                         LiveAiCoachingCard(
@@ -803,6 +809,14 @@ struct HoyScreen: View {
                 Text("Estrés y Energía")
                     .font(ImprovingFont.sectionTitle(18.5))
                     .foregroundColor(BevelColors.textPrimary)
+
+                if mentalBeforeClassicStress {
+                    MentalPhysicalStressHomeCard(
+                        store: store,
+                        showSectionHeader: false,
+                        onTap: { onNavigate(.estresMentalFisico) }
+                    )
+                }
 
                 Button { onNavigate(.estres) } label: {
                     BevelCard(cornerRadius: 22) {
@@ -866,7 +880,24 @@ struct HoyScreen: View {
                     }
                 }
 
+                if pairMentalInsideStressBlock && !mentalBeforeClassicStress {
+                    MentalPhysicalStressHomeCard(
+                        store: store,
+                        showSectionHeader: false,
+                        onTap: { onNavigate(.estresMentalFisico) }
+                    )
+                }
+
                 EnergyBankBatteryBar(percent: store.energyPercent, hasData: avail.hasEnergyData, onClick: { onNavigate(.energia) })
+            }
+
+        case .mentalPhysicalStress:
+            if !pairMentalInsideStressBlock {
+                MentalPhysicalStressHomeCard(
+                    store: store,
+                    showSectionHeader: true,
+                    onTap: { onNavigate(.estresMentalFisico) }
+                )
             }
 
         case .healthMonitor:

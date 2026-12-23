@@ -180,6 +180,7 @@ final class ImprovingStore {
         var cloudAIEnabled: Bool?
         var allowKeylessAIFallback: Bool?
         var redactPIIFromAI: Bool?
+        var hideAiMessages: Bool? = nil
         var healthKitPreviouslyAuthorized: Bool?
         var napMinutesByDate: [String: Int]?
         var journalQuantitiesByDate: [String: [String: Double]]?
@@ -811,9 +812,15 @@ final class ImprovingStore {
     var cloudAIEnabled: Bool = true
     var allowKeylessAIFallback: Bool = false
     var redactPIIFromAI: Bool = false
+    var hideAiMessages: Bool = false
 
     var isAIEnabled: Bool {
         coachAIEngine != .disabled
+    }
+
+    /// True when AI is active AND automatic embedded commentary cards / floating AI pills should be shown.
+    var shouldShowEmbeddedAiMessages: Bool {
+        isAIEnabled && !hideAiMessages
     }
 
     var effectiveCloudAIAllowed: Bool {

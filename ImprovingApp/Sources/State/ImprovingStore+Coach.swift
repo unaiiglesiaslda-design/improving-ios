@@ -575,6 +575,91 @@ extension ImprovingStore {
         if let vRpm = personalVagalResonanceRpm {
             payload["resonancia_vagal_personal_rpm"] = vRpm
         }
+
+        // Inject Tier-1 Real Autonomic Deep Insights (100% real sensor telemetry: Nocturnal HR Curve, Mental vs Physical Stress, HRV CV% & Peak Window)
+        if let noc = nocturnalHrMorphology(for: selectedDateIso) {
+            var nocDict: [String: Any] = [
+                "patron_curva": noc.pattern.title,
+                "interpretacion_patron": noc.pattern.shortHint,
+                "sueno_restaurador_min": noc.restorativeMinutes,
+                "sueno_restaurador_texto": noc.restorativeFormatted,
+                "sueno_restaurador_pct": noc.restorativePct,
+                "sueno_total_min": noc.totalAsleepMinutes,
+                "fc_nadir_ppm": Int(noc.nadirHrBpm.rounded()),
+                "hora_nadir": noc.nadirTimeLabel,
+                "minutos_hasta_nadir": noc.minutesToNadir,
+                "porcentaje_noche_hasta_nadir": Int((noc.nadirFractionOfNight * 100.0).rounded()),
+                "retraso_hasta_zona_restauradora_min": noc.delayedRecoveryMinutes,
+                "umbral_restaurador_ppm": Int(noc.restorativeThresholdBpm.rounded()),
+                "subida_pre_despertar_ppm": Double((noc.preWakeRiseBpm * 10).rounded()) / 10.0,
+                "micro_despertares_autonomicos_ocultos": noc.silentArousalsCount,
+                "fuente": noc.sourceLabel
+            ]
+            if let dip = noc.dipPct {
+                nocDict["dip_nocturno_pct"] = Double((dip * 10).rounded()) / 10.0
+            }
+            if let dc = noc.dipClass {
+                nocDict["clasificacion_dip"] = dc.title
+            }
+            payload["curva_fc_nocturna_sueno_restaurador"] = nocDict
+        }
+
+        let mpStress = mentalPhysicalStress(for: selectedDateIso)
+        if mpStress.hasData {
+            let peaksPayload: [[String: Any]] = mpStress.peaks.prefix(6).map { pk in
+                var p: [String: Any] = [
+                    "franja": pk.timeRangeLabel,
+                    "duracion_min": pk.durationMinutes,
+                    "fc_media_ppm": Int(pk.avgHrBpm.rounded()),
+                    "exceso_sobre_basal_reposo_ppm": Int(pk.excessHrBpm.rounded()),
+                    "intensidad_0_100": pk.peakIntensity,
+                    "pasos_en_franja": pk.stepsInWindow
+                ]
+                if let hint = pk.contextHint { p["contexto_detectado"] = hint }
+                return p
+            }
+            payload["estres_mental_vs_fisico_hoy"] = [
+                "estres_mental_min": mpStress.mentalStressMinutes,
+                "estres_mental_score_0_100": mpStress.mentalStressScore,
+                "carga_fisica_movimiento_min": mpStress.physicalLoadMinutes,
+                "carga_fisica_score_0_100": mpStress.physicalLoadScore,
+                "calma_despierto_min": mpStress.calmAwakeMinutes,
+                "reparto_mental_pct": mpStress.mentalSharePct,
+                "reparto_fisico_pct": mpStress.physicalSharePct,
+                "canal_dominante": mpStress.dominantLabel,
+                "basal_fc_en_reposo_despierto_ppm": Int(mpStress.quietBaselineHrBpm.rounded()),
+                "picos_estres_mental_en_reposo_count": mpStress.peaks.count,
+                "picos_estres_mental_en_reposo": peaksPayload,
+                "fuente": mpStress.sourceLabel
+            ]
+        }
+
+        let hrvStab = hrvStabilityAndPeak(for: selectedDateIso)
+        var hrvStabDict: [String: Any] = [
+            "noches_validas_7d": hrvStab.validDays7d,
+            "datos_suficientes_cv": hrvStab.hasEnoughDataForCv,
+            "estado_preparacion": hrvStab.readinessState.title,
+            "titular": hrvStab.headline,
+            "resumen": hrvStab.detailMessage,
+            "posible_falso_verde_saturacion_parasimpatica": hrvStab.isPossibleParasympatheticSaturation,
+            "ventana_pico_supercompensacion": hrvStab.isPeakSupercompensationWindow
+        ]
+        if let cv = hrvStab.lnHrvCvPct7d {
+            hrvStabDict["ln_vfc_cv_7d_pct"] = Double((cv * 10).rounded()) / 10.0
+        }
+        if let rawCv = hrvStab.rawHrvCvPct7d {
+            hrvStabDict["vfc_raw_cv_7d_pct"] = Double((rawCv * 10).rounded()) / 10.0
+        }
+        if let b = hrvStab.stabilityBand {
+            hrvStabDict["banda_estabilidad"] = b.title
+        }
+        if let z = hrvStab.todayLnZScore {
+            hrvStabDict["z_score_hoy_vs_30d"] = Double((z * 100).rounded()) / 100.0
+        }
+        if !hrvStab.triggers.isEmpty {
+            hrvStabDict["factores_detectados"] = hrvStab.triggers
+        }
+        payload["estabilidad_vfc_y_pico"] = hrvStabDict
         if let latestOrtho = orthostaticTestHistory.first {
             var oDict: [String: Any] = [
                 "fecha": latestOrtho.dateIso,
@@ -2499,7 +2584,8 @@ extension ImprovingStore {
     }
 
     func isCoachingMessageDismissed(for section: CoachingSection) -> Bool {
-        dismissedCoachingSlotKeys.contains(coachingSlotKey(for: section))
+        if hideAiMessages { return true }
+        return dismissedCoachingSlotKeys.contains(coachingSlotKey(for: section))
     }
 
     // MARK: - Persistent Long-Term Coach Memory (Apartado 1.4)

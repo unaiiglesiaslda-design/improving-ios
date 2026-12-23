@@ -1355,6 +1355,33 @@ struct DispositivosScreen: View {
                             Divider().background(BevelColors.divider)
 
                             VStack(alignment: .leading, spacing: 9) {
+                                Text("MENSAJES AUTOMÁTICOS DE LA IA")
+                                    .font(ImprovingFont.microLabel(10.5))
+                                    .foregroundColor(BevelColors.indigoEnd)
+
+                                Toggle(isOn: Binding(
+                                    get: { store.hideAiMessages },
+                                    set: {
+                                        AppHaptics.selection()
+                                        store.setHideAiMessages($0)
+                                    }
+                                )) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Ocultar mensajes de la IA")
+                                            .font(ImprovingFont.body(13))
+                                            .foregroundColor(BevelColors.textPrimary)
+                                        Text("Oculta automáticamente las tarjetas y avisos de IA en Inicio, Recuperación, Sueño y pantallas de detalle. La IA sigue activa para el Chat, Llamada de voz, Comidas y Fuerza.")
+                                            .font(ImprovingFont.caption(10.5))
+                                            .foregroundColor(BevelColors.textMuted)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                                .tint(BevelColors.indigoEnd)
+                            }
+
+                            Divider().background(BevelColors.divider)
+
+                            VStack(alignment: .leading, spacing: 9) {
                                 HStack(spacing: 7) {
                                     Image(systemName: "brain.head.profile")
                                         .font(.system(size: 13, weight: .bold))

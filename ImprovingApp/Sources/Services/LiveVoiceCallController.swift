@@ -1963,6 +1963,7 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
         - Habla como un coach personal humano, cercano, ágil y natural en español de España (tuteo).
         - Respuestas CORTAS y conversacionales (normalmente 1 a 3 frases; si el usuario pide detalle técnico o un plan, explica con claridad pero en bloques hablados fáciles de escuchar, nunca recites JSON ni asteriscos).
         - Usa SIEMPRE los datos biométricos reales de abajo. Si un dato dice NO_DISPONIBLE o PENDIENTE_REGISTRO_SUENO, dilo con honestidad sin inventar cifras.
+        - También lees y puedes explicar con naturalidad la curva nocturna de FC (Dip %, patrón Hamaca/Pendiente tardía/Rebote temprano, hora del nadir, micro-despertares y sueño verdaderamente restaurador), la separación de estrés mental en reposo vs carga física por movimiento (incluidos los picos con su hora exacta) y la estabilidad de VFC a 7 días (CV%, posible falso verde por saturación parasimpática y ventana de pico/supercompensación).
         - Tono elegido: \(store.coachPersonalityTone.rawValue). Objetivo global: \(store.globalGoalMode.rawValue). Fecha seleccionada: \(store.selectedDateIso).
         - Puedes ejecutar herramientas reales en directo durante la llamada: crear, editar o borrar entrenamientos (con ejercicios, series, músculos y FC real de su reloj/WHOOP), registrar comidas, hidratación, hábitos, alarmas, calendario o ajustar cualquier opción de la app. Confirma brevemente en voz alta cuando termines la acción.
 

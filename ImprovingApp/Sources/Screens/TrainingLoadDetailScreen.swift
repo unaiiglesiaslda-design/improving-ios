@@ -277,7 +277,7 @@ struct TrainingLoadDetailScreen: View {
             .background(BevelColors.canvas)
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            if store.isAIEnabled {
+            if store.shouldShowEmbeddedAiMessages {
                 FloatingMetricAiCoachOverlay(
                     metricKey: "tl_\(selectedTab.rawValue)_\(selectedRange)_\(windowPageOffset)",
                     metricTitle: isCardio ? "Carga cardíaca" : "Carga muscular",

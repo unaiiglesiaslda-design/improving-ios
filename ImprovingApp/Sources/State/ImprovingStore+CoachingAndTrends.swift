@@ -86,6 +86,16 @@ extension ImprovingStore {
                 }
             }
             if let steps = stepsCount { facts.append("\(steps) pasos acumulados") }
+            let hrvStabHoy = hrvStabilityAndPeak(for: selectedDateIso)
+            if hrvStabHoy.isPossibleParasympatheticSaturation {
+                facts.append("Alerta VFC: posible saturación parasimpática (falso verde) — \(hrvStabHoy.triggers.joined(separator: ", "))")
+            } else if hrvStabHoy.isPeakSupercompensationWindow, let cv = hrvStabHoy.lnHrvCvPct7d {
+                facts.append(String(format: "Ventana de Pico real detectada: VFC estable (CV %.1f%%)", locale: Locale(identifier: "es_ES"), cv))
+            }
+            let mpHoy = mentalPhysicalStress(for: selectedDateIso)
+            if mpHoy.hasData && mpHoy.activeStressMinutes >= 15 {
+                facts.append("Estrés separado por movimiento: \(mpHoy.mentalStressMinutes) min mental en reposo (\(mpHoy.peaks.count) picos) vs \(mpHoy.physicalLoadMinutes) min físico")
+            }
             if dayOffset == 0, effectiveCalendarPrivacyMode != .disabled, let calSnap = calendarContextSnapshot {
                 var calParts: [String] = []
                 if calSnap.todayBrief.eventCount > 0 {
@@ -161,6 +171,15 @@ extension ImprovingStore {
             if dayOffset == 0, let w = weatherSnapshot {
                 facts.append("Clima y recuperación (\(w.cityName)): \(w.recoveryImpactSummary)")
             }
+            let hrvStabRec = hrvStabilityAndPeak(for: selectedDateIso)
+            if hrvStabRec.hasEnoughDataForCv, let cv = hrvStabRec.lnHrvCvPct7d, let band = hrvStabRec.stabilityBand {
+                facts.append(String(format: "Estabilidad VFC 7 días: CV %.1f%% (%@) — estado: %@", locale: Locale(identifier: "es_ES"), cv, band.title, hrvStabRec.readinessState.title))
+                if hrvStabRec.isPossibleParasympatheticSaturation {
+                    facts.append("Aviso de posible falso verde (saturación parasimpática): \(hrvStabRec.triggers.joined(separator: "; "))")
+                } else if hrvStabRec.isPeakSupercompensationWindow {
+                    facts.append("Ventana de supercompensación / pico activa")
+                }
+            }
             return (facts, av.hasRecoveryData || av.hasHrvData || av.hasRestingHrData)
 
         case .sueno:
@@ -174,6 +193,11 @@ extension ImprovingStore {
             if let lat = sess?.latencyMinutes { facts.append("Latencia para dormirse \(lat) min") }
             if let dip = sess?.hrDipPct { facts.append(String(format: "Disminución nocturna de FC %.1f%%", locale: Locale(identifier: "es_ES"), dip)) }
             if let debt = d?.sleepDebtMinutes, debt > 0 { facts.append("Deuda de sueño acumulada \(debt) min") }
+            if let noc = nocturnalHrMorphology(for: selectedDateIso) {
+                let dipStr = noc.dipPct.map { String(format: "Dip %.1f%% (%@)", locale: Locale(identifier: "es_ES"), $0, noc.dipClass?.shortBadge ?? "") } ?? ""
+                facts.append("Curva nocturna de FC: patrón \(noc.pattern.title), nadir \(Int(noc.nadirHrBpm.rounded())) ppm a las \(noc.nadirTimeLabel) (\(noc.minutesToNadirFormatted))\(dipStr.isEmpty ? "" : ", \(dipStr)")")
+                facts.append("Sueño verdaderamente restaurador: \(noc.restorativeFormatted) (\(noc.restorativePct)% del tiempo dormido) con \(noc.silentArousalsCount) micro-despertares autonómicos ocultos")
+            }
             if dayOffset == 0, let early = upcomingEarlyWakeWarning() {
                 facts.append("Mañana tienes compromiso temprano en agenda: \(early.label)")
             }
@@ -199,6 +223,13 @@ extension ImprovingStore {
                 let hhmm = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: corr.peakEpoch))
                 let label = corr.event.promptTitle(privacyMode: effectiveCalendarPrivacyMode)
                 facts.append("Tu pico máximo (\(corr.peakStress)/100 a las \(hhmm)) coincidió con «\(label)» en tu calendario")
+            }
+            let mpSt = mentalPhysicalStress(for: selectedDateIso)
+            if mpSt.hasData {
+                facts.append("Separación real mental vs físico: \(mpSt.mentalStressMinutes) min de estrés mental en reposo (\(mpSt.mentalSharePct)%, score \(mpSt.mentalStressScore)/100) y \(mpSt.physicalLoadMinutes) min de carga física (\(mpSt.physicalSharePct)%)")
+                if let topPeak = mpSt.peaks.max(by: { $0.peakIntensity < $1.peakIntensity }) {
+                    facts.append("Mayor pico mental en reposo: \(topPeak.timeRangeLabel) (+\(Int(topPeak.excessHrBpm.rounded())) ppm sentado, \(topPeak.stepsInWindow) pasos\(topPeak.contextHint.map { ", \($0)" } ?? ""))")
+                }
             }
             return (facts, av.hasStressData)
 
@@ -292,7 +323,7 @@ extension ImprovingStore {
     }
 
     func refreshCoachingIfNeeded(for section: CoachingSection, force: Bool = false) {
-        guard isAIEnabled else { return }
+        guard shouldShowEmbeddedAiMessages else { return }
         let now = Date()
         let info = currentFourHourBlockInfo(for: now)
         let key = coachingSlotKey(for: section, now: now)

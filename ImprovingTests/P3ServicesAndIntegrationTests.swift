@@ -6155,4 +6155,133 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(compacted.stressCurve24h?.first?.minuteOfDay, 0)
         XCTAssertEqual(compacted.stressCurve24h?.last?.minuteOfDay, 279 * 5)
     }
+
+    @MainActor
+    func testV180Tier1AutonomicInsightsAndHideAiMessages() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_v180_autonomic_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+        store.hasImportedOrPairedRealData = true
+
+        // 1. Nocturnal HR Curve Morphology (Hammock pattern + Dip % + Silent Arousal + Restorative hours)
+        let baseSleepStart: Int64 = 1_766_271_600 // 23:00
+        var sleepHr: [TimedBiometricPoint] = []
+        // 8h night sampled every 15 min (33 samples): starts 64 bpm, dips to 48 bpm around mid-night (hammock), gentle rise to 55 bpm, plus 1 silent spike at 03:00 (+16 bpm)
+        for i in 0..<33 {
+            let elapsedMin = i * 15
+            let mod = (23 * 60 + elapsedMin) % 1440
+            let t = Double(i) / 32.0
+            var bpm = 48.0 + pow((t - 0.45) * 2.0, 2) * 14.0
+            if i == 16 { bpm += 16.0 } // silent autonomic arousal spike
+            sleepHr.append(TimedBiometricPoint(minuteOfDay: mod, value: bpm, epochSec: baseSleepStart + Int64(elapsedMin * 60)))
+        }
+        let sleepSess = SleepSessionDetail(
+            startEpochSec: baseSleepStart,
+            endEpochSec: baseSleepStart + 8 * 3600,
+            startTimeLabel: "23:00",
+            endTimeLabel: "07:00",
+            efficiencyPct: 93,
+            hrDipPct: 16.5,
+            sleepHrSamples: sleepHr
+        )
+        let dayForNight = RealBiometricDaySummary(
+            dateIso: "2026-12-22",
+            restingHrBpm: 50.0,
+            hrvMs: 74.0,
+            asleepMinutes: 460,
+            inBedMinutes: 480,
+            sleepSession: sleepSess
+        )
+        let noc = try XCTUnwrap(AutonomicDeepInsightsEngine.computeNocturnalHrMorphology(
+            daySummary: dayForNight,
+            whoopNightBins: [],
+            daytimeReferenceHrBpm: 68.0,
+            personalRhrBaselineBpm: 50.0,
+            personalHrvBaselineMs: 70.0
+        ))
+        XCTAssertEqual(noc.pattern, .hammock)
+        XCTAssertEqual(noc.dipClass, .optimalDipper)
+        XCTAssertGreaterThanOrEqual(noc.silentArousalsCount, 1)
+        XCTAssertGreaterThan(noc.restorativeMinutes, 180)
+        XCTAssertLessThanOrEqual(noc.restorativeMinutes, 460)
+
+        // 2. Mental (Non-Metabolic) vs Physical Stress Separation (quiet peak vs workout/walking)
+        var bins: [Int: WhoopBleFiveMinBin] = [:]
+        // Calm morning 09:00..10:55 (62 bpm, quiet)
+        for m in stride(from: 540, to: 660, by: 5) {
+            bins[m] = WhoopBleFiveMinBin(minuteOfDay: m, epochSec: Int64(m * 60), avgHrBpm: 62, minHrBpm: 59, maxHrBpm: 65, hrSampleCount: 280, motionDeltaG: 0.008, stepDelta: 4)
+        }
+        // Quiet mental stress peak 11:00..11:30 (82 bpm, seated, 0 steps, minimal accel)
+        for m in stride(from: 660, to: 690, by: 5) {
+            bins[m] = WhoopBleFiveMinBin(minuteOfDay: m, epochSec: Int64(m * 60), avgHrBpm: 82, minHrBpm: 78, maxHrBpm: 88, hrSampleCount: 280, motionDeltaG: 0.006, stepDelta: 2)
+        }
+        // Physical walking/workout 18:00..18:45 (128 bpm, high steps & motion)
+        for m in stride(from: 1080, to: 1125, by: 5) {
+            bins[m] = WhoopBleFiveMinBin(minuteOfDay: m, epochSec: Int64(m * 60), avgHrBpm: 128, minHrBpm: 115, maxHrBpm: 142, hrSampleCount: 280, motionDeltaG: 0.14, stepDelta: 140)
+        }
+        let cache = WhoopBleDailySensorCache(dateIso: "2026-12-22", deviceFamilyRaw: "whoop4", binsByMinute: bins, lastUpdatedEpoch: 1_766_350_000)
+        let coffee = NutritionMealItem(id: "c1", title: "Espresso", timeLabel: "10:30", kcal: 5, proteinG: 0, carbsG: 0, fatG: 0, qualityScore: 80, caffeineMg: 100)
+        let mp = AutonomicDeepInsightsEngine.computeMentalPhysicalStress(
+            daySummary: dayForNight,
+            watchRaw: nil,
+            whoopCache: cache,
+            personalRhrBpm: 50.0,
+            personalHrvMs: 70.0,
+            sleepWindowMinutes: 0...420,
+            workoutRanges: [1080...1125],
+            meals: [coffee]
+        )
+        XCTAssertTrue(mp.hasData)
+        XCTAssertEqual(mp.mentalStressMinutes, 30)
+        XCTAssertEqual(mp.physicalLoadMinutes, 45)
+        XCTAssertEqual(mp.peaks.count, 1)
+        XCTAssertTrue(mp.peaks.first?.contextHint?.contains("cafeína") == true)
+
+        // 3. HRV Stability (CV% 7d) + False-Green Parasympathetic Saturation Detector
+        let anchorDate = store.isoFormatter.date(from: "2026-12-22")!
+        var hist: [String: RealBiometricDaySummary] = [:]
+        for offset in 1..<25 {
+            let dt = Calendar.current.date(byAdding: .day, value: -offset, to: anchorDate)!
+            let iso = store.isoFormatter.string(from: dt)
+            hist[iso] = RealBiometricDaySummary(dateIso: iso, restingHrBpm: 52.0, hrvMs: 62.0 + Double(offset % 4) * 2.0, strainPct: offset <= 3 ? 78 : 45)
+        }
+        // Today jumps sharply to 108 ms under heavy 3-day strain -> possible parasympathetic saturation (false green)
+        hist["2026-12-22"] = RealBiometricDaySummary(dateIso: "2026-12-22", restingHrBpm: 50.0, hrvMs: 108.0, strainPct: 75)
+        let heavyLoad = TrainingLoadAnalysis(tab: .cardio, currentLoad: 78, currentState: .overtraining, optimalLow: 40, optimalHigh: 65, gaugeMax: 100, points: [], breakdown: [], hasAnyData: true, chronicLoad: 52)
+        let satReport = AutonomicDeepInsightsEngine.computeHrvStabilityAndPeak(
+            history: hist,
+            anchorDate: anchorDate,
+            cardioLoad: heavyLoad,
+            overtraining: nil
+        )
+        XCTAssertTrue(satReport.hasEnoughDataForCv)
+        XCTAssertTrue(satReport.isPossibleParasympatheticSaturation, "Extreme HRV spike under heavy acute load must flag possible false green")
+        XCTAssertEqual(satReport.readinessState, .possibleFalseGreenSaturation)
+
+        // 4. Hide AI Messages setting keeps AI enabled while suppressing embedded cards + Coach JSON includes all 3 blocks
+        store.realHistory = hist
+        store.realHistory["2026-12-22"] = dayForNight
+        store.whoopSensorCacheByDate["2026-12-22"] = cache
+        store.selectDate(anchorDate)
+
+        XCTAssertTrue(store.isAIEnabled)
+        XCTAssertTrue(store.shouldShowEmbeddedAiMessages)
+        store.setHideAiMessages(true)
+        XCTAssertTrue(store.isAIEnabled, "Hiding embedded AI messages must NOT disable Coach AI")
+        XCTAssertFalse(store.shouldShowEmbeddedAiMessages)
+        XCTAssertTrue(store.isCoachingMessageDismissed(for: .hoy))
+        XCTAssertTrue(store.isCoachingMessageDismissed(for: .recuperacion))
+
+        let ctxJson = store.buildBiometricContextJson().json
+        XCTAssertTrue(ctxJson.contains("curva_fc_nocturna_sueno_restaurador"))
+        XCTAssertTrue(ctxJson.contains("estres_mental_vs_fisico_hoy"))
+        XCTAssertTrue(ctxJson.contains("estabilidad_vfc_y_pico"))
+
+        // 5. HomeLayoutPreferences defaults `.mentalPhysicalStress` hidden until activated in "Editar Inicio"
+        let defaultLayout = HomeLayoutPreferences()
+        XCTAssertFalse(defaultLayout.isSectionVisible(.mentalPhysicalStress))
+        XCTAssertTrue(defaultLayout.isSectionVisible(.stressEnergy))
+    }
 }

@@ -743,6 +743,11 @@ struct HealthMetricDetailScreen: View {
                             }
                         }
 
+                        // Estabilidad de VFC (CV% 7d), Detector de Falso Verde y Ventana de Pico
+                        if kind == .hrv {
+                            HrvStabilityAndPeakCard(store: store)
+                        }
+
                         // Real Weekly Sleep Distribution (only if real sleep days exist!)
                         if kind == .sleepDuration && !weekdaySleepAvgs.isEmpty {
                             let maxHrs = max(weekdaySleepAvgs.map(\.1).max() ?? 9.0, 1.0)
@@ -883,7 +888,7 @@ struct HealthMetricDetailScreen: View {
             }
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            if store.isAIEnabled {
+            if store.shouldShowEmbeddedAiMessages {
                 FloatingMetricAiCoachOverlay(
                     metricKey: "\(kind.rawValue)_\(store.selectedHealthRange)_\(windowPageOffset)",
                     metricTitle: kind.title,
@@ -914,8 +919,8 @@ struct HealthMetricDetailScreen: View {
                 onClose: { showDateSheet = false }
             )
         }
-        .task(id: "\(kind.rawValue)_\(store.selectedHealthRange)_\(store.selectedDateIso)_\(windowPageOffset)_\(store.coachAIEngine.rawValue)") {
-            guard store.isAIEnabled else { return }
+        .task(id: "\(kind.rawValue)_\(store.selectedHealthRange)_\(store.selectedDateIso)_\(windowPageOffset)_\(store.coachAIEngine.rawValue)_\(store.hideAiMessages)") {
+            guard store.shouldShowEmbeddedAiMessages else { return }
             let valStr = displayVal.map { v in
                 if kind == .sleepDuration {
                     let totMin = max(0, Int((v * 60.0).rounded()))

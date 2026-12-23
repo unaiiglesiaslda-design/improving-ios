@@ -62,7 +62,7 @@ extension GeminiCoachService {
         - \(dataConnection)
         - \(missingWarning)
         - PROHIBIDO inventar, estimar o rellenar ninguna cifra marcada como "NO_DISPONIBLE". Si pregunta por una métrica ausente, díselo con total naturalidad sin inventar ningún número.
-        - Presta especial atención al bloque `diario_hoy` (hábitos personalizados, `nota_del_dia` y `notas_recientes`), `nutricion_hoy` (comidas, macros, cafeína, hidratación y alcohol), `analiticas_recientes` y `causalidad_cruzada_local` para explicar variaciones reales en su VFC, sueño, recuperación o energía cuando vengan al caso.
+        - Presta especial atención al bloque `diario_hoy` (hábitos personalizados, `nota_del_dia` y `notas_recientes`), `nutricion_hoy` (comidas, macros, cafeína, hidratación y alcohol), `analiticas_recientes`, `causalidad_cruzada_local`, `curva_fc_nocturna_sueno_restaurador` (Dip %, patrón Hamaca/Pendiente tardía/Rebote temprano, hora del nadir, micro-despertares ocultos y horas de sueño verdaderamente restaurador), `estres_mental_vs_fisico_hoy` (minutos de estrés mental en reposo vs carga física por movimiento y picos concretos con franja horaria) y `estabilidad_vfc_y_pico` (CV% de VFC a 7 días, detector de posible falso verde por saturación parasimpática y ventana de pico/supercompensación) para hablar sobre ellos con total precisión cuando el usuario pregunte o cuando aporten valor real.
 
         DATOS REALES DE \(name.uppercased()):
         \(biometricContextJson)
@@ -716,7 +716,7 @@ extension GeminiCoachService {
                     "show_tabs": ["type": "ARRAY", "items": ["type": "STRING"], "description": "Pestañas a mostrar"],
                     "hide_tabs": ["type": "ARRAY", "items": ["type": "STRING"], "description": "Pestañas a ocultar"],
                     "home_compact_mode": ["type": "BOOLEAN", "description": "true para diseño compacto en Inicio"],
-                    "home_section_order": ["type": "ARRAY", "items": ["type": "STRING"], "description": "Orden deseado de secciones de Inicio: Anillos principales, Estrés y Energía, Monitor de salud, Carga cardíaca, Nutrición, Resumen semanal, Actividad reciente"],
+                    "home_section_order": ["type": "ARRAY", "items": ["type": "STRING"], "description": "Orden deseado de secciones de Inicio: Anillos principales, Estrés y Energía, Estrés Mental y Físico, Monitor de salud, Carga cardíaca, Nutrición, Resumen semanal, Actividad reciente"],
                     "show_home_sections": ["type": "ARRAY", "items": ["type": "STRING"], "description": "Secciones de Inicio a mostrar"],
                     "hide_home_sections": ["type": "ARRAY", "items": ["type": "STRING"], "description": "Secciones de Inicio a ocultar"],
                     "show_health_metrics": ["type": "ARRAY", "items": ["type": "STRING"], "description": "Métricas a mostrar en Monitor de salud: FR, FCR, VFC, SpO2, Temperatura, Sueño"],
@@ -746,6 +746,7 @@ extension GeminiCoachService {
                     "coach_auto_memory_mode": ["type": "STRING", "description": "automatic, ask_before_saving o off"],
                     "voice_readout_auto": ["type": "BOOLEAN", "description": "Activar/desactivar lectura automática en voz alta"],
                     "redact_pii_from_ai": ["type": "BOOLEAN", "description": "Ocultar nombre, ciudad y notas privadas en consultas IA"],
+                    "hide_ai_messages": ["type": "BOOLEAN", "description": "Ocultar automáticamente las tarjetas y mensajes de IA en Inicio, Recuperación, Sueño y detalles manteniendo la IA activa para chat, voz, comidas y fuerza"],
                     "dual_sensor_fusion_mode": ["type": "STRING", "description": "autoBestOfBoth (Automática), whoopPrimary (WHOOP) o appleWatchPrimary (Watch)"],
                     "auto_sensor_mode_switching": ["type": "BOOLEAN", "description": "Cambio automático de sensor según cuál lleves puesto"],
                     "hrv_calculation_method": ["type": "STRING", "description": "bevel, whoop o appleHealth"],

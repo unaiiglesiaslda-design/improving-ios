@@ -492,7 +492,7 @@ struct CardioMetricDetailScreen: View {
             .background(BevelColors.canvas)
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            if store.isAIEnabled {
+            if store.shouldShowEmbeddedAiMessages {
                 FloatingMetricAiCoachOverlay(
                     metricKey: "act_\(selectedActivityFilter)_\(selectedRange)_\(selectedActivityKpi)",
                     metricTitle: "Actividades",
@@ -753,7 +753,7 @@ struct CardioMetricDetailScreen: View {
             .background(BevelColors.canvas)
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            if store.isAIEnabled {
+            if store.shouldShowEmbeddedAiMessages {
                 FloatingMetricAiCoachOverlay(
                     metricKey: "vo2_\(selectedRange)_\(windowPageOffset)",
                     metricTitle: "VO₂ máx.",
@@ -899,7 +899,7 @@ struct CardioMetricDetailScreen: View {
             .background(BevelColors.canvas)
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            if store.isAIEnabled {
+            if store.shouldShowEmbeddedAiMessages {
                 FloatingMetricAiCoachOverlay(
                     metricKey: "hrr_\(selectedActivityFilter)_\(selectedRange)",
                     metricTitle: "HRR",
@@ -1075,7 +1075,7 @@ struct CardioMetricDetailScreen: View {
             .background(BevelColors.canvas)
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            if store.isAIEnabled {
+            if store.shouldShowEmbeddedAiMessages {
                 FloatingMetricAiCoachOverlay(
                     metricKey: "cf_\(selectedActivityFilter)_\(selectedRange)",
                     metricTitle: "Foco cardio",
@@ -1225,7 +1225,7 @@ struct CardioMetricDetailScreen: View {
             .background(BevelColors.canvas)
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            if store.isAIEnabled {
+            if store.shouldShowEmbeddedAiMessages {
                 FloatingMetricAiCoachOverlay(
                     metricKey: "hrz_\(selectedActivityFilter)_\(selectedRange)",
                     metricTitle: "Zonas de FC",
@@ -1482,7 +1482,7 @@ struct CardioMetricDetailScreen: View {
             .background(BevelColors.canvas)
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            if store.isAIEnabled {
+            if store.shouldShowEmbeddedAiMessages {
                 FloatingMetricAiCoachOverlay(
                     metricKey: "str_\(selectedStrengthKpi)_\(selectedRange)",
                     metricTitle: "Fuerza",
@@ -1777,7 +1777,7 @@ struct CardioMetricDetailScreen: View {
             .background(BevelColors.canvas)
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            if store.isAIEnabled {
+            if store.shouldShowEmbeddedAiMessages {
                 FloatingMetricAiCoachOverlay(
                     metricKey: "mg_\(muscleModeTab)_\(muscleDateOffset)",
                     metricTitle: "Grupos musculares",

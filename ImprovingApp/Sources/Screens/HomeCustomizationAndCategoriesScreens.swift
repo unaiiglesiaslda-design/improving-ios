@@ -237,6 +237,7 @@ struct AllCategoriesDirectoryScreen: View {
                 DirectoryRow(id: "p_rec", title: "Recuperación", subtitle: store.recoveryStatusText, valueText: avail.hasRecoveryData ? "\(store.recoveryPercent)%" : "--", icon: "leaf.fill", accent: BevelColors.greenPrimary) { onNavigate(.recuperacion) },
                 DirectoryRow(id: "p_sleep", title: "Sueño", subtitle: store.sleepDurationText, valueText: avail.hasSleepData ? "\(store.sleepPercent)%" : "--", icon: "moon.stars.fill", accent: BevelColors.periwinkleStart) { onNavigate(.suenoDetail) },
                 DirectoryRow(id: "p_stress", title: "Estrés fisiológico", subtitle: store.stressStatusLabel, valueText: avail.hasStressData ? "\(store.displayStressFormatted)\(store.stressScaleSuffix)" : "--", icon: "waveform.path", accent: BevelColors.tealLow) { onNavigate(.estres) },
+                DirectoryRow(id: "p_stress_mp", title: "Estrés mental y físico", subtitle: "Reposo no-metabólico vs. movimiento", valueText: store.mentalPhysicalStress().hasData ? store.mentalPhysicalStress().dominantLabel : "--", icon: "brain.head.profile", accent: Color(hex: 0x8B7BFF)) { onNavigate(.estresMentalFisico) },
                 DirectoryRow(id: "p_energy", title: "Batería Corporal", subtitle: "Reservas de energía 24 h", valueText: avail.hasEnergyData ? "\(store.energyPercent)%" : "--", icon: "bolt.fill", accent: BevelColors.limeStart) { onNavigate(.energia) },
                 DirectoryRow(
                     id: "p_weekly",

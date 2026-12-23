@@ -1205,6 +1205,7 @@ extension ImprovingStore {
             coachAutoMemoryMode: coachAutoMemoryMode,
             voiceReadoutAutoEnabled: voiceReadoutAutoEnabled,
             redactPIIFromAI: redactPIIFromAI,
+            hideAiMessages: hideAiMessages,
             dualSensorFusionMode: dualSensorFusionMode,
             autoSensorModeSwitchingEnabled: autoSensorModeSwitchingEnabled,
             hrvCalculationMethod: hrvCalculationMethod,
@@ -1245,6 +1246,9 @@ extension ImprovingStore {
         voiceReadoutAutoEnabled = snap.voiceReadoutAutoEnabled
         if redactPIIFromAI != snap.redactPIIFromAI {
             updateAIPrivacySettings(cloudAIEnabled: cloudAIEnabled, allowKeylessFallback: allowKeylessAIFallback, redactPII: snap.redactPIIFromAI)
+        }
+        if let prevHideAi = snap.hideAiMessages, hideAiMessages != prevHideAi {
+            setHideAiMessages(prevHideAi)
         }
         if autoSensorModeSwitchingEnabled != snap.autoSensorModeSwitchingEnabled {
             setAutoSensorModeSwitching(snap.autoSensorModeSwitchingEnabled)
@@ -1328,6 +1332,7 @@ extension ImprovingStore {
         func matchHomeSection(_ raw: String) -> HomeSectionKind? {
             let f = foldCoachText(raw)
             if f.contains("anillo") || f.contains("hero") || f.contains("principal") { return .heroRings }
+            if f.contains("mental") || f.contains("fisic") || f.contains("no metabol") { return .mentalPhysicalStress }
             if f.contains("estres") || f.contains("energ") || f.contains("bateria") { return .stressEnergy }
             if f.contains("monitor") || f.contains("vital") || f.contains("salud") { return .healthMonitor }
             if f.contains("carga") || f.contains("cardio") { return .cardioLoad }
@@ -1544,6 +1549,10 @@ extension ImprovingStore {
         if let redact = parseCoachBool(args["redact_pii_from_ai"]) {
             updateAIPrivacySettings(cloudAIEnabled: cloudAIEnabled, allowKeylessFallback: allowKeylessAIFallback, redactPII: redact)
             changes.append(redact ? "Privacidad PII máxima ON" : "Privacidad PII máxima OFF")
+        }
+        if let hideMsgs = parseCoachBool(args["hide_ai_messages"]) {
+            setHideAiMessages(hideMsgs)
+            changes.append(hideMsgs ? "Mensajes automáticos de IA ocultos" : "Mensajes automáticos de IA visibles")
         }
 
         // 6. Sensors, Dual Fusion, HRV Method & WHOOP Hardware Settings

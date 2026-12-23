@@ -185,6 +185,48 @@ actor AppleIntelligenceCoachService {
             }
         }
 
+        if let noc = root["curva_fc_nocturna_sueno_restaurador"] as? [String: Any] {
+            var nParts: [String] = []
+            if let pat = noc["patron_curva"] as? String { nParts.append(pat) }
+            if let dip = (noc["dip_nocturno_pct"] as? NSNumber)?.doubleValue {
+                nParts.append(String(format: "Dip %.1f%%", dip))
+            }
+            if let rest = noc["sueno_restaurador_texto"] as? String,
+               let pct = (noc["sueno_restaurador_pct"] as? NSNumber)?.intValue {
+                nParts.append("restaurador \(rest) (\(pct)%)")
+            }
+            if let nadir = (noc["fc_nadir_ppm"] as? NSNumber)?.intValue,
+               let hora = noc["hora_nadir"] as? String {
+                nParts.append("nadir \(nadir) ppm \(hora)")
+            }
+            if let ar = (noc["micro_despertares_autonomicos_ocultos"] as? NSNumber)?.intValue {
+                nParts.append("\(ar) micro-arousals")
+            }
+            if !nParts.isEmpty { lines.append("FC nocturna: " + nParts.joined(separator: " · ")) }
+        }
+
+        if let mp = root["estres_mental_vs_fisico_hoy"] as? [String: Any] {
+            let mMin = (mp["estres_mental_min"] as? NSNumber)?.intValue ?? 0
+            let pMin = (mp["carga_fisica_movimiento_min"] as? NSNumber)?.intValue ?? 0
+            let pCnt = (mp["picos_estres_mental_en_reposo_count"] as? NSNumber)?.intValue ?? 0
+            lines.append("Estrés separado: mental \(mMin)m (\(pCnt) picos quieto) vs físico \(pMin)m")
+        }
+
+        if let hrvS = root["estabilidad_vfc_y_pico"] as? [String: Any],
+           (hrvS["datos_suficientes_cv"] as? Bool) == true {
+            var hParts: [String] = []
+            if let cv = (hrvS["ln_vfc_cv_7d_pct"] as? NSNumber)?.doubleValue {
+                hParts.append(String(format: "CV 7d %.1f%%", cv))
+            }
+            if let st = hrvS["estado_preparacion"] as? String { hParts.append(st) }
+            if (hrvS["posible_falso_verde_saturacion_parasimpatica"] as? Bool) == true {
+                hParts.append("ALERTA FALSO VERDE")
+            } else if (hrvS["ventana_pico_supercompensacion"] as? Bool) == true {
+                hParts.append("VENTANA DE PICO")
+            }
+            if !hParts.isEmpty { lines.append("Estabilidad VFC: " + hParts.joined(separator: " · ")) }
+        }
+
         let built = lines.joined(separator: "\n")
         if built.count < 45 {
             // Fallback compact slice if JSON structure differed

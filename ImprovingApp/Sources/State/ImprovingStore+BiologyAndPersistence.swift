@@ -1438,6 +1438,13 @@ extension ImprovingStore {
         persistState()
     }
 
+    func setHideAiMessages(_ hide: Bool) {
+        guard hideAiMessages != hide else { return }
+        hideAiMessages = hide
+        dataRevision += 1
+        persistState()
+    }
+
     func setCoachAIEngine(_ engine: CoachAIEngine) {
         coachAIEngine = engine
         coachReplyTask?.cancel()
@@ -1552,6 +1559,7 @@ extension ImprovingStore {
             cloudAIEnabled: cloudAIEnabled,
             allowKeylessAIFallback: allowKeylessAIFallback,
             redactPIIFromAI: redactPIIFromAI,
+            hideAiMessages: hideAiMessages,
             healthKitPreviouslyAuthorized: healthKitPreviouslyAuthorized,
             napMinutesByDate: napMinutesByDate,
             journalQuantitiesByDate: journalQuantitiesByDate,
@@ -2464,6 +2472,7 @@ extension ImprovingStore {
         if let dynNut = snap.dynamicStrainNutritionEnabled { dynamicStrainNutritionEnabled = dynNut }
         if let gPlan = snap.activeGoalEventPlan { activeGoalEventPlan = gPlan } else if !fromDisk { activeGoalEventPlan = nil }
         if let vAuto = snap.voiceReadoutAutoEnabled { voiceReadoutAutoEnabled = vAuto }
+        if let hideMsgs = snap.hideAiMessages { hideAiMessages = hideMsgs } else if !fromDisk { hideAiMessages = false }
         if let hrvMethod = snap.hrvCalculationMethod { hrvCalculationMethod = hrvMethod }
         if let mindful = snap.useMindfulMorningHrv { useMindfulMorningHrv = mindful }
         if let fMode = snap.dualSensorFusionMode { dualSensorFusionMode = fMode }

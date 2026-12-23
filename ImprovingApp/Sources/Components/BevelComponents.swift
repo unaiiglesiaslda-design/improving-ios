@@ -1541,7 +1541,7 @@ struct LiveAiCoachingCard: View {
     @State private var lastShownCard: SectionCoachingCard? = nil
 
     var body: some View {
-        if store.isAIEnabled && !store.isCoachingMessageDismissed(for: section) {
+        if store.shouldShowEmbeddedAiMessages && !store.isCoachingMessageDismissed(for: section) {
             let freshCard = store.coachingCard(for: section)
             let card = freshCard ?? lastShownCard
             let loading = store.isLoadingCoaching(for: section)

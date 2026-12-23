@@ -415,6 +415,8 @@ struct ImprovingRootView: View {
                     push(.workoutDetail)
                 }
             )
+        case .estresMentalFisico:
+            EstresMentalFisicoScreen(store: store, onBack: { pop() })
         case .energia:
             EnergiaScreen(
                 store: store,

@@ -719,6 +719,10 @@ struct SuenoDetailScreen: View {
                     // Latencia de Sueño y Alineación Circadiana (Apartado 1.7) — solo si hay sueño real hoy
                     if avail.hasSleepData {
                         CircadianAndSleepLatencyCard(store: store)
+                        NocturnalHrMorphologyCard(
+                            store: store,
+                            backgroundColor: BevelColors.isDarkMode ? Color(hex: 0x202741) : BevelColors.card
+                        )
                     }
 
                     // 4-Hour Time-Aware Sleep-Focused AI Coaching Card
@@ -1568,7 +1572,7 @@ struct SleepSessionDetailScreen: View {
             }
             .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            if store.isAIEnabled {
+            if store.shouldShowEmbeddedAiMessages {
                 FloatingMetricAiCoachOverlay(
                     metricKey: "sleep_session_\(store.selectedDateIso)",
                     metricTitle: "Sueño principal",
@@ -1586,8 +1590,8 @@ struct SleepSessionDetailScreen: View {
             else if !respSamples.isEmpty { selectedVital = .fr }
             else if !spo2Samples.isEmpty { selectedVital = .spo2 }
         }
-        .task(id: "\(store.selectedDateIso)_\(store.coachAIEngine.rawValue)") {
-            guard store.isAIEnabled else { return }
+        .task(id: "\(store.selectedDateIso)_\(store.coachAIEngine.rawValue)_\(store.hideAiMessages)") {
+            guard store.shouldShowEmbeddedAiMessages else { return }
             let slNorms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: store.userProfile)
             let rangeTxt = String(format: "%.1f h – %.1f h", locale: Locale(identifier: "es_ES"), slNorms.sleepLowHours, slNorms.sleepHighHours)
             if let res = await store.fetchMetricFloatingInsight(
