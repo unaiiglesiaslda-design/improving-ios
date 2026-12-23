@@ -6,6 +6,20 @@ import AppleWatchReader
 import WhoopBLE
 import WhoopProtocol
 
+/// Thread-safe per-turn deletion budget preventing indirect prompt-injection mass-deletion loops.
+private final class CoachTurnDeletionCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var deletions = 0
+
+    func tryConsume(maxPerTurn: Int = 2) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard deletions < maxPerTurn else { return false }
+        deletions += 1
+        return true
+    }
+}
+
 extension ImprovingStore {
     // MARK: - AI Coach Context & Multi-Turn Chat
 
@@ -962,18 +976,7 @@ extension ImprovingStore {
                     self.coachMessages[idx].text = partialText
                 }
             }
-            final class TurnDeletionCounter: @unchecked Sendable {
-                private let lock = NSLock()
-                private var deletions = 0
-                func tryConsume(maxPerTurn: Int = 2) -> Bool {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    guard deletions < maxPerTurn else { return false }
-                    deletions += 1
-                    return true
-                }
-            }
-            let turnDeletionCounter = TurnDeletionCounter()
+            let turnDeletionCounter = CoachTurnDeletionCounter()
             let executor: @Sendable (String, String) async -> (responseJson: String, appliedAction: CoachAppliedAction?) = { [weak self] toolName, argsJson in
                 guard let self else {
                     return ("{\"ok\":false,\"error\":\"store_released\"}", nil)

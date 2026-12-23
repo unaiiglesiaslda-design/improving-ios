@@ -15,7 +15,7 @@ final class AppBiometricLockManager {
     private static let biometricLockKey = "improving_security_biometric_lock_v1"
     private static let privacyBlurKey = "improving_security_privacy_blur_v1"
 
-    var isBiometricLockEnabled: Bool {
+    var isBiometricLockEnabled: Bool = false {
         didSet {
             UserDefaults.standard.set(isBiometricLockEnabled, forKey: Self.biometricLockKey)
             if !isBiometricLockEnabled {
@@ -26,7 +26,7 @@ final class AppBiometricLockManager {
     }
 
     /// Enabled by default so iOS never captures sensitive blood-lab, journal, or biometric screens in the App Switcher snapshot!
-    var isPrivacyBlurEnabled: Bool {
+    var isPrivacyBlurEnabled: Bool = true {
         didSet {
             UserDefaults.standard.set(isPrivacyBlurEnabled, forKey: Self.privacyBlurKey)
         }
@@ -206,7 +206,7 @@ struct AppPrivacyAndLockOverlayView: View {
 
                 VStack(spacing: 6) {
                     Text("Improving")
-                        .font(ImprovingFont.title(24))
+                        .font(ImprovingFont.displayLarge(24))
                         .fontWeight(.bold)
                         .foregroundColor(.white)
 

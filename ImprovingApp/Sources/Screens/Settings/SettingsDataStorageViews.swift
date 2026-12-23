@@ -609,7 +609,7 @@ struct SQLiteAndICloudSyncCard: View {
 
 struct AppSecurityShieldCard: View {
     var store: ImprovingStore
-    private let lockManager = AppBiometricLockManager.shared
+    private var lockManager: AppBiometricLockManager { AppBiometricLockManager.shared }
 
     @State private var isVerifyingIdentity: Bool = false
     @State private var securityToast: (ok: Bool, text: String)? = nil
