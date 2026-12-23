@@ -31,13 +31,14 @@ enum ProfilePhotoStorage {
             return nil
         }
         let fm = FileManager.default
-        // Prefer filename lookup inside ProfileAvatars (resilient across iOS sandbox UUID changes!)
-        let candidate = avatarsDirectory.appendingPathComponent((raw as NSString).lastPathComponent)
+        let baseName = (raw as NSString).lastPathComponent
+        guard let safeName = AppSecurityGuard.sanitizedSafeFilename(baseName) else {
+            return nil
+        }
+        // Strictly restrict avatar reads to ProfileAvatars directory (blocks arbitrary file reads from crafted backups!)
+        let candidate = avatarsDirectory.appendingPathComponent(safeName)
         if fm.fileExists(atPath: candidate.path) {
             return candidate
-        }
-        if fm.fileExists(atPath: raw) {
-            return URL(fileURLWithPath: raw)
         }
         return nil
     }
@@ -106,7 +107,7 @@ enum ProfilePhotoStorage {
         let filename = "\(filePrefix)\(Int64(Date().timeIntervalSince1970 * 1000)).jpg"
         let dest = dir.appendingPathComponent(filename)
         do {
-            try jpeg.write(to: dest, options: .atomic)
+            try jpeg.write(to: dest, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             imageCache.removeAllObjects()
             imageCache.setObject(normalized, forKey: filename as NSString, cost: jpeg.count)
             return filename

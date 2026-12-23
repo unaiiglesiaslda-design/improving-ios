@@ -34,12 +34,13 @@ enum MealPhotoStorage {
     }
 
     static func loadThumbnailAsync(filename: String?, maxPixelSize: Int) async -> UIImage? {
-        guard let filename, !filename.isEmpty else { return nil }
-        let thumbKey = "\(filename)#\(maxPixelSize)" as NSString
+        guard let rawName = filename,
+              let safeName = AppSecurityGuard.sanitizedSafeFilename(rawName) else { return nil }
+        let thumbKey = "\(safeName)#\(maxPixelSize)" as NSString
         if let hit = thumbCache.object(forKey: thumbKey) {
             return hit
         }
-        let url = folderURL.appendingPathComponent(filename)
+        let url = folderURL.appendingPathComponent(safeName)
         let targetSide = CGFloat(max(48, maxPixelSize))
         let img: UIImage? = await Task.detached(priority: .utility) {
             guard let data = try? Data(contentsOf: url), let raw = UIImage(data: data) else { return nil }
@@ -95,10 +96,15 @@ enum MealPhotoStorage {
     }
 
     static func savePhotoData(_ data: Data, existingFilename: String? = nil) -> String? {
-        let name = existingFilename ?? "meal_\(UUID().uuidString).jpg"
+        let name: String = {
+            if let existingFilename, let safe = AppSecurityGuard.sanitizedSafeFilename(existingFilename) {
+                return safe
+            }
+            return "meal_\(UUID().uuidString).jpg"
+        }()
         let url = folderURL.appendingPathComponent(name)
         do {
-            try data.write(to: url, options: .atomic)
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             if let img = UIImage(data: data) {
                 imageCache.setObject(img, forKey: name as NSString, cost: data.count)
             } else {
@@ -111,28 +117,31 @@ enum MealPhotoStorage {
     }
 
     static func loadPhotoData(filename: String?) -> Data? {
-        guard let filename, !filename.isEmpty else { return nil }
-        let url = folderURL.appendingPathComponent(filename)
+        guard let rawName = filename,
+              let safeName = AppSecurityGuard.sanitizedSafeFilename(rawName) else { return nil }
+        let url = folderURL.appendingPathComponent(safeName)
         return try? Data(contentsOf: url)
     }
 
     static func loadImage(filename: String?) -> UIImage? {
-        guard let filename, !filename.isEmpty else { return nil }
-        let key = filename as NSString
+        guard let rawName = filename,
+              let safeName = AppSecurityGuard.sanitizedSafeFilename(rawName) else { return nil }
+        let key = safeName as NSString
         if let cached = imageCache.object(forKey: key) {
             return cached
         }
-        let url = folderURL.appendingPathComponent(filename)
+        let url = folderURL.appendingPathComponent(safeName)
         guard let data = try? Data(contentsOf: url), let img = UIImage(data: data) else { return nil }
         imageCache.setObject(img, forKey: key, cost: data.count)
         return img
     }
 
     static func deletePhoto(filename: String?) {
-        guard let filename, !filename.isEmpty else { return }
-        imageCache.removeObject(forKey: filename as NSString)
+        guard let rawName = filename,
+              let safeName = AppSecurityGuard.sanitizedSafeFilename(rawName) else { return }
+        imageCache.removeObject(forKey: safeName as NSString)
         thumbCache.removeAllObjects()
-        let url = folderURL.appendingPathComponent(filename)
+        let url = folderURL.appendingPathComponent(safeName)
         try? FileManager.default.removeItem(at: url)
     }
 

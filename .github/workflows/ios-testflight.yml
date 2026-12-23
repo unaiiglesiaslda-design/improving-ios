@@ -1,5 +1,8 @@
 name: iOS TestFlight Release
 
+permissions:
+  contents: read
+
 on:
   push:
     branches:
@@ -217,6 +220,13 @@ jobs:
                   sys.exit(1)
               text = re.sub(r'MARKETING_VERSION:\s*.*', f'MARKETING_VERSION: "{custom_ver}"', text)
               print(f"Overriding MARKETING_VERSION -> {custom_ver}")
+
+          if not re.fullmatch(r'[A-Za-z0-9.-]{3,128}', main_bid) or not re.fullmatch(r'group\.[A-Za-z0-9.-]{3,128}', app_group):
+              print("ERROR: bundle_id o app_group_id contiene caracteres no válidos.", file=sys.stderr)
+              sys.exit(1)
+          if not re.fullmatch(r'\d{1,10}', resolved_build):
+              print(f"ERROR: build_number inválido '{resolved_build}' (solo dígitos).", file=sys.stderr)
+              sys.exit(1)
 
           text = re.sub(r'CURRENT_PROJECT_VERSION:\s*.*', f'CURRENT_PROJECT_VERSION: "{resolved_build}"', text)
           print(f"Resolved CURRENT_PROJECT_VERSION -> {resolved_build} (run={run_num}, asc_latest={asc_latest})")

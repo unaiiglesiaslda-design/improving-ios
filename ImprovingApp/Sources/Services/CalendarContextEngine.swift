@@ -989,20 +989,19 @@ final class CalendarContextService {
     ) async -> [CalendarEventDigest] {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard privacyMode != .disabled, !trimmed.isEmpty else { return [] }
-        let normalizedUrlString = trimmed.hasPrefix("webcal://")
-            ? "https://" + trimmed.dropFirst("webcal://".count)
-            : trimmed
-        guard let url = URL(string: normalizedUrlString),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "https" || scheme == "http" else {
+        guard case .success(let url) = AppSecurityGuard.validateExternalHTTPSURL(trimmed, allowWebcalUpgrade: true) else {
             return []
         }
 
         var req = URLRequest(url: url, timeoutInterval: 10.0)
         req.cachePolicy = .reloadIgnoringLocalCacheData
         do {
-            let (data, response) = try await URLSession.shared.data(for: req)
-            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let (data, http) = try await AppSecurityGuard.fetchBoundedData(
+                request: req,
+                session: AppSecurityGuard.secureEphemeralSession,
+                maxBytes: AppSecurityGuard.maxIcsResponseBytes
+            )
+            guard (200...299).contains(http.statusCode) else {
                 return []
             }
             guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {

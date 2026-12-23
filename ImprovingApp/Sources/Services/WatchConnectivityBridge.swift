@@ -107,11 +107,13 @@ final class WatchConnectivityBridge: NSObject {
         }
         UserDefaults.standard.set(processedEventOrder, forKey: Self.processedIdsKey)
 
-        let iso = event.dateIso.isEmpty ? activeStore.isoFormatter.string(from: Date()) : event.dateIso
+        let iso = AppSecurityGuard.isValidIsoDate(event.dateIso)
+            ? event.dateIso
+            : activeStore.isoFormatter.string(from: Date())
 
         switch event.kind {
         case .addWaterGlass:
-            let delta = event.waterDelta ?? 1
+            let delta = min(max(event.waterDelta ?? 1, -10), 10)
             let currentGlasses = activeStore.hydrationGlassesByDate[iso] ?? 0
             if delta >= 0 {
                 activeStore.hydrationGlassesByDate[iso] = min(currentGlasses + delta, 30)
@@ -154,30 +156,32 @@ final class WatchConnectivityBridge: NSObject {
 
         case .completeStrengthSession:
             activeStore.recordWatchWornSignal(at: event.createdAt)
-            let title = (event.workoutTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            let rawTitle = (event.workoutTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                 ? event.workoutTitle!
                 : "Fuerza · Apple Watch"
-            let dur = max(event.durationMin ?? 30, 5)
-            let kcal = max(event.kcal ?? dur * 5, 20)
-            let loggedSets: [StrengthLoggedSet] = (event.completedSets ?? []).map { s in
+            let title = AppSecurityGuard.sanitizeUntrustedTextForAI(rawTitle, maxLength: 120)
+            let dur = min(max(event.durationMin ?? 30, 5), 600)
+            let kcal = min(max(event.kcal ?? dur * 5, 20), 8000)
+            let clampedRpe = event.rpe.map { min(max($0, 1), 10) }
+            let loggedSets: [StrengthLoggedSet] = (event.completedSets ?? []).prefix(64).map { s in
                 let muscles = s.primaryMuscleRawValues.compactMap { MuscleGroupKind(rawValue: $0) }
                 return StrengthLoggedSet(
                     id: UUID().uuidString,
                     dateIso: iso,
-                    exercise: s.exercise,
-                    reps: max(s.reps, 1),
-                    weightKg: max(s.weightKg, 0.0),
+                    exercise: AppSecurityGuard.sanitizeUntrustedTextForAI(s.exercise, maxLength: 80),
+                    reps: min(max(s.reps, 1), 500),
+                    weightKg: min(max(s.weightKg, 0.0), 1000.0),
                     primaryMuscles: muscles,
                     secondaryMuscles: [],
                     completed: true
                 )
             }
             activeStore.logCompletedStrengthSession(
-                title: title,
+                title: title.isEmpty ? "Fuerza · Apple Watch" : title,
                 durationMin: dur,
                 kcal: kcal,
                 sets: loggedSets,
-                rpe: event.rpe,
+                rpe: clampedRpe,
                 notifyIfFresh: true,
                 dateIso: iso,
                 endedAt: event.createdAt,
@@ -197,28 +201,30 @@ final class WatchConnectivityBridge: NSObject {
 
         case .logCardioWorkout:
             activeStore.recordWatchWornSignal(at: event.createdAt)
-            let title = (event.workoutTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            let rawTitle = (event.workoutTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                 ? event.workoutTitle!
                 : "Entreno · Apple Watch"
-            let dur = max(event.durationMin ?? 20, 1)
-            let kcal = max(event.kcal ?? dur * 7, 15)
+            let title = AppSecurityGuard.sanitizeUntrustedTextForAI(rawTitle, maxLength: 120)
+            let safeTitle = title.isEmpty ? "Entreno · Apple Watch" : title
+            let dur = min(max(event.durationMin ?? 20, 1), 600)
+            let kcal = min(max(event.kcal ?? dur * 7, 15), 8000)
             let endDate = event.createdAt
             let startDate = endDate.addingTimeInterval(-Double(dur * 60))
             let rangeStr = "\(AppFormatters.hhmmString(from: startDate)) - \(AppFormatters.hhmmString(from: endDate))"
             let wk = EffortEventItem(
                 id: "watch_cardio_\(event.eventId)",
-                title: title,
+                title: safeTitle,
                 timeRange: rangeStr,
                 durationMin: dur,
-                avgHrBpm: max(event.avgHrBpm ?? 0, 0),
+                avgHrBpm: min(max(event.avgHrBpm ?? 0, 0), 240),
                 strainScore: 0,
                 strainPct: 0,
-                categoryLabel: title,
+                categoryLabel: safeTitle,
                 kcal: kcal,
-                distanceKm: event.distanceKm,
+                distanceKm: event.distanceKm.map { min(max($0, 0), 500) },
                 dateIso: iso,
                 startEpochSec: Int64(startDate.timeIntervalSince1970),
-                rpe: event.rpe,
+                rpe: event.rpe.map { min(max($0, 1), 10) },
                 activeDurationSec: dur * 60,
                 totalDurationSec: dur * 60,
                 sourceName: "Apple Watch"

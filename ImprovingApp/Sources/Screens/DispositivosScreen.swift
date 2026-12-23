@@ -340,12 +340,12 @@ struct DispositivosScreen: View {
                 ? SQLiteStorageBreakdown.formatBytes(store.storageBreakdown.totalAppDataBytes)
                 : store.sqliteStats.formattedSize
             SettingsMenuRowView(
-                icon: "internaldrive.fill",
+                icon: store.biometricAppLockEnabled ? "lock.shield.fill" : "internaldrive.fill",
                 iconColor: BevelColors.emeraldEnd,
-                title: "Almacenamiento, Copias e iCloud",
-                subtitle: "\(totalSize) en uso · \(store.cloudSyncStatus.mode.isConfigured ? "iCloud cifrado AES-256" : "SQLite WAL y .improvingbak")",
-                badge: store.storageBreakdown.orphanMealPhotosCount > 0 ? "Optimizable" : (store.sqliteStats.isWALModeActive ? "WAL" : "SQLite"),
-                badgeColor: store.storageBreakdown.orphanMealPhotosCount > 0 ? BevelColors.amberStart : BevelColors.emeraldEnd
+                title: "Seguridad, Almacenamiento e iCloud",
+                subtitle: "\(store.biometricAppLockEnabled ? "Face ID activo · " : "")\(totalSize) · \(store.cloudSyncStatus.mode.isConfigured ? "iCloud AES-256" : "SQLite WAL y copias")",
+                badge: store.biometricAppLockEnabled ? "Protegida" : (store.storageBreakdown.orphanMealPhotosCount > 0 ? "Optimizable" : (store.sqliteStats.isWALModeActive ? "WAL" : "SQLite")),
+                badgeColor: store.biometricAppLockEnabled ? BevelColors.emeraldEnd : (store.storageBreakdown.orphanMealPhotosCount > 0 ? BevelColors.amberStart : BevelColors.emeraldEnd)
             ) {
                 onNavigate(.settingsDataStorage)
             }

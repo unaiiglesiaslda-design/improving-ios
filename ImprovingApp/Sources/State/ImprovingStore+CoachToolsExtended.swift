@@ -1545,9 +1545,14 @@ extension ImprovingStore {
             voiceReadoutAutoEnabled = voice
             changes.append(voice ? "Lectura en voz alta ON" : "Lectura en voz alta OFF")
         }
+        var securityBlockedNotes: [String] = []
         if let redact = parseCoachBool(args["redact_pii_from_ai"]) {
-            updateAIPrivacySettings(cloudAIEnabled: cloudAIEnabled, allowKeylessFallback: allowKeylessAIFallback, redactPII: redact)
-            changes.append(redact ? "Privacidad PII máxima ON" : "Privacidad PII máxima OFF")
+            if AppSecurityGuard.isCoachAllowedToChangeRedaction(currentRedactPII: redactPIIFromAI, requestedRedactPII: redact) {
+                updateAIPrivacySettings(cloudAIEnabled: cloudAIEnabled, allowKeylessFallback: allowKeylessAIFallback, redactPII: redact)
+                changes.append(redact ? "Privacidad PII máxima ON" : "Privacidad PII máxima OFF")
+            } else {
+                securityBlockedNotes.append("Por seguridad, desactivar «Ocultar datos personales (PII)» solo puede hacerse manualmente desde Ajustes → Inteligencia Artificial.")
+            }
         }
         if let hideMsgs = parseCoachBool(args["hide_ai_messages"]) {
             setHideAiMessages(hideMsgs)
@@ -1800,17 +1805,32 @@ extension ImprovingStore {
         }
         if let calPrivRaw = str("calendar_privacy_mode"), !calPrivRaw.isEmpty {
             let cf = foldCoachText(calPrivRaw)
-            if cf.contains("titul") || cf.contains("full") || cf.contains("complet") {
-                setCalendarPrivacyMode(.fullTitles); changes.append("Calendario: Títulos y horarios")
-            } else if cf.contains("categ") || cf.contains("hueco") {
-                setCalendarPrivacyMode(.categoriesOnly); changes.append("Calendario: Solo categorías")
-            } else if cf.contains("desact") || cf.contains("off") || cf.contains("disab") {
-                setCalendarPrivacyMode(.disabled); changes.append("Calendario: Desactivado")
+            let requestedMode: CalendarPrivacyMode? = {
+                if cf.contains("titul") || cf.contains("full") || cf.contains("complet") { return .fullTitles }
+                if cf.contains("categ") || cf.contains("hueco") { return .categoriesOnly }
+                if cf.contains("desact") || cf.contains("off") || cf.contains("disab") { return .disabled }
+                return nil
+            }()
+            if let reqMode = requestedMode {
+                if AppSecurityGuard.isCoachAllowedToChangeCalendarPrivacy(current: calendarPrivacyMode, requested: reqMode) {
+                    setCalendarPrivacyMode(reqMode)
+                    switch reqMode {
+                    case .fullTitles: changes.append("Calendario: Títulos y horarios")
+                    case .categoriesOnly: changes.append("Calendario: Solo categorías")
+                    case .disabled: changes.append("Calendario: Desactivado")
+                    }
+                } else {
+                    securityBlockedNotes.append("Por seguridad, ampliar la privacidad del calendario a títulos completos requiere confirmación manual en Ajustes → Calendario.")
+                }
             }
         }
         if let calWrite = parseCoachBool(args["calendar_allow_coach_writes"]) {
-            setCalendarAllowCoachWrites(calWrite)
-            changes.append(calWrite ? "Escritura calendario IA ON" : "Escritura calendario IA OFF")
+            if AppSecurityGuard.isCoachAllowedToChangeCalendarWrites(currentAllowWrites: calendarAllowCoachWrites, requestedAllowWrites: calWrite) {
+                setCalendarAllowCoachWrites(calWrite)
+                changes.append(calWrite ? "Escritura calendario IA ON" : "Escritura calendario IA OFF")
+            } else {
+                securityBlockedNotes.append("Por seguridad, activar permisos de escritura en el calendario solo puede hacerse manualmente desde Ajustes → Calendario.")
+            }
         }
 
         var cyc = cycleTrackingSettings
@@ -1824,7 +1844,10 @@ extension ImprovingStore {
         }
 
         guard !changes.isEmpty else {
-            return (encodeToolResponse(["ok": false, "error": "No se reconoció ningún ajuste válido para modificar."]), nil)
+            let errMsg = securityBlockedNotes.isEmpty
+                ? "No se reconoció ningún ajuste válido para modificar."
+                : securityBlockedNotes.joined(separator: " ")
+            return (encodeToolResponse(["ok": false, "error": errMsg, "blocked_by_security_policy": !securityBlockedNotes.isEmpty]), nil)
         }
 
         if needsReconcile && (!watchRawByDate.isEmpty || !whoopSensorCacheByDate.isEmpty) {

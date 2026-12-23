@@ -203,6 +203,16 @@ enum SettingsSearchCatalog {
 
         // Datos y Seguridad
         SettingsSearchItem(
+            id: "data_security_shield",
+            title: "Bloqueo Face ID y escudo de seguridad",
+            subtitle: "Face ID / Touch ID, difuminado al cambiar de app, cifrado y anti-SSRF",
+            sectionLabel: "Datos y Seguridad",
+            icon: "lock.shield.fill",
+            iconHex: 0x10B981,
+            keywords: ["seguridad", "face id", "faceid", "touch id", "biometria", "bloqueo", "escudo", "privacidad", "ciberataque", "blur", "difuminar", "ocultar pantalla", "cifrado"],
+            route: .settingsDataStorage
+        ),
+        SettingsSearchItem(
             id: "data_storage_health",
             title: "Desglose de espacio y optimizar SQLite",
             subtitle: "Ver MB por bloque, limpiar cachés/fotos huérfanas y compactar VACUUM",

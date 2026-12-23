@@ -31,12 +31,14 @@ enum AppBackupService {
 
     enum BackupError: LocalizedError {
         case invalidFile
+        case fileTooLarge
         case decompressionFailed
         case corruptedArchive
 
         var errorDescription: String? {
             switch self {
             case .invalidFile: return "No se pudo leer el archivo de copia de seguridad."
+            case .fileTooLarge: return "El archivo de copia de seguridad supera el límite seguro de tamaño."
             case .decompressionFailed: return "El archivo .improvingbak está dañado o tiene un formato no compatible."
             case .corruptedArchive: return "La copia de seguridad no contiene datos válidos de Improving."
             }
@@ -109,13 +111,20 @@ enum AppBackupService {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
 
+        if let sz = AppSecurityGuard.fileSizeBytes(at: url), sz > Int64(AppSecurityGuard.maxBackupCompressedBytes) {
+            throw BackupError.fileTooLarge
+        }
+
         guard let raw = try? Data(contentsOf: url), !raw.isEmpty else {
             throw BackupError.invalidFile
         }
+        guard raw.count <= AppSecurityGuard.maxBackupCompressedBytes else {
+            throw BackupError.fileTooLarge
+        }
 
-        // Accept either LZFSE-compressed `.improvingbak` or raw JSON backup/snapshot
+        // Accept either LZFSE-compressed `.improvingbak` (bounded streaming anti-bomb decompression) or raw JSON backup/snapshot
         let decodedEnvelope: BackupEnvelope
-        if let decompressed = try? (raw as NSData).decompressed(using: .lzfse) as Data,
+        if let decompressed = try? AppSecurityGuard.boundedDecompressLZFSE(raw, maxOutputBytes: AppSecurityGuard.maxBackupDecompressedBytes),
            let env = try? JSONDecoder().decode(BackupEnvelope.self, from: decompressed) {
             decodedEnvelope = env
         } else if let env = try? JSONDecoder().decode(BackupEnvelope.self, from: raw) {
@@ -133,7 +142,9 @@ enum AppBackupService {
             throw BackupError.decompressionFailed
         }
 
-        guard let snapData = Data(base64Encoded: decodedEnvelope.snapshotJsonBase64), !snapData.isEmpty else {
+        guard let snapData = Data(base64Encoded: decodedEnvelope.snapshotJsonBase64),
+              !snapData.isEmpty,
+              snapData.count <= AppSecurityGuard.maxBackupDecompressedBytes else {
             throw BackupError.corruptedArchive
         }
 
@@ -145,7 +156,8 @@ enum AppBackupService {
         )
     }
 
-    /// Writes photos from an already-validated backup payload and evicts in-memory image caches.
+    /// Writes photos from an already-validated backup payload with strict filename allowlist,
+    /// JPEG/PNG magic-byte verification, size/count caps, and iOS Data Protection.
     static func writeRestoredPhotos(from payload: ParsedBackupPayload) -> (mealPhotos: Int, avatarPhotos: Int) {
         let fm = FileManager.default
         let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -157,20 +169,26 @@ enum AppBackupService {
 
         var mealCount = 0
         for (name, b64) in payload.mealPhotos {
-            let safeName = URL(fileURLWithPath: name).lastPathComponent
-            guard !safeName.isEmpty, let d = Data(base64Encoded: b64) else { continue }
+            guard mealCount < AppSecurityGuard.maxRestoredMealPhotosCount else { break }
+            guard let d = Data(base64Encoded: b64) else { continue }
+            guard case .success(let safeName) = AppSecurityGuard.validateRestoredImage(filename: name, data: d) else {
+                continue
+            }
             let dst = mealDir.appendingPathComponent(safeName)
-            if (try? d.write(to: dst, options: [.atomic, .completeFileProtection])) != nil {
+            if (try? d.write(to: dst, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil {
                 mealCount += 1
             }
         }
 
         var avatarCount = 0
         for (name, b64) in payload.avatarPhotos {
-            let safeName = URL(fileURLWithPath: name).lastPathComponent
-            guard !safeName.isEmpty, let d = Data(base64Encoded: b64) else { continue }
+            guard avatarCount < AppSecurityGuard.maxRestoredAvatarPhotosCount else { break }
+            guard let d = Data(base64Encoded: b64) else { continue }
+            guard case .success(let safeName) = AppSecurityGuard.validateRestoredImage(filename: name, data: d) else {
+                continue
+            }
             let dst = avatarDir.appendingPathComponent(safeName)
-            if (try? d.write(to: dst, options: [.atomic, .completeFileProtection])) != nil {
+            if (try? d.write(to: dst, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil {
                 avatarCount += 1
             }
         }

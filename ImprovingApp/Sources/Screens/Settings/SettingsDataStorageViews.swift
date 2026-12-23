@@ -23,7 +23,11 @@ struct SettingsDataStorageScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                DetailSheetHeader(title: "Almacenamiento y Copias", onBack: onBack)
+                DetailSheetHeader(title: "Seguridad y Almacenamiento", onBack: onBack)
+
+                // 0. Cybersecurity & Biometric Protection Card (Face ID / App Switcher Shield / Active Defenses)
+                AppSecurityShieldCard(store: store)
+                    .padding(.horizontal, 16)
 
                 // 1. NEW Storage Health Breakdown & 1-Tap Optimizer Card
                 StorageHealthBreakdownCard(store: store)
@@ -598,5 +602,159 @@ struct SQLiteAndICloudSyncCard: View {
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 9).fill(BevelColors.cardSubtle))
+    }
+}
+
+// MARK: - Cybersecurity & Biometric Protection Card (Face ID / Touch ID + Privacy Shield + Active Defenses)
+
+struct AppSecurityShieldCard: View {
+    var store: ImprovingStore
+    private let lockManager = AppBiometricLockManager.shared
+
+    @State private var isVerifyingIdentity: Bool = false
+    @State private var securityToast: (ok: Bool, text: String)? = nil
+
+    var body: some View {
+        BevelCard {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(BevelColors.emeraldEnd.opacity(0.16))
+                            .frame(width: 36, height: 36)
+                        Image(systemName: "lock.shield.fill")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundColor(BevelColors.emeraldEnd)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("SEGURIDAD Y PRIVACIDAD DEL DISPOSITIVO")
+                            .font(ImprovingFont.microLabel(10.5))
+                            .foregroundColor(BevelColors.emeraldEnd)
+                        Text("Protege tus analíticas, diario y biometría frente a accesos no autorizados.")
+                            .font(ImprovingFont.caption(11.5))
+                            .foregroundColor(BevelColors.textSecondary)
+                    }
+                    Spacer(minLength: 4)
+                    Text("6 capas")
+                        .font(ImprovingFont.microLabel(9.5))
+                        .foregroundColor(BevelColors.emeraldEnd)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(BevelColors.emeraldEnd.opacity(0.14)))
+                }
+
+                // 1. Face ID / Touch ID App Lock toggle (requires owner authentication to enable OR disable!)
+                HStack(spacing: 12) {
+                    Image(systemName: lockManager.biometrySystemImage)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(store.biometricAppLockEnabled ? BevelColors.emeraldEnd : BevelColors.textSecondary)
+                        .frame(width: 24)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Bloquear app con \(lockManager.biometryDisplayName)")
+                            .font(ImprovingFont.caption(13))
+                            .fontWeight(.semibold)
+                            .foregroundColor(BevelColors.textPrimary)
+                        Text("Pide \(lockManager.biometryDisplayName) o tu código de iOS cada vez que vuelvas a abrir Improving.")
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(BevelColors.textSecondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { store.biometricAppLockEnabled },
+                        set: { desired in
+                            guard !isVerifyingIdentity else { return }
+                            isVerifyingIdentity = true
+                            securityToast = nil
+                            let reason = desired
+                                ? "Confirma tu identidad para activar el bloqueo biométrico de Improving."
+                                : "Confirma tu identidad para desactivar el bloqueo biométrico de Improving."
+                            Task { @MainActor in
+                                let ok = await lockManager.verifyOwnerIdentity(reason: reason)
+                                isVerifyingIdentity = false
+                                if ok {
+                                    store.setBiometricAppLockEnabled(desired)
+                                    securityToast = (true, desired ? "✓ Bloqueo con \(lockManager.biometryDisplayName) activado." : "Bloqueo biométrico desactivado.")
+                                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                                } else {
+                                    securityToast = (false, lockManager.lastAuthError ?? "Verificación cancelada.")
+                                }
+                            }
+                        }
+                    ))
+                    .labelsHidden()
+                    .tint(BevelColors.emeraldEnd)
+                    .disabled(isVerifyingIdentity)
+                }
+                .padding(11)
+                .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+
+                // 2. App Switcher Privacy Blur toggle (ON by default)
+                HStack(spacing: 12) {
+                    Image(systemName: "eye.slash.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(store.privacyBlurOnBackgroundEnabled ? BevelColors.skyBlue : BevelColors.textSecondary)
+                        .frame(width: 24)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Ocultar pantalla al cambiar de app")
+                            .font(ImprovingFont.caption(13))
+                            .fontWeight(.semibold)
+                            .foregroundColor(BevelColors.textPrimary)
+                        Text("Difumina al instante tus datos médicos en la vista multitarea de iOS.")
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(BevelColors.textSecondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { store.privacyBlurOnBackgroundEnabled },
+                        set: { store.setPrivacyBlurOnBackgroundEnabled($0) }
+                    ))
+                    .labelsHidden()
+                    .tint(BevelColors.skyBlue)
+                }
+                .padding(11)
+                .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+
+                // 3. Active Hardening Matrix (transparent proof of active protections)
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    securityLayerPill(icon: "key.fill", title: "Keychain hardware", detail: "Claves fuera de JSON", accent: BevelColors.emeraldEnd)
+                    securityLayerPill(icon: "lock.doc.fill", title: "AES-256-GCM AEAD", detail: "Bóveda iCloud + SQLite", accent: BevelColors.skyBlue)
+                    securityLayerPill(icon: "network.badge.shield.half.filled", title: "Red Ephemeral TLS", detail: "Sin caché + Anti-SSRF", accent: BevelColors.indigoEnd)
+                    securityLayerPill(icon: "shield.lefthalf.filled.badge.checkmark", title: "Guardia IA + ZIP", detail: "Anti-inyección y bombas", accent: BevelColors.amberStart)
+                }
+
+                if let toast = securityToast {
+                    Text(toast.text)
+                        .font(ImprovingFont.caption(11.5))
+                        .fontWeight(.semibold)
+                        .foregroundColor(toast.ok ? BevelColors.greenPrimary : BevelColors.coralHigh)
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    @ViewBuilder
+    private func securityLayerPill(icon: String, title: String, detail: String, accent: Color) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: icon)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundColor(accent)
+                .frame(width: 18)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(ImprovingFont.caption(11))
+                    .fontWeight(.bold)
+                    .foregroundColor(BevelColors.textPrimary)
+                    .lineLimit(1)
+                Text(detail)
+                    .font(ImprovingFont.caption(9.5))
+                    .foregroundColor(BevelColors.textMuted)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
     }
 }

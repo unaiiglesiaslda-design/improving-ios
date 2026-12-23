@@ -49,7 +49,7 @@ actor GeminiCoachService {
 
     let session: URLSession
 
-    init(session: URLSession = .shared) {
+    init(session: URLSession = AppSecurityGuard.secureLongRunningAISession) {
         self.session = session
     }
 

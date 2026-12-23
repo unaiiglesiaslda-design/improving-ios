@@ -1,5 +1,8 @@
 name: Sign Apple Shortcuts
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [ main ]

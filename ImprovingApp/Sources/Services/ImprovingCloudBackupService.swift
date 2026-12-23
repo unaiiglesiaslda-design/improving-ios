@@ -61,14 +61,15 @@ enum ImprovingCloudBackupError: LocalizedError {
 /// - Automatically prefers native iCloud ubiquity container when provisioned, or uses a user-selected
 ///   iCloud Drive folder bookmark (works out-of-the-box on TestFlight with zero signing changes).
 enum ImprovingCloudBackupService {
-    private static let vaultMagic = Data("IMPV4ENC".utf8)
+    private static let vaultMagicV4 = Data("IMPV4ENC".utf8)
+    private static let vaultMagicV5 = Data("IMPV5ENC".utf8)
     private static let vaultFileName = "Improving_CloudVault_v4.enc"
     private static let vaultKeyAccount = "improving_icloud_vault_aes256_v1"
     private static let folderBookmarkKey = "improving_icloud_folder_bookmark_v1"
     private static let folderNameKey = "improving_icloud_folder_name_v1"
     private static let lastSyncEpochKey = "improving_icloud_last_sync_epoch_v1"
 
-    // MARK: - 1. AES-256-GCM + LZFSE Envelope Encryption (Pure & Testable)
+    // MARK: - 1. AES-256-GCM (AEAD Header-Bound) + Bounded LZFSE Envelope Encryption (Pure & Testable)
 
     static func loadExistingVaultKey() -> SymmetricKey? {
         guard let raw = KeychainSecretStore.loadSynchronizableData(account: vaultKeyAccount),
@@ -94,25 +95,38 @@ enum ImprovingCloudBackupService {
         sanitized.geminiApiKey = ""
         let jsonData = try JSONEncoder().encode(sanitized)
         let compressed = try (jsonData as NSData).compressed(using: .lzfse) as Data
-        let sealed = try AES.GCM.seal(compressed, using: key)
+        // Bind v5 magic header as AES-GCM Additional Authenticated Data (AEAD) so header tampering fails verification!
+        let sealed = try AES.GCM.seal(compressed, using: key, authenticating: vaultMagicV5)
         guard let combined = sealed.combined else {
             throw ImprovingCloudBackupError.invalidEnvelopeHeader
         }
-        var envelope = Data(capacity: vaultMagic.count + combined.count)
-        envelope.append(vaultMagic)
+        var envelope = Data(capacity: vaultMagicV5.count + combined.count)
+        envelope.append(vaultMagicV5)
         envelope.append(combined)
         return envelope
     }
 
     static func decryptSnapshot(from encryptedData: Data, using key: SymmetricKey) throws -> ImprovingStore.PersistedSnapshot {
-        guard encryptedData.count > vaultMagic.count + 28,
-              encryptedData.prefix(vaultMagic.count) == vaultMagic else {
+        guard encryptedData.count <= AppSecurityGuard.maxCloudVaultRawBytes else {
+            throw ImprovingCloudBackupError.decompressionFailed
+        }
+        let compressed: Data
+        if encryptedData.count > vaultMagicV5.count + 28 && encryptedData.prefix(vaultMagicV5.count) == vaultMagicV5 {
+            let payload = encryptedData.dropFirst(vaultMagicV5.count)
+            let box = try AES.GCM.SealedBox(combined: payload)
+            compressed = try AES.GCM.open(box, using: key, authenticating: vaultMagicV5)
+        } else if encryptedData.count > vaultMagicV4.count + 28 && encryptedData.prefix(vaultMagicV4.count) == vaultMagicV4 {
+            // 100% seamless backward-compatible decryption for existing v4 vaults
+            let payload = encryptedData.dropFirst(vaultMagicV4.count)
+            let box = try AES.GCM.SealedBox(combined: payload)
+            compressed = try AES.GCM.open(box, using: key)
+        } else {
             throw ImprovingCloudBackupError.invalidEnvelopeHeader
         }
-        let payload = encryptedData.dropFirst(vaultMagic.count)
-        let box = try AES.GCM.SealedBox(combined: payload)
-        let compressed = try AES.GCM.open(box, using: key)
-        guard let jsonData = try? (compressed as NSData).decompressed(using: .lzfse) as Data else {
+        guard let jsonData = try? AppSecurityGuard.boundedDecompressLZFSE(
+            compressed,
+            maxOutputBytes: AppSecurityGuard.maxCloudVaultDecompressedBytes
+        ) else {
             throw ImprovingCloudBackupError.decompressionFailed
         }
         return try JSONDecoder().decode(ImprovingStore.PersistedSnapshot.self, from: jsonData)
@@ -204,7 +218,7 @@ enum ImprovingCloudBackupService {
             var writeError: Error?
             coordinator.coordinate(writingItemAt: resolved.url, options: .forReplacing, error: &coordError) { destURL in
                 do {
-                    try encrypted.write(to: destURL, options: [.atomic])
+                    try encrypted.write(to: destURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                 } catch {
                     writeError = error
                 }
@@ -256,6 +270,11 @@ enum ImprovingCloudBackupService {
             var readError: Error?
             coordinator.coordinate(readingItemAt: resolved.url, options: [], error: &coordError) { srcURL in
                 do {
+                    if let sz = AppSecurityGuard.fileSizeBytes(at: srcURL),
+                       sz > Int64(AppSecurityGuard.maxCloudVaultRawBytes) {
+                        readError = ImprovingCloudBackupError.decompressionFailed
+                        return
+                    }
                     readData = try Data(contentsOf: srcURL)
                 } catch {
                     readError = error

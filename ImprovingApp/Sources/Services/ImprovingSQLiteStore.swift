@@ -235,6 +235,8 @@ struct SQLiteCoreStatePayload: Codable {
     var calendarSelectionExplicitlyEmpty: Bool? = nil
     var enabledExtraJournalHabitIds: [String]? = nil
     var hideAiMessages: Bool? = nil
+    var biometricAppLockEnabled: Bool? = nil
+    var privacyBlurOnBackgroundEnabled: Bool? = nil
 }
 
 /// Incremental write delta dispatched to `ImprovingSQLiteStore` on a serial background queue.
@@ -281,6 +283,23 @@ struct SQLiteWriteBatch {
 /// so `@MainActor` UI stays 100% responsive even with years of WHOOP 5-minute bins & biometrics.
 final class ImprovingSQLiteStore: @unchecked Sendable {
     private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    /// Strict SQL identifier allowlist (defense-in-depth against CWE-89 even for internal callers).
+    private static let allowedTables: Set<String> = [
+        "biometric_days", "whoop_sensor_days", "watch_raw_days",
+        "meals_by_day", "journal_by_day", "coach_threads",
+        "kv_state", "sync_metadata", "whoop_pending_chunks"
+    ]
+    private static let allowedKeyCols: Set<String> = [
+        "date_iso", "thread_id", "key", "chunk_id"
+    ]
+
+    static func isAllowedIdentifier(table: String, keyCol: String? = nil) -> Bool {
+        guard allowedTables.contains(table) else { return false }
+        if let keyCol {
+            return allowedKeyCols.contains(keyCol)
+        }
+        return true
+    }
 
     let dbURL: URL
     private let lock = NSLock()
@@ -343,6 +362,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
 
     /// Reads the `updated_at` timestamp of a single indexed row (nil if missing).
     func rowUpdatedAt(table: String, keyCol: String, key: String) -> Double? {
+        guard Self.isAllowedIdentifier(table: table, keyCol: keyCol) else { return nil }
         lock.lock()
         defer { lock.unlock() }
         openAndMigrateLocked()
@@ -1166,7 +1186,9 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             calendarContextSnapshot: core.calendarContextSnapshot,
             deletedWorkoutIds: core.deletedWorkoutIds,
             deletedWorkoutExclusions: core.deletedWorkoutExclusions,
-            calendarSelectionExplicitlyEmpty: core.calendarSelectionExplicitlyEmpty
+            calendarSelectionExplicitlyEmpty: core.calendarSelectionExplicitlyEmpty,
+            biometricAppLockEnabled: core.biometricAppLockEnabled,
+            privacyBlurOnBackgroundEnabled: core.privacyBlurOnBackgroundEnabled
         )
         return (snapshot, olderCount)
     }
@@ -1485,7 +1507,9 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             deletedWorkoutExclusions: snap.deletedWorkoutExclusions,
             calendarSelectionExplicitlyEmpty: snap.calendarSelectionExplicitlyEmpty,
             enabledExtraJournalHabitIds: snap.enabledExtraJournalHabitIds,
-            hideAiMessages: snap.hideAiMessages
+            hideAiMessages: snap.hideAiMessages,
+            biometricAppLockEnabled: snap.biometricAppLockEnabled,
+            privacyBlurOnBackgroundEnabled: snap.privacyBlurOnBackgroundEnabled
         )
     }
 
@@ -1542,6 +1566,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
     }
 
     private func upsertKeyBlobLocked(db: OpaquePointer, table: String, keyCol: String, key: String, updatedAt: Double, data: Data) -> Bool {
+        guard Self.isAllowedIdentifier(table: table, keyCol: keyCol) else { return false }
         var stmt: OpaquePointer?
         let sql = "INSERT OR REPLACE INTO \(table) (\(keyCol), updated_at, payload) VALUES (?, ?, ?);"
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return false }
@@ -1603,6 +1628,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
     }
 
     private func deleteKeysLocked(db: OpaquePointer, table: String, keyCol: String, keys: Set<String>) -> Bool {
+        guard Self.isAllowedIdentifier(table: table, keyCol: keyCol) else { return false }
         var stmt: OpaquePointer?
         let sql = "DELETE FROM \(table) WHERE \(keyCol) = ?;"
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return false }
@@ -1639,6 +1665,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
     }
 
     private func readKeyBlobLocked(db: OpaquePointer, table: String, keyCol: String, key: String) -> Data? {
+        guard Self.isAllowedIdentifier(table: table, keyCol: keyCol) else { return nil }
         var stmt: OpaquePointer?
         let sql = "SELECT payload FROM \(table) WHERE \(keyCol) = ?;"
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
@@ -1697,6 +1724,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
     }
 
     private func countRowsBeforeCutoffLocked(db: OpaquePointer, table: String, cutoffIso: String) -> Int {
+        guard Self.isAllowedIdentifier(table: table) else { return 0 }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM \(table) WHERE date_iso < ?;", -1, &stmt, nil) == SQLITE_OK, let stmt else { return 0 }
         defer { sqlite3_finalize(stmt) }
@@ -1708,6 +1736,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
     }
 
     private func sumPayloadBytesLocked(db: OpaquePointer, table: String) -> Int64 {
+        guard Self.isAllowedIdentifier(table: table) else { return 0 }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, "SELECT COALESCE(SUM(LENGTH(payload)), 0) FROM \(table);", -1, &stmt, nil) == SQLITE_OK, let stmt else { return 0 }
         defer { sqlite3_finalize(stmt) }
@@ -1745,6 +1774,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
     }
 
     private func countRowsLocked(db: OpaquePointer, table: String) -> Int {
+        guard Self.isAllowedIdentifier(table: table) else { return 0 }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM \(table);", -1, &stmt, nil) == SQLITE_OK, let stmt else { return 0 }
         defer { sqlite3_finalize(stmt) }

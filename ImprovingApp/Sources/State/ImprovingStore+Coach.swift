@@ -40,7 +40,7 @@ extension ImprovingStore {
             guard eff.state == .no else { return nil }
             return eff.isAuto ? "\(spec.title) [auto]" : spec.title
         }
-        let noteToday = journalNote(for: selectedDateIso)
+        let noteToday = AppSecurityGuard.sanitizeUntrustedTextForAI(journalNote(for: selectedDateIso), maxLength: 280)
         if !noteToday.isEmpty && !redactPIIFromAI {
             highlights.append("nota del diario: «\(noteToday)»")
         }
@@ -51,7 +51,7 @@ extension ImprovingStore {
         let recentNotes: [String: String] = {
             var dict: [String: String] = [:]
             for item in trailingCalendarSummaries(days: 7) {
-                let n = (journalNotesByDate[item.iso] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let n = AppSecurityGuard.sanitizeUntrustedTextForAI(journalNotesByDate[item.iso] ?? "", maxLength: 220)
                 if !n.isEmpty { dict[item.iso] = n }
             }
             return dict
@@ -208,7 +208,7 @@ extension ImprovingStore {
                 [
                     "id": m.id,
                     "hora": m.timeLabel,
-                    "titulo": m.title,
+                    "titulo": AppSecurityGuard.sanitizeUntrustedTextForAI(m.title, maxLength: 100),
                     "kcal": m.kcal,
                     "proteina_g": m.proteinG,
                     "carbos_g": m.carbsG,
@@ -221,7 +221,7 @@ extension ImprovingStore {
                     "id": m.id,
                     "fecha": yesterdayIsoStr,
                     "hora": m.timeLabel,
-                    "titulo": m.title,
+                    "titulo": AppSecurityGuard.sanitizeUntrustedTextForAI(m.title, maxLength: 100),
                     "kcal": m.kcal
                 ]
             }
@@ -229,11 +229,11 @@ extension ImprovingStore {
 
         let latestLabsSummary: [[String: Any]] = latestBiomarkersByName.prefix(14).map { b in
             [
-                "nombre": b.name,
+                "nombre": AppSecurityGuard.sanitizeUntrustedTextForAI(b.name, maxLength: 80),
                 "valor": b.value,
-                "unidad": b.unit,
+                "unidad": AppSecurityGuard.sanitizeUntrustedTextForAI(b.unit, maxLength: 32),
                 "estado": b.status.rawValue,
-                "categoria": b.category
+                "categoria": AppSecurityGuard.sanitizeUntrustedTextForAI(b.category, maxLength: 60)
             ]
         }
 
@@ -506,8 +506,8 @@ extension ImprovingStore {
                     "fin": en,
                     "todo_el_dia": ev.isAllDay,
                     "categoria": ev.category.displayLabel,
-                    "titulo": ev.promptTitle(privacyMode: calPrivacy),
-                    "fuente": ev.sourceTag
+                    "titulo": AppSecurityGuard.sanitizeUntrustedTextForAI(ev.promptTitle(privacyMode: calPrivacy), maxLength: 120),
+                    "fuente": AppSecurityGuard.sanitizeUntrustedTextForAI(ev.sourceTag, maxLength: 40)
                 ]
             }
             let tomorrowEvList: [[String: Any]] = calSnap.tomorrowBrief.events.prefix(8).map { ev in
@@ -518,7 +518,7 @@ extension ImprovingStore {
                     "fin": en,
                     "todo_el_dia": ev.isAllDay,
                     "categoria": ev.category.displayLabel,
-                    "titulo": ev.promptTitle(privacyMode: calPrivacy)
+                    "titulo": AppSecurityGuard.sanitizeUntrustedTextForAI(ev.promptTitle(privacyMode: calPrivacy), maxLength: 120)
                 ]
             }
             var calDict: [String: Any] = [
@@ -545,7 +545,7 @@ extension ImprovingStore {
                 calDict["madrugon_manana"] = early.label
             }
             if !calSnap.upcomingMilestones.isEmpty && calPrivacy == .fullTitles {
-                calDict["hitos_7d"] = calSnap.upcomingMilestones
+                calDict["hitos_7d"] = calSnap.upcomingMilestones.map { AppSecurityGuard.sanitizeUntrustedTextForAI($0, maxLength: 120) }
             }
             payload["agenda_y_calendario"] = calDict
         }
@@ -962,6 +962,18 @@ extension ImprovingStore {
                     self.coachMessages[idx].text = partialText
                 }
             }
+            final class TurnDeletionCounter: @unchecked Sendable {
+                private let lock = NSLock()
+                private var deletions = 0
+                func tryConsume(maxPerTurn: Int = 2) -> Bool {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    guard deletions < maxPerTurn else { return false }
+                    deletions += 1
+                    return true
+                }
+            }
+            let turnDeletionCounter = TurnDeletionCounter()
             let executor: @Sendable (String, String) async -> (responseJson: String, appliedAction: CoachAppliedAction?) = { [weak self] toolName, argsJson in
                 guard let self else {
                     return ("{\"ok\":false,\"error\":\"store_released\"}", nil)
@@ -969,6 +981,20 @@ extension ImprovingStore {
                 let isCurrentThread = await MainActor.run { self.activeCoachThreadId == originThreadId }
                 guard isCurrentThread else {
                     return ("{\"ok\":false,\"error\":\"thread_changed\"}", nil)
+                }
+                // Guard against indirect prompt-injection mass-deletion loops (max 2 destructive deletes per turn)
+                let isDestructiveTool: Bool = {
+                    if toolName == "delete_meal" { return true }
+                    if toolName == "edit_or_delete_workout",
+                       let data = argsJson.data(using: .utf8),
+                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let delFlag = obj["delete"] as? Bool, delFlag == true {
+                        return true
+                    }
+                    return false
+                }()
+                if isDestructiveTool && !turnDeletionCounter.tryConsume(maxPerTurn: 2) {
+                    return ("{\"ok\":false,\"error\":\"Límite de seguridad alcanzado: máximo 2 eliminaciones por mensaje. Pide otro mensaje si deseas borrar más registros.\"}", nil)
                 }
                 return await self.executeCoachToolCallAsync(
                     name: toolName,

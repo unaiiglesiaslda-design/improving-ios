@@ -180,7 +180,7 @@ enum OpenFoodFactsService {
         }
     }
 
-    static func lookupProduct(barcode rawBarcode: String, session: URLSession = .shared) async -> (product: BarcodeProductResult?, errorMessage: String?) {
+    static func lookupProduct(barcode rawBarcode: String, session: URLSession = AppSecurityGuard.secureEphemeralSession) async -> (product: BarcodeProductResult?, errorMessage: String?) {
         let code = sanitizeBarcode(rawBarcode)
         // Support 6-digit UPC-E through 14-digit GTIN-14
         guard code.count >= 6, code.count <= 14 else {
@@ -222,6 +222,9 @@ enum OpenFoodFactsService {
                 guard (200...299).contains(http.statusCode) else {
                     return (nil, "Error de consulta (HTTP \(http.statusCode)).")
                 }
+                guard data.count <= AppSecurityGuard.maxOpenFoodFactsResponseBytes else {
+                    return (nil, "La respuesta del servidor superó el límite seguro de tamaño.")
+                }
                 guard let parsed = parseOpenFoodFactsResponse(data, fallbackBarcode: code) else {
                     return (nil, "No encontramos datos nutricionales para el código \(code). Usa la cámara IA para analizar la etiqueta.")
                 }
@@ -229,7 +232,7 @@ enum OpenFoodFactsService {
                 storeRawJson(data, for: code)
                 return (parsed, nil)
             } catch {
-                lastErr = "Error de red al consultar OpenFoodFacts: \(error.localizedDescription)"
+                lastErr = "Error de red al consultar OpenFoodFacts: \(AppSecurityGuard.redactSecrets(in: error.localizedDescription))"
                 let nsErr = error as NSError
                 if nsErr.domain == NSURLErrorDomain && (nsErr.code == NSURLErrorNotConnectedToInternet || nsErr.code == NSURLErrorNetworkConnectionLost) {
                     break

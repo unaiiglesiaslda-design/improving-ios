@@ -191,9 +191,17 @@ extension ImprovingStore {
     @MainActor
     func setGoogleCalendarIcsUrl(_ rawUrl: String) async {
         let cleaned = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        googleCalendarIcsUrl = cleaned
         if !cleaned.isEmpty {
-            calendarSyncEnabled = true
+            switch AppSecurityGuard.validateExternalHTTPSURL(cleaned, allowWebcalUpgrade: true) {
+            case .success(let validatedUrl):
+                googleCalendarIcsUrl = validatedUrl.absoluteString
+                calendarSyncEnabled = true
+            case .failure(let secErr):
+                calendarStatusMessage = secErr.localizedDescription
+                return
+            }
+        } else {
+            googleCalendarIcsUrl = ""
         }
         persistState()
         await refreshCalendarContext(force: true)

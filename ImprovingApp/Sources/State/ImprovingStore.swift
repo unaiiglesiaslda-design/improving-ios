@@ -228,6 +228,8 @@ final class ImprovingStore {
         var deletedWorkoutIds: [String]? = nil
         var deletedWorkoutExclusions: [DeletedWorkoutExclusion]? = nil
         var calendarSelectionExplicitlyEmpty: Bool? = nil
+        var biometricAppLockEnabled: Bool? = nil
+        var privacyBlurOnBackgroundEnabled: Bool? = nil
     }
 
     /// Shared app-wide store instance booted synchronously from `ImprovingAppDelegate` for background BLE state restoration.
@@ -907,6 +909,8 @@ final class ImprovingStore {
     var allowKeylessAIFallback: Bool = false
     var redactPIIFromAI: Bool = false
     var hideAiMessages: Bool = false
+    var biometricAppLockEnabled: Bool = false
+    var privacyBlurOnBackgroundEnabled: Bool = true
 
     var isAIEnabled: Bool {
         coachAIEngine != .disabled

@@ -31,6 +31,7 @@ final class ImprovingAppDelegate: NSObject, UIApplicationDelegate {
 struct ImprovingApp: App {
     @UIApplicationDelegateAdaptor(ImprovingAppDelegate.self) private var appDelegate
     private let store = ImprovingStore.shared
+    private let lockManager = AppBiometricLockManager.shared
     @Environment(\.scenePhase) private var scenePhase
 
     private static let bgRefreshId = "com.improving.health.ios.refresh"
@@ -104,44 +105,61 @@ struct ImprovingApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ImprovingRootView()
-                .environment(store)
-                .onOpenURL { url in
-                    store.handleIncomingURL(url)
+            ZStack {
+                ImprovingRootView()
+                    .environment(store)
+
+                if lockManager.isLocked || lockManager.isAppObscuredForSwitcher {
+                    AppPrivacyAndLockOverlayView(lockManager: lockManager)
+                        .transition(.opacity)
+                        .zIndex(999)
                 }
-                .onChange(of: scenePhase) { _, newPhase in
-                    switch newPhase {
-                    case .active:
-                        if store.pendingDeepLinkRoute == nil,
-                           let buffered = LocalNotificationManager.shared.consumePendingLaunchRoute() {
-                            store.handleDeepLinkRoute(buffered.route, dateIso: buffered.dateIso)
-                        }
-                        store.handleAppBecameActive()
-                        // Rely on contentChanged diff rather than burning WidgetKit daily reload quota!
-                        store.publishWidgetSnapshot(triggerReload: true, forceReload: false)
-                        store.pushWatchSnapshotNow(force: true)
-                    case .background:
-                        Self.scheduleBackgroundRefresh()
-                        let bgId = UIApplication.shared.beginBackgroundTask(withName: "ImprovingFlush")
-                        store.handleAppEnteredBackground(flushDisk: true)
-                        if bgId != .invalid {
-                            UIApplication.shared.endBackgroundTask(bgId)
-                        }
-                    case .inactive:
-                        break
-                    @unknown default:
-                        break
+            }
+            .animation(.easeInOut(duration: 0.18), value: lockManager.isLocked)
+            .animation(.easeInOut(duration: 0.12), value: lockManager.isAppObscuredForSwitcher)
+            .task {
+                if lockManager.isBiometricLockEnabled && lockManager.isLocked {
+                    await lockManager.authenticateToUnlock()
+                }
+            }
+            .onOpenURL { url in
+                guard !lockManager.isLocked else { return }
+                store.handleIncomingURL(url)
+            }
+            .onChange(of: scenePhase) { _, newPhase in
+                lockManager.handleScenePhaseChange(newPhase)
+                switch newPhase {
+                case .active:
+                    if store.pendingDeepLinkRoute == nil,
+                       let buffered = LocalNotificationManager.shared.consumePendingLaunchRoute() {
+                        store.handleDeepLinkRoute(buffered.route, dateIso: buffered.dateIso)
                     }
-                }
-                .onReceive(NotificationCenter.default.publisher(for: .improvingShortcutsSyncDidArrive)) { _ in
-                    store.scanAutoSyncInboxIfNeeded(force: true)
-                }
-                .onReceive(NotificationCenter.default.publisher(for: .improvingDeepLinkRequested)) { notif in
-                    if let route = notif.userInfo?["route"] as? String {
-                        let dateIso = notif.userInfo?["dateIso"] as? String
-                        store.handleDeepLinkRoute(route, dateIso: dateIso)
+                    store.handleAppBecameActive()
+                    // Rely on contentChanged diff rather than burning WidgetKit daily reload quota!
+                    store.publishWidgetSnapshot(triggerReload: true, forceReload: false)
+                    store.pushWatchSnapshotNow(force: true)
+                case .background:
+                    Self.scheduleBackgroundRefresh()
+                    let bgId = UIApplication.shared.beginBackgroundTask(withName: "ImprovingFlush")
+                    store.handleAppEnteredBackground(flushDisk: true)
+                    if bgId != .invalid {
+                        UIApplication.shared.endBackgroundTask(bgId)
                     }
+                case .inactive:
+                    break
+                @unknown default:
+                    break
                 }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .improvingShortcutsSyncDidArrive)) { _ in
+                store.scanAutoSyncInboxIfNeeded(force: true)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .improvingDeepLinkRequested)) { notif in
+                if let route = notif.userInfo?["route"] as? String {
+                    let dateIso = notif.userInfo?["dateIso"] as? String
+                    store.handleDeepLinkRoute(route, dateIso: dateIso)
+                }
+            }
         }
     }
 }

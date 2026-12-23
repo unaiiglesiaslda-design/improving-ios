@@ -92,7 +92,7 @@ enum ShortcutsHealthSyncImporter {
         enc.outputFormatting = [.prettyPrinted]
         guard let data = try? enc.encode(envelope) else { return nil }
         do {
-            try data.write(to: url, options: .atomic)
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             if postNotification {
                 NotificationCenter.default.post(name: .improvingShortcutsSyncDidArrive, object: url)
             }
@@ -195,8 +195,15 @@ enum ShortcutsHealthSyncImporter {
     ) -> ExportParseResult {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        if let sz = AppSecurityGuard.fileSizeBytes(at: url),
+           sz > Int64(AppSecurityGuard.maxShortcutsFileBytes) {
+            return .error("El archivo \(url.lastPathComponent) supera el límite seguro de tamaño (25 MB).")
+        }
         guard let data = try? Data(contentsOf: url), !data.isEmpty else {
             return .error("No se pudo leer el archivo \(url.lastPathComponent).")
+        }
+        guard data.count <= AppSecurityGuard.maxShortcutsFileBytes else {
+            return .error("El archivo \(url.lastPathComponent) supera el límite seguro de tamaño (25 MB).")
         }
         return parseData(data, sourceName: url.lastPathComponent, profile: profile, priorHistory: priorHistory)
     }
@@ -241,6 +248,9 @@ enum ShortcutsHealthSyncImporter {
         profile: UserPhysiologyProfile = UserPhysiologyProfile(),
         priorHistory: [String: RealBiometricDaySummary] = [:]
     ) -> ExportParseResult {
+        guard rawText.utf8.count <= AppSecurityGuard.maxShortcutsFileBytes else {
+            return .error("Los datos recibidos superan el límite seguro de tamaño.")
+        }
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return .error("El texto recibido desde Atajos está vacío.")

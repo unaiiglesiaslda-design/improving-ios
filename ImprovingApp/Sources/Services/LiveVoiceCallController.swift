@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import Security
 import Speech
 import SwiftUI
 import UIKit
@@ -1247,7 +1248,12 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
         systemPrompt: String,
         includeTools: Bool
     ) async -> Bool {
-        let cfg = URLSessionConfiguration.default
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = nil
+        cfg.httpCookieStorage = nil
+        cfg.httpShouldSetCookies = false
+        cfg.urlCredentialStorage = nil
+        cfg.tlsMinimumSupportedProtocolVersion = .TLSv12
         cfg.timeoutIntervalForRequest = 12
         cfg.timeoutIntervalForResource = 900
         let delegate = LiveWebSocketDelegate()

@@ -1640,8 +1640,26 @@ extension ImprovingStore {
             calendarContextSnapshot: calendarContextSnapshot,
             deletedWorkoutIds: deletedWorkoutIds.isEmpty ? nil : Array(deletedWorkoutIds).sorted(),
             deletedWorkoutExclusions: deletedWorkoutExclusions.isEmpty ? nil : deletedWorkoutExclusions.values.sorted { $0.id < $1.id },
-            calendarSelectionExplicitlyEmpty: calendarSelectionExplicitlyEmpty
+            calendarSelectionExplicitlyEmpty: calendarSelectionExplicitlyEmpty,
+            biometricAppLockEnabled: biometricAppLockEnabled,
+            privacyBlurOnBackgroundEnabled: privacyBlurOnBackgroundEnabled
         )
+    }
+
+    func setBiometricAppLockEnabled(_ enabled: Bool) {
+        biometricAppLockEnabled = enabled
+        if customPersistenceURL == nil {
+            AppBiometricLockManager.shared.isBiometricLockEnabled = enabled
+        }
+        persistState()
+    }
+
+    func setPrivacyBlurOnBackgroundEnabled(_ enabled: Bool) {
+        privacyBlurOnBackgroundEnabled = enabled
+        if customPersistenceURL == nil {
+            AppBiometricLockManager.shared.isPrivacyBlurEnabled = enabled
+        }
+        persistState()
     }
 
     // MARK: - Partitioned Domain Persistence (Core + Biometrics + Coach Threads + Rolling .bak + File Protection!)
@@ -2919,6 +2937,14 @@ extension ImprovingStore {
         if let gPlan = snap.activeGoalEventPlan { activeGoalEventPlan = gPlan } else if !fromDisk { activeGoalEventPlan = nil }
         if let vAuto = snap.voiceReadoutAutoEnabled { voiceReadoutAutoEnabled = vAuto }
         if let hideMsgs = snap.hideAiMessages { hideAiMessages = hideMsgs } else if !fromDisk { hideAiMessages = false }
+        if let bioLock = snap.biometricAppLockEnabled { biometricAppLockEnabled = bioLock } else if !fromDisk { biometricAppLockEnabled = false }
+        if let blurBg = snap.privacyBlurOnBackgroundEnabled { privacyBlurOnBackgroundEnabled = blurBg } else if !fromDisk { privacyBlurOnBackgroundEnabled = true }
+        if customPersistenceURL == nil {
+            AppBiometricLockManager.shared.syncFromStore(
+                biometricEnabled: biometricAppLockEnabled,
+                privacyBlurEnabled: privacyBlurOnBackgroundEnabled
+            )
+        }
         if let hrvMethod = snap.hrvCalculationMethod { hrvCalculationMethod = hrvMethod }
         if let mindful = snap.useMindfulMorningHrv { useMindfulMorningHrv = mindful }
         if let fMode = snap.dualSensorFusionMode { dualSensorFusionMode = fMode }

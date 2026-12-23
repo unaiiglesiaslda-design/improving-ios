@@ -569,9 +569,9 @@ extension ImprovingStore {
             return
         }
         if host == "workout" {
-            let wid = url.pathComponents.dropFirst().first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !wid.isEmpty {
-                handleDeepLinkRoute("workout:\(wid)")
+            let rawWid = url.pathComponents.dropFirst().first ?? ""
+            if let safeWid = AppSecurityGuard.sanitizedDeepLinkIdentifier(rawWid) {
+                handleDeepLinkRoute("workout:\(safeWid)")
                 return
             }
             handleDeepLinkRoute("esfuerzo")
@@ -613,6 +613,11 @@ extension ImprovingStore {
             shortcutTimeoutTask?.cancel()
             presentSyncBanner(.syncing("Sincronizando…"))
             let paste = UIPasteboard.general.string ?? ""
+            guard paste.utf8.count <= AppSecurityGuard.maxShortcutsTextBytes else {
+                autoSyncStatusText = "Portapapeles descartado por superar el límite seguro (2 MB)."
+                presentSyncBanner(.hidden)
+                return
+            }
             ingestRawShortcutsPayload(paste, sourceLabel: "Sync Improving")
             return
         }
@@ -620,6 +625,11 @@ extension ImprovingStore {
         if let raw = rawParam, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             awaitingShortcutCallback = false
             shortcutTimeoutTask?.cancel()
+            guard raw.utf8.count <= AppSecurityGuard.maxShortcutsTextBytes else {
+                autoSyncStatusText = "Payload URL descartado por superar el límite seguro (2 MB)."
+                presentSyncBanner(.hidden)
+                return
+            }
             presentSyncBanner(.syncing("Sincronizando…"))
             let decoded: String = {
                 if raw.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") {
@@ -629,7 +639,10 @@ extension ImprovingStore {
                 if let pct = plusFixed.removingPercentEncoding, pct.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") {
                     return pct
                 }
-                if let b64 = Data(base64Encoded: raw), let str = String(data: b64, encoding: .utf8), !str.isEmpty {
+                if let b64 = Data(base64Encoded: raw),
+                   b64.count <= AppSecurityGuard.maxShortcutsTextBytes,
+                   let str = String(data: b64, encoding: .utf8),
+                   !str.isEmpty {
                     return str
                 }
                 return raw
@@ -643,6 +656,11 @@ extension ImprovingStore {
     }
 
     func ingestRawShortcutsPayload(_ text: String, sourceLabel: String = "Atajos de Apple") {
+        guard text.utf8.count <= AppSecurityGuard.maxShortcutsTextBytes else {
+            autoSyncStatusText = "Los datos de \(sourceLabel) superan el límite seguro (2 MB)."
+            presentSyncBanner(.hidden)
+            return
+        }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             autoSyncStatusText = "No había datos de Salud en \(sourceLabel)"

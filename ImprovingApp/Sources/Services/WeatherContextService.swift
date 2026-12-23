@@ -123,10 +123,7 @@ final class WeatherContextService: NSObject, CLLocationManagerDelegate {
     @MainActor private var authContinuation: CheckedContinuation<CLAuthorizationStatus, Never>?
 
     override init() {
-        let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 10
-        cfg.timeoutIntervalForResource = 15
-        self.session = URLSession(configuration: cfg)
+        self.session = AppSecurityGuard.makeSecureEphemeralSession(timeout: 10, resourceTimeout: 15, validateRedirects: true)
         super.init()
     }
 
@@ -178,7 +175,9 @@ final class WeatherContextService: NSObject, CLLocationManagerDelegate {
         }
         do {
             let (data, resp) = try await session.data(from: url)
-            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+            guard let http = resp as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode),
+                  data.count <= AppSecurityGuard.maxWeatherResponseBytes,
                   let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let results = obj["results"] as? [[String: Any]],
                   let first = results.first,
@@ -203,7 +202,9 @@ final class WeatherContextService: NSObject, CLLocationManagerDelegate {
         guard let url = URL(string: urlStr) else { return nil }
         do {
             let (data, resp) = try await session.data(from: url)
-            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            guard let http = resp as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode),
+                  data.count <= AppSecurityGuard.maxWeatherResponseBytes else {
                 return nil
             }
             return Self.parseOpenMeteoResponse(
