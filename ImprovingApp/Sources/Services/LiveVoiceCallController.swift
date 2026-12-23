@@ -1707,18 +1707,19 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
             guard let controller = self else { return }
             let executor: @Sendable (String, String) async -> (responseJson: String, appliedAction: CoachAppliedAction?) = { [weak controller, weak store] toolName, argsJson in
                 guard let store else { return ("{\"ok\":false}", nil) }
+                let activeController = controller
                 await MainActor.run {
                     let lbl = LiveVoiceCallProtocol.humanToolStatusLabel(for: toolName)
-                    controller?.state = .executingTool(lbl)
-                    controller?.showTransientToast(lbl)
+                    activeController?.state = .executingTool(lbl)
+                    activeController?.showTransientToast(lbl)
                 }
                 let res = await store.executeCoachToolCallAsync(name: toolName, argsJson: argsJson, attachedPhotoFilename: nil)
                 if let act = res.appliedAction {
                     await MainActor.run {
-                        controller?.activeTurnAppliedActions.append(act)
+                        activeController?.activeTurnAppliedActions.append(act)
                         AppHaptics.mediumImpact()
                         store.publishWidgetSnapshot(triggerReload: true, forceReload: false)
-                        controller?.showTransientToast("✓ \(act.title)")
+                        activeController?.showTransientToast("✓ \(act.title)")
                     }
                 }
                 return res

@@ -652,7 +652,7 @@ extension ImprovingStore {
             isMorningLockFinal: widgetLockFinal,
             updatedAt: Date()
         )
-        let fp = "\(snap.dateIso)|\(snap.dateLabel)|\(snap.strainPct)|\(snap.recoveryPct ?? -1)|\(snap.sleepPct ?? -1)|\(snap.energyPct ?? -1)|\(snap.stressScore ?? -1)|\(snap.hrvMs.map { Int(($0 * 10).rounded()) } ?? -1)|\(snap.restingHrBpm.map { Int(($0 * 10).rounded()) } ?? -1)|\(snap.sleepDurationText)|\(snap.nutritionScore ?? -1)|\(snap.caloriesToday)|\(snap.caloriesGoal)|\(snap.proteinG)|\(snap.carbsG)|\(snap.fatG)|\(snap.stepsCount ?? -1)|\(snap.optimalStrainLowPct)|\(snap.optimalStrainHighPct)|\(snap.hrvSourceShortLabel ?? "")|\(snap.isMorningLockFinal ?? false)"
+        let fp = "\(snap.dateIso)|\(snap.dateLabel)|\(snap.strainPct ?? -1)|\(snap.recoveryPct ?? -1)|\(snap.sleepPct ?? -1)|\(snap.energyPct ?? -1)|\(snap.stressScore ?? -1)|\(snap.hrvMs.map { Int(($0 * 10).rounded()) } ?? -1)|\(snap.restingHrBpm.map { Int(($0 * 10).rounded()) } ?? -1)|\(snap.sleepDurationText)|\(snap.nutritionScore ?? -1)|\(snap.caloriesToday)|\(snap.caloriesGoal)|\(snap.proteinG)|\(snap.carbsG)|\(snap.fatG)|\(snap.stepsCount ?? -1)|\(snap.optimalStrainLowPct ?? -1)|\(snap.optimalStrainHighPct ?? -1)|\(snap.hrvSourceShortLabel ?? "")|\(snap.isMorningLockFinal ?? false)"
         if !forceReload && fp == lastPublishedWidgetFingerprint {
             return
         }

@@ -375,7 +375,7 @@ struct DiarioScreen: View {
                         store.effectiveJournalHabitState(id: $0.id, for: store.selectedDateIso).state == .unset
                     }.count
                     let totalPendingCount = pendingCatalogCount + pendingCustomCount
-                    let autoCatalogCount = activeItems.filter(\.supportsAutoTracking).count
+                    let autoCatalogCount = activeItems.filter { $0.supportsAutoTrack }.count
 
                     let filteredBySection: [(section: JournalSectionKind, items: [JournalCatalogItem])] = activeBySection.compactMap { group in
                         let filteredItems: [JournalCatalogItem]
@@ -385,7 +385,7 @@ struct DiarioScreen: View {
                         case .pending:
                             filteredItems = group.items.filter { !isItemCompleted($0) }
                         case .auto:
-                            filteredItems = group.items.filter(\.supportsAutoTracking)
+                            filteredItems = group.items.filter { $0.supportsAutoTrack }
                         }
                         return filteredItems.isEmpty ? nil : (group.section, filteredItems)
                     }

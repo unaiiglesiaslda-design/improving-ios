@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import PhotosUI
+import AppleWatchReader
 
 // MARK: - 1. Perfil Biométrico Screen
 
