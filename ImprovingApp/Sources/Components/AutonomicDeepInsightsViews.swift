@@ -573,11 +573,91 @@ struct MentalPhysicalStressHomeCard: View {
     }
 }
 
+private enum MentalPhysicalChartFilter: String, CaseIterable, Identifiable {
+    case both = "Ambas"
+    case mental = "Mental"
+    case physical = "Físico"
+
+    var id: String { rawValue }
+}
+
+private struct MentalPhysicalCurveSample: Identifiable, Equatable {
+    var id: Int { minuteOfDay }
+    let minuteOfDay: Int
+    let mentalValue: Double      // 0...100 smoothed independent curve
+    let physicalValue: Double    // 0...100 smoothed independent curve
+    let rawBin: MentalPhysicalStressBin
+}
+
+private enum MentalPhysicalDualCurveBuilder {
+    /// Builds two clean, independent 0...100 continuous curves (Mental vs. Physical)
+    /// strictly from real 5-min sensor bins — zero fabricated intervals across >45 min sensor gaps.
+    static func build(from bins: [MentalPhysicalStressBin]) -> [MentalPhysicalCurveSample] {
+        let sorted = bins.sorted { $0.minuteOfDay < $1.minuteOfDay }
+        guard !sorted.isEmpty else { return [] }
+
+        let rawMental: [Double] = sorted.map { b in
+            switch b.channel {
+            case .mental: return min(max(b.intensity, 0), 100)
+            case .calm: return min(max(b.intensity * 0.32, 0), 8)
+            case .physical, .sleep: return 0
+            }
+        }
+        let rawPhysical: [Double] = sorted.map { b in
+            switch b.channel {
+            case .physical: return min(max(b.intensity, 0), 100)
+            case .calm: return min(max(b.intensity * 0.22, 0), 6)
+            case .mental, .sleep: return 0
+            }
+        }
+
+        // Gentle 3-point local smoothing strictly within contiguous <=15 min bins so curves flow
+        // organically without erasing real peaks or bleeding across sleep/gap boundaries.
+        func smooth(_ values: [Double]) -> [Double] {
+            guard values.count >= 3 else { return values }
+            var out = values
+            for i in 0..<values.count {
+                if sorted[i].channel == .sleep {
+                    out[i] = 0
+                    continue
+                }
+                var sum = values[i] * 0.56
+                var wSum = 0.56
+                if i > 0, sorted[i - 1].channel != .sleep, (sorted[i].minuteOfDay - sorted[i - 1].minuteOfDay) <= 15 {
+                    sum += values[i - 1] * 0.22
+                    wSum += 0.22
+                }
+                if i + 1 < values.count, sorted[i + 1].channel != .sleep, (sorted[i + 1].minuteOfDay - sorted[i].minuteOfDay) <= 15 {
+                    sum += values[i + 1] * 0.22
+                    wSum += 0.22
+                }
+                // Preserve sharp true peaks so smoothed curve never undershoots an active spike heavily
+                let blended = sum / wSum
+                out[i] = min(max(max(blended, values[i] * 0.86), 0), 100)
+            }
+            return out
+        }
+
+        let mSmoothed = smooth(rawMental)
+        let pSmoothed = smooth(rawPhysical)
+
+        return sorted.indices.map { i in
+            MentalPhysicalCurveSample(
+                minuteOfDay: sorted[i].minuteOfDay,
+                mentalValue: mSmoothed[i],
+                physicalValue: pSmoothed[i],
+                rawBin: sorted[i]
+            )
+        }
+    }
+}
+
 struct EstresMentalFisicoScreen: View {
     var store: ImprovingStore
     let onBack: () -> Void
 
-    @State private var inspectedBin: MentalPhysicalStressBin? = nil
+    @State private var inspectedSample: MentalPhysicalCurveSample? = nil
+    @State private var chartFilter: MentalPhysicalChartFilter = .both
 
     private static let mentalViolet = Color(hex: 0x8B7BFF)
     private static let physicalCoral = Color(hex: 0xF97316)
@@ -585,6 +665,8 @@ struct EstresMentalFisicoScreen: View {
     var body: some View {
         let report = store.mentalPhysicalStress(for: store.selectedDateIso)
         let hasData = report.hasData
+        let curveSamples = hasData ? MentalPhysicalDualCurveBuilder.build(from: report.bins) : []
+        let workoutOverlays = store.workoutTimelineOverlaysToday
 
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -594,12 +676,12 @@ struct EstresMentalFisicoScreen: View {
                     style: .stress,
                     onBack: onBack,
                     onPrevDay: {
-                        inspectedBin = nil
+                        inspectedSample = nil
                         store.shiftDay(1)
                     },
                     onNextDay: {
                         if store.dayOffset > 0 {
-                            inspectedBin = nil
+                            inspectedSample = nil
                             store.shiftDay(-1)
                         }
                     },
@@ -638,33 +720,117 @@ struct EstresMentalFisicoScreen: View {
 
                     LiveAiCoachingCard(section: .estres, store: store)
 
-                    // 24h Dual-channel Mental vs. Physical Timeline
+                    // 24h Dual Independent Lines Mental vs. Physical Timeline (Option B)
                     BevelCard(cornerRadius: 20) {
                         VStack(alignment: .leading, spacing: 12) {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Línea temporal 24 h")
+                            HStack(alignment: .top, spacing: 8) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Curvas Mental vs. Físico (24 h)")
                                         .font(ImprovingFont.cardTitle(15.5))
                                         .foregroundColor(BevelColors.textPrimary)
-                                    Text(inspectedBin.map { b in
-                                        "\(AutonomicDeepInsightsEngine.formatMinute(b.minuteOfDay)) · \(b.channel.label) · \(Int(b.hrBpm.rounded())) ppm (\(b.steps) pasos)"
-                                    } ?? "Toca o desliza sobre las barras para inspeccionar cada bloque de 5 min")
-                                        .font(ImprovingFont.caption(11.5))
-                                        .monospacedDigit()
-                                        .foregroundColor(inspectedBin != nil ? BevelColors.textPrimary : BevelColors.textMuted)
+
+                                    if let sel = inspectedSample {
+                                        let b = sel.rawBin
+                                        HStack(spacing: 6) {
+                                            Text(AutonomicDeepInsightsEngine.formatMinute(sel.minuteOfDay))
+                                                .font(ImprovingFont.caption(11.5))
+                                                .fontWeight(.bold)
+                                                .monospacedDigit()
+                                                .foregroundColor(BevelColors.textPrimary)
+                                            Text("·")
+                                                .foregroundColor(BevelColors.textMuted)
+                                            Text("M \(Int(sel.mentalValue.rounded()))")
+                                                .font(ImprovingFont.caption(11.5))
+                                                .fontWeight(.bold)
+                                                .monospacedDigit()
+                                                .foregroundColor(Self.mentalViolet)
+                                            Text("F \(Int(sel.physicalValue.rounded()))")
+                                                .font(ImprovingFont.caption(11.5))
+                                                .fontWeight(.bold)
+                                                .monospacedDigit()
+                                                .foregroundColor(Self.physicalCoral)
+                                            Text("· \(Int(b.hrBpm.rounded())) ppm · \(b.steps) p.")
+                                                .font(ImprovingFont.caption(11))
+                                                .monospacedDigit()
+                                                .foregroundColor(BevelColors.textSecondary)
+                                                .lineLimit(1)
+                                        }
+                                    } else {
+                                        Text("Desliza el dedo sobre las curvas para inspeccionar cada franja")
+                                            .font(ImprovingFont.caption(11.5))
+                                            .foregroundColor(BevelColors.textMuted)
+                                    }
                                 }
-                                Spacer()
+                                Spacer(minLength: 4)
+                                if inspectedSample != nil {
+                                    Button {
+                                        inspectedSample = nil
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.system(size: 16))
+                                            .foregroundColor(BevelColors.textMuted)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                             }
 
                             if hasData {
-                                MentalPhysicalTimelineChart(bins: report.bins, inspectedBin: $inspectedBin)
-                                    .frame(height: 138)
+                                // Interactive 1-tap channel focus strip
+                                HStack(spacing: 6) {
+                                    ForEach(MentalPhysicalChartFilter.allCases) { f in
+                                        let selected = chartFilter == f
+                                        let pillAccent: Color = {
+                                            switch f {
+                                            case .both: return BevelColors.textPrimary
+                                            case .mental: return Self.mentalViolet
+                                            case .physical: return Self.physicalCoral
+                                            }
+                                        }()
+                                        Button {
+                                            AppHaptics.selection()
+                                            withAnimation(.spring(response: 0.26, dampingFraction: 0.85)) {
+                                                chartFilter = f
+                                            }
+                                        } label: {
+                                            HStack(spacing: 5) {
+                                                if f == .mental {
+                                                    Circle().fill(Self.mentalViolet).frame(width: 6, height: 6)
+                                                } else if f == .physical {
+                                                    Circle().fill(Self.physicalCoral).frame(width: 6, height: 6)
+                                                }
+                                                Text(f.rawValue)
+                                                    .font(ImprovingFont.caption(11.5))
+                                                    .fontWeight(selected ? .bold : .semibold)
+                                            }
+                                            .foregroundColor(selected ? (f == .both ? BevelColors.canvas : .white) : BevelColors.textSecondary)
+                                            .padding(.horizontal, 11)
+                                            .padding(.vertical, 5.5)
+                                            .background(
+                                                Capsule().fill(selected ? pillAccent : BevelColors.cardSubtle)
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    Spacer()
+                                }
+
+                                MentalPhysicalTimelineChart(
+                                    samples: curveSamples,
+                                    peaks: report.peaks,
+                                    filter: chartFilter,
+                                    sleepWindowMinutes: store.sleepWindowMinutes,
+                                    workoutWindows: workoutOverlays,
+                                    inspectedSample: $inspectedSample
+                                )
+                                .padding(.top, (store.sleepWindowMinutes != nil || !workoutOverlays.isEmpty) ? 14 : 2)
 
                                 HStack(spacing: 14) {
-                                    legendDot(color: Self.mentalViolet, label: "Mental (quieto)")
-                                    legendDot(color: Self.physicalCoral, label: "Físico (mov.)")
-                                    legendDot(color: BevelColors.tealLow, label: "Calma")
-                                    legendDot(color: BevelColors.periwinkleStart.opacity(0.7), label: "Sueño")
+                                    legendLine(color: Self.mentalViolet, label: "Estrés mental")
+                                    legendLine(color: Self.physicalCoral, label: "Carga física")
+                                    if store.sleepWindowMinutes != nil {
+                                        legendDot(color: Color(hex: 0x7A90EE), label: "Sueño")
+                                    }
+                                    Spacer(minLength: 0)
                                 }
                             } else {
                                 Text("Aún no hay suficientes mediciones intradía en esta fecha para separar estrés mental de carga física.")
@@ -789,6 +955,17 @@ struct EstresMentalFisicoScreen: View {
         .background(BevelColors.canvas)
     }
 
+    private func legendLine(color: Color, label: String) -> some View {
+        HStack(spacing: 5) {
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(color)
+                .frame(width: 14, height: 3)
+            Text(label)
+                .font(ImprovingFont.caption(11))
+                .foregroundColor(BevelColors.textSecondary)
+        }
+    }
+
     private func legendDot(color: Color, label: String) -> some View {
         HStack(spacing: 4.5) {
             Circle().fill(color).frame(width: 7, height: 7)
@@ -800,51 +977,299 @@ struct EstresMentalFisicoScreen: View {
 }
 
 private struct MentalPhysicalTimelineChart: View {
-    let bins: [MentalPhysicalStressBin]
-    @Binding var inspectedBin: MentalPhysicalStressBin?
+    let samples: [MentalPhysicalCurveSample]
+    let peaks: [NonMetabolicStressPeak]
+    let filter: MentalPhysicalChartFilter
+    var sleepWindowMinutes: ClosedRange<Int>? = nil
+    var workoutWindows: [TimelineWorkoutOverlay] = []
+    @Binding var inspectedSample: MentalPhysicalCurveSample?
 
     private static let mentalViolet = Color(hex: 0x8B7BFF)
+    private static let mentalVioletBright = Color(hex: 0xA89BFF)
     private static let physicalCoral = Color(hex: 0xF97316)
+    private static let physicalAmber = Color(hex: 0xFB923C)
 
     var body: some View {
+        let maxMental = Int((samples.map(\.mentalValue).max() ?? 0).rounded())
+        let maxPhysical = Int((samples.map(\.physicalValue).max() ?? 0).rounded())
+        let showDualLanes = (filter == .both)
+        let totalHeight: CGFloat = showDualLanes ? 196 : 162
+        let laneGap: CGFloat = showDualLanes ? 16 : 0
+
         VStack(spacing: 6) {
             GeometryReader { geo in
-                let w = geo.size.width
+                let axisW: CGFloat = 24
+                let plotW = max(geo.size.width - axisW - 4, 40)
                 let h = geo.size.height
+                let topPad: CGFloat = 6
+                let botPad: CGFloat = 4
+                let usableH = max(h - topPad - botPad, 40)
 
-                Canvas { ctx, size in
-                    let barW = max(size.width / 288.0, 1.5)
-                    for b in bins {
-                        let x = (CGFloat(b.minuteOfDay) / 1440.0) * size.width
-                        let barH = max(4, CGFloat(min(max(b.intensity, 6), 100) / 100.0) * (size.height - 6))
-                        let rect = CGRect(x: x, y: size.height - barH, width: max(barW, 2.2), height: barH)
-                        let color: Color = switch b.channel {
-                        case .mental: Self.mentalViolet
-                        case .physical: Self.physicalCoral
-                        case .calm: BevelColors.tealLow.opacity(0.62)
-                        case .sleep: BevelColors.periwinkleStart.opacity(0.35)
+                // Non-overlapping vertical bands when showing BOTH curves simultaneously:
+                // Upper lane = Mental (0...100), Lower lane = Physical (0...100) — ZERO crossings!
+                let singleLaneH = usableH
+                let halfLaneH = max((usableH - laneGap) / 2.0, 36)
+                let mentalRect = CGRect(x: 0, y: topPad, width: plotW, height: showDualLanes ? halfLaneH : singleLaneH)
+                let physicalRect = CGRect(
+                    x: 0,
+                    y: showDualLanes ? (topPad + halfLaneH + laneGap) : topPad,
+                    width: plotW,
+                    height: showDualLanes ? halfLaneH : singleLaneH
+                )
+
+                let xForMinute: (Int) -> CGFloat = { m in
+                    CGFloat(min(max(m, 0), 1439)) / 1440.0 * plotW
+                }
+                let yInRect: (Double, CGRect) -> CGFloat = { val, rect in
+                    let innerTop = rect.minY + 14 // leave clean headroom for lane micro-header
+                    let innerH = max(rect.height - 16, 18)
+                    let frac = min(max(val / 100.0, 0), 1)
+                    return innerTop + innerH * (1.0 - CGFloat(frac))
+                }
+
+                ZStack(alignment: .topLeading) {
+                    Canvas { ctx, _ in
+                        // 1. Continuous sleep band spanning across both lanes so timing stays 100% aligned
+                        if let sw = sleepWindowMinutes {
+                            let sx1 = xForMinute(sw.lowerBound)
+                            let sx2 = xForMinute(sw.upperBound)
+                            if sx2 > sx1 {
+                                ctx.fill(
+                                    Path(CGRect(x: sx1, y: topPad, width: sx2 - sx1, height: usableH)),
+                                    with: .color(Color(hex: 0x3D4C7A, alpha: 0.22))
+                                )
+                                var topBar = Path()
+                                topBar.move(to: CGPoint(x: sx1, y: topPad))
+                                topBar.addLine(to: CGPoint(x: sx2, y: topPad))
+                                ctx.stroke(topBar, with: .color(Color(hex: 0x7A90EE).opacity(0.85)), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                            }
                         }
-                        let isSelected = inspectedBin?.minuteOfDay == b.minuteOfDay
-                        ctx.fill(
-                            Path(roundedRect: rect, cornerRadius: 1.5),
-                            with: .color(isSelected ? Color.white : color)
-                        )
+
+                        // 2. Recorded workout bands (full height faint cue, stronger on physical lane)
+                        for wk in workoutWindows {
+                            let wx1 = xForMinute(wk.rangeMinutes.lowerBound)
+                            let wx2 = max(xForMinute(wk.rangeMinutes.upperBound), wx1 + 4)
+                            if filter != .mental {
+                                ctx.fill(
+                                    Path(CGRect(x: wx1, y: physicalRect.minY, width: wx2 - wx1, height: physicalRect.height)),
+                                    with: .color(Self.physicalCoral.opacity(0.12))
+                                )
+                                var topWkBar = Path()
+                                topWkBar.move(to: CGPoint(x: wx1, y: topPad))
+                                topWkBar.addLine(to: CGPoint(x: wx2, y: topPad))
+                                ctx.stroke(topWkBar, with: .color(Self.physicalCoral.opacity(0.85)), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                            }
+                        }
+
+                        // Helper: draw clean grid + smooth monotone curve inside a dedicated lane rect
+                        func drawLane(
+                            rect: CGRect,
+                            valueOf: (MentalPhysicalCurveSample) -> Double,
+                            strokeColor: Color,
+                            fillTopColor: Color,
+                            gridLevels: [Double],
+                            markPeaks: Bool
+                        ) {
+                            let baseY = yInRect(0, rect)
+                            for lvl in gridLevels {
+                                let y = yInRect(lvl, rect)
+                                var gp = Path()
+                                gp.move(to: CGPoint(x: rect.minX, y: y))
+                                gp.addLine(to: CGPoint(x: rect.maxX, y: y))
+                                ctx.stroke(
+                                    gp,
+                                    with: .color(BevelColors.chartGridLine),
+                                    style: StrokeStyle(lineWidth: lvl == 0 ? 1.0 : 0.8, dash: lvl == 0 ? [] : [3, 4])
+                                )
+                            }
+
+                            guard samples.count >= 2 else {
+                                if let only = samples.first {
+                                    let pt = CGPoint(x: xForMinute(only.minuteOfDay), y: yInRect(valueOf(only), rect))
+                                    ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 3.5, y: pt.y - 3.5, width: 7, height: 7)), with: .color(strokeColor))
+                                }
+                                return
+                            }
+
+                            var runStart = 0
+                            while runStart < samples.count {
+                                var runEnd = runStart
+                                while runEnd + 1 < samples.count && (samples[runEnd + 1].minuteOfDay - samples[runEnd].minuteOfDay) <= 45 {
+                                    runEnd += 1
+                                }
+                                if runEnd > runStart {
+                                    let pts: [CGPoint] = (runStart...runEnd).map { idx in
+                                        CGPoint(x: xForMinute(samples[idx].minuteOfDay), y: yInRect(valueOf(samples[idx]), rect))
+                                    }
+                                    var linePath = Path()
+                                    var fillPath = Path()
+                                    linePath.move(to: pts[0])
+                                    fillPath.move(to: CGPoint(x: pts[0].x, y: baseY))
+                                    fillPath.addLine(to: pts[0])
+
+                                    for i in 1..<pts.count {
+                                        let prev = pts[i - 1]
+                                        let curr = pts[i]
+                                        let midX = (prev.x + curr.x) * 0.5
+                                        let c1 = CGPoint(x: midX, y: prev.y)
+                                        let c2 = CGPoint(x: midX, y: curr.y)
+                                        linePath.addCurve(to: curr, control1: c1, control2: c2)
+                                        fillPath.addCurve(to: curr, control1: c1, control2: c2)
+                                    }
+
+                                    fillPath.addLine(to: CGPoint(x: pts[pts.count - 1].x, y: baseY))
+                                    fillPath.closeSubpath()
+
+                                    ctx.fill(
+                                        fillPath,
+                                        with: .linearGradient(
+                                            Gradient(colors: [fillTopColor.opacity(0.28), fillTopColor.opacity(0.02)]),
+                                            startPoint: CGPoint(x: 0, y: rect.minY + 12),
+                                            endPoint: CGPoint(x: 0, y: baseY)
+                                        )
+                                    )
+                                    ctx.stroke(
+                                        linePath,
+                                        with: .color(strokeColor),
+                                        style: StrokeStyle(lineWidth: showDualLanes ? 2.1 : 2.4, lineCap: .round, lineJoin: .round)
+                                    )
+                                }
+                                runStart = runEnd + 1
+                            }
+
+                            if markPeaks {
+                                for pk in peaks {
+                                    let midM = (pk.startMinute + pk.endMinute) / 2
+                                    if let match = samples.min(by: { abs($0.minuteOfDay - midM) < abs($1.minuteOfDay - midM) }),
+                                       abs(match.minuteOfDay - midM) <= 20,
+                                       match.mentalValue >= 25 {
+                                        let px = xForMinute(match.minuteOfDay)
+                                        let py = yInRect(match.mentalValue, rect)
+                                        ctx.fill(Path(ellipseIn: CGRect(x: px - 5.5, y: py - 5.5, width: 11, height: 11)), with: .color(Self.mentalViolet.opacity(0.28)))
+                                        ctx.fill(Path(ellipseIn: CGRect(x: px - 3, y: py - 3, width: 6, height: 6)), with: .color(Self.mentalVioletBright))
+                                    }
+                                }
+                            }
+                        }
+
+                        let gridLvls: [Double] = showDualLanes ? [0, 50, 100] : [0, 25, 50, 75, 100]
+                        if filter != .physical {
+                            drawLane(
+                                rect: mentalRect,
+                                valueOf: { $0.mentalValue },
+                                strokeColor: Self.mentalViolet,
+                                fillTopColor: Self.mentalVioletBright,
+                                gridLevels: gridLvls,
+                                markPeaks: true
+                            )
+                        }
+                        if filter != .mental {
+                            drawLane(
+                                rect: physicalRect,
+                                valueOf: { $0.physicalValue },
+                                strokeColor: Self.physicalCoral,
+                                fillTopColor: Self.physicalAmber,
+                                gridLevels: gridLvls,
+                                markPeaks: false
+                            )
+                        }
+
+                        // 3. Synchronized vertical scrubber rule crossing BOTH lanes at once with dual live dots
+                        if let sel = inspectedSample {
+                            let sx = xForMinute(sel.minuteOfDay)
+                            var vp = Path()
+                            vp.move(to: CGPoint(x: sx, y: topPad))
+                            vp.addLine(to: CGPoint(x: sx, y: topPad + usableH))
+                            ctx.stroke(
+                                vp,
+                                with: .color(BevelColors.textPrimary.opacity(0.38)),
+                                style: StrokeStyle(lineWidth: 1.2, dash: [4, 3])
+                            )
+
+                            if filter != .physical {
+                                let my = yInRect(sel.mentalValue, mentalRect)
+                                ctx.fill(Path(ellipseIn: CGRect(x: sx - 5, y: my - 5, width: 10, height: 10)), with: .color(BevelColors.card))
+                                ctx.stroke(Path(ellipseIn: CGRect(x: sx - 5, y: my - 5, width: 10, height: 10)), with: .color(Self.mentalViolet), lineWidth: 2.2)
+                            }
+                            if filter != .mental {
+                                let py = yInRect(sel.physicalValue, physicalRect)
+                                ctx.fill(Path(ellipseIn: CGRect(x: sx - 5, y: py - 5, width: 10, height: 10)), with: .color(BevelColors.card))
+                                ctx.stroke(Path(ellipseIn: CGRect(x: sx - 5, y: py - 5, width: 10, height: 10)), with: .color(Self.physicalCoral), lineWidth: 2.2)
+                            }
+                        }
+                    }
+
+                    // Inline micro lane headers (makes each curve unmistakable at a glance with zero clutter)
+                    if filter != .physical {
+                        HStack(spacing: 4) {
+                            Circle().fill(Self.mentalViolet).frame(width: 6, height: 6)
+                            Text("Mental")
+                                .font(ImprovingFont.microLabel(9.5))
+                                .foregroundColor(Self.mentalVioletBright)
+                            Text("máx \(maxMental)")
+                                .font(ImprovingFont.microLabel(9))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textMuted)
+                        }
+                        .offset(x: 2, y: mentalRect.minY)
+                    }
+
+                    if filter != .mental {
+                        HStack(spacing: 4) {
+                            Circle().fill(Self.physicalCoral).frame(width: 6, height: 6)
+                            Text("Físico")
+                                .font(ImprovingFont.microLabel(9.5))
+                                .foregroundColor(Self.physicalAmber)
+                            Text("máx \(maxPhysical)")
+                                .font(ImprovingFont.microLabel(9))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textMuted)
+                        }
+                        .offset(x: 2, y: physicalRect.minY)
+                    }
+
+                    // Right-side Y-axis numeric labels aligned per lane
+                    if filter != .physical {
+                        laneYAxis(rect: mentalRect, compact: showDualLanes)
+                            .offset(x: plotW + 4, y: 0)
+                    }
+                    if filter != .mental {
+                        laneYAxis(rect: physicalRect, compact: showDualLanes)
+                            .offset(x: plotW + 4, y: 0)
+                    }
+
+                    // Top context icons (Sleep & Workouts aligned with the bands)
+                    if let sw = sleepWindowMinutes {
+                        let midX = (xForMinute(sw.lowerBound) + xForMinute(sw.upperBound)) / 2
+                        Image(systemName: "moon.stars.fill")
+                            .font(.system(size: 11))
+                            .foregroundColor(Color(hex: 0x8EA0F8))
+                            .position(x: min(max(midX, 14), plotW - 14), y: -7)
+                    }
+                    if filter != .mental {
+                        ForEach(workoutWindows) { wk in
+                            let midX = (xForMinute(wk.rangeMinutes.lowerBound) + xForMinute(wk.rangeMinutes.upperBound)) / 2
+                            Image(systemName: wk.sfSymbol)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundColor(Self.physicalCoral)
+                                .position(x: min(max(midX, 14), plotW - 14), y: -7)
+                        }
                     }
                 }
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
-                            let frac = min(max(value.location.x / max(w, 1), 0), 1)
+                            let frac = min(max(value.location.x / max(plotW, 1), 0), 1)
                             let targetMod = Int((frac * 1440.0).rounded())
-                            if let nearest = bins.min(by: { abs($0.minuteOfDay - targetMod) < abs($1.minuteOfDay - targetMod) }),
+                            if let nearest = samples.min(by: { abs($0.minuteOfDay - targetMod) < abs($1.minuteOfDay - targetMod) }),
                                abs(nearest.minuteOfDay - targetMod) <= 25 {
-                                inspectedBin = nearest
+                                inspectedSample = nearest
                             }
                         }
                 )
-                .frame(width: w, height: h)
             }
+            .frame(height: totalHeight)
 
             HStack {
                 Text("00:00")
@@ -857,10 +1282,29 @@ private struct MentalPhysicalTimelineChart: View {
                 Spacer()
                 Text("24:00")
             }
+            .padding(.trailing, 28)
             .font(ImprovingFont.microLabel(9.5))
             .monospacedDigit()
             .foregroundColor(BevelColors.textMuted)
         }
+    }
+
+    @ViewBuilder
+    private func laneYAxis(rect: CGRect, compact: Bool) -> some View {
+        let topY = rect.minY + 14
+        let height = max(rect.height - 16, 18)
+        VStack {
+            Text("100")
+            Spacer()
+            Text("50")
+            Spacer()
+            Text("0")
+        }
+        .font(ImprovingFont.microLabel(compact ? 8.5 : 9))
+        .monospacedDigit()
+        .foregroundColor(BevelColors.textMuted)
+        .frame(width: 22, height: height, alignment: .trailing)
+        .offset(y: topY)
     }
 }
 
