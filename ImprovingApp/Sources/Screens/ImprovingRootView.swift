@@ -154,6 +154,10 @@ struct ImprovingRootView: View {
                                     cardioRoute = .vo2Max
                                     push(.cardioMetricDetail)
                                 },
+                                onOpenCardioMetric: { c in
+                                    cardioRoute = c
+                                    push(.cardioMetricDetail)
+                                },
                                 onNavigate: { push($0) }
                             )
                             .toolbar(.hidden, for: .navigationBar)
@@ -481,6 +485,13 @@ struct ImprovingRootView: View {
                 store: store,
                 kind: store.selectedBodyMetric,
                 onBack: { pop() }
+            )
+        case .bioLongevityMetricDetail:
+            BioLongevityMetricDetailScreen(
+                store: store,
+                kind: store.selectedBioLongevityMetric,
+                onBack: { pop() },
+                onOpenSleepDetail: { push(.suenoDetail) }
             )
         case .weeklyReview:
             WeeklyReviewScreen(

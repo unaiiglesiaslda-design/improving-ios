@@ -1,50 +1,5 @@
 import SwiftUI
 
-private enum DiarioRowKind {
-    case triState(id: String)
-    case moodPicker
-    case hydrationLink
-}
-
-private struct DiarioEntrySpec: Identifiable {
-    let id: String
-    let emoji: String
-    let title: String
-    let kind: DiarioRowKind
-}
-
-private let dayEntries: [DiarioEntrySpec] = [
-    DiarioEntrySpec(id: "fish_oil", emoji: "💊", title: "Aceite de pescado", kind: .triState(id: "fish_oil")),
-    DiarioEntrySpec(id: "sexual_activity", emoji: "❣️", title: "Actividad sexual", kind: .triState(id: "sexual_activity")),
-    DiarioEntrySpec(id: "alcohol", emoji: "🍷", title: "Alcohol", kind: .triState(id: "alcohol")),
-    DiarioEntrySpec(id: "ashwagandha", emoji: "💊", title: "Ashwagandha", kind: .triState(id: "ashwagandha")),
-    DiarioEntrySpec(id: "added_sugar", emoji: "🍬", title: "Azúcar añadido", kind: .triState(id: "added_sugar")),
-    DiarioEntrySpec(id: "caffeine", emoji: "☕", title: "Cafeína", kind: .triState(id: "caffeine")),
-    DiarioEntrySpec(id: "creatine", emoji: "💊", title: "Creatina", kind: .triState(id: "creatine")),
-    DiarioEntrySpec(id: "turmeric", emoji: "🫚", title: "Cúrcuma", kind: .triState(id: "turmeric")),
-    DiarioEntrySpec(id: "low_carb", emoji: "🥖", title: "Dieta baja en carbohidratos", kind: .triState(id: "low_carb")),
-    DiarioEntrySpec(id: "keto", emoji: "🥑", title: "Dieta keto", kind: .triState(id: "keto")),
-    DiarioEntrySpec(id: "illness", emoji: "😷", title: "Enfermedad", kind: .triState(id: "illness")),
-    DiarioEntrySpec(id: "mood", emoji: "😊", title: "Estado de ánimo diario", kind: .moodPicker),
-    DiarioEntrySpec(id: "fever", emoji: "🤒", title: "Fiebre", kind: .triState(id: "fever")),
-    DiarioEntrySpec(id: "physio", emoji: "🚶", title: "Fisioterapia", kind: .triState(id: "physio")),
-    DiarioEntrySpec(id: "hydration", emoji: "💧", title: "Hidratación", kind: .hydrationLink),
-    DiarioEntrySpec(id: "injury", emoji: "🩹", title: "Lesión", kind: .triState(id: "injury")),
-    DiarioEntrySpec(id: "morning_sun", emoji: "☀️", title: "Luz del sol por la mañana", kind: .triState(id: "morning_sun")),
-    DiarioEntrySpec(id: "dairy", emoji: "🥛", title: "Lácteos", kind: .triState(id: "dairy")),
-    DiarioEntrySpec(id: "magnesium", emoji: "💊", title: "Magnesio", kind: .triState(id: "magnesium")),
-    DiarioEntrySpec(id: "pain_meds", emoji: "℞", title: "Medicación para el dolor", kind: .triState(id: "pain_meds")),
-    DiarioEntrySpec(id: "probiotic", emoji: "🦠", title: "Probiótico", kind: .triState(id: "probiotic")),
-]
-
-private let nightEntries: [DiarioEntrySpec] = [
-    DiarioEntrySpec(id: "shared_bed", emoji: "🛏️", title: "Cama compartida", kind: .triState(id: "shared_bed")),
-    DiarioEntrySpec(id: "late_meal", emoji: "🍽️", title: "Comer tarde", kind: .triState(id: "late_meal")),
-    DiarioEntrySpec(id: "device_bed", emoji: "📱", title: "Dispositivo en la cama", kind: .triState(id: "device_bed")),
-    DiarioEntrySpec(id: "sleep_interrupt", emoji: "🥱", title: "Interrupción del sueño", kind: .triState(id: "sleep_interrupt")),
-    DiarioEntrySpec(id: "reading_bed", emoji: "📖", title: "Lectura en la cama", kind: .triState(id: "reading_bed")),
-]
-
 private struct AutoDiarioRow: Identifiable {
     let id: String
     let emoji: String
@@ -71,25 +26,23 @@ struct DiarioScreen: View {
     @State private var carouselVisibleOffset: Int? = nil
     @State private var scrollToTodayTrigger: Int = 0
     @State private var calendarDayToken: Int = 0
+    @State private var collapsedSections: Set<String> = ["auto_legacy"]
     @FocusState private var isNoteFocused: Bool
 
     var body: some View {
-        // STRICT RULE: Every manual checkbox starts UNSET (center —) unless the user actively chooses ✓ or ✕!
-        let dayMap = store.journalCheckinsByDate[store.selectedDateIso] ?? [:]
+        // STRICT RULE: Every manual checkbox starts UNSET (center —) unless auto-tracked from real sensor data or actively chosen!
         let moodOpt = store.journalMoodByDate[store.selectedDateIso]
         let moodLabels = ["Agotado", "Bajo", "Normal", "Bien", "Excelente"]
         let moodText = moodOpt.map { moodLabels[max(0, min(4, $0 - 1))] } ?? "Sin seleccionar"
         let waterMl = store.totalHydrationTodayMl
         let curSummary = store.currentDaySummary
 
-        let visibleDayEntries: [DiarioEntrySpec] = dayEntries.filter { !store.isHabitHidden($0.id) }
-            + store.customJournalHabits.filter { !$0.isNightHabit && !store.isHabitHidden($0.id) }.map {
-                DiarioEntrySpec(id: $0.id, emoji: $0.emoji, title: $0.title, kind: .triState(id: $0.id))
-            }
-        let visibleNightEntries: [DiarioEntrySpec] = nightEntries.filter { !store.isHabitHidden($0.id) }
-            + store.customJournalHabits.filter { $0.isNightHabit && !store.isHabitHidden($0.id) }.map {
-                DiarioEntrySpec(id: $0.id, emoji: $0.emoji, title: $0.title, kind: .triState(id: $0.id))
-            }
+        let activeItems = store.activeJournalCatalogItems
+        let activeBySection: [(section: JournalSectionKind, items: [JournalCatalogItem])] = JournalSectionKind.displaySections.compactMap { sec in
+            let list = activeItems.filter { $0.section == sec }
+            return list.isEmpty ? nil : (sec, list)
+        }
+        let visibleCustomHabits = store.customJournalHabits.filter { !store.isHabitHidden($0.id) }
 
         let autoRows: [AutoDiarioRow] = [
             AutoDiarioRow(id: "a_steps", emoji: "👟", title: "10.000+ pasos", state: store.automaticHabitState(id: "a_steps", day: curSummary)),
@@ -347,9 +300,6 @@ struct DiarioScreen: View {
                     // Valoración IA del Diario con contexto total (Diario + Nutrición + Analíticas + Biometría + Clima)
                     LiveAiCoachingCard(section: .diario, store: store)
 
-                    // Gemelo Fisiológico Personal + Simulador interactivo «¿Qué pasa mañana si…?»
-                    PersonalTwinAndSimulatorCard(store: store)
-
                     // Nota del día (Leída por tu Coach IA para explicar VFC, sueño y recuperación!)
                     BevelCard(cornerRadius: 18) {
                         VStack(alignment: .leading, spacing: 9) {
@@ -407,163 +357,285 @@ struct DiarioScreen: View {
                     CaffeineWindowCard(store: store, onAskCoach: store.isAIEnabled ? { onNavigate(.askBevel) } : nil)
 
                     HStack {
-                        Text("Marca tus hábitos activos (\(store.requiredManualCountForCompletion) para completar el día).")
+                        Text("\(activeItems.count + visibleCustomHabits.count) hábitos activos en \(activeBySection.count) apartados")
                             .font(ImprovingFont.caption(12))
                             .foregroundColor(BevelColors.textSecondary)
                         Spacer()
-                        Button("Personalizar") {
+                        Button {
+                            AppHaptics.selection()
                             showCustomizeSheet = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "slider.horizontal.3")
+                                    .font(.system(size: 11, weight: .bold))
+                                Text("Personalizar")
+                                    .font(ImprovingFont.caption(12))
+                                    .fontWeight(.semibold)
+                            }
+                            .foregroundColor(BevelColors.skyBlue)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(BevelColors.skySoftBg))
                         }
-                        .font(ImprovingFont.caption(12))
-                        .fontWeight(.semibold)
-                        .foregroundColor(BevelColors.skyBlue)
+                        .buttonStyle(.plain)
                     }
+                    .padding(.top, 2)
 
-                    Text("Día")
-                        .font(ImprovingFont.body(14))
-                        .foregroundColor(BevelColors.textSecondary)
-                        .padding(.top, 2)
+                    // Sectioned Active Diario Habits (grouped cleanly by category!)
+                    ForEach(activeBySection, id: \.section.id) { group in
+                        let sec = group.section
+                        let secKey = sec.rawValue
+                        let isCollapsed = collapsedSections.contains(secKey)
+                        let completedInSec = group.items.reduce(0) { acc, item in
+                            if item.isMoodSpecial { return acc + (moodOpt != nil ? 1 : 0) }
+                            if item.isHydrationSpecial { return acc + (waterMl > 0 ? 1 : 0) }
+                            return acc + (store.effectiveJournalHabitState(id: item.id, for: store.selectedDateIso).state != .unset ? 1 : 0)
+                        }
 
-                    ForEach(visibleDayEntries) { entry in
-                        switch entry.kind {
-                        case .triState(let hid):
-                            triStateRow(
-                                habitId: hid,
-                                emoji: entry.emoji,
-                                title: entry.title,
-                                state: dayMap[hid] ?? .unset,
-                                eventTime: store.journalEventTime(habitId: hid),
-                                onSelect: { next in
-                                    if isNoteFocused { isNoteFocused = false }
-                                    var tx = Transaction()
-                                    tx.disablesAnimations = true
-                                    withTransaction(tx) {
-                                        store.setJournalCheck(habitId: hid, state: next)
-                                    }
-                                },
-                                onTapTime: {
-                                    editingTimeTarget = DiarioTimeEditTarget(id: hid, emoji: entry.emoji, title: entry.title)
-                                }
-                            )
-                        case .hydrationLink:
+                        VStack(alignment: .leading, spacing: 8) {
                             Button {
-                                store.selectedNutrientKey = "Hidratación"
-                                onNavigate(.nutrientDetail)
+                                AppHaptics.selection()
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                                    if isCollapsed {
+                                        collapsedSections.remove(secKey)
+                                    } else {
+                                        collapsedSections.insert(secKey)
+                                    }
+                                }
                             } label: {
-                                BevelCard(cornerRadius: 16) {
-                                    HStack(spacing: 10) {
-                                        Text(entry.emoji).font(.system(size: 18))
-                                        Text(entry.title)
-                                            .font(ImprovingFont.cardTitle(14.5))
-                                            .foregroundColor(BevelColors.textPrimary)
-                                        Spacer()
-                                        Text(waterMl > 0 ? String(format: "%.0f ml", waterMl) : "Sin registrar")
-                                            .font(ImprovingFont.cardTitle(13.5))
-                                            .monospacedDigit()
-                                            .foregroundColor(waterMl >= 2000 ? BevelColors.greenPrimary : BevelColors.textSecondary)
-                                        Image(systemName: "arrow.right")
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundColor(BevelColors.textSecondary)
-                                            .frame(width: 34, height: 34)
-                                            .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
-                                            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
+                                HStack(spacing: 8) {
+                                    Image(systemName: sec.systemIcon)
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundColor(BevelColors.periwinkleStart)
+                                        .frame(width: 24, height: 24)
+                                        .background(Circle().fill(BevelColors.periwinkleStart.opacity(0.14)))
+                                    Text(sec.rawValue)
+                                        .font(ImprovingFont.cardTitle(15))
+                                        .foregroundColor(BevelColors.textPrimary)
+                                    if sec == .sleepHabits {
+                                        Text("· \(nightRangeLabel)")
+                                            .font(ImprovingFont.caption(11.5))
+                                            .foregroundColor(BevelColors.textMuted)
+                                            .lineLimit(1)
                                     }
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 9)
-                                }
-                            }
-                        case .moodPicker:
-                            Button { showMoodSheet = true } label: {
-                                BevelCard(cornerRadius: 16) {
-                                    HStack(spacing: 12) {
-                                        Text(entry.emoji).font(.system(size: 18))
-                                        Text(entry.title)
-                                            .font(ImprovingFont.cardTitle(14.5))
-                                            .foregroundColor(BevelColors.textPrimary)
-                                        Spacer()
-                                        Text(moodText)
-                                            .font(ImprovingFont.body(13.5))
-                                            .foregroundColor(moodOpt != nil ? BevelColors.textPrimary : BevelColors.textMuted)
-                                        Image(systemName: "arrow.right")
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundColor(BevelColors.textSecondary)
-                                            .frame(width: 34, height: 34)
-                                            .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
-                                            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
-                                    }
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 10)
-                                }
-                            }
-                        }
-                    }
-
-                    // Noche Section (ALL start .unset!)
-                    HStack {
-                        Text("Noche")
-                            .font(ImprovingFont.body(14))
-                            .foregroundColor(BevelColors.textSecondary)
-                        Spacer()
-                        Text(nightRangeLabel)
-                            .font(ImprovingFont.caption(13))
-                            .foregroundColor(BevelColors.textMuted)
-                    }
-                    .padding(.top, 12)
-
-                    ForEach(visibleNightEntries) { entry in
-                        if case .triState(let hid) = entry.kind {
-                            triStateRow(
-                                habitId: hid,
-                                emoji: entry.emoji,
-                                title: entry.title,
-                                state: dayMap[hid] ?? .unset,
-                                eventTime: store.journalEventTime(habitId: hid),
-                                onSelect: { next in
-                                    if isNoteFocused { isNoteFocused = false }
-                                    var tx = Transaction()
-                                    tx.disablesAnimations = true
-                                    withTransaction(tx) {
-                                        store.setJournalCheck(habitId: hid, state: next)
-                                    }
-                                },
-                                onTapTime: {
-                                    editingTimeTarget = DiarioTimeEditTarget(id: hid, emoji: entry.emoji, title: entry.title)
-                                }
-                            )
-                        }
-                    }
-
-                    // Automático Section (strictly grounded in real collected data)
-                    Text("Automático")
-                        .font(ImprovingFont.body(14))
-                        .foregroundColor(BevelColors.textSecondary)
-                        .padding(.top, 12)
-
-                    ForEach(autoRows) { row in
-                        BevelCard(cornerRadius: 16) {
-                            HStack(spacing: 12) {
-                                Text(row.emoji).font(.system(size: 18))
-                                Text(row.title)
-                                    .font(ImprovingFont.cardTitle(14.5))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                Spacer()
-                                if row.state == .unset {
-                                    Image(systemName: "minus.circle")
-                                        .font(.system(size: 20))
+                                    Spacer()
+                                    Text("\(completedInSec)/\(group.items.count)")
+                                        .font(ImprovingFont.caption(11))
+                                        .fontWeight(.bold)
+                                        .monospacedDigit()
+                                        .foregroundColor(completedInSec == group.items.count && completedInSec > 0 ? BevelColors.greenPrimary : BevelColors.textSecondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(Capsule().fill(completedInSec == group.items.count && completedInSec > 0 ? BevelColors.greenSoftBg : BevelColors.cardSubtle))
+                                    Image(systemName: isCollapsed ? "chevron.down" : "chevron.up")
+                                        .font(.system(size: 11, weight: .semibold))
                                         .foregroundColor(BevelColors.textMuted)
-                                } else {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: "sparkles")
-                                            .font(.system(size: 14))
-                                            .foregroundColor(row.state == .yes ? BevelColors.greenPrimary : BevelColors.coralHigh)
-                                        Image(systemName: row.state == .yes ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                            .font(.system(size: 22))
-                                            .foregroundColor(row.state == .yes ? BevelColors.greenPrimary : BevelColors.coralHigh)
+                                }
+                                .padding(.top, 8)
+                                .padding(.bottom, 2)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if !isCollapsed {
+                                ForEach(group.items) { item in
+                                    if item.isMoodSpecial {
+                                        Button { showMoodSheet = true } label: {
+                                            BevelCard(cornerRadius: 16) {
+                                                HStack(spacing: 12) {
+                                                    Text(item.emoji).font(.system(size: 18))
+                                                    Text(item.title)
+                                                        .font(ImprovingFont.cardTitle(14.5))
+                                                        .foregroundColor(BevelColors.textPrimary)
+                                                    Spacer()
+                                                    Text(moodText)
+                                                        .font(ImprovingFont.body(13.5))
+                                                        .foregroundColor(moodOpt != nil ? BevelColors.textPrimary : BevelColors.textMuted)
+                                                    Image(systemName: "arrow.right")
+                                                        .font(.system(size: 13, weight: .semibold))
+                                                        .foregroundColor(BevelColors.textSecondary)
+                                                        .frame(width: 34, height: 34)
+                                                        .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                                                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
+                                                }
+                                                .padding(.horizontal, 14)
+                                                .padding(.vertical, 10)
+                                            }
+                                        }
+                                        .buttonStyle(.plain)
+                                    } else if item.isHydrationSpecial {
+                                        Button {
+                                            store.selectedNutrientKey = "Hidratación"
+                                            onNavigate(.nutrientDetail)
+                                        } label: {
+                                            BevelCard(cornerRadius: 16) {
+                                                HStack(spacing: 10) {
+                                                    Text(item.emoji).font(.system(size: 18))
+                                                    Text(item.title)
+                                                        .font(ImprovingFont.cardTitle(14.5))
+                                                        .foregroundColor(BevelColors.textPrimary)
+                                                    Spacer()
+                                                    Text(waterMl > 0 ? String(format: "%.0f ml", waterMl) : "Sin registrar")
+                                                        .font(ImprovingFont.cardTitle(13.5))
+                                                        .monospacedDigit()
+                                                        .foregroundColor(waterMl >= 2000 ? BevelColors.greenPrimary : BevelColors.textSecondary)
+                                                    Image(systemName: "arrow.right")
+                                                        .font(.system(size: 13, weight: .semibold))
+                                                        .foregroundColor(BevelColors.textSecondary)
+                                                        .frame(width: 34, height: 34)
+                                                        .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                                                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
+                                                }
+                                                .padding(.horizontal, 14)
+                                                .padding(.vertical, 9)
+                                            }
+                                        }
+                                        .buttonStyle(.plain)
+                                    } else {
+                                        let eff = store.effectiveJournalHabitState(id: item.id, for: store.selectedDateIso)
+                                        triStateRow(
+                                            habitId: item.id,
+                                            emoji: item.emoji,
+                                            title: item.title,
+                                            state: eff.state,
+                                            isAutoDetected: eff.isAuto,
+                                            eventTime: store.journalEventTime(habitId: item.id),
+                                            onSelect: { next in
+                                                if isNoteFocused { isNoteFocused = false }
+                                                var tx = Transaction()
+                                                tx.disablesAnimations = true
+                                                withTransaction(tx) {
+                                                    store.setJournalCheck(habitId: item.id, state: next)
+                                                }
+                                            },
+                                            onTapTime: {
+                                                editingTimeTarget = DiarioTimeEditTarget(id: item.id, emoji: item.emoji, title: item.title)
+                                            }
+                                        )
                                     }
                                 }
                             }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 13)
+                        }
+                    }
+
+                    // Custom User Habits Section (if any)
+                    if !visibleCustomHabits.isEmpty {
+                        let isCustomCollapsed = collapsedSections.contains("custom_user")
+                        VStack(alignment: .leading, spacing: 8) {
+                            Button {
+                                AppHaptics.selection()
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                                    if isCustomCollapsed { collapsedSections.remove("custom_user") } else { collapsedSections.insert("custom_user") }
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "sparkles")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundColor(BevelColors.greenPrimary)
+                                        .frame(width: 24, height: 24)
+                                        .background(Circle().fill(BevelColors.greenSoftBg))
+                                    Text("Tus hábitos propios")
+                                        .font(ImprovingFont.cardTitle(15))
+                                        .foregroundColor(BevelColors.textPrimary)
+                                    Spacer()
+                                    Image(systemName: isCustomCollapsed ? "chevron.down" : "chevron.up")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(BevelColors.textMuted)
+                                }
+                                .padding(.top, 8)
+                            }
+                            .buttonStyle(.plain)
+
+                            if !isCustomCollapsed {
+                                ForEach(visibleCustomHabits) { custom in
+                                    let eff = store.effectiveJournalHabitState(id: custom.id, for: store.selectedDateIso)
+                                    triStateRow(
+                                        habitId: custom.id,
+                                        emoji: custom.emoji,
+                                        title: custom.title,
+                                        state: eff.state,
+                                        isAutoDetected: false,
+                                        eventTime: store.journalEventTime(habitId: custom.id),
+                                        onSelect: { next in
+                                            if isNoteFocused { isNoteFocused = false }
+                                            var tx = Transaction()
+                                            tx.disablesAnimations = true
+                                            withTransaction(tx) {
+                                                store.setJournalCheck(habitId: custom.id, state: next)
+                                            }
+                                        },
+                                        onTapTime: {
+                                            editingTimeTarget = DiarioTimeEditTarget(id: custom.id, emoji: custom.emoji, title: custom.title)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Automático Section (collapsible summary of Health / Watch auto-metrics)
+                    let autoCollapsed = collapsedSections.contains("auto_legacy")
+                    Button {
+                        AppHaptics.selection()
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                            if autoCollapsed { collapsedSections.remove("auto_legacy") } else { collapsedSections.insert("auto_legacy") }
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "applewatch.radiowaves.left.and.right")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(BevelColors.skyBlue)
+                                .frame(width: 24, height: 24)
+                                .background(Circle().fill(BevelColors.skySoftBg))
+                            Text("Automáticos (Salud y Reloj)")
+                                .font(ImprovingFont.cardTitle(15))
+                                .foregroundColor(BevelColors.textPrimary)
+                            Spacer()
+                            let yesAutoCount = autoRows.filter { $0.state == .yes }.count
+                            Text("\(yesAutoCount)/\(autoRows.count)")
+                                .font(ImprovingFont.caption(11))
+                                .fontWeight(.bold)
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.skyBlue)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(BevelColors.skySoftBg))
+                            Image(systemName: autoCollapsed ? "chevron.down" : "chevron.up")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(BevelColors.textMuted)
+                        }
+                        .padding(.top, 10)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if !autoCollapsed {
+                        ForEach(autoRows) { row in
+                            BevelCard(cornerRadius: 16) {
+                                HStack(spacing: 12) {
+                                    Text(row.emoji).font(.system(size: 18))
+                                    Text(row.title)
+                                        .font(ImprovingFont.cardTitle(14.5))
+                                        .foregroundColor(BevelColors.textPrimary)
+                                    Spacer()
+                                    if row.state == .unset {
+                                        Image(systemName: "minus.circle")
+                                            .font(.system(size: 20))
+                                            .foregroundColor(BevelColors.textMuted)
+                                    } else {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "sparkles")
+                                                .font(.system(size: 14))
+                                                .foregroundColor(row.state == .yes ? BevelColors.greenPrimary : BevelColors.coralHigh)
+                                            Image(systemName: row.state == .yes ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                                .font(.system(size: 22))
+                                                .foregroundColor(row.state == .yes ? BevelColors.greenPrimary : BevelColors.coralHigh)
+                                        }
+                                    }
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 13)
+                            }
                         }
                     }
                 }
@@ -667,6 +739,7 @@ struct DiarioScreen: View {
         emoji: String,
         title: String,
         state: JournalCheckState,
+        isAutoDetected: Bool = false,
         eventTime: String?,
         onSelect: @escaping (JournalCheckState) -> Void,
         onTapTime: @escaping () -> Void
@@ -683,6 +756,14 @@ struct DiarioScreen: View {
                                 .font(ImprovingFont.cardTitle(14.5))
                                 .foregroundColor(BevelColors.textPrimary)
                                 .lineLimit(1)
+                            if isAutoDetected {
+                                Text("AUTO")
+                                    .font(ImprovingFont.microLabel(8.5))
+                                    .foregroundColor(BevelColors.skyBlue)
+                                    .padding(.horizontal, 5.5)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(BevelColors.skySoftBg))
+                            }
                             if state == .yes, let spec = dosageSpec, let q = currentQuantity {
                                 Text(spec.formatValue(q))
                                     .font(ImprovingFont.caption(10.5))
@@ -1231,19 +1312,22 @@ struct JournalInsightsScreen: View {
     }
 }
 
-// MARK: - Personalizar Diario Sheet (Create Custom Habits + Hide Unused Habits + Nightly Reminder)
+// MARK: - Registro Diario Sectioned Catalog Picker (15 Sections, Search, AUTO Badges, Custom Habits & Reminder)
 
 private struct JournalCustomizeSheet: View {
     var store: ImprovingStore
     let onClose: () -> Void
 
+    @State private var searchText: String = ""
+    @State private var expandedSections: Set<String> = ["selected", JournalSectionKind.howYouFeel.rawValue, JournalSectionKind.popular.rawValue]
+    @State private var showSettingsAndCustom: Bool = false
     @State private var newEmoji: String = "⚡"
     @State private var newTitle: String = ""
     @State private var isNightSection: Bool = false
     @State private var pendingDeleteCustomHabit: CustomJournalHabit? = nil
 
     private let suggestedEmojis = ["💊", "😴", "📚", "🏋️", "⚽", "🧘", "☕", "🍵", "❄️", "🧠", "🩹", "⚡"]
-    private let quickIdeas = ["Siesta", "Entreno noche", "Exámenes", "Electrolitos", "Sauna / Baño frío", "Estudio intenso"]
+    private let quickIdeas = ["Estudio intenso", "Exámenes", "Sauna post-gym", "Estiramientos", "Magnesio noche"]
 
     private var reminderTimeBinding: Binding<Date> {
         Binding(
@@ -1263,220 +1347,426 @@ private struct JournalCustomizeSheet: View {
         )
     }
 
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    // 1. Nightly Reminder Toggle & Time Picker
-                    BevelCard(cornerRadius: 18) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Toggle(isOn: Binding(
-                                get: { store.notificationSettings.journalReminderEnabled },
-                                set: { val in
-                                    var cfg = store.notificationSettings
-                                    cfg.journalReminderEnabled = val
-                                    store.updateNotificationSettings(cfg, promptPermission: val)
-                                }
-                            )) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Recordatorio nocturno del Diario")
-                                        .font(ImprovingFont.cardTitle(14.5))
-                                        .foregroundColor(BevelColors.textPrimary)
-                                    Text("Solo te avisa si aún no has rellenado el día")
-                                        .font(ImprovingFont.caption(12))
-                                        .foregroundColor(BevelColors.textSecondary)
-                                }
-                            }
+    private func toggleSection(_ key: String) {
+        AppHaptics.selection()
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+            if expandedSections.contains(key) {
+                expandedSections.remove(key)
+            } else {
+                expandedSections.insert(key)
+            }
+        }
+    }
 
-                            if store.notificationSettings.journalReminderEnabled {
-                                Divider().background(BevelColors.divider)
-                                HStack {
-                                    Text("Hora del aviso")
-                                        .font(ImprovingFont.body(13.5))
-                                        .foregroundColor(BevelColors.textSecondary)
-                                    Spacer()
-                                    DatePicker("", selection: reminderTimeBinding, displayedComponents: .hourAndMinute)
-                                        .labelsHidden()
-                                }
-                            }
-                        }
-                        .padding(14)
-                    }
-
-                    // 2. Create Custom Habit
-                    BevelCard(cornerRadius: 18) {
-                        VStack(alignment: .leading, spacing: 11) {
-                            Text("CREAR HÁBITO PERSONALIZADO")
-                                .font(ImprovingFont.microLabel(11))
-                                .foregroundColor(BevelColors.greenPrimary)
-
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 8) {
-                                    ForEach(suggestedEmojis, id: \.self) { em in
-                                        Button {
-                                            newEmoji = em
-                                        } label: {
-                                            Text(em)
-                                                .font(.system(size: 18))
-                                                .frame(width: 36, height: 36)
-                                                .background(
-                                                    Circle().fill(newEmoji == em ? BevelColors.greenSoftBg : BevelColors.cardSubtle)
-                                                )
-                                                .overlay(
-                                                    Circle().strokeBorder(newEmoji == em ? BevelColors.greenPrimary : .clear, lineWidth: 1.4)
-                                                )
-                                        }
-                                    }
-                                }
-                            }
-
-                            HStack(spacing: 8) {
-                                TextField("✨", text: $newEmoji)
-                                    .font(.system(size: 18))
-                                    .multilineTextAlignment(.center)
-                                    .frame(width: 44)
-                                    .padding(.vertical, 9)
-                                    .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
-
-                                TextField("Ej: Siesta, Exámenes, Electrolitos…", text: $newTitle)
-                                    .font(ImprovingFont.body(14))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .padding(10)
-                                    .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
-                            }
-
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 6) {
-                                    ForEach(quickIdeas, id: \.self) { idea in
-                                        Button {
-                                            newTitle = idea
-                                        } label: {
-                                            Text("+ \(idea)")
-                                                .font(ImprovingFont.caption(11.5))
-                                                .foregroundColor(BevelColors.skyBlue)
-                                                .padding(.horizontal, 10)
-                                                .padding(.vertical, 5)
-                                                .background(Capsule().fill(BevelColors.skySoftBg))
-                                        }
-                                    }
-                                }
-                            }
-
-                            HStack {
-                                Picker("Sección", selection: $isNightSection) {
-                                    Text("Día").tag(false)
-                                    Text("Noche").tag(true)
-                                }
-                                .pickerStyle(.segmented)
-                                .frame(width: 150)
-
-                                Spacer()
-
-                                Button {
-                                    let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    guard !trimmed.isEmpty else { return }
-                                    store.addCustomJournalHabit(emoji: newEmoji, title: trimmed, isNightHabit: isNightSection)
-                                    newTitle = ""
-                                } label: {
-                                    Text("Añadir al Diario")
-                                        .font(ImprovingFont.caption(12.5))
-                                        .fontWeight(.bold)
-                                        .foregroundColor(.white)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 9)
-                                        .background(Capsule().fill(BevelColors.emeraldEnd))
-                                }
-                            }
-                        }
-                        .padding(14)
-                    }
-
-                    // 3. User's Custom Habits List
-                    if !store.customJournalHabits.isEmpty {
-                        Text("Tus hábitos propios (\(store.customJournalHabits.count))")
-                            .font(ImprovingFont.sectionTitle(17))
+    private func catalogCheckboxRow(_ item: JournalCatalogItem, showSectionSub: Bool = false) -> some View {
+        let active = store.isJournalCatalogItemActive(item)
+        return Button {
+            AppHaptics.selection()
+            withAnimation(.easeInOut(duration: 0.16)) {
+                store.toggleJournalCatalogItemActive(item)
+            }
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2.5) {
+                    HStack(spacing: 6) {
+                        Text(item.title)
+                            .font(ImprovingFont.body(15))
+                            .fontWeight(active ? .semibold : .regular)
                             .foregroundColor(BevelColors.textPrimary)
-
-                        ForEach(store.customJournalHabits) { custom in
-                            BevelCard(cornerRadius: 16) {
-                                HStack(spacing: 10) {
-                                    Text(custom.emoji).font(.system(size: 18))
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(custom.title)
-                                            .font(ImprovingFont.cardTitle(14.5))
-                                            .foregroundColor(BevelColors.textPrimary)
-                                        Text(custom.isNightHabit ? "Sección Noche · Entra en correlaciones 30 d" : "Sección Día · Entra en correlaciones 30 d")
-                                            .font(ImprovingFont.caption(11))
-                                            .foregroundColor(BevelColors.textMuted)
-                                    }
-                                    Spacer()
-                                    Button {
-                                        pendingDeleteCustomHabit = custom
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundColor(BevelColors.coralHigh)
-                                            .frame(width: 44, height: 44)
-                                            .background(Circle().fill(BevelColors.coralHigh.opacity(0.12)).frame(width: 34, height: 34))
-                                    }
-                                    .accessibilityLabel("Eliminar hábito personalizado")
-                                }
-                                .padding(12)
-                            }
+                            .multilineTextAlignment(.leading)
+                        if item.supportsAutoTrack {
+                            Text("AUTO")
+                                .font(ImprovingFont.microLabel(8.5))
+                                .foregroundColor(BevelColors.skyBlue)
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(BevelColors.skySoftBg))
                         }
                     }
-
-                    // 4. Show / Hide Default Habits
-                    HStack {
-                        Text("Mostrar u ocultar predeterminados")
-                            .font(ImprovingFont.sectionTitle(17))
-                            .foregroundColor(BevelColors.textPrimary)
-                        Spacer()
-                        if !store.hiddenJournalHabitIds.isEmpty {
-                            Button("Mostrar todos") {
-                                store.resetHiddenHabits()
-                            }
-                            .font(ImprovingFont.caption(12))
-                            .foregroundColor(BevelColors.skyBlue)
-                        }
-                    }
-
-                    BevelCard(cornerRadius: 18) {
-                        VStack(spacing: 0) {
-                            let allDefaults = dayEntries + nightEntries
-                            ForEach(Array(allDefaults.enumerated()), id: \.element.id) { idx, entry in
-                                let isVisible = !store.isHabitHidden(entry.id)
-                                HStack(spacing: 10) {
-                                    Text(entry.emoji).font(.system(size: 17))
-                                    Text(entry.title)
-                                        .font(ImprovingFont.body(14))
-                                        .foregroundColor(isVisible ? BevelColors.textPrimary : BevelColors.textMuted)
-                                    Spacer()
-                                    Toggle("", isOn: Binding(
-                                        get: { isVisible },
-                                        set: { _ in store.toggleHabitHidden(entry.id) }
-                                    ))
-                                    .labelsHidden()
-                                    .tint(BevelColors.greenPrimary)
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 10)
-
-                                if idx < allDefaults.count - 1 {
-                                    Divider().background(BevelColors.divider).padding(.leading, 44)
-                                }
-                            }
-                        }
+                    if showSectionSub {
+                        Text(item.autoTrackHint ?? item.section.rawValue)
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(BevelColors.textMuted)
+                            .lineLimit(1)
+                    } else if let hint = item.autoTrackHint {
+                        Text(hint)
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(BevelColors.textMuted)
+                            .lineLimit(1)
                     }
                 }
-                .padding(16)
+                Spacer(minLength: 8)
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(active ? (BevelColors.isDarkMode ? Color.white : BevelColors.textPrimary) : Color.clear)
+                        .frame(width: 24, height: 24)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(active ? Color.clear : BevelColors.textMuted.opacity(0.45), lineWidth: 1.5)
+                        .frame(width: 24, height: 24)
+                    if active {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundColor(BevelColors.isDarkMode ? Color.black : Color.white)
+                    }
+                }
+            }
+            .padding(.horizontal, 15)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    var body: some View {
+        let activeItems = store.activeJournalCatalogItems
+        let totalSelected = activeItems.count + store.customJournalHabits.filter { !store.isHabitHidden($0.id) }.count
+        let cleanQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        let searchMatches: [JournalCatalogItem] = cleanQuery.isEmpty ? [] : JournalCatalog.allItems.filter { item in
+            let t = "\(item.title) \(item.section.rawValue)".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+            return t.contains(cleanQuery)
+        }
+
+        NavigationStack {
+            ZStack(alignment: .bottom) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        // Header Title + Subtitle (faithful to Registro diario UX)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("¿Qué quieres registrar?")
+                                .font(ImprovingFont.displayLarge(25))
+                                .foregroundColor(BevelColors.textPrimary)
+                            Text("Elige lo que haces algunos días y otros no. Los marcados con AUTO se registran solos salvo que lo cambies tú o la IA.")
+                                .font(ImprovingFont.body(13))
+                                .foregroundColor(BevelColors.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        // Live Search Bar
+                        HStack(spacing: 9) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 14.5, weight: .medium))
+                                .foregroundColor(BevelColors.textMuted)
+                            TextField("Buscar entre \(JournalCatalog.allItems.count) opciones", text: $searchText)
+                                .font(ImprovingFont.body(14.5))
+                                .foregroundColor(BevelColors.textPrimary)
+                            if !searchText.isEmpty {
+                                Button { searchText = "" } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 15))
+                                        .foregroundColor(BevelColors.textMuted)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(BevelColors.card))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.9))
+
+                        if !cleanQuery.isEmpty {
+                            // Live Filtered Results
+                            if searchMatches.isEmpty {
+                                BevelCard(cornerRadius: 18) {
+                                    VStack(spacing: 6) {
+                                        Text("No hay coincidencias para «\(searchText)»")
+                                            .font(ImprovingFont.cardTitle(14.5))
+                                            .foregroundColor(BevelColors.textPrimary)
+                                        Text("Puedes añadirlo como hábito personalizado más abajo.")
+                                            .font(ImprovingFont.caption(12))
+                                            .foregroundColor(BevelColors.textSecondary)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(18)
+                                }
+                            } else {
+                                BevelCard(cornerRadius: 18) {
+                                    VStack(spacing: 0) {
+                                        ForEach(Array(searchMatches.enumerated()), id: \.element.id) { idx, item in
+                                            catalogCheckboxRow(item, showSectionSub: true)
+                                            if idx < searchMatches.count - 1 {
+                                                Divider().background(BevelColors.divider).padding(.horizontal, 15)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            // 1. Seleccionados Collapsible Card
+                            let selExpanded = expandedSections.contains("selected")
+                            BevelCard(cornerRadius: 18) {
+                                VStack(spacing: 0) {
+                                    Button { toggleSection("selected") } label: {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: "checkmark.circle")
+                                                .font(.system(size: 16, weight: .semibold))
+                                                .foregroundColor(BevelColors.textPrimary)
+                                            Text("Seleccionados")
+                                                .font(ImprovingFont.cardTitle(15.5))
+                                                .foregroundColor(BevelColors.textPrimary)
+                                            Spacer()
+                                            Text("\(activeItems.count)")
+                                                .font(ImprovingFont.caption(12))
+                                                .fontWeight(.bold)
+                                                .monospacedDigit()
+                                                .foregroundColor(BevelColors.isDarkMode ? .black : .white)
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 3.5)
+                                                .background(Capsule().fill(BevelColors.isDarkMode ? Color.white : BevelColors.textPrimary))
+                                            Image(systemName: selExpanded ? "chevron.up" : "chevron.down")
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundColor(BevelColors.textMuted)
+                                        }
+                                        .padding(.horizontal, 15)
+                                        .padding(.vertical, 14)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if selExpanded {
+                                        if activeItems.isEmpty {
+                                            Divider().background(BevelColors.divider).padding(.horizontal, 15)
+                                            Text("Ningún hábito seleccionado todavía.")
+                                                .font(ImprovingFont.caption(12.5))
+                                                .foregroundColor(BevelColors.textMuted)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                .padding(15)
+                                        } else {
+                                            ForEach(activeItems) { item in
+                                                Divider().background(BevelColors.divider).padding(.horizontal, 15)
+                                                catalogCheckboxRow(item)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 2. All 15 Collapsible Catalog Sections (Cómo te sientes, Populares, Suplementos, Alimentación, Bebidas, ...)
+                            ForEach(JournalSectionKind.allCases) { sec in
+                                let secItems = JournalCatalog.items(in: sec)
+                                if !secItems.isEmpty {
+                                    let isOpen = expandedSections.contains(sec.rawValue)
+                                    let selectedInSec = secItems.filter { store.isJournalCatalogItemActive($0) }.count
+
+                                    BevelCard(cornerRadius: 18) {
+                                        VStack(spacing: 0) {
+                                            Button { toggleSection(sec.rawValue) } label: {
+                                                HStack(spacing: 10) {
+                                                    Image(systemName: sec.systemIcon)
+                                                        .font(.system(size: 15.5, weight: .semibold))
+                                                        .foregroundColor(BevelColors.textSecondary)
+                                                        .frame(width: 22)
+                                                    Text(sec.rawValue)
+                                                        .font(ImprovingFont.cardTitle(15.5))
+                                                        .foregroundColor(BevelColors.textPrimary)
+                                                    Spacer()
+                                                    if selectedInSec > 0 {
+                                                        Text("\(selectedInSec)")
+                                                            .font(ImprovingFont.caption(12))
+                                                            .fontWeight(.bold)
+                                                            .monospacedDigit()
+                                                            .foregroundColor(BevelColors.isDarkMode ? .black : .white)
+                                                            .padding(.horizontal, 10)
+                                                            .padding(.vertical, 3.5)
+                                                            .background(Capsule().fill(BevelColors.isDarkMode ? Color.white : BevelColors.textPrimary))
+                                                    } else {
+                                                        Text("\(secItems.count)")
+                                                            .font(ImprovingFont.caption(11.5))
+                                                            .monospacedDigit()
+                                                            .foregroundColor(BevelColors.textMuted)
+                                                    }
+                                                    Image(systemName: isOpen ? "chevron.up" : "chevron.down")
+                                                        .font(.system(size: 12, weight: .semibold))
+                                                        .foregroundColor(BevelColors.textMuted)
+                                                }
+                                                .padding(.horizontal, 15)
+                                                .padding(.vertical, 14)
+                                                .contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(.plain)
+
+                                            if isOpen {
+                                                ForEach(secItems) { item in
+                                                    Divider().background(BevelColors.divider).padding(.horizontal, 15)
+                                                    catalogCheckboxRow(item)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 3. Nightly Reminder + Custom Habits Creator (Collapsible footer section)
+                        BevelCard(cornerRadius: 18) {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Button {
+                                    AppHaptics.selection()
+                                    withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                                        showSettingsAndCustom.toggle()
+                                    }
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "plus.circle")
+                                            .font(.system(size: 15.5, weight: .semibold))
+                                            .foregroundColor(BevelColors.greenPrimary)
+                                            .frame(width: 22)
+                                        Text("Hábitos propios y recordatorio")
+                                            .font(ImprovingFont.cardTitle(15))
+                                            .foregroundColor(BevelColors.textPrimary)
+                                        Spacer()
+                                        Image(systemName: showSettingsAndCustom ? "chevron.up" : "chevron.down")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(BevelColors.textMuted)
+                                    }
+                                    .padding(.horizontal, 15)
+                                    .padding(.vertical, 14)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                if showSettingsAndCustom {
+                                    Divider().background(BevelColors.divider).padding(.horizontal, 15)
+                                    VStack(alignment: .leading, spacing: 12) {
+                                        Toggle(isOn: Binding(
+                                            get: { store.notificationSettings.journalReminderEnabled },
+                                            set: { val in
+                                                var cfg = store.notificationSettings
+                                                cfg.journalReminderEnabled = val
+                                                store.updateNotificationSettings(cfg, promptPermission: val)
+                                            }
+                                        )) {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text("Recordatorio nocturno del Diario")
+                                                    .font(ImprovingFont.cardTitle(14))
+                                                    .foregroundColor(BevelColors.textPrimary)
+                                                Text("Solo te avisa si aún no has rellenado el día")
+                                                    .font(ImprovingFont.caption(11.5))
+                                                    .foregroundColor(BevelColors.textSecondary)
+                                            }
+                                        }
+
+                                        if store.notificationSettings.journalReminderEnabled {
+                                            HStack {
+                                                Text("Hora del aviso")
+                                                    .font(ImprovingFont.body(13))
+                                                    .foregroundColor(BevelColors.textSecondary)
+                                                Spacer()
+                                                DatePicker("", selection: reminderTimeBinding, displayedComponents: .hourAndMinute)
+                                                    .labelsHidden()
+                                            }
+                                        }
+
+                                        Divider().background(BevelColors.divider)
+
+                                        Text("CREAR HÁBITO PERSONALIZADO")
+                                            .font(ImprovingFont.microLabel(10.5))
+                                            .foregroundColor(BevelColors.greenPrimary)
+
+                                        ScrollView(.horizontal, showsIndicators: false) {
+                                            HStack(spacing: 8) {
+                                                ForEach(suggestedEmojis, id: \.self) { em in
+                                                    Button { newEmoji = em } label: {
+                                                        Text(em)
+                                                            .font(.system(size: 17))
+                                                            .frame(width: 34, height: 34)
+                                                            .background(Circle().fill(newEmoji == em ? BevelColors.greenSoftBg : BevelColors.cardSubtle))
+                                                            .overlay(Circle().strokeBorder(newEmoji == em ? BevelColors.greenPrimary : .clear, lineWidth: 1.3))
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        HStack(spacing: 8) {
+                                            TextField("✨", text: $newEmoji)
+                                                .font(.system(size: 17))
+                                                .multilineTextAlignment(.center)
+                                                .frame(width: 42)
+                                                .padding(.vertical, 8)
+                                                .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                                            TextField("Nombre del hábito propio…", text: $newTitle)
+                                                .font(ImprovingFont.body(14))
+                                                .foregroundColor(BevelColors.textPrimary)
+                                                .padding(9)
+                                                .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                                        }
+
+                                        HStack {
+                                            Spacer()
+                                            Button {
+                                                let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                                                guard !trimmed.isEmpty else { return }
+                                                store.addCustomJournalHabit(emoji: newEmoji, title: trimmed, isNightHabit: isNightSection)
+                                                newTitle = ""
+                                            } label: {
+                                                Text("Añadir al Diario")
+                                                    .font(ImprovingFont.caption(12.5))
+                                                    .fontWeight(.bold)
+                                                    .foregroundColor(.white)
+                                                    .padding(.horizontal, 14)
+                                                    .padding(.vertical, 9)
+                                                    .background(Capsule().fill(BevelColors.emeraldEnd))
+                                            }
+                                        }
+
+                                        if !store.customJournalHabits.isEmpty {
+                                            Divider().background(BevelColors.divider)
+                                            ForEach(store.customJournalHabits) { custom in
+                                                HStack(spacing: 10) {
+                                                    Text(custom.emoji).font(.system(size: 17))
+                                                    Text(custom.title)
+                                                        .font(ImprovingFont.body(14))
+                                                        .foregroundColor(BevelColors.textPrimary)
+                                                    Spacer()
+                                                    Button {
+                                                        pendingDeleteCustomHabit = custom
+                                                    } label: {
+                                                        Image(systemName: "trash")
+                                                            .font(.system(size: 13, weight: .semibold))
+                                                            .foregroundColor(BevelColors.coralHigh)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .padding(15)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 100)
+                }
+                .scrollDismissesKeyboard(.interactively)
+
+                // Sticky bottom confirmation pill matching the screenshot
+                Button {
+                    AppHaptics.success()
+                    onClose()
+                } label: {
+                    Text("Continuar con \(totalSelected)")
+                        .font(ImprovingFont.cardTitle(16))
+                        .fontWeight(.bold)
+                        .foregroundColor(BevelColors.isDarkMode ? .black : .white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
+                        .background(Capsule().fill(BevelColors.isDarkMode ? Color.white : BevelColors.textPrimary))
+                        .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 18)
+                .padding(.bottom, 12)
             }
             .background(BevelColors.canvas)
-            .navigationTitle("Personalizar Diario")
+            .navigationTitle("Registro diario")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Listo", action: onClose)
+                    Button { onClose() } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(BevelColors.textSecondary)
+                    }
                 }
             }
             .confirmationDialog(

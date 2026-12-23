@@ -1762,7 +1762,11 @@ extension ImprovingStore {
             var hiddenNames: [String] = []
             for h in hideHabits {
                 if let resolved = resolveHabitId(h) {
-                    hiddenJournalHabitIds.insert(resolved.id)
+                    if let catItem = JournalCatalog.byId[resolved.id] {
+                        setJournalCatalogItemActive(catItem, active: false)
+                    } else {
+                        hiddenJournalHabitIds.insert(resolved.id)
+                    }
                     hiddenNames.append(resolved.title)
                 }
             }
@@ -1772,7 +1776,11 @@ extension ImprovingStore {
             var shownNames: [String] = []
             for h in showHabits {
                 if let resolved = resolveHabitId(h) {
-                    hiddenJournalHabitIds.remove(resolved.id)
+                    if let catItem = JournalCatalog.byId[resolved.id] {
+                        setJournalCatalogItemActive(catItem, active: true)
+                    } else {
+                        hiddenJournalHabitIds.remove(resolved.id)
+                    }
                     shownNames.append(resolved.title)
                 }
             }

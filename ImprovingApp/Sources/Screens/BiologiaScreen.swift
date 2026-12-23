@@ -5,9 +5,11 @@ struct BiologiaScreen: View {
     let onSelectHealthMetric: (HealthMetricKind) -> Void
     let onOpenBodyMetric: (BodyCompositionMetricKind) -> Void
     let onOpenVo2Max: () -> Void
+    var onOpenCardioMetric: ((CardioMetricRoute) -> Void)? = nil
     let onNavigate: (OverlayRoute) -> Void
 
-    @State private var expandedCategoryId: String? = "sleep"
+    @State private var expandedCategoryId: String? = nil
+    @State private var selectedLabImpactDetail: LabBiomarkerAgeImpact? = nil
     @State private var showBioInfoSheet: Bool = false
     @State private var showShareBioSheet: Bool = false
     @State private var showScaleSheet: Bool = false
@@ -279,7 +281,8 @@ struct BiologiaScreen: View {
                                     fillStartFrac: min(max((norms.sleepLowHours - 5.0) / 5.0, 0.10), 0.70),
                                     fillEndFrac: min(max((norms.sleepHighHours - 5.0) / 5.0, 0.45), 0.96),
                                     accentColor: BevelColors.bioTeal,
-                                    deltaColor: impactColor(bioEval.sleepDelta)
+                                    deltaColor: impactColor(bioEval.sleepDelta),
+                                    onTap: { onSelectHealthMetric(.sleepDuration) }
                                 )
                             }
                             if let c = consPct {
@@ -295,7 +298,11 @@ struct BiologiaScreen: View {
                                     fillStartFrac: 0.64,
                                     fillEndFrac: 0.96,
                                     accentColor: BevelColors.periwinkleStart,
-                                    deltaColor: impactColor(bioEval.sleepConsistencyDelta)
+                                    deltaColor: impactColor(bioEval.sleepConsistencyDelta),
+                                    onTap: {
+                                        store.selectedBioLongevityMetric = .sleepConsistency
+                                        onNavigate(.bioLongevityMetricDetail)
+                                    }
                                 )
                             }
                         }
@@ -335,7 +342,11 @@ struct BiologiaScreen: View {
                                     fillStartFrac: min(max(Double(norms.dailyStepsGoal) / 16000.0, 0.25), 0.75),
                                     fillEndFrac: 0.90,
                                     accentColor: BevelColors.bioTeal,
-                                    deltaColor: impactColor(bioEval.activityDelta)
+                                    deltaColor: impactColor(bioEval.activityDelta),
+                                    onTap: {
+                                        store.selectedBioLongevityMetric = .dailySteps
+                                        onNavigate(.bioLongevityMetricDetail)
+                                    }
                                 )
                             }
                             if bioEval.hasWeeklyZones {
@@ -351,7 +362,14 @@ struct BiologiaScreen: View {
                                     fillStartFrac: 0.60,
                                     fillEndFrac: 0.95,
                                     accentColor: BevelColors.greenPrimary,
-                                    deltaColor: impactColor(bioEval.weeklyZonesDelta)
+                                    deltaColor: impactColor(bioEval.weeklyZonesDelta),
+                                    onTap: {
+                                        if let onOpenCardioMetric {
+                                            onOpenCardioMetric(.hrZones)
+                                        } else {
+                                            onNavigate(.trainingLoad)
+                                        }
+                                    }
                                 )
                             }
                             if bioEval.hasWeeklyStrength {
@@ -367,7 +385,14 @@ struct BiologiaScreen: View {
                                     fillStartFrac: 0.42,
                                     fillEndFrac: 0.92,
                                     accentColor: BevelColors.amberStart,
-                                    deltaColor: impactColor(bioEval.weeklyStrengthDelta)
+                                    deltaColor: impactColor(bioEval.weeklyStrengthDelta),
+                                    onTap: {
+                                        if let onOpenCardioMetric {
+                                            onOpenCardioMetric(.strengthOverview)
+                                        } else {
+                                            onNavigate(.trainingLoad)
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -396,7 +421,8 @@ struct BiologiaScreen: View {
                                     fillStartFrac: min(max((norms.vo2GoodThreshold - 20.0) / 45.0, 0.10), 0.75),
                                     fillEndFrac: min(max((norms.vo2ExcellentThreshold - 20.0) / 45.0, 0.35), 0.95),
                                     accentColor: BevelColors.amberStart,
-                                    deltaColor: impactColor(bioEval.vo2Delta)
+                                    deltaColor: impactColor(bioEval.vo2Delta),
+                                    onTap: { onOpenVo2Max() }
                                 )
                             }
                             if let r = meanRhr {
@@ -412,7 +438,8 @@ struct BiologiaScreen: View {
                                     fillStartFrac: min(max((norms.rhrLowBpm - 40.0) / 50.0, 0.04), 0.50),
                                     fillEndFrac: min(max((norms.rhrHighBpm - 40.0) / 50.0, 0.20), 0.80),
                                     accentColor: BevelColors.bioTeal,
-                                    deltaColor: impactColor(bioEval.rhrDelta)
+                                    deltaColor: impactColor(bioEval.rhrDelta),
+                                    onTap: { onSelectHealthMetric(.restingHeartRate) }
                                 )
                             }
                         }
@@ -443,7 +470,8 @@ struct BiologiaScreen: View {
                                 fillStartFrac: min(max((norms.hrvLowMs - hrvMin) / hrvSpan, 0.12), 0.72),
                                 fillEndFrac: min(max((norms.hrvHighMs - hrvMin) / hrvSpan, 0.35), 0.94),
                                 accentColor: BevelColors.greenPrimary,
-                                deltaColor: impactColor(bioEval.autonomicDelta)
+                                deltaColor: impactColor(bioEval.autonomicDelta),
+                                onTap: { onSelectHealthMetric(.hrv) }
                             )
                         }
                     }
@@ -476,7 +504,8 @@ struct BiologiaScreen: View {
                                     fillStartFrac: min(max((norms.optimalBodyFatLowPct - 6.0) / 32.0, 0.08), 0.65),
                                     fillEndFrac: min(max((norms.optimalBodyFatHighPct - 6.0) / 32.0, 0.25), 0.85),
                                     accentColor: BevelColors.skyBlue,
-                                    deltaColor: impactColor(bioEval.bodyDelta)
+                                    deltaColor: impactColor(bioEval.bodyDelta),
+                                    onTap: { onOpenBodyMetric(.bodyFat) }
                                 )
                             } else {
                                 BioDotRangeSlider(
@@ -490,7 +519,8 @@ struct BiologiaScreen: View {
                                     fillStartFrac: min(max((norms.bmiOptimalLow - 16.0) / 18.0, 0.10), 0.55),
                                     fillEndFrac: min(max((norms.bmiOptimalHigh - 16.0) / 18.0, 0.30), 0.75),
                                     accentColor: BevelColors.skyBlue,
-                                    deltaColor: impactColor(bioEval.bodyDelta)
+                                    deltaColor: impactColor(bioEval.bodyDelta),
+                                    onTap: { onOpenBodyMetric(.weight) }
                                 )
                             }
                         }
@@ -564,7 +594,11 @@ struct BiologiaScreen: View {
                             }
 
                             ForEach(Array(bioEval.labImpacts.enumerated()), id: \.element.id) { idx, impact in
-                                LabBiomarkerBarRow(item: impact.biomarker, ageDeltaYears: impact.deltaYears)
+                                LabBiomarkerBarRow(
+                                    item: impact.biomarker,
+                                    ageDeltaYears: impact.deltaYears,
+                                    onTap: { selectedLabImpactDetail = impact }
+                                )
                                 if idx < bioEval.labImpacts.count - 1 {
                                     Divider().background(BevelColors.divider)
                                 }
@@ -682,6 +716,15 @@ struct BiologiaScreen: View {
         }
         .sheet(isPresented: $showVagalSheet) {
             VagalResonanceBiofeedbackSheet(store: store, bio: store.liveBiofeedback, telemetry: store.liveBleTelemetry)
+        }
+        .sheet(item: $selectedLabImpactDetail) { impact in
+            LabBiomarkerDetailSheet(
+                store: store,
+                biomarker: impact.biomarker,
+                ageDeltaYears: impact.deltaYears,
+                onAddNew: { showLabScannerSheet = true },
+                onClose: { selectedLabImpactDetail = nil }
+            )
         }
         .confirmationDialog(
             "¿Eliminar informe de analítica?",

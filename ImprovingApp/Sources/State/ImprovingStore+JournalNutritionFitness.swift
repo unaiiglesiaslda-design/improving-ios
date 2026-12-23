@@ -52,28 +52,80 @@ extension ImprovingStore {
     static let manualHabitIds: [String] = journalCatalog.filter { !$0.isAuto }.map(\.id)
 
     var allCatalogAndCustomEntries: [(id: String, emoji: String, title: String, isAuto: Bool)] {
-        let customTuples = customJournalHabits.map { (id: $0.id, emoji: $0.emoji, title: $0.title, isAuto: false) }
-        return Self.journalCatalog + customTuples
+        var seen = Set<String>()
+        var result: [(id: String, emoji: String, title: String, isAuto: Bool)] = []
+        for item in JournalCatalog.allItems where !item.isMoodSpecial && !item.isHydrationSpecial {
+            if seen.insert(item.id).inserted {
+                result.append((id: item.id, emoji: item.emoji, title: item.title, isAuto: false))
+            }
+        }
+        for legacy in Self.journalCatalog {
+            if seen.insert(legacy.id).inserted {
+                result.append(legacy)
+            }
+        }
+        for custom in customJournalHabits {
+            if seen.insert(custom.id).inserted {
+                result.append((id: custom.id, emoji: custom.emoji, title: custom.title, isAuto: false))
+            }
+        }
+        return result
+    }
+
+    func isJournalCatalogItemActive(_ item: JournalCatalogItem) -> Bool {
+        if item.isDefaultSelected {
+            return !hiddenJournalHabitIds.contains(item.id)
+        }
+        return enabledExtraJournalHabitIds.contains(item.id) && !hiddenJournalHabitIds.contains(item.id)
+    }
+
+    func setJournalCatalogItemActive(_ item: JournalCatalogItem, active: Bool) {
+        if active {
+            hiddenJournalHabitIds.remove(item.id)
+            if !item.isDefaultSelected {
+                enabledExtraJournalHabitIds.insert(item.id)
+            }
+        } else {
+            if item.isDefaultSelected {
+                hiddenJournalHabitIds.insert(item.id)
+            } else {
+                enabledExtraJournalHabitIds.remove(item.id)
+            }
+        }
+        persistState()
+    }
+
+    func toggleJournalCatalogItemActive(_ item: JournalCatalogItem) {
+        setJournalCatalogItemActive(item, active: !isJournalCatalogItemActive(item))
+    }
+
+    var activeJournalCatalogItems: [JournalCatalogItem] {
+        JournalCatalog.allItems.filter { isJournalCatalogItemActive($0) }
     }
 
     var allTrackableManualHabitIds: [String] {
-        Self.manualHabitIds + customJournalHabits.map(\.id)
+        let activeCatalogIds = activeJournalCatalogItems
+            .filter { !$0.isMoodSpecial && !$0.isHydrationSpecial }
+            .map(\.id)
+        let activeCustomIds = customJournalHabits
+            .filter { !hiddenJournalHabitIds.contains($0.id) }
+            .map(\.id)
+        return activeCatalogIds + activeCustomIds
     }
 
     var requiredManualCountForCompletion: Int {
-        let visibleManualTriStates = allTrackableManualHabitIds.filter { !hiddenJournalHabitIds.contains($0) }.count
-        let moodVisible = hiddenJournalHabitIds.contains("mood") ? 0 : 1
-        let hydVisible = hiddenJournalHabitIds.contains("hydration") ? 0 : 1
-        let totalVisibleSlots = max(visibleManualTriStates + moodVisible + hydVisible, 1)
+        let visibleManualTriStates = allTrackableManualHabitIds.count
+        let moodVisible = JournalCatalog.byId["mood"].map { isJournalCatalogItemActive($0) } ?? !hiddenJournalHabitIds.contains("mood")
+        let hydVisible = JournalCatalog.byId["hydration"].map { isJournalCatalogItemActive($0) } ?? !hiddenJournalHabitIds.contains("hydration")
+        let totalVisibleSlots = max(visibleManualTriStates + (moodVisible ? 1 : 0) + (hydVisible ? 1 : 0), 1)
         return min(Self.diarioRequiredManualCount, totalVisibleSlots)
     }
 
-    /// Counts strictly MANUAL (non-automatic) visible Diario items completed on `dateIso` (tri-state ✓/✕ + mood + hydration).
+    /// Counts active Diario items completed on `dateIso` (explicit manual checks + auto-evaluated active habits + mood + hydration).
     func manualCompletedCount(for dateIso: String) -> Int {
-        let map = journalCheckinsByDate[dateIso] ?? [:]
         var count = 0
-        for id in allTrackableManualHabitIds where !hiddenJournalHabitIds.contains(id) {
-            if let st = map[id], st != .unset {
+        for id in allTrackableManualHabitIds {
+            if effectiveJournalHabitState(id: id, for: dateIso).state != .unset {
                 count += 1
             }
         }
@@ -85,6 +137,283 @@ extension ImprovingStore {
             count += 1
         }
         return count
+    }
+
+    /// Evaluates real automatic state for any auto-trackable catalog habit on `dateIso` strictly from wearable/HealthKit/Nutrition/Weather/Sleep/Note data.
+    func autoEvaluatedCatalogHabitState(id: String, for dateIso: String) -> JournalCheckState {
+        let d = activeHistory[dateIso]
+        let dayMeals = mealsByDate[dateIso] ?? []
+        let workouts = d?.workouts ?? []
+        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile)
+        let todayIso = isoFormatter.string(from: Date())
+        let isPastDay = dateIso < todayIso
+        let nowHour = Calendar.current.component(.hour, from: Date())
+        let bedtimeMin = computedSleepPlan.bedtimeHour * 60 + computedSleepPlan.bedtimeMinute
+
+        switch id {
+        case "zone2_cardio":
+            let z2FromDay = (d?.hrZoneMinutes.count ?? 0) > 1 ? (d?.hrZoneMinutes[1] ?? 0) : 0
+            let z2FromWorkouts = workouts.reduce(0) { acc, w in
+                if let z6 = w.hrZoneMinutes6, z6.count > 2 { return acc + z6[2] }
+                return acc
+            }
+            let z2Min = max(z2FromDay, z2FromWorkouts)
+            if z2Min >= 20 { return .yes }
+            if isPastDay && (d?.hrZoneMinutes.reduce(0, +) ?? 0) > 0 { return .no }
+            return .unset
+
+        case "strength_training":
+            let strW = workouts.filter { $0.categoryLabel == "Fuerza" || ($0.totalSets ?? 0) > 0 || !($0.loggedExercises ?? []).isEmpty }
+            let strMin = max(d?.strengthMinutes ?? 0, strW.reduce(0) { $0 + $1.durationMin })
+            let hasLoggedSets = strengthLogs.contains { $0.dateIso == dateIso && $0.completed }
+            if strMin >= 15 || !strW.isEmpty || hasLoggedSets { return .yes }
+            if isPastDay && d != nil { return .no }
+            return .unset
+
+        case "late_workout":
+            guard !workouts.isEmpty else { return isPastDay && d != nil ? .no : .unset }
+            let cal = Calendar.current
+            for w in workouts {
+                let endMin: Int? = {
+                    if let sEp = w.startEpochSec {
+                        let endDt = Date(timeIntervalSince1970: TimeInterval(sEp) + Double(w.durationMin * 60))
+                        let c = cal.dateComponents([.hour, .minute], from: endDt)
+                        return (c.hour ?? 0) * 60 + (c.minute ?? 0)
+                    }
+                    let parts = w.timeRange.components(separatedBy: CharacterSet(charactersIn: "-–"))
+                    return parts.count >= 2 ? WhoopPhysiologyEngine.parseTimeLabelToMinutes(parts[1].trimmingCharacters(in: .whitespaces)) : nil
+                }()
+                if let em = endMin, (em >= 20 * 60 + 30 || (bedtimeMin > em && bedtimeMin - em <= 180)) {
+                    return .yes
+                }
+            }
+            return .no
+
+        case "morning_workout":
+            guard !workouts.isEmpty else { return isPastDay && d != nil ? .no : .unset }
+            let cal = Calendar.current
+            for w in workouts {
+                let startMin: Int? = {
+                    if let sEp = w.startEpochSec {
+                        let c = cal.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(sEp)))
+                        return (c.hour ?? 0) * 60 + (c.minute ?? 0)
+                    }
+                    let parts = w.timeRange.components(separatedBy: CharacterSet(charactersIn: "-–"))
+                    return parts.first.flatMap { WhoopPhysiologyEngine.parseTimeLabelToMinutes($0.trimmingCharacters(in: .whitespaces)) }
+                }()
+                if let sm = startMin, sm < 11 * 60 { return .yes }
+            }
+            return .no
+
+        case "hiit_intervals":
+            let z45 = ((d?.hrZoneMinutes.count ?? 0) > 3 ? (d?.hrZoneMinutes[3] ?? 0) : 0)
+                + ((d?.hrZoneMinutes.count ?? 0) > 4 ? (d?.hrZoneMinutes[4] ?? 0) : 0)
+            let namedHiit = workouts.contains { w in
+                let t = "\(w.title) \(w.categoryLabel)".lowercased()
+                return t.contains("hiit") || t.contains("interval") || t.contains("sprint") || t.contains("tabata") || t.contains("crossfit")
+            }
+            if namedHiit || z45 >= 8 { return .yes }
+            if isPastDay && !workouts.isEmpty { return .no }
+            return .unset
+
+        case "long_endurance":
+            let maxCardio = workouts.filter { $0.categoryLabel != "Fuerza" }.map(\.durationMin).max() ?? 0
+            if maxCardio >= 60 { return .yes }
+            if isPastDay && d != nil { return .no }
+            return .unset
+
+        case "double_session":
+            if workouts.count >= 2 { return .yes }
+            if isPastDay && d != nil { return .no }
+            return .unset
+
+        case "rest_day":
+            guard let d else { return .unset }
+            if !workouts.isEmpty || (d.strainPct ?? 0) >= 35 { return .no }
+            if (isPastDay || nowHour >= 20) && workouts.isEmpty && (d.strainPct ?? 0) <= 25 { return .yes }
+            return .unset
+
+        case "step_goal_met":
+            guard let steps = d?.stepsCount else { return .unset }
+            if steps >= norms.dailyStepsGoal { return .yes }
+            if isPastDay { return .no }
+            return .unset
+
+        case "yoga":
+            let hasYoga = workouts.contains { $0.title.localizedCaseInsensitiveContains("yoga") || $0.categoryLabel.localizedCaseInsensitiveContains("yoga") }
+            if hasYoga { return .yes }
+            return .unset
+
+        case "active_recovery":
+            let hasRecoveryWk = workouts.contains { w in
+                let t = "\(w.title) \(w.categoryLabel)".lowercased()
+                return t.contains("caminar") || t.contains("paseo") || t.contains("movilidad") || t.contains("estir") || t.contains("recuper")
+            }
+            if hasRecoveryWk { return .yes }
+            return .unset
+
+        case "fasted_training":
+            guard !workouts.isEmpty, !dayMeals.isEmpty else { return .unset }
+            let cal = Calendar.current
+            let firstWorkoutMin = workouts.compactMap { w -> Int? in
+                if let ep = w.startEpochSec {
+                    let c = cal.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(ep)))
+                    return (c.hour ?? 0) * 60 + (c.minute ?? 0)
+                }
+                return w.timeRange.components(separatedBy: CharacterSet(charactersIn: "-–")).first.flatMap {
+                    WhoopPhysiologyEngine.parseTimeLabelToMinutes($0.trimmingCharacters(in: .whitespaces))
+                }
+            }.min()
+            let firstMealMin = dayMeals.filter { $0.kcal >= 80 }.compactMap { WhoopPhysiologyEngine.parseTimeLabelToMinutes($0.timeLabel) }.min()
+            if let fw = firstWorkoutMin, let fm = firstMealMin, fw < fm { return .yes }
+            return .unset
+
+        case "heat_training":
+            if dateIso == todayIso, !workouts.isEmpty, let wx = weatherSnapshot, wx.temperatureC >= 27.0 {
+                return .yes
+            }
+            return .unset
+
+        case "nap":
+            let napMin = (d?.napSessions ?? []).filter { $0.status == .confirmed }.reduce(0) { $0 + $1.durationMinutes }
+            let legacyNap = max(napMinutesByDate[dateIso] ?? 0, d?.detectedNapMinutes ?? 0)
+            if max(napMin, legacyNap) >= 15 { return .yes }
+            if isPastDay && d != nil { return .no }
+            return .unset
+
+        case "morning_sun":
+            if let dl = d?.daylightMinutes {
+                if dl >= 15 { return .yes }
+                if isPastDay { return .no }
+            }
+            return .unset
+
+        case "consistent_bedtime":
+            if dateIso == selectedDateIso, let c = sleepConsistencyPct {
+                return c >= 80 ? .yes : .no
+            }
+            return .unset
+
+        case "slept_in":
+            guard let endEp = d?.sleepSession?.endEpochSec else { return .unset }
+            let wakeC = Calendar.current.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(endEp)))
+            let wakeMin = (wakeC.hour ?? 0) * 60 + (wakeC.minute ?? 0)
+            let plannedWake = computedSleepPlan.wakeHour * 60 + computedSleepPlan.wakeMinute
+            if wakeMin - plannedWake >= 60 { return .yes }
+            return .unset
+
+        case "same_wake_time":
+            guard let endEp = d?.sleepSession?.endEpochSec else { return .unset }
+            let wakeC = Calendar.current.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(endEp)))
+            let wakeMin = (wakeC.hour ?? 0) * 60 + (wakeC.minute ?? 0)
+            let plannedWake = computedSleepPlan.wakeHour * 60 + computedSleepPlan.wakeMinute
+            return abs(wakeMin - plannedWake) <= 30 ? .yes : .no
+
+        case "sleep_interrupt":
+            if let awakeSec = d?.sleepSession?.awakeSeconds, awakeSec >= 25 * 60 { return .yes }
+            if let noc = nocturnalHrMorphology(for: dateIso), noc.silentArousalsCount >= 4 { return .yes }
+            return .unset
+
+        case "nocturnal_noise":
+            if let noisy = d?.sleepNoiseOver50Db { return noisy ? .yes : .no }
+            return .unset
+
+        case "protein_goal_met":
+            guard !dayMeals.isEmpty else { return .unset }
+            let totP = dayMeals.reduce(0) { $0 + $1.proteinG }
+            let goalP = max(effectiveNutritionGoals.proteinG, 60)
+            if Double(totP) >= Double(goalP) * 0.90 { return .yes }
+            if isPastDay { return .no }
+            return .unset
+
+        case "time_restricted_eating":
+            let calMeals = dayMeals.filter { !$0.isZeroCalorieCaffeineOnlyDrink }
+            guard calMeals.count >= 2 else { return .unset }
+            let timing = WhoopPhysiologyEngine.computeCaffeineAndMealTiming(meals: calMeals, bedtimeMinutesOfDay: bedtimeMin)
+            if let fast = timing.fastingHours, fast >= 14.0 { return .yes }
+            if isPastDay, let fast = timing.fastingHours, fast < 13.0 { return .no }
+            return .unset
+
+        case "prolonged_fasting":
+            let calMeals = dayMeals.filter { !$0.isZeroCalorieCaffeineOnlyDrink }
+            guard !calMeals.isEmpty else { return .unset }
+            let timing = WhoopPhysiologyEngine.computeCaffeineAndMealTiming(meals: calMeals, bedtimeMinutesOfDay: bedtimeMin)
+            if let fast = timing.fastingHours, fast >= 18.0 { return .yes }
+            return .unset
+
+        case "heavy_dinner":
+            let hasHeavy = dayMeals.contains { m in
+                guard m.kcal >= 800, let mins = WhoopPhysiologyEngine.parseTimeLabelToMinutes(m.timeLabel) else { return false }
+                return mins >= 19 * 60 + 30
+            }
+            if hasHeavy { return .yes }
+            return .unset
+
+        case "high_fiber":
+            guard !dayMeals.isEmpty else { return .unset }
+            let totFiber = dayMeals.reduce(0.0) { $0 + $1.effectiveFiberG }
+            if totFiber >= 25.0 { return .yes }
+            return .unset
+
+        case "low_carb":
+            let totKcal = dayMeals.reduce(0) { $0 + $1.kcal }
+            guard totKcal >= 1000 else { return .unset }
+            let totCarbs = dayMeals.reduce(0) { $0 + $1.carbsG }
+            if totCarbs <= 100 { return .yes }
+            if isPastDay && totCarbs >= 160 { return .no }
+            return .unset
+
+        case "high_carb_dinner":
+            let hasHighCarb = dayMeals.contains { m in
+                guard m.carbsG >= 75, let mins = WhoopPhysiologyEngine.parseTimeLabelToMinutes(m.timeLabel) else { return false }
+                return mins >= 19 * 60 + 30
+            }
+            if hasHighCarb { return .yes }
+            return .unset
+
+        case "green_tea_matcha":
+            let hasMatcha = dayMeals.contains {
+                let t = $0.title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+                return t.contains("matcha") || t.contains("te verde")
+            }
+            return hasMatcha ? .yes : .unset
+
+        case "energy_drink":
+            let hasEnergy = dayMeals.contains {
+                let t = $0.title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+                return t.contains("red bull") || t.contains("monster") || t.contains("energetica") || t.contains("celsius") || t.contains("burn")
+            }
+            return hasEnergy ? .yes : .unset
+
+        case "sugary_drinks":
+            let hasSugary = dayMeals.contains {
+                let t = $0.title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+                return (t.contains("refresco") || t.contains("coca") || t.contains("fanta") || t.contains("soda") || t.contains("zumo")) && $0.effectiveSugarG >= 15
+            }
+            return hasSugary ? .yes : .unset
+
+        case "journaling":
+            let note = (journalNotesByDate[dateIso] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return !note.isEmpty ? .yes : .unset
+
+        default:
+            return .unset
+        }
+    }
+
+    /// Returns the effective habit state for `id` on `dateIso`, prioritizing explicit manual/Coach IA checks over automatic evaluation.
+    func effectiveJournalHabitState(id: String, for dateIso: String? = nil) -> (state: JournalCheckState, isAuto: Bool) {
+        let iso = dateIso ?? selectedDateIso
+        if let explicit = journalCheckinsByDate[iso]?[id], explicit != .unset {
+            return (explicit, false)
+        }
+        if let item = JournalCatalog.byId[id], item.supportsAutoTrack {
+            let autoState = autoEvaluatedCatalogHabitState(id: id, for: iso)
+            if autoState != .unset {
+                return (autoState, true)
+            }
+        }
+        return (.unset, false)
     }
 
     /// A day receives the Diario checkmark badge when the user completes >= `requiredManualCountForCompletion` manual entries (20 by default, or all active habits if customized < 20).
@@ -271,7 +600,8 @@ extension ImprovingStore {
                     guard hasUserFilledForm, let day = activeHistory[iso] else { continue }
                     state = automaticHabitState(id: entry.id, day: day)
                 } else {
-                    state = journalCheckinsByDate[iso]?[entry.id] ?? .unset
+                    let eff = effectiveJournalHabitState(id: entry.id, for: iso)
+                    state = eff.state
                 }
 
                 guard state != .unset else { continue }

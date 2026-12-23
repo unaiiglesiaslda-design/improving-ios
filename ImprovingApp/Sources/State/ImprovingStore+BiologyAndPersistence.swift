@@ -1545,6 +1545,7 @@ extension ImprovingStore {
             strengthLogs: strengthLogs,
             manualNutrientsByDate: manualNutrientsByDate,
             hiddenJournalHabitIds: Array(hiddenJournalHabitIds),
+            enabledExtraJournalHabitIds: Array(enabledExtraJournalHabitIds).sorted(),
             customJournalHabits: customJournalHabits,
             journalNotesByDate: journalNotesByDate,
             journalEventTimesByDate: journalEventTimesByDate,
@@ -2552,6 +2553,7 @@ extension ImprovingStore {
         if let logs = snap.strengthLogs { strengthLogs = logs } else if !fromDisk { strengthLogs = [] }
         if let manualNut = snap.manualNutrientsByDate { manualNutrientsByDate = manualNut } else if !fromDisk { manualNutrientsByDate = [:] }
         if let hiddenIds = snap.hiddenJournalHabitIds { hiddenJournalHabitIds = Set(hiddenIds) } else if !fromDisk { hiddenJournalHabitIds = [] }
+        if let extraIds = snap.enabledExtraJournalHabitIds { enabledExtraJournalHabitIds = Set(extraIds) } else if !fromDisk { enabledExtraJournalHabitIds = [] }
         if let customHabits = snap.customJournalHabits { customJournalHabits = customHabits } else if !fromDisk { customJournalHabits = [] }
         if let notes = snap.journalNotesByDate { journalNotesByDate = notes } else if !fromDisk { journalNotesByDate = [:] }
         if let evTimes = snap.journalEventTimesByDate { journalEventTimesByDate = evTimes } else if !fromDisk { journalEventTimesByDate = [:] }

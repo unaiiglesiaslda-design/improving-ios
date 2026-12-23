@@ -6284,4 +6284,57 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertFalse(defaultLayout.isSectionVisible(.mentalPhysicalStress))
         XCTAssertTrue(defaultLayout.isSectionVisible(.stressEnergy))
     }
+
+    @MainActor
+    func testV190JournalCatalogAutoTrackBiologyAndAiTwin() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_v190_journal_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+        store.hasImportedOrPairedRealData = true
+
+        // 1. Complete 15-section catalog with new items unselected by default
+        XCTAssertGreaterThanOrEqual(JournalCatalog.allItems.count, 175)
+        XCTAssertEqual(JournalSectionKind.allCases.count, 15)
+        let z2Item = try XCTUnwrap(JournalCatalog.byId["zone2_cardio"])
+        let saunaItem = try XCTUnwrap(JournalCatalog.byId["sauna"])
+        XCTAssertFalse(store.isJournalCatalogItemActive(z2Item), "Extra catalog habits must start unselected until enabled by user or AI")
+        XCTAssertFalse(store.isJournalCatalogItemActive(saunaItem))
+        XCTAssertTrue(z2Item.supportsAutoTrack)
+
+        // 2. Enabling Zone 2 cardio auto-tracks from real Z2 minutes AND yields to explicit manual/AI override
+        store.setJournalCatalogItemActive(z2Item, active: true)
+        XCTAssertTrue(store.isJournalCatalogItemActive(z2Item))
+        let iso = store.selectedDateIso
+        store.realHistory[iso] = RealBiometricDaySummary(
+            dateIso: iso,
+            restingHrBpm: 50.0,
+            hrvMs: 72.0,
+            stepsCount: 11200,
+            hrZoneMinutes: [6, 26, 8, 2, 0]
+        )
+        let autoEval = store.effectiveJournalHabitState(id: "zone2_cardio", for: iso)
+        XCTAssertEqual(autoEval.state, .yes)
+        XCTAssertTrue(autoEval.isAuto)
+
+        // Manual or Coach IA override always takes precedence over automatic detection
+        store.setJournalCheck(habitId: "zone2_cardio", state: .no, for: iso)
+        let overrideEval = store.effectiveJournalHabitState(id: "zone2_cardio", for: iso)
+        XCTAssertEqual(overrideEval.state, .no)
+        XCTAssertFalse(overrideEval.isAuto)
+
+        // 3. Fuzzy resolution for Coach IA & Persistence round-trip of enabledExtraJournalHabitIds
+        XCTAssertEqual(JournalCatalog.fuzzyMatch(query: "zona 2")?.id, "zone2_cardio")
+        XCTAssertEqual(JournalCatalog.fuzzyMatch(query: "sauna")?.id, "sauna")
+        store.setJournalCatalogItemActive(saunaItem, active: true)
+        let snap = store.buildPersistedSnapshot()
+        XCTAssertTrue(snap.enabledExtraJournalHabitIds?.contains("sauna") == true)
+        XCTAssertTrue(snap.enabledExtraJournalHabitIds?.contains("zone2_cardio") == true)
+
+        // 4. Coach AI JSON carries personal physiological twin context + BioLongevityMetricKind covers Steps & Sleep Consistency
+        let ctxJson = store.buildBiometricContextJson().json
+        XCTAssertTrue(ctxJson.contains("gemelo_fisiologico_personal"))
+        XCTAssertEqual(BioLongevityMetricKind.allCases.count, 2)
+    }
 }

@@ -830,17 +830,24 @@ struct BioDotRangeSlider: View {
     var showMinMax: Bool = true
     var statusBadgeText: String? = nil
     var deltaColor: Color? = nil
+    var onTap: (() -> Void)? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
+        let clampedFrac = min(max(positionFrac, 0.03), 0.97)
+        let content = VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
                 Text(title)
                     .font(ImprovingFont.cardTitle(14.5))
                     .foregroundColor(BevelColors.textPrimary)
-                Spacer()
-                Image(systemName: "arrow.right")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(BevelColors.textMuted)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 6)
+                if onTap != nil {
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(accentColor)
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(accentColor.opacity(0.13)))
+                }
             }
 
             if let badge = statusBadgeText {
@@ -853,28 +860,58 @@ struct BioDotRangeSlider: View {
                         .foregroundColor(BevelColors.textMuted)
                     Text(valueLabel)
                         .font(ImprovingFont.caption(13))
-                        .fontWeight(.semibold)
+                        .fontWeight(.bold)
                         .foregroundColor(BevelColors.textPrimary)
                 }
             }
 
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 5) {
-                    if showMinMax {
-                        HStack {
-                            Text(minLabel).font(ImprovingFont.caption(11.5)).foregroundColor(BevelColors.textMuted)
-                            Spacer()
-                            Text(valueLabel).font(ImprovingFont.caption(12.5)).fontWeight(.semibold).foregroundColor(BevelColors.textPrimary)
-                            Spacer()
-                            Text(maxLabel).font(ImprovingFont.caption(11.5)).foregroundColor(BevelColors.textMuted)
+            HStack(alignment: .bottom, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    // Prominent floating numeric value callout aligned dynamically with the chart cursor below!
+                    GeometryReader { geo in
+                        let w = max(geo.size.width, 1)
+                        let estHalfW = min(max(CGFloat(valueLabel.count) * 4.4 + 16, 30), w * 0.42)
+                        let rawX = w * CGFloat(clampedFrac)
+                        let pillX = min(max(rawX, estHalfW), max(estHalfW, w - estHalfW))
+                        let pointerX = min(max(rawX, 10), max(10, w - 10))
+
+                        ZStack(alignment: .topLeading) {
+                            Text(valueLabel)
+                                .font(ImprovingFont.cardTitle(13.5))
+                                .fontWeight(.bold)
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.isDarkMode ? .white : BevelColors.textPrimary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(accentColor.opacity(BevelColors.isDarkMode ? 0.28 : 0.16))
+                                )
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(accentColor.opacity(0.75), lineWidth: 1.1)
+                                )
+                                .shadow(color: accentColor.opacity(0.24), radius: 6, y: 2)
+                                .position(x: pillX, y: 12)
+
+                            Path { p in
+                                p.move(to: CGPoint(x: pointerX - 4.5, y: 24))
+                                p.addLine(to: CGPoint(x: pointerX + 4.5, y: 24))
+                                p.addLine(to: CGPoint(x: pointerX, y: 29))
+                                p.closeSubpath()
+                            }
+                            .fill(accentColor)
                         }
                     }
+                    .frame(height: 30)
 
                     GeometryReader { geo in
                         let count = 34
                         let gap: CGFloat = 2.6
                         let barW = max((geo.size.width - gap * CGFloat(count - 1)) / CGFloat(count), 2)
-                        let cursorIdx = min(max(Int((positionFrac * Double(count - 1)).rounded()), 0), count - 1)
+                        let cursorIdx = min(max(Int((clampedFrac * Double(count - 1)).rounded()), 0), count - 1)
                         let startIdx = Int((fillStartFrac * Double(count - 1)).rounded())
                         let endIdx = Int((fillEndFrac * Double(count - 1)).rounded())
 
@@ -891,6 +928,20 @@ struct BioDotRangeSlider: View {
                         .frame(maxHeight: .infinity, alignment: .center)
                     }
                     .frame(height: 20)
+
+                    if showMinMax {
+                        HStack {
+                            Text(minLabel)
+                                .font(ImprovingFont.caption(10.5))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textMuted)
+                            Spacer()
+                            Text(maxLabel)
+                                .font(ImprovingFont.caption(10.5))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textMuted)
+                        }
+                    }
                 }
 
                 if !deltaText.isEmpty {
@@ -906,9 +957,23 @@ struct BioDotRangeSlider: View {
                         }
                     }
                     .frame(minWidth: 48, alignment: .trailing)
+                    .padding(.bottom, showMinMax ? 14 : 2)
                 }
             }
         }
         .padding(.vertical, 6)
+        .contentShape(Rectangle())
+
+        if let action = onTap {
+            Button {
+                AppHaptics.selection()
+                action()
+            } label: {
+                content
+            }
+            .buttonStyle(.plain)
+        } else {
+            content
+        }
     }
 }

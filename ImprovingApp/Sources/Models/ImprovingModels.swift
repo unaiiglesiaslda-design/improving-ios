@@ -49,6 +49,7 @@ enum OverlayRoute: String, Equatable, Hashable, Identifiable {
     case cardioMetricDetail
     case workoutDetail
     case bodyCompositionDetail
+    case bioLongevityMetricDetail
     case weeklyReview
     case allCategories
     case askBevel

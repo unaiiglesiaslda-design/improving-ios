@@ -166,6 +166,7 @@ final class ImprovingStore {
         var strengthLogs: [StrengthLoggedSet]?
         var manualNutrientsByDate: [String: [String: Double]]?
         var hiddenJournalHabitIds: [String]?
+        var enabledExtraJournalHabitIds: [String]? = nil
         var customJournalHabits: [CustomJournalHabit]?
         var journalNotesByDate: [String: String]?
         var journalEventTimesByDate: [String: [String: String]]?
@@ -455,6 +456,16 @@ final class ImprovingStore {
             }
         }
     }
+    /// Extra catalog habits from `JournalCatalog` explicitly enabled by the user or Coach IA (unselected by default).
+    var enabledExtraJournalHabitIds: Set<String> = [] {
+        didSet {
+            _journalGen &+= 1
+            if !isRestoringPersistedState {
+                journalRevision &+= 1
+                journalDomainRevision &+= 1
+            }
+        }
+    }
     var notificationSettings: SmartNotificationSettings = SmartNotificationSettings()
     var notificationStatusText: String = "Avisos listos para configurar"
     var savedFoodsLibrary: [SavedFoodLibraryItem] = []
@@ -471,6 +482,7 @@ final class ImprovingStore {
     var selectedTrendItem: EffortTrendItem? = nil
     var selectedWorkoutItem: EffortEventItem? = nil
     var selectedBodyMetric: BodyCompositionMetricKind = .weight
+    var selectedBioLongevityMetric: BioLongevityMetricKind = .dailySteps
     var homeLayout: HomeLayoutPreferences = HomeLayoutPreferences()
     var pendingNutritionLaunchMode: NutritionComposerInitialMode? = nil
     var labReports: [LabReportRecord] = [] {

@@ -27,13 +27,20 @@ extension ImprovingStore {
         let dayJournal = journalCheckinsByDate[selectedDateIso] ?? [:]
         let dayHabitTimes = journalEventTimesByDate[selectedDateIso] ?? [:]
         let allManualSpecs = allCatalogAndCustomEntries.filter { !$0.isAuto }
-        let yesHabits = allManualSpecs.filter { dayJournal[$0.id] == .yes }.map { spec -> String in
+        let yesHabits = allManualSpecs.compactMap { spec -> String? in
+            let eff = effectiveJournalHabitState(id: spec.id, for: selectedDateIso)
+            guard eff.state == .yes else { return nil }
+            let autoTag = eff.isAuto ? " [auto]" : ""
             if let t = dayHabitTimes[spec.id], !t.isEmpty {
-                return "\(spec.title) (\(t))"
+                return "\(spec.title) (\(t))\(autoTag)"
             }
-            return spec.title
+            return "\(spec.title)\(autoTag)"
         }
-        let noHabits = allManualSpecs.filter { dayJournal[$0.id] == .no }.map(\.title)
+        let noHabits = allManualSpecs.compactMap { spec -> String? in
+            let eff = effectiveJournalHabitState(id: spec.id, for: selectedDateIso)
+            guard eff.state == .no else { return nil }
+            return eff.isAuto ? "\(spec.title) [auto]" : spec.title
+        }
         let noteToday = journalNote(for: selectedDateIso)
         if !noteToday.isEmpty && !redactPIIFromAI {
             highlights.append("nota del diario: «\(noteToday)»")
@@ -1525,11 +1532,20 @@ extension ImprovingStore {
             let iso = resolveCoachDateIso(str("date_iso"))
             let targetFold = fold(rawHabit)
             let manualSpecs = allCatalogAndCustomEntries.filter { !$0.isAuto }
-            let matchedSpec = manualSpecs.first(where: { fold($0.id) == targetFold })
-                ?? manualSpecs.first(where: { fold($0.title) == targetFold })
-                ?? manualSpecs.first(where: { fold($0.title).contains(targetFold) || targetFold.contains(fold($0.title)) })
+            let matchedSpec: (id: String, emoji: String, title: String, isAuto: Bool)? = {
+                if let exact = manualSpecs.first(where: { fold($0.id) == targetFold || fold($0.title) == targetFold }) {
+                    return exact
+                }
+                if let cat = JournalCatalog.fuzzyMatch(query: rawHabit), !cat.isMoodSpecial, !cat.isHydrationSpecial {
+                    return (id: cat.id, emoji: cat.emoji, title: cat.title, isAuto: false)
+                }
+                return manualSpecs.first(where: { fold($0.title).contains(targetFold) || targetFold.contains(fold($0.title)) })
+            }()
             guard let spec = matchedSpec else {
                 return (encodeToolResponse(["ok": false, "error": "No encontré el hábito «\(rawHabit)» en tu Diario."]), nil)
+            }
+            if let catItem = JournalCatalog.byId[spec.id], !isJournalCatalogItemActive(catItem) {
+                setJournalCatalogItemActive(catItem, active: true)
             }
 
             let rawState = (str("state") ?? "yes").lowercased()

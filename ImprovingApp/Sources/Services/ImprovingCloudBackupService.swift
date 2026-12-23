@@ -530,6 +530,7 @@ enum ImprovingCloudBackupService {
             if let rDetail = remote.coachDetailLevel { merged.coachDetailLevel = rDetail }
             if let rEngine = remote.coachAIEngine { merged.coachAIEngine = rEngine }
             if let rHideAi = remote.hideAiMessages { merged.hideAiMessages = rHideAi }
+            if let rExtraH = remote.enabledExtraJournalHabitIds { merged.enabledExtraJournalHabitIds = rExtraH }
             if let rVoice = remote.voiceReadoutAutoEnabled { merged.voiceReadoutAutoEnabled = rVoice }
             if let rCalEn = remote.calendarSyncEnabled { merged.calendarSyncEnabled = rCalEn }
             if let rCalPriv = remote.calendarPrivacyMode { merged.calendarPrivacyMode = rCalPriv }

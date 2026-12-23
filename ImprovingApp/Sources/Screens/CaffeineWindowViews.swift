@@ -6,6 +6,7 @@ struct CaffeineWindowCard: View {
     var store: ImprovingStore
     var onAskCoach: (() -> Void)? = nil
 
+    @State private var isExpanded: Bool = false
     @State private var showDetailSheet: Bool = false
     @State private var showQuickLoggerSheet: Bool = false
 
@@ -23,57 +24,99 @@ struct CaffeineWindowCard: View {
     var body: some View {
         let snap = store.caffeineWindowSnapshot
         let pill = phasePillStyle(snap.phase)
+        let todayMg = Int(snap.totalTodayMg.rounded())
 
         BevelCard(cornerRadius: 22) {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: isExpanded ? 14 : 0) {
                 Button {
                     AppHaptics.selection()
-                    showDetailSheet = true
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        isExpanded.toggle()
+                    }
                 } label: {
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "cup.and.saucer.fill")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundColor(BevelColors.periwinkleStart)
+                    HStack(spacing: 9) {
+                        Image(systemName: "cup.and.saucer.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(BevelColors.periwinkleStart)
+                        VStack(alignment: .leading, spacing: 2) {
                             Text("Ventana de cafeína")
-                                .font(ImprovingFont.sectionTitle(16.5))
+                                .font(ImprovingFont.sectionTitle(16))
                                 .foregroundColor(BevelColors.textPrimary)
-                            Spacer()
-                            Text(snap.phase.rawValue)
-                                .font(ImprovingFont.caption(11.5))
-                                .fontWeight(.bold)
-                                .foregroundColor(pill.fg)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Capsule().fill(pill.bg))
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundColor(BevelColors.textMuted)
+                            Text(
+                                todayMg > 0
+                                    ? "Óptima \(snap.optimalStartLabel)–\(snap.cutoffLabel) · Hoy \(todayMg) mg"
+                                    : "Óptima \(snap.optimalStartLabel)–\(snap.cutoffLabel) · Toca para ver horas"
+                            )
+                            .font(ImprovingFont.caption(11.5))
+                            .monospacedDigit()
+                            .foregroundColor(BevelColors.textSecondary)
+                            .lineLimit(1)
                         }
-
-                        CaffeinePhaseTimelineBar(snapshot: snap, isCompactCard: true)
+                        Spacer(minLength: 4)
+                        Text(snap.phase.rawValue)
+                            .font(ImprovingFont.caption(11))
+                            .fontWeight(.bold)
+                            .foregroundColor(pill.fg)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4.5)
+                            .background(Capsule().fill(pill.bg))
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(BevelColors.textMuted)
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
-                Button {
-                    AppHaptics.selection()
-                    showQuickLoggerSheet = true
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 13.5, weight: .bold))
-                        Text("Registrar cafeína")
-                            .font(ImprovingFont.cardTitle(14.5))
+                if isExpanded {
+                    Divider().background(BevelColors.divider)
+
+                    Button {
+                        AppHaptics.selection()
+                        showDetailSheet = true
+                    } label: {
+                        CaffeinePhaseTimelineBar(snapshot: snap, isCompactCard: true)
+                            .contentShape(Rectangle())
                     }
-                    .foregroundColor(BevelColors.textPrimary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12.5)
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(BevelColors.cardSubtle))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+                    .buttonStyle(.plain)
+
+                    HStack(spacing: 10) {
+                        Button {
+                            AppHaptics.selection()
+                            showQuickLoggerSheet = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 13, weight: .bold))
+                                Text("Registrar cafeína")
+                                    .font(ImprovingFont.cardTitle(13.5))
+                            }
+                            .foregroundColor(BevelColors.textPrimary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11.5)
+                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(BevelColors.cardSubtle))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            AppHaptics.selection()
+                            showDetailSheet = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("Detalle")
+                                    .font(ImprovingFont.cardTitle(13.5))
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .bold))
+                            }
+                            .foregroundColor(BevelColors.periwinkleStart)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 11.5)
+                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(BevelColors.periwinkleStart.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                .buttonStyle(.plain)
             }
             .padding(16)
         }

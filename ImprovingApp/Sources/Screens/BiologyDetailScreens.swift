@@ -707,6 +707,7 @@ struct LabReportScannerSheet: View {
 struct LabBiomarkerBarRow: View {
     let item: LabBiomarkerItem
     var ageDeltaYears: Double? = nil
+    var onTap: (() -> Void)? = nil
 
     private var pointerFraction: Double {
         // Align piecewise to exact visual 3-segment track: Low [0.00..0.20], Green [0.20..0.76], High [0.76..1.00]
@@ -762,10 +763,20 @@ struct LabBiomarkerBarRow: View {
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text(String(format: "%.1f %@", locale: Locale(identifier: "es_ES"), item.value, item.unit))
-                        .font(ImprovingFont.cardTitle(14.5))
-                        .monospacedDigit()
-                        .foregroundColor(BevelColors.textPrimary)
+                    HStack(spacing: 6) {
+                        Text(String(format: "%.1f %@", locale: Locale(identifier: "es_ES"), item.value, item.unit))
+                            .font(ImprovingFont.cardTitle(14.5))
+                            .fontWeight(.bold)
+                            .monospacedDigit()
+                            .foregroundColor(BevelColors.textPrimary)
+                        if onTap != nil {
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundColor(item.status.color)
+                                .frame(width: 21, height: 21)
+                                .background(Circle().fill(item.status.color.opacity(0.14)))
+                        }
+                    }
                     HStack(spacing: 6) {
                         Text(item.status.rawValue)
                             .font(ImprovingFont.caption(10.5))
@@ -802,5 +813,525 @@ struct LabBiomarkerBarRow: View {
             .frame(height: 12)
         }
         .padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if let action = onTap {
+                AppHaptics.selection()
+                action()
+            }
+        }
+    }
+}
+
+// MARK: - 4. Dedicated Longevity Biomarker Detail Screen (Steps & Circadian Sleep Consistency)
+
+enum BioLongevityMetricKind: String, CaseIterable, Identifiable, Hashable {
+    case dailySteps = "Número de pasos"
+    case sleepConsistency = "Consistencia circadiana del sueño"
+
+    var id: String { rawValue }
+
+    var shortTitle: String {
+        switch self {
+        case .dailySteps: return "Pasos diarios"
+        case .sleepConsistency: return "Consistencia del sueño"
+        }
+    }
+
+    var accentColor: Color {
+        switch self {
+        case .dailySteps: return BevelColors.bioTeal
+        case .sleepConsistency: return BevelColors.periwinkleStart
+        }
+    }
+
+    var systemIcon: String {
+        switch self {
+        case .dailySteps: return "figure.walk"
+        case .sleepConsistency: return "calendar.badge.clock"
+        }
+    }
+
+    var educationalParagraphs: [String] {
+        switch self {
+        case .dailySteps:
+            return [
+                "El volumen diario de pasos refleja tu actividad física no estructurada (NEAT), clave para la sensibilidad a la insulina, la salud endotelial y la longevidad.",
+                "Los grandes estudios poblacionales muestran la mayor reducción de mortalidad por todas las causas entre 8.000 y 12.000 pasos diarios sostenidos."
+            ]
+        case .sleepConsistency:
+            return [
+                "La consistencia circadiana mide cuán regulares son tus horas reales de acostarte y despertarte noche tras noche.",
+                "Mantener una regularidad igual o superior al 80% alinea tu reloj biológico, potencia el sueño profundo y REM, y reduce el riesgo cardiometabólico incluso más que la duración aislada."
+            ]
+        }
+    }
+}
+
+struct BioLongevityMetricDetailScreen: View {
+    var store: ImprovingStore
+    let kind: BioLongevityMetricKind
+    let onBack: () -> Void
+    var onOpenSleepDetail: (() -> Void)? = nil
+
+    @State private var selectedRange: String = "30 d"
+    @State private var windowPageOffset: Int = 0
+    @State private var inspectedFloat: Double? = nil
+    @State private var inspectedDate: String? = nil
+
+    private var spanDays: Int {
+        switch selectedRange {
+        case "7 d": return 7
+        case "30 d": return 30
+        case "3 M": return 90
+        case "6 M": return 180
+        case "1 A": return 365
+        default: return 30
+        }
+    }
+
+    private func formatValue(_ val: Double) -> String {
+        switch kind {
+        case .dailySteps:
+            let n = Int(val.rounded())
+            let fmt = NumberFormatter()
+            fmt.numberStyle = .decimal
+            fmt.locale = Locale(identifier: "es_ES")
+            return "\(fmt.string(from: NSNumber(value: n)) ?? "\(n)") pasos"
+        case .sleepConsistency:
+            return "\(Int(val.rounded()))%"
+        }
+    }
+
+    private func rollingSleepConsistencyValue(for dateIso: String) -> Double? {
+        guard let anchorDt = store.isoFormatter.date(from: dateIso) else { return nil }
+        let cal = Calendar.current
+        var windowDays: [RealBiometricDaySummary] = []
+        for off in 0..<7 {
+            guard let dt = cal.date(byAdding: .day, value: -off, to: anchorDt) else { continue }
+            let k = store.isoFormatter.string(from: dt)
+            if let s = store.activeHistory[k], s.hasRecordedSleep {
+                windowDays.append(s)
+            }
+        }
+        guard windowDays.count >= 3 else { return nil }
+        return WhoopPhysiologyEngine.computeSleepConsistencyPercent(recentDays: windowDays).map { Double($0) }
+    }
+
+    var body: some View {
+        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: store.userProfile)
+        let bioSnap = store.biologicalAgeSnapshot()
+        let bioEval = bioSnap.eval
+
+        let extractor: (RealBiometricDaySummary) -> Double? = { summary in
+            switch kind {
+            case .dailySteps:
+                guard let st = summary.stepsCount, st > 0 else { return nil }
+                return Double(st)
+            case .sleepConsistency:
+                return rollingSleepConsistencyValue(for: summary.dateIso)
+            }
+        }
+
+        let window = store.customWindowSeries(spanDays: spanDays, windowPageOffset: windowPageOffset, extractor: extractor)
+        let realPoints = window.realPoints
+        let avgVal: Double? = realPoints.isEmpty ? nil : (realPoints.reduce(0, +) / Double(realPoints.count))
+        let maxVal: Double? = realPoints.max()
+        let minVal: Double? = realPoints.min()
+        let currentNumeric: Double? = {
+            switch kind {
+            case .dailySteps:
+                return store.currentDaySummary?.stepsCount.flatMap { $0 > 0 ? Double($0) : nil }
+            case .sleepConsistency:
+                return store.sleepConsistencyPct.map { Double($0) }
+            }
+        }()
+        let displayVal: Double? = inspectedFloat ?? (windowPageOffset == 0 ? currentNumeric : nil) ?? realPoints.last
+        let bandLow: Double = kind == .dailySteps ? Double(norms.dailyStepsGoal) : 78.0
+        let bandHigh: Double = kind == .dailySteps ? Double(max(norms.dailyStepsGoal + 4000, 12000)) : 98.0
+        let accent = kind.accentColor
+        let multiTrends = WhoopPhysiologyEngine.computeMultiPeriodTrendRows(
+            history: store.activeHistory,
+            anchorDate: store.selectedDate,
+            extractor: extractor
+        )
+        let ageDelta = kind == .dailySteps ? bioEval.activityDelta : bioEval.sleepConsistencyDelta
+        let ageDeltaColor: Color = ageDelta <= -0.05 ? BevelColors.bioTeal : (ageDelta >= 0.05 ? BevelColors.coralHigh : BevelColors.textSecondary)
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 14) {
+                    DetailSheetHeader(title: kind.shortTitle, onBack: onBack)
+
+                    HStack(alignment: .bottom) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            if let val = displayVal {
+                                Text(formatValue(val))
+                                    .font(ImprovingFont.displayLarge(31))
+                                    .monospacedDigit()
+                                    .foregroundColor(BevelColors.textPrimary)
+                            } else {
+                                Text("Sin datos")
+                                    .font(ImprovingFont.displayLarge(28))
+                                    .foregroundColor(BevelColors.textMuted)
+                            }
+                            Text(inspectedDate ?? window.windowRangeLabel)
+                                .font(ImprovingFont.caption(13))
+                                .foregroundColor(BevelColors.textSecondary)
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 3) {
+                            Text("Objetivo longevidad")
+                                .font(ImprovingFont.cardTitle(12.5))
+                                .foregroundColor(accent)
+                            Text("\(formatValue(bandLow)) – \(formatValue(bandHigh))")
+                                .font(ImprovingFont.caption(11.5))
+                                .fontWeight(.semibold)
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textPrimary)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+
+                    HealthMetricBaselineChart(
+                        optionalPoints: window.values,
+                        dates: window.dates,
+                        bandLow: bandLow,
+                        bandHigh: bandHigh,
+                        averageText: avgVal.map { "Prom. \(formatValue($0))" } ?? "",
+                        accentColor: accent,
+                        valueFormatter: { formatValue($0) },
+                        onPointSelected: { _, v, d in
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                inspectedFloat = v
+                                inspectedDate = d
+                            }
+                        }
+                    )
+                    .padding(.horizontal, 14)
+
+                    HStack(spacing: 6) {
+                        Button {
+                            if window.canStepBackward {
+                                AppHaptics.selection()
+                                inspectedFloat = nil
+                                inspectedDate = nil
+                                windowPageOffset += 1
+                            }
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(window.canStepBackward ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
+                                .frame(width: 32, height: 32)
+                                .background(Circle().fill(window.canStepBackward ? BevelColors.cardSubtle : BevelColors.cardSubtle.opacity(0.45)))
+                        }
+                        .disabled(!window.canStepBackward)
+
+                        HStack(spacing: 2) {
+                            ForEach(["7 d", "30 d", "3 M", "6 M", "1 A"], id: \.self) { r in
+                                let active = selectedRange == r
+                                Button {
+                                    AppHaptics.selection()
+                                    inspectedFloat = nil
+                                    inspectedDate = nil
+                                    windowPageOffset = 0
+                                    selectedRange = r
+                                } label: {
+                                    Text(r)
+                                        .font(ImprovingFont.caption(11.5))
+                                        .fontWeight(.semibold)
+                                        .foregroundColor(active ? .white : BevelColors.textSecondary)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 6)
+                                        .background(Capsule().fill(active ? Color(hex: 0x6A6E7A) : .clear))
+                                }
+                            }
+                        }
+                        .padding(3)
+                        .background(Capsule().fill(BevelColors.cardSubtle))
+
+                        Button {
+                            if window.canStepForward {
+                                AppHaptics.selection()
+                                inspectedFloat = nil
+                                inspectedDate = nil
+                                windowPageOffset = max(0, windowPageOffset - 1)
+                            }
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(window.canStepForward ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
+                                .frame(width: 32, height: 32)
+                                .background(Circle().fill(window.canStepForward ? BevelColors.cardSubtle : BevelColors.cardSubtle.opacity(0.45)))
+                        }
+                        .disabled(!window.canStepForward)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 16)
+                }
+                .background(BevelColors.sheetHeaderBg)
+
+                VStack(alignment: .leading, spacing: 16) {
+                    // Biological Age Impact Callout
+                    BevelCard(cornerRadius: 18) {
+                        HStack(spacing: 12) {
+                            Image(systemName: kind.systemIcon)
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundColor(accent)
+                                .frame(width: 38, height: 38)
+                                .background(Circle().fill(accent.opacity(0.15)))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Impacto en tu Edad Biológica")
+                                    .font(ImprovingFont.cardTitle(14.5))
+                                    .foregroundColor(BevelColors.textPrimary)
+                                Text(ageDelta <= -0.05 ? "Este biomarcador te rejuvenece actualmente" : (ageDelta >= 0.05 ? "Hay margen de mejora para restar años biológicos" : "Impacto neutro respecto a tu edad cronológica"))
+                                    .font(ImprovingFont.caption(12))
+                                    .foregroundColor(BevelColors.textSecondary)
+                            }
+                            Spacer()
+                            Text(abs(ageDelta) < 0.05 ? "0,0 años" : String(format: "%+.1f años", locale: Locale(identifier: "es_ES"), ageDelta))
+                                .font(ImprovingFont.cardTitle(14))
+                                .fontWeight(.bold)
+                                .monospacedDigit()
+                                .foregroundColor(ageDeltaColor)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(Capsule().fill(ageDeltaColor.opacity(0.14)))
+                        }
+                        .padding(14)
+                    }
+
+                    // Average / Max / Min summary pills
+                    HStack(spacing: 10) {
+                        longevityStatPill(label: "Promedio", value: avgVal.map(formatValue) ?? "--", color: accent)
+                        longevityStatPill(label: "Máximo", value: maxVal.map(formatValue) ?? "--", color: BevelColors.textPrimary)
+                        longevityStatPill(label: "Mínimo", value: minVal.map(formatValue) ?? "--", color: BevelColors.textSecondary)
+                    }
+
+                    if kind == .sleepConsistency, let openSleep = onOpenSleepDetail {
+                        Button(action: openSleep) {
+                            BevelCard(cornerRadius: 18) {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "moon.stars.fill")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundColor(BevelColors.periwinkleStart)
+                                    Text("Abrir análisis completo de Sueño y horario")
+                                        .font(ImprovingFont.cardTitle(14))
+                                        .foregroundColor(BevelColors.textPrimary)
+                                    Spacer()
+                                    Image(systemName: "arrow.right")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(BevelColors.textMuted)
+                                }
+                                .padding(15)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Tendencias por período")
+                            .font(ImprovingFont.sectionTitle(17.5))
+                            .foregroundColor(BevelColors.textPrimary)
+
+                        BevelCard(cornerRadius: 18) {
+                            VStack(spacing: 0) {
+                                ForEach(Array(multiTrends.enumerated()), id: \.element.id) { idx, row in
+                                    let latestVal = row.sparklinePoints.last
+                                    HStack {
+                                        Text(row.label)
+                                            .font(ImprovingFont.body(13.5))
+                                            .foregroundColor(BevelColors.textSecondary)
+                                        Spacer()
+                                        Text(latestVal.map(formatValue) ?? "--")
+                                            .font(ImprovingFont.cardTitle(13.5))
+                                            .monospacedDigit()
+                                            .foregroundColor(BevelColors.textPrimary)
+                                        if let delta = row.delta {
+                                            let dTxt = kind == .dailySteps
+                                                ? String(format: "%+d", Int(delta.rounded()))
+                                                : String(format: "%+.0f%%", delta)
+                                            let col: Color = abs(delta) < 0.5 ? BevelColors.textMuted : (delta > 0 ? BevelColors.greenPrimary : BevelColors.coralHigh)
+                                            Text(dTxt)
+                                                .font(ImprovingFont.caption(12))
+                                                .fontWeight(.semibold)
+                                                .monospacedDigit()
+                                                .foregroundColor(col)
+                                                .frame(width: 64, alignment: .trailing)
+                                        } else {
+                                            Text("--")
+                                                .font(ImprovingFont.caption(12))
+                                                .foregroundColor(BevelColors.textMuted)
+                                                .frame(width: 64, alignment: .trailing)
+                                        }
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 12)
+                                    if idx < multiTrends.count - 1 {
+                                        Divider().background(BevelColors.divider).padding(.horizontal, 14)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    BevelCard(cornerRadius: 18) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "info.circle")
+                                    .font(.system(size: 13.5))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                Text(kind.rawValue)
+                                    .font(ImprovingFont.cardTitle(14.5))
+                                    .foregroundColor(BevelColors.textPrimary)
+                            }
+                            ForEach(kind.educationalParagraphs, id: \.self) { para in
+                                Text(para)
+                                    .font(ImprovingFont.body(13.5))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+            }
+            .padding(.bottom, 140)
+        }
+        .background(BevelColors.canvas)
+    }
+
+    private func longevityStatPill(label: String, value: String, color: Color) -> some View {
+        BevelCard(cornerRadius: 14) {
+            VStack(spacing: 4) {
+                Text(label)
+                    .font(ImprovingFont.caption(11))
+                    .foregroundColor(BevelColors.textMuted)
+                Text(value)
+                    .font(ImprovingFont.cardTitle(13))
+                    .monospacedDigit()
+                    .foregroundColor(color)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .padding(.horizontal, 6)
+        }
+    }
+}
+
+// MARK: - 5. Blood Lab Biomarker Detail Sheet (Tapping any Lab Biomarker Row)
+
+struct LabBiomarkerDetailSheet: View {
+    var store: ImprovingStore
+    let biomarker: LabBiomarkerItem
+    let ageDeltaYears: Double?
+    let onAddNew: () -> Void
+    let onClose: () -> Void
+
+    var body: some View {
+        let historyRows: [(dateIso: String, reportTitle: String, item: LabBiomarkerItem)] = store.labReports.compactMap { rep in
+            guard let found = rep.biomarkers.first(where: { $0.name.localizedCaseInsensitiveCompare(biomarker.name) == .orderedSame }) else { return nil }
+            return (rep.dateIso, rep.title, found)
+        }.sorted { $0.dateIso > $1.dateIso }
+
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    BevelCard(cornerRadius: 20) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), biomarker.value))
+                                    .font(ImprovingFont.displayLarge(34))
+                                    .monospacedDigit()
+                                    .foregroundColor(BevelColors.textPrimary)
+                                Text(biomarker.unit)
+                                    .font(ImprovingFont.sectionTitle(18))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                Spacer()
+                                Text(biomarker.status.rawValue)
+                                    .font(ImprovingFont.caption(12))
+                                    .fontWeight(.bold)
+                                    .foregroundColor(biomarker.status.color)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Capsule().fill(biomarker.status.color.opacity(0.15)))
+                            }
+
+                            LabBiomarkerBarRow(item: biomarker, ageDeltaYears: ageDeltaYears)
+
+                            if let lo = biomarker.refMin, let hi = biomarker.refMax {
+                                Text(String(format: "Rango clínico de referencia: %.1f – %.1f %@ · Categoría: %@", locale: Locale(identifier: "es_ES"), lo, hi, biomarker.unit, biomarker.category))
+                                    .font(ImprovingFont.caption(12))
+                                    .foregroundColor(BevelColors.textSecondary)
+                            }
+                        }
+                        .padding(16)
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Historial en tus analíticas (\(historyRows.count))")
+                            .font(ImprovingFont.sectionTitle(17))
+                            .foregroundColor(BevelColors.textPrimary)
+
+                        BevelCard(cornerRadius: 18) {
+                            VStack(spacing: 0) {
+                                ForEach(Array(historyRows.enumerated()), id: \.offset) { idx, row in
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(row.reportTitle)
+                                                .font(ImprovingFont.cardTitle(14))
+                                                .foregroundColor(BevelColors.textPrimary)
+                                            Text(row.dateIso)
+                                                .font(ImprovingFont.caption(11.5))
+                                                .foregroundColor(BevelColors.textMuted)
+                                        }
+                                        Spacer()
+                                        Text(String(format: "%.1f %@", locale: Locale(identifier: "es_ES"), row.item.value, row.item.unit))
+                                            .font(ImprovingFont.cardTitle(14.5))
+                                            .monospacedDigit()
+                                            .foregroundColor(row.item.status.color)
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 12)
+                                    if idx < historyRows.count - 1 {
+                                        Divider().background(BevelColors.divider).padding(.horizontal, 14)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Button {
+                        AppHaptics.selection()
+                        onClose()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                            onAddNew()
+                        }
+                    } label: {
+                        Label("Añadir nueva analítica o medición", systemImage: "plus.circle.fill")
+                            .font(ImprovingFont.cardTitle(14.5))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(BevelColors.bioTeal))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(16)
+            }
+            .background(BevelColors.canvas)
+            .navigationTitle(biomarker.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Listo", action: onClose).fontWeight(.semibold)
+                }
+            }
+        }
     }
 }
