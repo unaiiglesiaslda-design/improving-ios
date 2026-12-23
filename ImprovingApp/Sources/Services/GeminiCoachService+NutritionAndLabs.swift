@@ -205,11 +205,12 @@ extension GeminiCoachService {
                 let thinking = maxPrecisionPro ? 1280 : 512
 
                 if runConsensus {
+                    let pass2Snapshot = pass2Images
                     let portionCrossPrompt = userPrompt + "\n\nENFOQUE DE VERIFICACIÓN INDEPENDIENTE: Estima las raciones comparándolas con raciones culinarias reales de restaurante/hogar en España (ej. 1 filete estándar, 1 vaso de arroz, 1 cucharada de AOVE) para contrastar el cálculo volumétrico."
                     async let resA = callGeminiMealVisionJson(
                         prompt: userPrompt,
                         sysPrompt: sysPrompt,
-                        jpegImagesData: pass2Images,
+                        jpegImagesData: pass2Snapshot,
                         apiKey: cleanKey,
                         model: m,
                         temperature: 0.12,

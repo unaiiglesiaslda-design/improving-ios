@@ -563,8 +563,7 @@ extension ImprovingStore {
         let rawExercises = (args["exercises"] as? [[String: Any]]) ?? []
         let parsedExercises = rawExercises.compactMap { parseWorkoutExerciseEntry(from: $0) }
 
-        let nowFmt = DateFormatter()
-        nowFmt.dateFormat = "HH:mm"
+        let nowFmt = AppFormatters.hhmm
         let explicitStart = normalizeCoachHHmm(str("start_time_hhmm"))
         let explicitEnd = normalizeCoachHHmm(str("end_time_hhmm"))
 
@@ -1829,7 +1828,7 @@ extension ImprovingStore {
         }
 
         if needsReconcile && (!watchRawByDate.isEmpty || !whoopSensorCacheByDate.isEmpty) {
-            reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: true)
+            reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: true, forceSync: true)
         } else {
             dataRevision += 1
             persistState()

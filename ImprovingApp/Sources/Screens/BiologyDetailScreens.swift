@@ -661,10 +661,13 @@ struct LabReportScannerSheet: View {
                 }
             }
             let fileName = url.lastPathComponent
+            let finalImgs = imgs
+            let finalJpegs = jpegs
+            let finalText = fullText
             await MainActor.run {
-                pageImages = imgs
-                pageJpegs = jpegs
-                extractedPdfText = fullText
+                pageImages = finalImgs
+                pageJpegs = finalJpegs
+                extractedPdfText = finalText
                 selectedSourceName = "\(fileName) (\(pageCount) pág.)"
                 errorMsg = nil
             }

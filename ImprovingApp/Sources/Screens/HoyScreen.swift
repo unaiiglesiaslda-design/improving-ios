@@ -68,7 +68,7 @@ struct HoyScreen: View {
         let compact = store.homeLayout.isCompactMode
 
         ScrollView {
-            VStack(alignment: .leading, spacing: compact ? 12 : 18) {
+            LazyVStack(alignment: .leading, spacing: compact ? 12 : 18) {
                 // Deep deliberate pull-down overscroll sensor (>= 135 pt required — zero accidental reloads or vibration!)
                 GeometryReader { geo in
                     let minY = geo.frame(in: .named("hoyScrollSpace")).minY

@@ -13,6 +13,14 @@ private struct DiarioTimeEditTarget: Identifiable {
     let title: String
 }
 
+private enum DiarioHabitFilter: String, CaseIterable, Identifiable {
+    case all = "Todos"
+    case pending = "Pendientes"
+    case auto = "AUTO"
+
+    var id: String { rawValue }
+}
+
 struct DiarioScreen: View {
     var store: ImprovingStore
     let onNavigate: (OverlayRoute) -> Void
@@ -26,6 +34,7 @@ struct DiarioScreen: View {
     @State private var scrollToTodayTrigger: Int = 0
     @State private var calendarDayToken: Int = 0
     @State private var collapsedSections: Set<String> = ["auto_legacy"]
+    @State private var selectedHabitFilter: DiarioHabitFilter = .all
     @FocusState private var isNoteFocused: Bool
 
     var body: some View {
@@ -275,7 +284,7 @@ struct DiarioScreen: View {
             let todayCompleted = todayManualDone >= requiredCompletionCount
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
+                LazyVStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .center) {
                         Text(store.dayOffset == 0 ? "Entradas de hoy" : "Entradas · \(store.dateLabel)")
                             .font(ImprovingFont.sectionTitle(18))
@@ -356,6 +365,43 @@ struct DiarioScreen: View {
                     // Ventana de cafeína (curva farmacocinética T½ 5,5 h, umbral de sueño 20 mg y registro rápido)
                     CaffeineWindowCard(store: store, onAskCoach: store.isAIEnabled ? { onNavigate(.askBevel) } : nil)
 
+                    let isItemCompleted: (JournalCatalogItem) -> Bool = { item in
+                        if item.isMoodSpecial { return moodOpt != nil }
+                        if item.isHydrationSpecial { return waterMl > 0 }
+                        return store.effectiveJournalHabitState(id: item.id, for: store.selectedDateIso).state != .unset
+                    }
+                    let pendingCatalogCount = activeItems.filter { !isItemCompleted($0) }.count
+                    let pendingCustomCount = visibleCustomHabits.filter {
+                        store.effectiveJournalHabitState(id: $0.id, for: store.selectedDateIso).state == .unset
+                    }.count
+                    let totalPendingCount = pendingCatalogCount + pendingCustomCount
+                    let autoCatalogCount = activeItems.filter(\.supportsAutoTracking).count
+
+                    let filteredBySection: [(section: JournalSectionKind, items: [JournalCatalogItem])] = activeBySection.compactMap { group in
+                        let filteredItems: [JournalCatalogItem]
+                        switch selectedHabitFilter {
+                        case .all:
+                            filteredItems = group.items
+                        case .pending:
+                            filteredItems = group.items.filter { !isItemCompleted($0) }
+                        case .auto:
+                            filteredItems = group.items.filter(\.supportsAutoTracking)
+                        }
+                        return filteredItems.isEmpty ? nil : (group.section, filteredItems)
+                    }
+                    let filteredCustomHabits: [CustomJournalHabit] = {
+                        switch selectedHabitFilter {
+                        case .all:
+                            return visibleCustomHabits
+                        case .pending:
+                            return visibleCustomHabits.filter {
+                                store.effectiveJournalHabitState(id: $0.id, for: store.selectedDateIso).state == .unset
+                            }
+                        case .auto:
+                            return []
+                        }
+                    }()
+
                     HStack {
                         Text("\(activeItems.count + visibleCustomHabits.count) hábitos activos en \(activeBySection.count) apartados")
                             .font(ImprovingFont.caption(12))
@@ -381,8 +427,78 @@ struct DiarioScreen: View {
                     }
                     .padding(.top, 2)
 
+                    // Quick 3-mode filter strip (Todos · Pendientes · AUTO)
+                    HStack(spacing: 7) {
+                        ForEach(DiarioHabitFilter.allCases) { mode in
+                            let active = selectedHabitFilter == mode
+                            let count: Int = {
+                                switch mode {
+                                case .all: return activeItems.count + visibleCustomHabits.count
+                                case .pending: return totalPendingCount
+                                case .auto: return autoCatalogCount
+                                }
+                            }()
+                            Button {
+                                AppHaptics.selection()
+                                withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+                                    selectedHabitFilter = mode
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    if mode == .auto {
+                                        Image(systemName: "bolt.fill")
+                                            .font(.system(size: 9.5, weight: .bold))
+                                    }
+                                    Text(mode.rawValue)
+                                        .font(ImprovingFont.caption(11.5))
+                                        .fontWeight(.bold)
+                                    Text("\(count)")
+                                        .font(ImprovingFont.microLabel(9.5))
+                                        .monospacedDigit()
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1.5)
+                                        .background(Capsule().fill(active ? Color.white.opacity(0.22) : BevelColors.cardSubtle))
+                                }
+                                .foregroundColor(active ? .white : BevelColors.textSecondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7.5)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(active ? (mode == .auto ? BevelColors.skyBlue : BevelColors.indigoEnd) : BevelColors.card)
+                                )
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(active ? .clear : BevelColors.cardBorder, lineWidth: 0.7)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    if filteredBySection.isEmpty && filteredCustomHabits.isEmpty {
+                        BevelCard(cornerRadius: 18) {
+                            HStack(spacing: 10) {
+                                Image(systemName: selectedHabitFilter == .pending ? "checkmark.seal.fill" : "bolt.slash.fill")
+                                    .font(.system(size: 18, weight: .semibold))
+                                    .foregroundColor(selectedHabitFilter == .pending ? BevelColors.greenPrimary : BevelColors.skyBlue)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(selectedHabitFilter == .pending ? "¡Todo registrado por hoy!" : "Sin hábitos AUTO activos")
+                                        .font(ImprovingFont.cardTitle(14))
+                                        .foregroundColor(BevelColors.textPrimary)
+                                    Text(selectedHabitFilter == .pending
+                                         ? "No te queda ningún hábito pendiente en este día."
+                                         : "Pulsa «Personalizar» → «Solo AUTO» para activar hábitos que se rellenan solos con tus sensores.")
+                                        .font(ImprovingFont.caption(11.5))
+                                        .foregroundColor(BevelColors.textSecondary)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(14)
+                        }
+                    }
+
                     // Sectioned Active Diario Habits (grouped cleanly by category!)
-                    ForEach(activeBySection, id: \.section.id) { group in
+                    ForEach(filteredBySection, id: \.section.id) { group in
                         let sec = group.section
                         let secKey = sec.rawValue
                         let isCollapsed = collapsedSections.contains(secKey)
@@ -519,7 +635,7 @@ struct DiarioScreen: View {
                     }
 
                     // Custom User Habits Section (if any)
-                    if !visibleCustomHabits.isEmpty {
+                    if !filteredCustomHabits.isEmpty {
                         let isCustomCollapsed = collapsedSections.contains("custom_user")
                         VStack(alignment: .leading, spacing: 8) {
                             Button {
@@ -547,7 +663,7 @@ struct DiarioScreen: View {
                             .buttonStyle(.plain)
 
                             if !isCustomCollapsed {
-                                ForEach(visibleCustomHabits) { custom in
+                                ForEach(filteredCustomHabits) { custom in
                                     let eff = store.effectiveJournalHabitState(id: custom.id, for: store.selectedDateIso)
                                     triStateRow(
                                         habitId: custom.id,
@@ -914,7 +1030,7 @@ struct JournalInsightsScreen: View {
         }()
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 // Atmospheric Header (Starry Night for Sueño, Misty Dusk Hills for Recuperación)
                 ZStack(alignment: .topLeading) {
                     if target == .sleep {
@@ -1421,7 +1537,7 @@ private struct JournalCustomizeSheet: View {
         NavigationStack {
             ZStack(alignment: .bottom) {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
+                    LazyVStack(alignment: .leading, spacing: 14) {
                         // Header Title + Subtitle (faithful to Registro diario UX)
                         VStack(alignment: .leading, spacing: 4) {
                             Text("¿Qué quieres registrar?")

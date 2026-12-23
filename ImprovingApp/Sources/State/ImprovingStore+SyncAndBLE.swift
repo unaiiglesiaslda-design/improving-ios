@@ -1020,22 +1020,71 @@ extension ImprovingStore {
     func reconcileAllHistoryFromRawLayers(
         triggerNapNotifications: Bool = true,
         persist: Bool = true,
-        bypassMorningLock: Bool = false
+        bypassMorningLock: Bool = false,
+        forceSync: Bool = false
     ) {
         guard !watchRawByDate.isEmpty || !whoopSensorCacheByDate.isEmpty else { return }
         // Invalidate any in-flight off-main fusion task so stale snapshots can NEVER overwrite a newer sync!
         reconcileGeneration &+= 1
+        let gen = reconcileGeneration
         activeOffMainFusionTask?.cancel()
         activeOffMainFusionTask = nil
         let previousWorkoutIds = Set(realHistory.values.flatMap { $0.workouts.map(\.id) })
         let wasAlreadyInitialized = hasImportedOrPairedRealData
         let config = makeReconcileConfig(bypassMorningLock: bypassMorningLock)
+
+        let shouldRunOffMain = (customPersistenceURL == nil)
+            && !forceSync
+            && (watchRawByDate.count + whoopSensorCacheByDate.count) > 14
+
+        if shouldRunOffMain {
+            let watchSnap = watchRawByDate
+            let whoopSnap = whoopSensorCacheByDate
+            let existingSnap = realHistory
+            activeOffMainFusionTask = Task { @MainActor [weak self] in
+                let reconciled = await Task.detached(priority: .userInitiated) {
+                    DualSensorFusionEngine.reconcileHistory(
+                        watchRawByDate: watchSnap,
+                        whoopCacheByDate: whoopSnap,
+                        existingHistory: existingSnap,
+                        config: config
+                    )
+                }.value
+                guard !Task.isCancelled, let self, self.reconcileGeneration == gen else { return }
+                self.activeOffMainFusionTask = nil
+                self.applyReconciledHistoryCommit(
+                    reconciled,
+                    previousWorkoutIds: previousWorkoutIds,
+                    wasAlreadyInitialized: wasAlreadyInitialized,
+                    triggerNapNotifications: triggerNapNotifications,
+                    persist: persist
+                )
+            }
+            return
+        }
+
         let reconciled = DualSensorFusionEngine.reconcileHistory(
             watchRawByDate: watchRawByDate,
             whoopCacheByDate: whoopSensorCacheByDate,
             existingHistory: realHistory,
             config: config
         )
+        applyReconciledHistoryCommit(
+            reconciled,
+            previousWorkoutIds: previousWorkoutIds,
+            wasAlreadyInitialized: wasAlreadyInitialized,
+            triggerNapNotifications: triggerNapNotifications,
+            persist: persist
+        )
+    }
+
+    private func applyReconciledHistoryCommit(
+        _ reconciled: [String: RealBiometricDaySummary],
+        previousWorkoutIds: Set<String>,
+        wasAlreadyInitialized: Bool,
+        triggerNapNotifications: Bool,
+        persist: Bool
+    ) {
         realHistory = reconciled
         _ = liveStrengthSession.attachPendingLiveExercisesIfMatched(into: &realHistory)
         physiologyCalibrationVersion = Self.currentPhysiologyCalibrationVersion
@@ -1069,9 +1118,7 @@ extension ImprovingStore {
     ) -> WatchRawDaySnapshot {
         let iso = isoFormatter.string(from: snap.day)
         let timeFmt = AppFormatters.hhmm
-        let fullFmt = DateFormatter()
-        fullFmt.locale = Locale(identifier: "es_ES")
-        fullFmt.dateFormat = "dd/MM/yy 'a las' H:mm"
+        let fullFmt = AppFormatters.ddMMyyAtHmmEs
 
         let toTimed: ([TimedHealthSample]) -> [TimedBiometricPoint] = { arr in
             arr.map { s in

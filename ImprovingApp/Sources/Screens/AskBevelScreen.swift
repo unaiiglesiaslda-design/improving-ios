@@ -799,16 +799,17 @@ struct AskBevelScreen: View {
         HStack {
             Spacer(minLength: 44)
             VStack(alignment: .trailing, spacing: 6) {
-                if let photoImg = MealPhotoStorage.loadImage(filename: msg.attachedPhotoFilename) {
-                    Image(uiImage: photoImg)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 170, height: 120)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8)
-                        )
+                if let photoName = msg.attachedPhotoFilename, !photoName.isEmpty {
+                    AsyncCachedMealPhotoView(filename: photoName, maxPixelSize: 510) {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(BevelColors.cardSubtle)
+                    }
+                    .frame(width: 170, height: 120)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8)
+                    )
                 }
                 Text(msg.text)
                     .font(ImprovingFont.body(14.5))

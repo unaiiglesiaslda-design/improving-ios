@@ -107,9 +107,6 @@ extension ImprovingStore {
 
         watchRawByDate[iso] = raw
         realHistory[iso] = d
-        if !hasImportedOrPairedRealData {
-            simulatedHistory[iso] = d
-        }
         dataRevision += 1
         persistState()
     }
@@ -655,12 +652,40 @@ extension ImprovingStore {
             isMorningLockFinal: widgetLockFinal,
             updatedAt: Date()
         )
-        WidgetSnapshotStore.save(snap, triggerReload: triggerReload, forceReload: forceReload)
-        #if os(iOS)
-        if customPersistenceURL == nil {
-            pushWatchSnapshotNow(force: forceReload)
+        let fp = "\(snap.dateIso)|\(snap.dateLabel)|\(snap.strainPct)|\(snap.recoveryPct ?? -1)|\(snap.sleepPct ?? -1)|\(snap.energyPct ?? -1)|\(snap.stressScore ?? -1)|\(snap.hrvMs.map { Int(($0 * 10).rounded()) } ?? -1)|\(snap.restingHrBpm.map { Int(($0 * 10).rounded()) } ?? -1)|\(snap.sleepDurationText)|\(snap.nutritionScore ?? -1)|\(snap.caloriesToday)|\(snap.caloriesGoal)|\(snap.proteinG)|\(snap.carbsG)|\(snap.fatG)|\(snap.stepsCount ?? -1)|\(snap.optimalStrainLowPct)|\(snap.optimalStrainHighPct)|\(snap.hrvSourceShortLabel ?? "")|\(snap.isMorningLockFinal ?? false)"
+        if !forceReload && fp == lastPublishedWidgetFingerprint {
+            return
         }
-        #endif
+        lastPublishedWidgetFingerprint = fp
+
+        if customPersistenceURL != nil {
+            WidgetSnapshotStore.save(snap, triggerReload: triggerReload, forceReload: forceReload)
+            return
+        }
+
+        pendingWidgetPublishWorkItem?.cancel()
+        if forceReload {
+            pendingWidgetPublishWorkItem = nil
+            persistenceQueue.async {
+                WidgetSnapshotStore.save(snap, triggerReload: triggerReload, forceReload: true)
+            }
+            #if os(iOS)
+            pushWatchSnapshotNow(force: true)
+            #endif
+            return
+        }
+
+        let work = DispatchWorkItem { [weak self] in
+            WidgetSnapshotStore.save(snap, triggerReload: triggerReload, forceReload: false)
+            #if os(iOS)
+            guard let weakTarget = self else { return }
+            Task { @MainActor [weak weakTarget] in
+                weakTarget?.pushWatchSnapshotNow(force: false)
+            }
+            #endif
+        }
+        pendingWidgetPublishWorkItem = work
+        persistenceQueue.asyncAfter(deadline: .now() + 0.25, execute: work)
     }
 
     func buildWatchSnapshot() -> ImprovingWatchSnapshot {
@@ -873,10 +898,7 @@ extension ImprovingStore {
                 let prevDt = cal.date(byAdding: .day, value: -1, to: todayStart) ?? todayStart
                 let d1 = cal.component(.day, from: prevDt)
                 let d2 = cal.component(.day, from: todayStart)
-                let mFmt = DateFormatter()
-                mFmt.locale = Locale(identifier: "es_ES")
-                mFmt.dateFormat = "MMM yyyy"
-                let mStr = mFmt.string(from: todayStart).replacingOccurrences(of: ".", with: "")
+                let mStr = AppFormatters.shortMonthYearEs.string(from: todayStart).replacingOccurrences(of: ".", with: "")
                 return "\(d1)–\(d2) \(mStr)"
             }()
             let stageSlices: [WatchSleepStageSlice] = {
@@ -3073,7 +3095,7 @@ extension ImprovingStore {
         // M3/M4 One-Time Retroactive Calibration Migration (recomputes saved days with calibrated Stress/Energy, WHOOP Sleep FC/VFC curves & Morning Lock!)
         if physiologyCalibrationVersion < Self.currentPhysiologyCalibrationVersion && !realHistory.isEmpty {
             if !watchRawByDate.isEmpty || !whoopSensorCacheByDate.isEmpty {
-                reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: true, bypassMorningLock: true)
+                reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: true, bypassMorningLock: true, forceSync: true)
             } else {
                 recomputeMetricsForCurrentProfile()
                 physiologyCalibrationVersion = Self.currentPhysiologyCalibrationVersion

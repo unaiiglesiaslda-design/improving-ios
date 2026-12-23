@@ -601,7 +601,7 @@ final class LiveAudioDuplexIO: @unchecked Sendable {
         try session.setCategory(
             .playAndRecord,
             mode: mode,
-            options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP]
+            options: [.defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP]
         )
         try? session.setPreferredIOBufferDuration(0.02)
         try session.setActive(true, options: [])
@@ -1567,7 +1567,7 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
             try session.setCategory(
                 .playAndRecord,
                 mode: .measurement,
-                options: [.defaultToSpeaker, .allowBluetooth, .duckOthers]
+                options: [.defaultToSpeaker, .allowBluetoothHFP, .duckOthers]
             )
             try session.setActive(true, options: .notifyOthersOnDeactivation)
             LiveAudioDuplexIO.applyOutputPortRouting(useSpeaker: useSpeaker)
@@ -1698,21 +1698,21 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
 
         fallbackReplyTask?.cancel()
         fallbackReplyTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            let executor: @Sendable (String, String) async -> (responseJson: String, appliedAction: CoachAppliedAction?) = { [weak self, weak store] toolName, argsJson in
+            guard let controller = self else { return }
+            let executor: @Sendable (String, String) async -> (responseJson: String, appliedAction: CoachAppliedAction?) = { [weak controller, weak store] toolName, argsJson in
                 guard let store else { return ("{\"ok\":false}", nil) }
                 await MainActor.run {
                     let lbl = LiveVoiceCallProtocol.humanToolStatusLabel(for: toolName)
-                    self?.state = .executingTool(lbl)
-                    self?.showTransientToast(lbl)
+                    controller?.state = .executingTool(lbl)
+                    controller?.showTransientToast(lbl)
                 }
                 let res = await store.executeCoachToolCallAsync(name: toolName, argsJson: argsJson, attachedPhotoFilename: nil)
                 if let act = res.appliedAction {
                     await MainActor.run {
-                        self?.activeTurnAppliedActions.append(act)
+                        controller?.activeTurnAppliedActions.append(act)
                         AppHaptics.mediumImpact()
                         store.publishWidgetSnapshot(triggerReload: true, forceReload: false)
-                        self?.showTransientToast("✓ \(act.title)")
+                        controller?.showTransientToast("✓ \(act.title)")
                     }
                 }
                 return res
@@ -1754,11 +1754,11 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
                 replyText = res.text
             }
 
-            guard !Task.isCancelled, !self.isEndingCall else { return }
+            guard !Task.isCancelled, !controller.isEndingCall else { return }
             let cleanSpoken = Self.stripMarkdownForSpeech(replyText)
-            self.liveAssistantCaption = cleanSpoken
-            self.commitAssistantCaptionIfNeeded()
-            self.speakFallbackText(cleanSpoken)
+            controller.liveAssistantCaption = cleanSpoken
+            controller.commitAssistantCaptionIfNeeded()
+            controller.speakFallbackText(cleanSpoken)
         }
     }
 
@@ -1777,7 +1777,7 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
             try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
             try? session.setActive(true)
         } else {
-            try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth])
+            try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
             try? session.setActive(true)
             try? session.overrideOutputAudioPort(.none)
         }

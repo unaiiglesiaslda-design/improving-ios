@@ -351,7 +351,6 @@ enum AppleHealthExportImporter {
             let candStagedAsleep = candDeep + candRem + candCore
             let hasRealStagedSleep = mergeIntervalSeconds(candStagedAsleep) >= 30 * 60
             let candAsleepSpans = hasRealStagedSleep ? candStagedAsleep : (candStagedAsleep + candUnspec)
-            let candAllSpans = candAsleepSpans + candAwake + candInBed
 
             // Cluster contiguous ACTUAL ASLEEP intervals first (gap <= 60 min) so iPhone `InBed` schedules,
             // afternoon naps, yesterday's pre-midnight naps, and secondary "Durmiendo" blocks NEVER stretch

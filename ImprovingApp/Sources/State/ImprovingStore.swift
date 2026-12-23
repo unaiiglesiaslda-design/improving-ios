@@ -422,7 +422,7 @@ final class ImprovingStore {
             }
         }
     }
-    var simulatedHistory: [String: RealBiometricDaySummary] = [:]
+    @ObservationIgnored var simulatedHistory: [String: RealBiometricDaySummary] = [:]
     var journalCheckinsByDate: [String: [String: JournalCheckState]] = [:] {
         didSet {
             _journalGen &+= 1
@@ -940,6 +940,8 @@ final class ImprovingStore {
     let persistenceQueue = DispatchQueue(label: "com.improving.persist.queue", qos: .utility)
     let sqliteStore: ImprovingSQLiteStore
     @ObservationIgnored var pendingPersistWorkItem: DispatchWorkItem? = nil
+    @ObservationIgnored var pendingWidgetPublishWorkItem: DispatchWorkItem? = nil
+    @ObservationIgnored var lastPublishedWidgetFingerprint: String? = nil
     @ObservationIgnored var isRestoringPersistedState: Bool = false
     @ObservationIgnored var biometricsRevision: UInt64 = 0
     @ObservationIgnored var persistedBiometricsRevision: UInt64 = 0
@@ -1102,6 +1104,7 @@ final class ImprovingStore {
 
     deinit {
         pendingPersistWorkItem?.cancel()
+        pendingWidgetPublishWorkItem?.cancel()
         historicalHydrationTask?.cancel()
         pendingWhoopFusionTask?.cancel()
         activeOffMainFusionTask?.cancel()
@@ -1668,9 +1671,6 @@ final class ImprovingStore {
         d.workouts.insert(ev, at: 0)
         // Persist in realHistory first, then run the single authoritative strain/1RM/muscular/energy recomputer!
         realHistory[targetIso] = d
-        if !hasImportedOrPairedRealData {
-            simulatedHistory[targetIso] = d
-        }
         recomputeWorkoutAndDayStrain(dateIso: targetIso, mutatedWorkoutId: ev.id, persist: true)
         let finalEv = realHistory[targetIso]?.workouts.first(where: { $0.id == ev.id }) ?? ev
         if notifyIfFresh {
@@ -2199,12 +2199,10 @@ final class ImprovingStore {
     }
 
     func logLibraryFoodToday(_ item: SavedFoodLibraryItem) {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "HH:mm"
         let meal = NutritionMealItem(
             id: UUID().uuidString,
             title: item.title,
-            timeLabel: fmt.string(from: Date()),
+            timeLabel: AppFormatters.hhmmString(from: Date()),
             kcal: item.kcal,
             proteinG: item.proteinG,
             carbsG: item.carbsG,
@@ -2932,7 +2930,7 @@ final class ImprovingStore {
             return row
         }
         var report: [String: Any] = [
-            "generado_utc": ISO8601DateFormatter().string(from: Date()),
+            "generado_utc": AppFormatters.iso8601UTCString(from: Date()),
             "modo_fusion": dualSensorFusionMode.rawValue,
             "modelo_whoop": preferredWhoopModel.rawValue,
             "whoop_conectada": whoopConnected,

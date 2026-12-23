@@ -12,8 +12,51 @@ enum MealPhotoStorage {
         return c
     }()
 
+    private static let thumbCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 120
+        c.totalCostLimit = 12 * 1024 * 1024
+        return c
+    }()
+
     static func clearCache() {
         imageCache.removeAllObjects()
+        thumbCache.removeAllObjects()
+    }
+
+    static func cachedThumbnail(filename: String?, maxPixelSize: Int) -> UIImage? {
+        guard let filename, !filename.isEmpty else { return nil }
+        let thumbKey = "\(filename)#\(maxPixelSize)" as NSString
+        if let hit = thumbCache.object(forKey: thumbKey) {
+            return hit
+        }
+        return imageCache.object(forKey: filename as NSString)
+    }
+
+    static func loadThumbnailAsync(filename: String?, maxPixelSize: Int) async -> UIImage? {
+        guard let filename, !filename.isEmpty else { return nil }
+        let thumbKey = "\(filename)#\(maxPixelSize)" as NSString
+        if let hit = thumbCache.object(forKey: thumbKey) {
+            return hit
+        }
+        let url = folderURL.appendingPathComponent(filename)
+        let targetSide = CGFloat(max(48, maxPixelSize))
+        let img: UIImage? = await Task.detached(priority: .utility) {
+            guard let data = try? Data(contentsOf: url), let raw = UIImage(data: data) else { return nil }
+            let sz = raw.size
+            guard sz.width > 0, sz.height > 0 else { return raw }
+            let scale = min(1.0, targetSide / max(sz.width, sz.height))
+            let thumbSize = CGSize(width: max(1, floor(sz.width * scale)), height: max(1, floor(sz.height * scale)))
+            if let downsampled = raw.preparingThumbnail(of: thumbSize) {
+                return downsampled
+            }
+            return raw
+        }.value
+        if let img {
+            let approxCost = Int(img.size.width * img.size.height * img.scale * img.scale * 4)
+            thumbCache.setObject(img, forKey: thumbKey, cost: max(1024, approxCost))
+        }
+        return img
     }
 
     private static var folderURL: URL {
@@ -88,6 +131,7 @@ enum MealPhotoStorage {
     static func deletePhoto(filename: String?) {
         guard let filename, !filename.isEmpty else { return }
         imageCache.removeObject(forKey: filename as NSString)
+        thumbCache.removeAllObjects()
         let url = folderURL.appendingPathComponent(filename)
         try? FileManager.default.removeItem(at: url)
     }
@@ -163,6 +207,40 @@ enum MealPhotoStorage {
     }
 }
 
+/// Zero-jank async downsampled photo renderer: hits `NSCache` synchronously with 0 flicker,
+/// and decodes/downsamples cache misses off `@MainActor` via `preparingThumbnail(of:)`.
+struct AsyncCachedMealPhotoView<Fallback: View>: View {
+    let filename: String?
+    let maxPixelSize: Int
+    @ViewBuilder let fallback: () -> Fallback
+
+    @State private var loadedImage: UIImage? = nil
+
+    var body: some View {
+        let cached = MealPhotoStorage.cachedThumbnail(filename: filename, maxPixelSize: maxPixelSize)
+        Group {
+            if let img = cached ?? loadedImage {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                fallback()
+            }
+        }
+        .task(id: filename) {
+            guard let name = filename, !name.isEmpty else {
+                loadedImage = nil
+                return
+            }
+            if let hit = MealPhotoStorage.cachedThumbnail(filename: name, maxPixelSize: maxPixelSize) {
+                loadedImage = hit
+                return
+            }
+            loadedImage = await MealPhotoStorage.loadThumbnailAsync(filename: name, maxPixelSize: maxPixelSize)
+        }
+    }
+}
+
 // MARK: - Main Nutrition Screen (Exact Match to Screenshots 2–7 + Multimodal Gemini AI Scanner!)
 
 private enum NutritionActiveSheet: Identifiable {
@@ -224,7 +302,7 @@ struct NutricionScreen: View {
         let protPct = hasAnyMacro ? max(0, 100 - fatPct - carbsPct) : 0
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            LazyVStack(alignment: .leading, spacing: 18) {
                 // 1. Atmospheric Top Bar + Title + Date Selector + Ceramic Plate & Cutlery (Screenshot 2)
                 ZStack(alignment: .top) {
                     LinearGradient(
@@ -963,18 +1041,14 @@ struct NutricionScreen: View {
 
         return HStack(spacing: 12) {
             ZStack(alignment: .bottomTrailing) {
-                if let img = MealPhotoStorage.loadImage(filename: meal.photoFilename) {
-                    Image(uiImage: img)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 42, height: 42)
-                        .clipShape(Circle())
-                } else {
+                AsyncCachedMealPhotoView(filename: meal.photoFilename, maxPixelSize: 126) {
                     Text(meal.emoji ?? GeminiCoachService.inferEmoji(forTitle: meal.title))
                         .font(.system(size: 24))
                         .frame(width: 42, height: 42)
                         .background(Circle().fill(BevelColors.cardSubtle))
                 }
+                .frame(width: 42, height: 42)
+                .clipShape(Circle())
 
                 Image(systemName: impactBadge.icon)
                     .font(.system(size: 8.5, weight: .black))

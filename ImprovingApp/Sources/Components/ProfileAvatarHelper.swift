@@ -42,6 +42,35 @@ enum ProfilePhotoStorage {
         return nil
     }
 
+    static func cachedImage(from storedPathOrName: String?) -> UIImage? {
+        guard let raw = storedPathOrName?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        return imageCache.object(forKey: (raw as NSString).lastPathComponent as NSString)
+    }
+
+    static func loadImageAsync(from storedPathOrName: String?) async -> UIImage? {
+        if let hit = cachedImage(from: storedPathOrName) {
+            return hit
+        }
+        guard let raw = storedPathOrName?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let cacheKey = (raw as NSString).lastPathComponent as NSString
+        guard let url = resolveURL(for: raw) else { return nil }
+        let decoded: (UIImage, Int)? = await Task.detached(priority: .utility) {
+            guard let data = try? Data(contentsOf: url), !data.isEmpty, let img = UIImage(data: data) else {
+                return nil
+            }
+            return (img, data.count)
+        }.value
+        if let (img, cost) = decoded {
+            imageCache.setObject(img, forKey: cacheKey, cost: cost)
+            return img
+        }
+        return nil
+    }
+
     static func loadImage(from storedPathOrName: String?) -> UIImage? {
         guard let raw = storedPathOrName?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return nil
@@ -162,8 +191,10 @@ struct UserProfileAvatarView: View {
     var showGradientRing: Bool = false
     var ringWidth: CGFloat = 2.0
 
+    @State private var asyncLoadedImg: UIImage? = nil
+
     var body: some View {
-        let loadedImg = ProfilePhotoStorage.loadImage(from: photoPath)
+        let loadedImg = ProfilePhotoStorage.cachedImage(from: photoPath) ?? asyncLoadedImg
         let cleanInitials = initials.trimmingCharacters(in: .whitespacesAndNewlines)
 
         ZStack {
@@ -207,6 +238,17 @@ struct UserProfileAvatarView: View {
                         lineWidth: ringWidth
                     )
             }
+        }
+        .task(id: photoPath) {
+            guard let path = photoPath, !path.isEmpty else {
+                asyncLoadedImg = nil
+                return
+            }
+            if let hit = ProfilePhotoStorage.cachedImage(from: path) {
+                asyncLoadedImg = hit
+                return
+            }
+            asyncLoadedImg = await ProfilePhotoStorage.loadImageAsync(from: path)
         }
     }
 }

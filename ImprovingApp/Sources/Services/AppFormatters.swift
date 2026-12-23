@@ -52,6 +52,17 @@ enum AppFormatters {
         return String(format: "%02d:%02d:%02d", comps.hour ?? 0, comps.minute ?? 0, comps.second ?? 0)
     }
 
+    static func iso8601UTCString(from date: Date) -> String {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+        let c = utc.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        return String(
+            format: "%04d-%02d-%02dT%02d:%02d:%02dZ",
+            c.year ?? 2000, c.month ?? 1, c.day ?? 1,
+            c.hour ?? 0, c.minute ?? 0, c.second ?? 0
+        )
+    }
+
     // MARK: - MainActor Cached Spanish Display Formatters (Zero ICU table reloads during scrolling!)
 
     @MainActor static let isoDay: DateFormatter = {
@@ -171,6 +182,13 @@ enum AppFormatters {
         f.locale = Locale(identifier: "es_ES")
         f.dateStyle = .short
         f.timeStyle = .short
+        return f
+    }()
+
+    @MainActor static let ddMMyyAtHmmEs: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "es_ES")
+        f.dateFormat = "dd/MM/yy 'a las' H:mm"
         return f
     }()
 

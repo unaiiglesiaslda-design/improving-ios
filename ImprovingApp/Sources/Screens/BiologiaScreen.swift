@@ -109,7 +109,7 @@ struct BiologiaScreen: View {
                         paceOfAgingCard(pace)
                     }
                     if !hasBioBase {
-                        Button { onNavigate(.dispositivos) } label: {
+                        Button { onNavigate(.settingsAppleHealth) } label: {
                             BevelCard(cornerRadius: 20) {
                                 HStack(spacing: 12) {
                                     Image(systemName: "heart.text.square.fill")

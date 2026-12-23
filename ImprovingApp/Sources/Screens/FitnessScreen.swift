@@ -138,7 +138,7 @@ struct FitnessScreen: View {
         let pinnedRoutines = store.workoutRoutines.filter(\.isPinned)
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            LazyVStack(alignment: .leading, spacing: 20) {
                 // 1. Warm Bronze Atmospheric Top Bar + Scrollable Day Workout Carousel
                 ZStack(alignment: .top) {
                     LinearGradient(
@@ -293,6 +293,70 @@ struct FitnessScreen: View {
                 LazyVStack(alignment: .leading, spacing: 22) {
                     LiveWorkoutFloatingBanner(store: store) {
                         store.openLiveWorkout()
+                    }
+
+                    // Unified 1-Tap Gym Quick-Action Strip (Live VBT · Routines · Manual Log)
+                    HStack(spacing: 8) {
+                        Button {
+                            AppHaptics.lightImpact()
+                            store.openLiveWorkout()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "waveform.path.ecg")
+                                    .font(.system(size: 12.5, weight: .bold))
+                                Text("En vivo")
+                                    .font(ImprovingFont.caption(12))
+                                    .fontWeight(.bold)
+                                    .lineLimit(1)
+                            }
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10.5)
+                            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.emeraldEnd))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            AppHaptics.selection()
+                            showRoutinesLibrarySheet = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "list.bullet.rectangle.fill")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(BevelColors.skyBlue)
+                                Text("Rutinas")
+                                    .font(ImprovingFont.caption(12))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(BevelColors.textPrimary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10.5)
+                            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.card))
+                            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            AppHaptics.selection()
+                            showWorkoutLoggerSheet = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "plus.circle.fill")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(BevelColors.amberStart)
+                                Text("Registrar")
+                                    .font(ImprovingFont.caption(12))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(BevelColors.textPrimary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10.5)
+                            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.card))
+                            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
+                        }
+                        .buttonStyle(.plain)
                     }
 
                     // WHOOP 4.0 Live BioLab Quick Bar (Cardio Haptic Zones, Vagal Resonance 437 Hz, Orthostatic SNC)
@@ -1499,120 +1563,7 @@ private struct LiveRpeStrainSection: View {
     }
 }
 
-// MARK: - Searchable Strength Catalog & Predictive Overtraining / Auto-Deload Views
-
-struct OvertrainingAutoDeloadCard: View {
-    var store: ImprovingStore
-    @State private var manuallyExpanded: Bool = false
-
-    var body: some View {
-        let assess = store.overtrainingAssessment
-        let accent: Color = assess.riskLevel == 2 ? BevelColors.coralHigh : (assess.riskLevel == 1 ? BevelColors.amberStart : BevelColors.greenPrimary)
-        let isExpanded = assess.riskLevel >= 1 || store.autoDeloadModeActive || manuallyExpanded
-
-        if !isExpanded {
-            Button {
-                AppHaptics.selection()
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                    manuallyExpanded = true
-                }
-            } label: {
-                BevelCard(cornerRadius: 16) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "waveform.path.ecg.rectangle.fill")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundColor(accent)
-                            .frame(width: 28, height: 28)
-                            .background(Circle().fill(accent.opacity(0.14)))
-                        Text(assess.statusTitle)
-                            .font(ImprovingFont.cardTitle(13.5))
-                            .foregroundColor(BevelColors.textPrimary)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Text(String(format: "ACWR %.2f", locale: Locale(identifier: "es_ES"), assess.acwr))
-                            .font(ImprovingFont.caption(11.5))
-                            .fontWeight(.semibold)
-                            .monospacedDigit()
-                            .foregroundColor(accent)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(accent.opacity(0.12)))
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(BevelColors.textMuted)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
-                }
-            }
-            .buttonStyle(.plain)
-        } else {
-            BevelCard(cornerRadius: 20) {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 10) {
-                        Image(systemName: assess.riskLevel == 2 ? "bolt.shield.fill" : "waveform.path.ecg.rectangle.fill")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(accent)
-                            .frame(width: 36, height: 36)
-                            .background(Circle().fill(accent.opacity(0.14)))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("FATIGA NEUROMUSCULAR Y AUTO-DELOAD")
-                                .font(ImprovingFont.microLabel(10))
-                                .foregroundColor(BevelColors.textMuted)
-                            Text(assess.statusTitle)
-                                .font(ImprovingFont.cardTitle(14.5))
-                                .foregroundColor(BevelColors.textPrimary)
-                        }
-                        Spacer()
-                        Button {
-                            AppHaptics.selection()
-                            store.toggleAutoDeloadMode()
-                        } label: {
-                            Text(store.autoDeloadModeActive ? "Descarga: ON" : "Descarga −15%")
-                                .font(ImprovingFont.caption(11.5))
-                                .fontWeight(.bold)
-                                .foregroundColor(store.autoDeloadModeActive ? .white : accent)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(Capsule().fill(store.autoDeloadModeActive ? accent : accent.opacity(0.14)))
-                        }
-                        if assess.riskLevel == 0 && !store.autoDeloadModeActive {
-                            Button {
-                                AppHaptics.selection()
-                                withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
-                                    manuallyExpanded = false
-                                }
-                            } label: {
-                                Image(systemName: "chevron.up")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(BevelColors.textMuted)
-                                    .frame(width: 24, height: 24)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-
-                    HStack(spacing: 14) {
-                        Label(String(format: "ACWR %.2f", locale: Locale(identifier: "es_ES"), assess.acwr), systemImage: "gauge.with.dots.needle.67percent")
-                        Label(String(format: "VFC 3d %+.1f ms", locale: Locale(identifier: "es_ES"), assess.hrv3DaySlopeMs), systemImage: "waveform.path.ecg")
-                        if let rpe = assess.recentAvgRpe {
-                            Label(String(format: "RPE %.1f", locale: Locale(identifier: "es_ES"), rpe), systemImage: "flame.fill")
-                        }
-                    }
-                    .font(ImprovingFont.caption(11.5))
-                    .monospacedDigit()
-                    .foregroundColor(BevelColors.textSecondary)
-
-                    Text(assess.recommendation)
-                        .font(ImprovingFont.caption(12))
-                        .foregroundColor(BevelColors.textMuted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(16)
-            }
-        }
-    }
-}
+// MARK: - Searchable Strength Catalog Sheet
 
 private struct StrengthCatalogPickerSheet: View {
     var store: ImprovingStore

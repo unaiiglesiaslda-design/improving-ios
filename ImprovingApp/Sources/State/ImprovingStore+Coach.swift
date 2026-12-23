@@ -351,10 +351,8 @@ extension ImprovingStore {
         let twin = personalSensitivityTwinSnapshot
         let radar = proactiveImmunityRadarSnapshot
 
-        let nowFmt = DateFormatter()
-        nowFmt.dateFormat = "HH:mm"
         var payload: [String: Any] = [
-            "hora_local_actual": nowFmt.string(from: Date()),
+            "hora_local_actual": AppFormatters.hhmmString(from: Date()),
             "fecha_hoy": todayIsoStr,
             "fecha_ayer": yesterdayIsoStr,
             "fecha_seleccionada": selectedDateIso,
@@ -902,9 +900,7 @@ extension ImprovingStore {
         guard !prompt.isEmpty, !isCoachThinking else { return }
 
         let now = Date()
-        let timeFmt = DateFormatter()
-        timeFmt.dateFormat = "HH:mm"
-        let tsLabel = timeFmt.string(from: now)
+        let tsLabel = AppFormatters.hhmmString(from: now)
 
         let historySnap = Array(coachMessages.suffix(16))
         let userMsg = CoachChatMessage(
@@ -1118,9 +1114,7 @@ extension ImprovingStore {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     self.publishWidgetSnapshot(triggerReload: true, forceReload: false)
                 }
-                let replyFmt = DateFormatter()
-                replyFmt.dateFormat = "HH:mm"
-                let replyTs = replyFmt.string(from: Date())
+                let replyTs = AppFormatters.hhmmString(from: Date())
                 let finalMsg = CoachChatMessage(
                     id: streamingMsgId,
                     isUser: false,
@@ -1268,9 +1262,7 @@ extension ImprovingStore {
             return nil
         }
         func nowHHmm() -> String {
-            let f = DateFormatter()
-            f.dateFormat = "HH:mm"
-            return f.string(from: Date())
+            AppFormatters.hhmmString(from: Date())
         }
         func fold(_ s: String) -> String {
             s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
@@ -2324,9 +2316,6 @@ extension ImprovingStore {
                 if let pw = prevW { userProfile.weightKg = pw }
                 if let pf = prevF { userProfile.bodyFatPct = pf }
                 realHistory[dateIso] = d
-                if !hasImportedOrPairedRealData {
-                    simulatedHistory[dateIso] = d
-                }
                 dataRevision += 1
                 persistState()
             }
@@ -2369,13 +2358,11 @@ extension ImprovingStore {
             return
         }
 
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"
         let targetIso = selectedDateIso
         let meal = NutritionMealItem(
             id: UUID().uuidString,
             title: opt.title,
-            timeLabel: f.string(from: Date()),
+            timeLabel: AppFormatters.hhmmString(from: Date()),
             kcal: opt.kcal,
             proteinG: opt.proteinG,
             carbsG: opt.carbsG,
@@ -2433,9 +2420,7 @@ extension ImprovingStore {
         }
 
         if lastTs.isEmpty {
-            let fmt = DateFormatter()
-            fmt.dateFormat = "HH:mm"
-            lastTs = fmt.string(from: Date())
+            lastTs = AppFormatters.hhmmString(from: Date())
         }
         syncCurrentChatIntoThreads(updatedAtLabel: lastTs)
         updateEpisodicContinuityForActiveThread()
