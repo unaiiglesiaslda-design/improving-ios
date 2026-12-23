@@ -6337,4 +6337,96 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertTrue(ctxJson.contains("gemelo_fisiologico_personal"))
         XCTAssertEqual(BioLongevityMetricKind.allCases.count, 2)
     }
+
+    @MainActor
+    func testV191AnchoredMetricCalendarBuilderAndPresentation() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_v191_cal_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+        store.hasImportedOrPairedRealData = true
+
+        let cal = MetricCalendarGridBuilder.mondayFirstCalendar()
+        let dec23 = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: 12)))
+        let dec1 = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 12)))
+
+        store.realHistory["2026-12-23"] = RealBiometricDaySummary(
+            dateIso: "2026-12-23",
+            restingHrBpm: 50.0,
+            hrvMs: 76.0,
+            asleepMinutes: 460,
+            sleepPct: 86,
+            strainPct: 54,
+            recoveryPct: 82,
+            stressScore: 28,
+            energyBankPercent: 72,
+            energySamples5m: [
+                TimedBiometricPoint(minuteOfDay: 420, value: 94.0),
+                TimedBiometricPoint(minuteOfDay: 720, value: 72.0)
+            ]
+        )
+        store.mealsByDate["2026-12-23"] = [
+            NutritionMealItem(
+                id: "m1",
+                title: "Salmón con quinoa",
+                timeLabel: "14:00",
+                kcal: 640,
+                proteinG: 44,
+                carbsG: 52,
+                fatG: 24,
+                qualityScore: 88
+            )
+        ]
+
+        // 1. Dec 2026 Monday-first alignment: Dec 1 is Tuesday -> 1 leading placeholder + 31 days + 3 trailing placeholders = 35 cells
+        let cells = MetricCalendarGridBuilder.buildMonthCells(
+            monthStart: dec1,
+            selectedDateIso: "2026-12-23",
+            store: store,
+            now: dec23
+        )
+        XCTAssertEqual(cells.count, 35)
+        if case .placeholder = cells[0] { } else { XCTFail("Dec 1, 2026 is Tuesday so Monday slot 0 must be placeholder") }
+        if case .placeholder = cells[34] { } else { XCTFail("Trailing slot 34 must be placeholder") }
+
+        let dayCells: [MetricCalendarDaySnapshot] = cells.compactMap {
+            if case .day(let d) = $0 { return d }
+            return nil
+        }
+        XCTAssertEqual(dayCells.count, 31)
+
+        // 2. Real metrics on Dec 23 populate all 6 calendar tabs accurately (including peak vs current energy)
+        let d23 = try XCTUnwrap(dayCells.first(where: { $0.dateIso == "2026-12-23" }))
+        XCTAssertTrue(d23.isToday)
+        XCTAssertTrue(d23.isSelected)
+        XCTAssertFalse(d23.isFuture)
+        XCTAssertEqual(d23.strainPct, 54)
+        XCTAssertEqual(d23.recoveryPct, 82)
+        XCTAssertEqual(d23.sleepPct, 86)
+        XCTAssertEqual(d23.stressScore, 28)
+        XCTAssertEqual(d23.energyCurrentPct, 72)
+        XCTAssertEqual(d23.energyPeakPct, 94)
+        XCTAssertEqual(d23.nutritionScore, 88)
+
+        // 3. Future days (Dec 24..31) stay strictly empty with zero fabricated metrics
+        let d24 = try XCTUnwrap(dayCells.first(where: { $0.dateIso == "2026-12-24" }))
+        XCTAssertTrue(d24.isFuture)
+        XCTAssertNil(d24.recoveryPct)
+        XCTAssertNil(d24.strainPct)
+        XCTAssertNil(d24.sleepPct)
+        XCTAssertNil(d24.stressScore)
+        XCTAssertNil(d24.energyCurrentPct)
+        XCTAssertNil(d24.nutritionScore)
+
+        // 4. Presentation lifecycle & ID-guarded dismiss
+        XCTAssertEqual(MetricCalendarTab.allCases.count, 6)
+        store.openMetricCalendar(from: CGRect(x: 16, y: 62, width: 38, height: 38), preferredTab: .strain)
+        let firstId = try XCTUnwrap(store.metricCalendarPresentation?.id)
+        XCTAssertEqual(store.metricCalendarPresentation?.preferredTab, .strain)
+        store.clearMetricCalendarPresentationIfMatching(UUID())
+        XCTAssertNotNil(store.metricCalendarPresentation, "Stale dismiss ID must not clear active calendar")
+        store.clearMetricCalendarPresentationIfMatching(firstId)
+        XCTAssertNil(store.metricCalendarPresentation)
+    }
 }

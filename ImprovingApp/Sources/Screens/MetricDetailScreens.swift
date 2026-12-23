@@ -341,7 +341,6 @@ struct HealthMetricDetailScreen: View {
     @State private var inspectedFloat: Double? = nil
     @State private var inspectedDate: String? = nil
     @State private var windowPageOffset: Int = 0
-    @State private var showDateSheet: Bool = false
     @State private var scrollCollapseSignal: Int = 0
     @State private var aiInsight: MetricFloatingAiInsight = MetricFloatingAiInsight(
         shortPillText: "Analizando métrica…",
@@ -621,7 +620,15 @@ struct HealthMetricDetailScreen: View {
                             .padding(3)
                             .background(Capsule().fill(BevelColors.cardSubtle))
 
-                            Button { showDateSheet = true } label: {
+                            CalendarAnchorButton(
+                                store: store,
+                                preferredTab: kind == .sleepDuration ? .sleep : .recovery,
+                                onDateSelected: { _ in
+                                    windowPageOffset = 0
+                                    inspectedFloat = nil
+                                    inspectedDate = nil
+                                }
+                            ) {
                                 Image(systemName: "calendar")
                                     .font(.system(size: 13))
                                     .foregroundColor(BevelColors.textPrimary)
@@ -899,26 +906,6 @@ struct HealthMetricDetailScreen: View {
             }
         }
         .background(BevelColors.canvas)
-        .sheet(isPresented: $showDateSheet) {
-            DatePickerSheetView(
-                selectedDate: Binding(
-                    get: { store.selectedDate },
-                    set: { d in
-                        store.selectDate(d)
-                        windowPageOffset = 0
-                        inspectedFloat = nil
-                        inspectedDate = nil
-                        showDateSheet = false
-                    }
-                ),
-                onJumpToday: {
-                    store.selectDayOffset(0)
-                    windowPageOffset = 0
-                    showDateSheet = false
-                },
-                onClose: { showDateSheet = false }
-            )
-        }
         .task(id: "\(kind.rawValue)_\(store.selectedHealthRange)_\(store.selectedDateIso)_\(windowPageOffset)_\(store.coachAIEngine.rawValue)_\(store.hideAiMessages)") {
             guard store.shouldShowEmbeddedAiMessages else { return }
             let valStr = displayVal.map { v in

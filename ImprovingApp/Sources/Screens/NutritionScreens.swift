@@ -96,7 +96,6 @@ enum MealPhotoStorage {
 // MARK: - Main Nutrition Screen (Exact Match to Screenshots 2–7 + Multimodal Gemini AI Scanner!)
 
 private enum NutritionActiveSheet: Identifiable {
-    case datePicker
     case share
     case info
     case goals
@@ -108,7 +107,6 @@ private enum NutritionActiveSheet: Identifiable {
 
     var id: String {
         switch self {
-        case .datePicker: return "datePicker"
         case .share: return "share"
         case .info: return "info"
         case .goals: return "goals"
@@ -240,7 +238,7 @@ struct NutricionScreen: View {
                                 .font(ImprovingFont.displayLarge(25))
                                 .foregroundColor(BevelColors.textPrimary)
 
-                            Button { activeSheet = .datePicker } label: {
+                            CalendarAnchorButton(store: store, preferredTab: .nutrition) {
                                 HStack(spacing: 5) {
                                     Text(store.fullDateLabel)
                                         .font(ImprovingFont.body(14.5))
@@ -709,15 +707,6 @@ struct NutricionScreen: View {
         }
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
-            case .datePicker:
-                DatePickerSheetView(
-                    selectedDate: Binding(
-                        get: { store.selectedDate },
-                        set: { d in store.selectDate(d); activeSheet = nil }
-                    ),
-                    onJumpToday: { store.selectDayOffset(0); activeSheet = nil },
-                    onClose: { activeSheet = nil }
-                )
             case .share:
                 ShareSummaryCardSheet(store: store, kind: .nutrition, onClose: { activeSheet = nil })
             case .info:

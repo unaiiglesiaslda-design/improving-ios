@@ -13,7 +13,6 @@ struct NutritionTrendsDetailScreen: View {
     @State private var windowPageOffset: Int = 0
     @State private var macroPercentMode: Bool = false
     @State private var showTotalInsteadOfAvg: Bool = false
-    @State private var showCalendarSheet: Bool = false
     @State private var activeResourceGuide: NutritionResourceGuide? = nil
     @State private var scrollCollapseSignal: Int = 0
 
@@ -234,24 +233,6 @@ struct NutritionTrendsDetailScreen: View {
         .onAppear {
             activeTab = initialTab
             selectedRange = initialTab == .netEnergy ? "7 d" : "30 d"
-        }
-        .sheet(isPresented: $showCalendarSheet) {
-            DatePickerSheetView(
-                selectedDate: Binding(
-                    get: { store.selectedDate },
-                    set: { d in
-                        store.selectDate(d)
-                        windowPageOffset = 0
-                        showCalendarSheet = false
-                    }
-                ),
-                onJumpToday: {
-                    store.selectDayOffset(0)
-                    windowPageOffset = 0
-                    showCalendarSheet = false
-                },
-                onClose: { showCalendarSheet = false }
-            )
         }
         .sheet(item: $activeResourceGuide) { guide in
             NavigationStack {
@@ -685,7 +666,13 @@ struct NutritionTrendsDetailScreen: View {
             .padding(3)
             .background(Capsule().fill(BevelColors.card))
 
-            Button { showCalendarSheet = true } label: {
+            CalendarAnchorButton(
+                store: store,
+                preferredTab: .nutrition,
+                onDateSelected: { _ in
+                    windowPageOffset = 0
+                }
+            ) {
                 Image(systemName: "calendar")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundColor(BevelColors.textPrimary)

@@ -18,7 +18,6 @@ struct DiarioScreen: View {
     let onNavigate: (OverlayRoute) -> Void
 
     @State private var showMoodSheet: Bool = false
-    @State private var showCalendarSheet: Bool = false
     @State private var showCustomizeSheet: Bool = false
     @State private var editingTimeTarget: DiarioTimeEditTarget? = nil
     @State private var noteDraft: String = ""
@@ -83,7 +82,7 @@ struct DiarioScreen: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Button { showCalendarSheet = true } label: {
+                    CalendarAnchorButton(store: store) {
                         Image(systemName: "calendar")
                             .font(.system(size: 15, weight: .medium))
                             .foregroundColor(BevelColors.textPrimary)
@@ -649,16 +648,6 @@ struct DiarioScreen: View {
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             calendarDayToken += 1
         }
-        .sheet(isPresented: $showCalendarSheet) {
-            DatePickerSheetView(
-                selectedDate: Binding(
-                    get: { store.selectedDate },
-                    set: { d in store.selectDate(d); showCalendarSheet = false }
-                ),
-                onJumpToday: { store.selectDayOffset(0); showCalendarSheet = false },
-                onClose: { showCalendarSheet = false }
-            )
-        }
         .sheet(isPresented: $showMoodSheet) {
             VStack(spacing: 16) {
                 Capsule().fill(BevelColors.trackGroove).frame(width: 40, height: 4).padding(.top, 10)
@@ -1053,9 +1042,6 @@ struct JournalInsightsScreen: View {
                 let daysLogged = store.totalManualDiarioDaysLogged
 
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    // Motor Causal Unificado: Nutrición × Fuerza × Sangre × Sueño D -> D+1 (Apartado 2.1)
-                    UnifiedCausalInsightsSection(store: store)
-
                     if !hasUserFilledForm {
                         // Strict zero-metric empty state when user hasn't filled out the Diario form yet!
                         BevelCard(cornerRadius: 20) {
@@ -2006,69 +1992,6 @@ struct CaffeineHalfLifeAndAutoSyncCard: View {
                 .foregroundColor(BevelColors.textSecondary)
             }
             .padding(13)
-        }
-    }
-}
-
-// MARK: - Unified Cross-Domain Causal Engine Section (Apartado 2.1: Nutrition × Strength × Blood × Sleep D -> D+1)
-
-struct UnifiedCausalInsightsSection: View {
-    var store: ImprovingStore
-
-    var body: some View {
-        let insights = store.unifiedCausalInsights
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Image(systemName: "waveform.and.magnifyingglass")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(BevelColors.bioTeal)
-                Text("Sinergia Causal Cruzada (D → D+1)")
-                    .font(ImprovingFont.sectionTitle(17.5))
-                    .foregroundColor(BevelColors.textPrimary)
-                Spacer()
-                Text("Nutrición × Fuerza × Sangre")
-                    .font(ImprovingFont.microLabel(9.5))
-                    .foregroundColor(BevelColors.bioTeal)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(BevelColors.bioTeal.opacity(0.14)))
-            }
-            .padding(.top, 8)
-
-            ForEach(insights) { item in
-                let accent = item.isPositive ? BevelColors.greenPrimary : BevelColors.amberStart
-                BevelCard(cornerRadius: 18) {
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack {
-                            HStack(spacing: 5) {
-                                Image(systemName: item.icon)
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundColor(accent)
-                                Text(item.categoryBadge)
-                                    .font(ImprovingFont.microLabel(10))
-                                    .foregroundColor(accent)
-                            }
-                            Spacer()
-                            Text(item.impactBadge)
-                                .font(ImprovingFont.caption(11.5))
-                                .fontWeight(.bold)
-                                .monospacedDigit()
-                                .foregroundColor(accent)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Capsule().fill(accent.opacity(0.14)))
-                        }
-                        Text(item.title)
-                            .font(ImprovingFont.cardTitle(14.5))
-                            .foregroundColor(BevelColors.textPrimary)
-                        Text(item.detail)
-                            .font(ImprovingFont.caption(12))
-                            .foregroundColor(BevelColors.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(14)
-                }
-            }
         }
     }
 }

@@ -257,6 +257,18 @@ struct ImprovingRootView: View {
                 }
             }
 
+            if let calPresentation = store.metricCalendarPresentation {
+                AnchoredMetricCalendarOverlay(
+                    store: store,
+                    presentation: calPresentation,
+                    onDismissFinished: {
+                        store.clearMetricCalendarPresentationIfMatching(calPresentation.id)
+                    }
+                )
+                .id(calPresentation.id)
+                .zIndex(40)
+            }
+
             if showLaunchSplash {
                 LaunchMotionGraphicOverlay(isOnboardingNext: !store.userProfile.onboardingCompleted) {
                     withAnimation(.easeOut(duration: 0.35)) {
@@ -281,6 +293,9 @@ struct ImprovingRootView: View {
         .onChange(of: store.pendingDeepLinkRoute, initial: true) { _, req in
             guard let req else { return }
             handlePendingDeepLink(req)
+        }
+        .onChange(of: selectedTab) { _, _ in
+            store.dismissMetricCalendar()
         }
         .onChange(of: store.coachAIEngine) { _, newEngine in
             if newEngine == .disabled {

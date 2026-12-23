@@ -8,7 +8,6 @@ struct FitnessScreen: View {
     var onOpenWorkout: ((EffortEventItem) -> Void)? = nil
 
     @State private var showWorkoutLoggerSheet: Bool = false
-    @State private var showCalendarSheet: Bool = false
     @State private var showRoutinesLibrarySheet: Bool = false
     @State private var showPinEditorSheet: Bool = false
     @State private var activeRoutineToRun: WorkoutRoutineTemplate? = nil
@@ -153,7 +152,7 @@ struct FitnessScreen: View {
 
                     VStack(spacing: 14) {
                         HStack {
-                            Button { showCalendarSheet = true } label: {
+                            CalendarAnchorButton(store: store, preferredTab: .strain) {
                                 Image(systemName: "calendar.badge.clock")
                                     .font(.system(size: 16, weight: .medium))
                                     .foregroundColor(BevelColors.textPrimary)
@@ -780,16 +779,6 @@ struct FitnessScreen: View {
         .background(BevelColors.canvas)
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             calendarDayToken += 1
-        }
-        .sheet(isPresented: $showCalendarSheet) {
-            DatePickerSheetView(
-                selectedDate: Binding(
-                    get: { store.selectedDate },
-                    set: { d in store.selectDate(d); showCalendarSheet = false }
-                ),
-                onJumpToday: { store.selectDayOffset(0); showCalendarSheet = false },
-                onClose: { showCalendarSheet = false }
-            )
         }
         .sheet(isPresented: $showWorkoutLoggerSheet) {
             StrengthSessionLoggerSheet(store: store, routine: nil) {

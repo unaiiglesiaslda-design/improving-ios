@@ -266,6 +266,34 @@ final class ImprovingStore {
     let liveBiofeedback = LiveBiofeedbackState()
     var showLiveWorkoutModal: Bool = false
     var helioConnected: Bool = false
+    var metricCalendarPresentation: MetricCalendarPresentation? = nil
+    var lastSelectedCalendarTab: MetricCalendarTab = .recovery
+
+    func openMetricCalendar(
+        from anchorRect: CGRect,
+        preferredTab: MetricCalendarTab? = nil,
+        onDateSelected: ((Date) -> Void)? = nil
+    ) {
+        if metricCalendarPresentation != nil {
+            metricCalendarPresentation = nil
+            return
+        }
+        metricCalendarPresentation = MetricCalendarPresentation(
+            anchorRect: anchorRect,
+            preferredTab: preferredTab,
+            onDateSelected: onDateSelected
+        )
+    }
+
+    func dismissMetricCalendar() {
+        metricCalendarPresentation = nil
+    }
+
+    func clearMetricCalendarPresentationIfMatching(_ id: UUID) {
+        if metricCalendarPresentation?.id == id {
+            metricCalendarPresentation = nil
+        }
+    }
 
     func openLiveWorkout(attachTo workout: EffortEventItem? = nil) {
         if let w = workout {

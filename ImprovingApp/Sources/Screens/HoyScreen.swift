@@ -6,7 +6,6 @@ struct HoyScreen: View {
     let onSelectHealthMetric: (HealthMetricKind) -> Void
     var onOpenWorkout: ((EffortEventItem) -> Void)? = nil
 
-    @State private var showCalendarSheet: Bool = false
     @State private var showBriefingDropdown: Bool = false
     @State private var showShareDailySheet: Bool = false
     @State private var showEditHomeSheet: Bool = false
@@ -123,7 +122,7 @@ struct HoyScreen: View {
                 }()
                 HStack(spacing: whoopOn ? 4 : 6) {
                     HStack(spacing: whoopOn ? 4 : 6) {
-                        Button { showCalendarSheet = true } label: {
+                        CalendarAnchorButton(store: store) {
                             Image(systemName: "calendar")
                                 .font(.system(size: whoopOn ? 14 : 16, weight: .medium))
                                 .foregroundColor(BevelColors.textPrimary)
@@ -171,7 +170,7 @@ struct HoyScreen: View {
                                 .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.7))
                         }
 
-                        Button { showCalendarSheet = true } label: {
+                        CalendarAnchorButton(store: store) {
                             HStack(spacing: 2.5) {
                                 Text(headerDateText)
                                     .font(ImprovingFont.sectionTitle(whoopOn ? 14.5 : 16))
@@ -642,22 +641,6 @@ struct HoyScreen: View {
                 }
             }
             .padding(.top, 10)
-        }
-        .sheet(isPresented: $showCalendarSheet) {
-            DatePickerSheetView(
-                selectedDate: Binding(
-                    get: { store.selectedDate },
-                    set: { newDate in
-                        store.selectDate(newDate)
-                        showCalendarSheet = false
-                    }
-                ),
-                onJumpToday: {
-                    store.selectDayOffset(0)
-                    showCalendarSheet = false
-                },
-                onClose: { showCalendarSheet = false }
-            )
         }
         .sheet(isPresented: $showShareDailySheet) {
             ShareSummaryCardSheet(store: store, kind: .dailyOverview, onClose: { showShareDailySheet = false })
@@ -1332,56 +1315,6 @@ private struct SyncStatusBubbleOverlay: View {
                 )
         )
         .shadow(color: Color.black.opacity(0.24), radius: 12, x: 0, y: 5)
-    }
-}
-
-// MARK: - Dropdown Graphical Calendar Picker Sheet
-
-struct DatePickerSheetView: View {
-    @Binding var selectedDate: Date
-    let onJumpToday: () -> Void
-    let onClose: () -> Void
-
-    var body: some View {
-        VStack(spacing: 14) {
-            Capsule().fill(BevelColors.trackGroove).frame(width: 40, height: 4).padding(.top, 10)
-            HStack {
-                Text("Elegir fecha")
-                    .font(ImprovingFont.sectionTitle(18))
-                    .foregroundColor(BevelColors.textPrimary)
-                Spacer()
-                Button("Hoy", action: onJumpToday)
-                    .font(ImprovingFont.caption(13))
-                    .fontWeight(.bold)
-                    .foregroundColor(BevelColors.greenPrimary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Capsule().fill(BevelColors.greenSoftBg))
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundColor(BevelColors.textSecondary)
-                        .frame(width: 30, height: 30)
-                        .background(Circle().fill(BevelColors.card))
-                }
-            }
-            .padding(.horizontal, 20)
-
-            DatePicker(
-                "Fecha",
-                selection: $selectedDate,
-                in: ...Date(),
-                displayedComponents: [.date]
-            )
-            .datePickerStyle(.graphical)
-            .tint(BevelColors.greenPrimary)
-            .environment(\.locale, Locale(identifier: "es_ES"))
-            .padding(.horizontal, 12)
-
-            Spacer(minLength: 8)
-        }
-        .background(BevelColors.sheetHeaderBg.ignoresSafeArea())
-        .presentationDetents([.medium, .large])
     }
 }
 
