@@ -1305,6 +1305,7 @@ private struct JournalCustomizeSheet: View {
     let onClose: () -> Void
 
     @State private var searchText: String = ""
+    @State private var filterAutoOnly: Bool = false
     @State private var expandedSections: Set<String> = ["selected", JournalSectionKind.howYouFeel.rawValue, JournalSectionKind.popular.rawValue]
     @State private var showSettingsAndCustom: Bool = false
     @State private var newEmoji: String = "⚡"
@@ -1408,10 +1409,13 @@ private struct JournalCustomizeSheet: View {
         let totalSelected = activeItems.count + store.customJournalHabits.filter { !store.isHabitHidden($0.id) }.count
         let cleanQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
             .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
-        let searchMatches: [JournalCatalogItem] = cleanQuery.isEmpty ? [] : JournalCatalog.allItems.filter { item in
-            let t = "\(item.title) \(item.section.rawValue)".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        let basePool: [JournalCatalogItem] = filterAutoOnly ? JournalCatalog.autoTrackableItems : JournalCatalog.allItems
+        let searchMatches: [JournalCatalogItem] = cleanQuery.isEmpty ? [] : basePool.filter { item in
+            let t = "\(item.title) \(item.section.rawValue) \(item.autoTrackHint ?? "")".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
             return t.contains(cleanQuery)
         }
+        let autoTotalCount = JournalCatalog.autoTrackableItems.count
+        let autoActiveCount = JournalCatalog.autoTrackableItems.filter { store.isJournalCatalogItemActive($0) }.count
 
         NavigationStack {
             ZStack(alignment: .bottom) {
@@ -1448,6 +1452,67 @@ private struct JournalCustomizeSheet: View {
                         .padding(.vertical, 12)
                         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(BevelColors.card))
                         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.9))
+
+                        // Quick Filter Pills: [ Todos ] [ Solo AUTO (N) ] + 1-tap Activate All AUTO
+                        HStack(spacing: 8) {
+                            Button {
+                                AppHaptics.selection()
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                                    filterAutoOnly = false
+                                }
+                            } label: {
+                                Text("Todos (\(JournalCatalog.allItems.count))")
+                                    .font(ImprovingFont.caption(12))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(!filterAutoOnly ? (BevelColors.isDarkMode ? .black : .white) : BevelColors.textSecondary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(Capsule().fill(!filterAutoOnly ? (BevelColors.isDarkMode ? Color.white : BevelColors.textPrimary) : BevelColors.card))
+                                    .overlay(Capsule().strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                AppHaptics.selection()
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                                    filterAutoOnly = true
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "sparkles")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                    Text("Solo AUTO (\(autoTotalCount))")
+                                        .font(ImprovingFont.caption(12))
+                                        .fontWeight(.semibold)
+                                }
+                                .foregroundColor(filterAutoOnly ? .white : BevelColors.skyBlue)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(Capsule().fill(filterAutoOnly ? BevelColors.skyBlue : BevelColors.skySoftBg))
+                            }
+                            .buttonStyle(.plain)
+
+                            Spacer(minLength: 4)
+
+                            if filterAutoOnly {
+                                let allAutoOn = autoActiveCount == autoTotalCount
+                                Button {
+                                    AppHaptics.selection()
+                                    withAnimation(.easeInOut(duration: 0.18)) {
+                                        store.setAllAutoTrackableJournalHabitsActive(!allAutoOn)
+                                    }
+                                } label: {
+                                    Text(allAutoOn ? "Quitar extras" : "Activar todos")
+                                        .font(ImprovingFont.caption(11.5))
+                                        .fontWeight(.bold)
+                                        .foregroundColor(allAutoOn ? BevelColors.textSecondary : BevelColors.greenPrimary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(Capsule().fill(allAutoOn ? BevelColors.cardSubtle : BevelColors.greenSoftBg))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
 
                         if !cleanQuery.isEmpty {
                             // Live Filtered Results
@@ -1528,9 +1593,10 @@ private struct JournalCustomizeSheet: View {
 
                             // 2. All 15 Collapsible Catalog Sections (Cómo te sientes, Populares, Suplementos, Alimentación, Bebidas, ...)
                             ForEach(JournalSectionKind.allCases) { sec in
-                                let secItems = JournalCatalog.items(in: sec)
+                                let rawSecItems = JournalCatalog.items(in: sec)
+                                let secItems = filterAutoOnly ? rawSecItems.filter(\.supportsAutoTrack) : rawSecItems
                                 if !secItems.isEmpty {
-                                    let isOpen = expandedSections.contains(sec.rawValue)
+                                    let isOpen = filterAutoOnly || expandedSections.contains(sec.rawValue)
                                     let selectedInSec = secItems.filter { store.isJournalCatalogItemActive($0) }.count
 
                                     BevelCard(cornerRadius: 18) {

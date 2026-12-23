@@ -903,15 +903,53 @@ struct BioLongevityMetricDetailScreen: View {
         }
     }
 
-    private func rollingSleepConsistencyValue(for dateIso: String) -> Double? {
-        guard let anchorDt = store.isoFormatter.date(from: dateIso) else { return nil }
-        return store.sleepConsistencyPercent(on: anchorDt).map { Double($0) }
+    /// Single-pass O(N) sliding-window computation of circadian sleep consistency across all recorded dates
+    /// (eliminates repeated per-day calendar scans in 6 M / 1 A charts & multi-period trend tables).
+    private func buildSleepConsistencyByIso() -> [String: Double] {
+        let method = store.hrvCalculationMethod
+        let cal = Calendar.current
+        let windowDays = max(method.sleepConsistencyWindowDays + 2, 6)
+        let parseMin: (String) -> Int? = { txt in
+            let parts = txt.split(separator: ":")
+            guard parts.count == 2, let h = Int(parts[0]), let m = Int(parts[1]) else { return nil }
+            return h * 60 + m
+        }
+
+        var entries: [(dayIdx: Int, iso: String, pair: (Int, Int))] = []
+        entries.reserveCapacity(store.activeHistory.count)
+        let epochRef = Date(timeIntervalSince1970: 0)
+        for (iso, summary) in store.activeHistory {
+            guard let sess = summary.sleepSession,
+                  let s = sess.startTimeLabel.flatMap(parseMin),
+                  let e = sess.endTimeLabel.flatMap(parseMin),
+                  let dt = AppFormatters.parseIsoDay(iso, calendar: cal) else { continue }
+            let dayIdx = cal.dateComponents([.day], from: epochRef, to: dt).day ?? 0
+            entries.append((dayIdx, iso, (s, e)))
+        }
+        guard !entries.isEmpty else { return [:] }
+        entries.sort { $0.dayIdx < $1.dayIdx }
+
+        var result: [String: Double] = [:]
+        result.reserveCapacity(entries.count)
+        var left = 0
+        for right in 0..<entries.count {
+            let minDayIdx = entries[right].dayIdx - (windowDays - 1)
+            while left < right && entries[left].dayIdx < minDayIdx {
+                left += 1
+            }
+            let slicePairs = entries[left...right].map(\.pair)
+            if let pct = WhoopPhysiologyEngine.computeSleepConsistencyPercent(sessions: slicePairs, method: method) {
+                result[entries[right].iso] = Double(pct)
+            }
+        }
+        return result
     }
 
     var body: some View {
         let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: store.userProfile)
         let bioSnap = store.biologicalAgeSnapshot()
         let bioEval = bioSnap.eval
+        let consistencyByIso: [String: Double] = (kind == .sleepConsistency) ? buildSleepConsistencyByIso() : [:]
 
         let extractor: (RealBiometricDaySummary) -> Double? = { summary in
             switch kind {
@@ -919,7 +957,7 @@ struct BioLongevityMetricDetailScreen: View {
                 guard let st = summary.stepsCount, st > 0 else { return nil }
                 return Double(st)
             case .sleepConsistency:
-                return rollingSleepConsistencyValue(for: summary.dateIso)
+                return consistencyByIso[summary.dateIso]
             }
         }
 

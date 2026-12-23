@@ -6429,4 +6429,94 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         store.clearMetricCalendarPresentationIfMatching(firstId)
         XCTAssertNil(store.metricCalendarPresentation)
     }
+
+    @MainActor
+    func testV192SixFixesAndExpandedJournalAutoTrack() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_v192_fixes_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+        store.hasImportedOrPairedRealData = true
+
+        let iso = store.selectedDateIso
+
+        // 1. Catalog exposes 65+ real auto-trackable habits & setJournalCatalogItemActive bumps journalDomainRevision
+        XCTAssertGreaterThanOrEqual(JournalCatalog.autoTrackableItems.count, 65)
+        let prevRev = store.journalDomainRevision
+        let z2 = try XCTUnwrap(JournalCatalog.byId["zone2_cardio"])
+        store.setJournalCatalogItemActive(z2, active: true)
+        XCTAssertGreaterThan(store.journalDomainRevision, prevRev)
+
+        // 2. Explicit .unset override clears an AUTO habit to neutral (does NOT snap back to .yes AUTO!)
+        store.realHistory[iso] = RealBiometricDaySummary(
+            dateIso: iso,
+            restingHrBpm: 50.0,
+            hrvMs: 74.0,
+            wristTempDeltaC: 1.15,
+            hrZoneMinutes: [4, 28, 6, 0, 0],
+            workouts: [
+                EffortEventItem(
+                    id: "wk_leg",
+                    title: "Pierna hipertrofia",
+                    timeRange: "10:00 - 10:50",
+                    durationMin: 50,
+                    avgHrBpm: 132,
+                    strainScore: 12.0,
+                    strainPct: 48,
+                    categoryLabel: "Fuerza",
+                    kcal: 360,
+                    totalSets: 14,
+                    targetMuscles: ["Cuádriceps", "Glúteos"]
+                ),
+                EffortEventItem(
+                    id: "wk_walk",
+                    title: "Paseo ligero",
+                    timeRange: "14:40 - 15:05",
+                    durationMin: 25,
+                    avgHrBpm: 98,
+                    strainScore: 4.0,
+                    strainPct: 12,
+                    categoryLabel: "Caminar",
+                    kcal: 110
+                )
+            ]
+        )
+        XCTAssertEqual(store.effectiveJournalHabitState(id: "zone2_cardio", for: iso).state, .yes)
+        XCTAssertTrue(store.effectiveJournalHabitState(id: "zone2_cardio", for: iso).isAuto)
+        store.setJournalCheck(habitId: "zone2_cardio", state: .unset, for: iso)
+        XCTAssertEqual(store.effectiveJournalHabitState(id: "zone2_cardio", for: iso).state, .unset)
+        XCTAssertFalse(store.effectiveJournalHabitState(id: "zone2_cardio", for: iso).isAuto)
+
+        // 3. Expanded real Nutrition / Workout / Fever / Alarm auto-tracking
+        store.mealsByDate[iso] = [
+            NutritionMealItem(
+                id: "m_auto_1",
+                title: "Salmón con ensalada y batido whey",
+                timeLabel: "14:00",
+                kcal: 720,
+                proteinG: 54,
+                carbsG: 32,
+                fatG: 26,
+                qualityScore: 90,
+                caffeineMg: 80,
+                qualityFactors: NutritionQualityFactors(vegetables: 1.0, omega3: 1.0)
+            )
+        ]
+        XCTAssertEqual(store.effectiveJournalHabitState(id: "caffeine", for: iso).state, .yes)
+        XCTAssertTrue(store.effectiveJournalHabitState(id: "caffeine", for: iso).isAuto)
+        XCTAssertEqual(store.effectiveJournalHabitState(id: "fatty_fish", for: iso).state, .yes)
+        XCTAssertEqual(store.effectiveJournalHabitState(id: "veggie_servings", for: iso).state, .yes)
+        XCTAssertEqual(store.effectiveJournalHabitState(id: "protein_powder", for: iso).state, .yes)
+        XCTAssertEqual(store.effectiveJournalHabitState(id: "heavy_leg_day", for: iso).state, .yes)
+        XCTAssertEqual(store.effectiveJournalHabitState(id: "post_meal_walk", for: iso).state, .yes)
+        XCTAssertEqual(store.effectiveJournalHabitState(id: "fever", for: iso).state, .yes)
+
+        // 4. slept_in does NOT falsely fire against default 07:30 alarm when user has no alarm configured & < 4 nights history
+        XCTAssertEqual(store.effectiveJournalHabitState(id: "slept_in", for: iso).state, .unset)
+
+        // 5. 1-tap Activate All AUTO turns on every auto-trackable habit cleanly
+        store.setAllAutoTrackableJournalHabitsActive(true)
+        XCTAssertTrue(JournalCatalog.autoTrackableItems.allSatisfy { store.isJournalCatalogItemActive($0) })
+    }
 }

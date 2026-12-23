@@ -736,26 +736,6 @@ struct AnchoredMetricCalendarOverlay: View {
                         y: cardY + (isExpanded ? dragOffsetY : (reduceMotion ? 0 : collapsedOffsetY))
                     )
                     .opacity(isExpanded ? 1.0 : 0.0)
-                    .gesture(
-                        DragGesture(minimumDistance: 14)
-                            .onChanged { value in
-                                // Gentle rubber-band up-drag to fold back into the button
-                                if value.translation.height < 0 {
-                                    dragOffsetY = value.translation.height * 0.45
-                                } else {
-                                    dragOffsetY = min(value.translation.height * 0.25, 36)
-                                }
-                            }
-                            .onEnded { value in
-                                if value.translation.height < -60 || value.predictedEndTranslation.height < -110 {
-                                    dismissSmoothly()
-                                } else {
-                                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                                        dragOffsetY = 0
-                                    }
-                                }
-                            }
-                    )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -847,7 +827,7 @@ struct AnchoredMetricCalendarOverlay: View {
                                 )
                         }
                         .buttonStyle(.plain)
-                        .disabled(!canGoPrev)
+                        .disabled(!canGoPrev || showMonthYearPicker)
 
                         Button {
                             guard canGoNext,
@@ -870,11 +850,15 @@ struct AnchoredMetricCalendarOverlay: View {
                                 )
                         }
                         .buttonStyle(.plain)
-                        .disabled(!canGoNext)
+                        .disabled(!canGoNext || showMonthYearPicker)
                     }
+                    .opacity(showMonthYearPicker ? 0.0 : 1.0)
+                    .allowsHitTesting(!showMonthYearPicker)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 16)
+                .contentShape(Rectangle())
+                .gesture(verticalDismissDragGesture)
 
                 // 2. Metric Selector Pill Carousel (Esfuerzo | Recuperación | Sueño | Estrés | Energía | Nutrición)
                 ScrollViewReader { proxy in
@@ -1039,6 +1023,8 @@ struct AnchoredMetricCalendarOverlay: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 2)
                 .padding(.bottom, 14)
+                .contentShape(Rectangle())
+                .gesture(verticalDismissDragGesture)
         }
         .blur(radius: showLegendOverlay ? 2.5 : 0)
         .overlay {
@@ -1318,6 +1304,30 @@ struct AnchoredMetricCalendarOverlay: View {
         )
         .shadow(color: Color.black.opacity(0.35), radius: 18, y: 8)
         .padding(.horizontal, 18)
+    }
+
+    // MARK: - Vertical-Only Dismiss Gesture (Never Competes with Horizontal Metric Pill ScrollView)
+
+    private var verticalDismissDragGesture: some Gesture {
+        DragGesture(minimumDistance: 16)
+            .onChanged { value in
+                guard abs(value.translation.height) > abs(value.translation.width) * 1.25 else { return }
+                if value.translation.height < 0 {
+                    dragOffsetY = value.translation.height * 0.45
+                } else {
+                    dragOffsetY = min(value.translation.height * 0.25, 36)
+                }
+            }
+            .onEnded { value in
+                let isMostlyVertical = abs(value.translation.height) > abs(value.translation.width) * 1.15
+                if isMostlyVertical && (value.translation.height < -56 || value.predictedEndTranslation.height < -105) {
+                    dismissSmoothly()
+                } else {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                        dragOffsetY = 0
+                    }
+                }
+            }
     }
 
     // MARK: - Symmetric Collapse Back Into Trigger Button

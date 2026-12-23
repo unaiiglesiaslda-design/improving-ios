@@ -92,11 +92,30 @@ extension ImprovingStore {
                 enabledExtraJournalHabitIds.remove(item.id)
             }
         }
+        journalDomainRevision += 1
+        dataRevision += 1
         persistState()
     }
 
     func toggleJournalCatalogItemActive(_ item: JournalCatalogItem) {
         setJournalCatalogItemActive(item, active: !isJournalCatalogItemActive(item))
+    }
+
+    /// Enables (or turns off extra) all auto-trackable catalog habits in 1 tap so users get zero-friction Diario automation.
+    func setAllAutoTrackableJournalHabitsActive(_ active: Bool) {
+        for item in JournalCatalog.autoTrackableItems {
+            if active {
+                hiddenJournalHabitIds.remove(item.id)
+                if !item.isDefaultSelected {
+                    enabledExtraJournalHabitIds.insert(item.id)
+                }
+            } else if !item.isDefaultSelected {
+                enabledExtraJournalHabitIds.remove(item.id)
+            }
+        }
+        journalDomainRevision += 1
+        dataRevision += 1
+        persistState()
     }
 
     var activeJournalCatalogItems: [JournalCatalogItem] {
@@ -137,6 +156,29 @@ extension ImprovingStore {
             count += 1
         }
         return count
+    }
+
+    /// Trailing 14-day personal median wake time (minute of day) prior to `dateIso`,
+    /// falling back to smart alarm ONLY when the user actively configured bedtime/alarm notifications.
+    private func trailingPersonalWakeBaselineMinute(before dateIso: String, windowDays: Int = 14) -> Int? {
+        let cal = Calendar.current
+        if let anchorDt = isoFormatter.date(from: dateIso) {
+            var wakeMins: [Double] = []
+            for back in 1...windowDays {
+                guard let dt = cal.date(byAdding: .day, value: -back, to: anchorDt) else { continue }
+                let k = isoFormatter.string(from: dt)
+                guard let day = activeHistory[k], day.hasRecordedSleep, let endEp = day.sleepSession?.endEpochSec else { continue }
+                let c = cal.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(endEp)))
+                wakeMins.append(Double((c.hour ?? 0) * 60 + (c.minute ?? 0)))
+            }
+            if wakeMins.count >= 4, let med = WhoopPhysiologyEngine.robustMedian(wakeMins) {
+                return Int(med.rounded())
+            }
+        }
+        if notificationSettings.bedtimeReminderEnabled || notificationSettings.smartAlarmWatchArmedTargetEpoch != nil {
+            return notificationSettings.smartAlarmHour * 60 + notificationSettings.smartAlarmMinute
+        }
+        return nil
     }
 
     /// Evaluates real automatic state for any auto-trackable catalog habit on `dateIso` strictly from wearable/HealthKit/Nutrition/Weather/Sleep/Note data.
@@ -289,25 +331,26 @@ extension ImprovingStore {
             return .unset
 
         case "consistent_bedtime":
-            if dateIso == selectedDateIso, let c = sleepConsistencyPct {
+            if let dt = isoFormatter.date(from: dateIso), let c = sleepConsistencyPercent(on: dt) {
                 return c >= 80 ? .yes : .no
             }
             return .unset
 
         case "slept_in":
-            guard let endEp = d?.sleepSession?.endEpochSec else { return .unset }
+            guard let endEp = d?.sleepSession?.endEpochSec,
+                  let baselineWake = trailingPersonalWakeBaselineMinute(before: dateIso) else { return .unset }
             let wakeC = Calendar.current.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(endEp)))
             let wakeMin = (wakeC.hour ?? 0) * 60 + (wakeC.minute ?? 0)
-            let plannedWake = notificationSettings.smartAlarmHour * 60 + notificationSettings.smartAlarmMinute
-            if wakeMin - plannedWake >= 60 { return .yes }
+            if wakeMin - baselineWake >= 60 { return .yes }
+            if isPastDay { return .no }
             return .unset
 
         case "same_wake_time":
-            guard let endEp = d?.sleepSession?.endEpochSec else { return .unset }
+            guard let endEp = d?.sleepSession?.endEpochSec,
+                  let baselineWake = trailingPersonalWakeBaselineMinute(before: dateIso) else { return .unset }
             let wakeC = Calendar.current.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(endEp)))
             let wakeMin = (wakeC.hour ?? 0) * 60 + (wakeC.minute ?? 0)
-            let plannedWake = notificationSettings.smartAlarmHour * 60 + notificationSettings.smartAlarmMinute
-            return abs(wakeMin - plannedWake) <= 30 ? .yes : .no
+            return abs(wakeMin - baselineWake) <= 30 ? .yes : .no
 
         case "sleep_interrupt":
             if let awakeSec = d?.sleepSession?.awakeSeconds, awakeSec >= 25 * 60 { return .yes }
@@ -392,19 +435,295 @@ extension ImprovingStore {
             }
             return hasSugary ? .yes : .unset
 
+        case "caffeine":
+            let mealCaff = dayMeals.compactMap(\.caffeineMg).reduce(0.0, +)
+            let extraCaff = manualNutrientsByDate[dateIso]?["cafeina"] ?? 0.0
+            if (mealCaff + extraCaff) >= 25.0 { return .yes }
+            if isPastDay && !dayMeals.isEmpty { return .no }
+            return .unset
+
+        case "alcohol":
+            let mealAlc = dayMeals.compactMap(\.alcoholDrinks).reduce(0.0, +)
+            let extraAlc = manualNutrientsByDate[dateIso]?["alcohol"] ?? 0.0
+            if (mealAlc + extraAlc) >= 0.5 { return .yes }
+            if isPastDay && !dayMeals.isEmpty { return .no }
+            return .unset
+
+        case "added_sugar":
+            guard !dayMeals.isEmpty else { return .unset }
+            let totSugar = dayMeals.reduce(0.0) { $0 + $1.effectiveSugarG }
+            let hasExcessSugarFactor = dayMeals.contains { abs($0.qualityFactors?.excessSugar ?? 0) > 0 }
+            if hasExcessSugarFactor || totSugar >= 40.0 { return .yes }
+            if isPastDay { return .no }
+            return .unset
+
+        case "late_meal":
+            let calMeals = dayMeals.filter { !$0.isZeroCalorieCaffeineOnlyDrink }
+            guard !calMeals.isEmpty else { return .unset }
+            let timing = WhoopPhysiologyEngine.computeCaffeineAndMealTiming(meals: calMeals, bedtimeMinutesOfDay: bedtimeMin)
+            if let gap = timing.hoursFromLastMealToBedtime, gap < 2.8 { return .yes }
+            if let lastT = timing.lastMealTimeLabel,
+               let minDay = WhoopPhysiologyEngine.parseTimeLabelToMinutes(lastT),
+               minDay >= (20 * 60 + 45) {
+                return .yes
+            }
+            if isPastDay { return .no }
+            return .unset
+
         case "journaling":
             let note = (journalNotesByDate[dateIso] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return !note.isEmpty ? .yes : .unset
+
+        // MARK: Expanded Real Sensor / Nutrition / Watch / Calendar Auto-Tracking
+        case "creatine":
+            let hit = dayMeals.contains { mealTextContains($0.title, keywords: ["creatina", "creatine"]) }
+            return hit ? .yes : .unset
+
+        case "electrolytes":
+            let hit = dayMeals.contains { mealTextContains($0.title, keywords: ["electrolit", "suero", "isoton", "aquarius", "gatorade", "powerade", "lmnt", "sales minerales"]) }
+            return hit ? .yes : .unset
+
+        case "protein_powder":
+            let hit = dayMeals.contains { mealTextContains($0.title, keywords: ["proteina en polvo", "whey", "batido de prote", "aislado", "isolate", "caseina", "proteina iso"]) }
+            return hit ? .yes : .unset
+
+        case "collagen":
+            let hit = dayMeals.contains { mealTextContains($0.title, keywords: ["colageno", "collagen"]) }
+            return hit ? .yes : .unset
+
+        case "pre_workout":
+            let hit = dayMeals.contains { mealTextContains($0.title, keywords: ["pre-entreno", "preentreno", "pre workout", "preworkout"]) }
+            return hit ? .yes : .unset
+
+        case "veggie_servings":
+            guard !dayMeals.isEmpty else { return .unset }
+            let hasVeggies = dayMeals.contains { m in
+                (m.qualityFactors?.vegetables ?? 0) > 0
+                    || mealTextContains(m.title, keywords: ["ensalada", "brocoli", "espinaca", "verdura", "calabacin", "judia", "pimiento", "tomate", "zanahoria", "coliflor", "esparrago", "acelga", "lechuga", "pepino", "berenjena", "aguacate"])
+            }
+            if hasVeggies { return .yes }
+            if isPastDay { return .no }
+            return .unset
+
+        case "ultraprocessed":
+            guard !dayMeals.isEmpty else { return .unset }
+            let hasUltra = dayMeals.contains { m in
+                abs(m.qualityFactors?.processedMeat ?? 0) > 0
+                    || (!m.isZeroCalorieCaffeineOnlyDrink && m.qualityScore <= 38)
+                    || mealTextContains(m.title, keywords: ["bolleria", "galleta", "donut", "patatas fritas", "pizza", "hamburguesa", "burger", "kebab", "nuggets", "ultraproces", "fast food", "salchicha", "bacon", "chorizo", "fuet", "embutido"])
+            }
+            if hasUltra { return .yes }
+            if isPastDay { return .no }
+            return .unset
+
+        case "spicy_night":
+            let hasSpicy = dayMeals.contains { m in
+                guard let mins = WhoopPhysiologyEngine.parseTimeLabelToMinutes(m.timeLabel), mins >= 19 * 60 + 30 else { return false }
+                return mealTextContains(m.title, keywords: ["picante", "jalapeno", "guindilla", "cayena", "chile", "tabasco", "sriracha", "curry", "mexican"])
+            }
+            return hasSpicy ? .yes : .unset
+
+        case "red_meat":
+            guard !dayMeals.isEmpty else { return .unset }
+            let hasRed = dayMeals.contains { m in
+                abs(m.qualityFactors?.redMeat ?? 0) > 0
+                    || mealTextContains(m.title, keywords: ["ternera", "vaca", "buey", "chuleton", "entrecot", "solomillo", "carne roja", "cordero", "cerdo", "lomo", "costilla", "bistec", "filete de ternera"])
+            }
+            if hasRed { return .yes }
+            if isPastDay { return .no }
+            return .unset
+
+        case "fermented_foods":
+            let hasFerm = dayMeals.contains { mealTextContains($0.title, keywords: ["yogur", "kefir", "kimchi", "chucrut", "kombucha", "miso", "tempeh", "encurtid", "pepinillo"]) }
+            return hasFerm ? .yes : .unset
+
+        case "fatty_fish":
+            guard !dayMeals.isEmpty else { return .unset }
+            let hasFish = dayMeals.contains { m in
+                (m.qualityFactors?.omega3 ?? 0) > 0
+                    || m.effectiveOmega3G >= 1.0
+                    || mealTextContains(m.title, keywords: ["salmon", "sardina", "atun", "caballa", "boqueron", "anchoa", "trucha", "arenque", "pescado azul"])
+            }
+            if hasFish { return .yes }
+            if isPastDay { return .no }
+            return .unset
+
+        case "dairy":
+            guard !dayMeals.isEmpty else { return .unset }
+            let hasDairy = dayMeals.contains { mealTextContains($0.title, keywords: ["leche", "yogur", "queso", "kefir", "cuajada", "requeson", "skyr", "cottage", "mantequilla", "nata", "helado", "lacteo"]) }
+            if hasDairy { return .yes }
+            if isPastDay { return .no }
+            return .unset
+
+        case "keto":
+            let totKcal = dayMeals.reduce(0) { $0 + $1.kcal }
+            guard totKcal >= 1000 else { return .unset }
+            let totCarbs = dayMeals.reduce(0) { $0 + $1.carbsG }
+            if totCarbs <= 50 { return .yes }
+            if isPastDay && totCarbs >= 80 { return .no }
+            return .unset
+
+        case "overeating":
+            let totKcal = dayMeals.reduce(0) { $0 + $1.kcal }
+            guard totKcal > 0 else { return .unset }
+            let kcalGoal = max(effectiveNutritionGoals.kcal, 1400)
+            if Double(totKcal) >= Double(kcalGoal) * 1.25 { return .yes }
+            if isPastDay && Double(totKcal) <= Double(kcalGoal) * 1.05 { return .no }
+            return .unset
+
+        case "bedtime_herbal_tea":
+            let hasHerbal = dayMeals.contains { m in
+                guard let mins = WhoopPhysiologyEngine.parseTimeLabelToMinutes(m.timeLabel), mins >= 19 * 60 else { return false }
+                return mealTextContains(m.title, keywords: ["infusion", "manzanilla", "tila", "valeriana", "poleo", "melisa", "rooibos", "menta poleo", "te sin teina"])
+            }
+            return hasHerbal ? .yes : .unset
+
+        case "beetroot_juice":
+            let hasBeet = dayMeals.contains { mealTextContains($0.title, keywords: ["remolacha", "beetroot"]) }
+            return hasBeet ? .yes : .unset
+
+        case "alarm_wake":
+            if notificationSettings.smartAlarmWakeHistory.contains(where: { $0.dateIso == dateIso }) {
+                return .yes
+            }
+            return .unset
+
+        case "stretching_mobility":
+            let hasMob = workouts.contains { w in
+                mealTextContains("\(w.title) \(w.categoryLabel)", keywords: ["estiram", "movilidad", "mobility", "stretch", "pilates", "enfriamiento", "cooldown", "flexibilidad"])
+            }
+            return hasMob ? .yes : .unset
+
+        case "breathwork":
+            let hasBreath = workouts.contains { w in
+                mealTextContains("\(w.title) \(w.categoryLabel)", keywords: ["respirac", "breath", "coherencia", "box breathing"])
+            }
+            return hasBreath ? .yes : .unset
+
+        case "nsdr_yoga_nidra":
+            let hasNsdr = workouts.contains { w in
+                mealTextContains("\(w.title) \(w.categoryLabel)", keywords: ["nsdr", "nidra"])
+            }
+            return hasNsdr ? .yes : .unset
+
+        case "heavy_leg_day":
+            let legKeywords = ["cuadriceps", "isquio", "gluteo", "gemelo", "pierna", "sentadilla", "prensa", "peso muerto", "zancada", "bulgara", "hip thrust", "leg"]
+            let hasHardLeg = workouts.contains { w in
+                let muscles = (w.targetMuscles ?? []).joined(separator: " ")
+                let exNames = (w.loggedExercises ?? []).map(\.name).joined(separator: " ")
+                let combined = "\(w.title) \(muscles) \(exNames)"
+                guard mealTextContains(combined, keywords: legKeywords) else { return false }
+                return w.durationMin >= 30 || (w.totalSets ?? 0) >= 8 || (w.loggedExercises ?? []).reduce(0) { $0 + $1.sets.count } >= 8
+            }
+            if hasHardLeg { return .yes }
+            let legSetsFromLog = strengthLogs.filter {
+                $0.dateIso == dateIso && $0.completed && mealTextContains($0.exercise, keywords: legKeywords)
+            }.count
+            if legSetsFromLog >= 8 { return .yes }
+            return .unset
+
+        case "race_competition":
+            let compKeywords = ["carrera", "competicion", "maraton", "10k", "5k", "triatlon", "hyrox", "torneo", "partido", "race"]
+            let wkHit = workouts.contains { mealTextContains("\($0.title) \($0.categoryLabel)", keywords: compKeywords) }
+            if wkHit { return .yes }
+            if let calDay = calendarDayBriefForJournal(dateIso: dateIso),
+               calDay.events.contains(where: { $0.category == .training && mealTextContains($0.redactedTitle ?? "", keywords: compKeywords) }) {
+                return .yes
+            }
+            return .unset
+
+        case "post_meal_walk":
+            let mealMins = dayMeals
+                .filter { !$0.isZeroCalorieCaffeineOnlyDrink && $0.kcal >= 150 }
+                .compactMap { WhoopPhysiologyEngine.parseTimeLabelToMinutes($0.timeLabel) }
+            guard !mealMins.isEmpty else { return .unset }
+            let cal = Calendar.current
+            let walkAfterMeal = workouts.contains { w in
+                guard mealTextContains("\(w.title) \(w.categoryLabel)", keywords: ["caminar", "paseo", "walk", "senderismo"]) else { return false }
+                let startMin: Int? = {
+                    if let sEp = w.startEpochSec {
+                        let c = cal.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(sEp)))
+                        return (c.hour ?? 0) * 60 + (c.minute ?? 0)
+                    }
+                    return w.timeRange.components(separatedBy: CharacterSet(charactersIn: "-–")).first.flatMap {
+                        WhoopPhysiologyEngine.parseTimeLabelToMinutes($0.trimmingCharacters(in: .whitespaces))
+                    }
+                }()
+                guard let sm = startMin else { return false }
+                return mealMins.contains { mm in sm >= mm && (sm - mm) <= 90 }
+            }
+            return walkAfterMeal ? .yes : .unset
+
+        case "meditation":
+            let hasMed = workouts.contains { mealTextContains("\($0.title) \($0.categoryLabel)", keywords: ["meditac", "mindfulness", "atencion plena"]) }
+            return hasMed ? .yes : .unset
+
+        case "time_in_nature":
+            let hasNatureWk = workouts.contains { mealTextContains("\($0.title) \($0.categoryLabel)", keywords: ["senderismo", "hiking", "montana", "trail", "bosque", "parque", "playa", "aire libre", "naturaleza"]) }
+            if hasNatureWk || ((d?.daylightMinutes ?? 0) >= 60 && !workouts.isEmpty) { return .yes }
+            return .unset
+
+        case "travel":
+            guard calendarSyncEnabled, let calDay = calendarDayBriefForJournal(dateIso: dateIso) else { return .unset }
+            return calDay.events.contains(where: { $0.category == .travel }) ? .yes : .unset
+
+        case "social_life":
+            guard calendarSyncEnabled, let calDay = calendarDayBriefForJournal(dateIso: dateIso) else { return .unset }
+            return calDay.events.contains(where: { $0.category == .social }) ? .yes : .unset
+
+        case "worked_late":
+            guard calendarSyncEnabled, let calDay = calendarDayBriefForJournal(dateIso: dateIso) else { return .unset }
+            let cal = Calendar.current
+            let lateWork = calDay.events.contains { ev in
+                guard ev.category == .work, !ev.isAllDay else { return false }
+                let c = cal.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: ev.endEpoch))
+                return ((c.hour ?? 0) * 60 + (c.minute ?? 0)) >= 20 * 60
+            }
+            return lateWork ? .yes : .unset
+
+        case "long_workday":
+            guard calendarSyncEnabled, let calDay = calendarDayBriefForJournal(dateIso: dateIso) else { return .unset }
+            let workMin = calDay.events.filter { $0.category == .work && !$0.isAllDay }.reduce(0) { $0 + $1.durationMinutes }
+            if workMin >= 360 || calDay.busyMinutes >= 420 { return .yes }
+            return .unset
+
+        case "important_event":
+            guard calendarSyncEnabled, let calDay = calendarDayBriefForJournal(dateIso: dateIso) else { return .unset }
+            return calDay.topMilestoneTitle != nil ? .yes : .unset
+
+        case "high_altitude":
+            let maxElev = max(d?.elevationM ?? 0, workouts.compactMap(\.elevationM).max() ?? 0)
+            if maxElev >= 1500 { return .yes }
+            return .unset
+
+        case "fever":
+            if let dt = resolvedWristTempDeltaC(for: d), dt >= 1.0 {
+                return .yes
+            }
+            return .unset
 
         default:
             return .unset
         }
     }
 
-    /// Returns the effective habit state for `id` on `dateIso`, prioritizing explicit manual/Coach IA checks over automatic evaluation.
+    private func mealTextContains(_ raw: String, keywords: [String]) -> Bool {
+        let norm = raw.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+        return keywords.contains { norm.contains($0) }
+    }
+
+    private func calendarDayBriefForJournal(dateIso: String) -> CalendarDayBrief? {
+        guard let snap = calendarContextSnapshot else { return nil }
+        if snap.todayBrief.dateIso == dateIso { return snap.todayBrief }
+        if snap.tomorrowBrief.dateIso == dateIso { return snap.tomorrowBrief }
+        return snap.upcomingDays.first(where: { $0.dateIso == dateIso })
+    }
+
+    /// Returns the effective habit state for `id` on `dateIso`, prioritizing ANY explicit manual/Coach IA choice
+    /// (including explicitly clearing an auto-tracked item back to neutral `.unset`) over automatic evaluation.
     func effectiveJournalHabitState(id: String, for dateIso: String? = nil) -> (state: JournalCheckState, isAuto: Bool) {
         let iso = dateIso ?? selectedDateIso
-        if let explicit = journalCheckinsByDate[iso]?[id], explicit != .unset {
+        if let explicit = journalCheckinsByDate[iso]?[id] {
             return (explicit, false)
         }
         if let item = JournalCatalog.byId[id], item.supportsAutoTrack {
