@@ -24,7 +24,6 @@ extension ImprovingStore {
         if av.hasEnergyData { highlights.append("batería de energía al \(energyPercent)%") }
         if let steps = stepsCount { highlights.append("\(steps) pasos") }
 
-        let dayJournal = journalCheckinsByDate[selectedDateIso] ?? [:]
         let dayHabitTimes = journalEventTimesByDate[selectedDateIso] ?? [:]
         let allManualSpecs = allCatalogAndCustomEntries.filter { !$0.isAuto }
         let yesHabits = allManualSpecs.compactMap { spec -> String? in

@@ -905,17 +905,7 @@ struct BioLongevityMetricDetailScreen: View {
 
     private func rollingSleepConsistencyValue(for dateIso: String) -> Double? {
         guard let anchorDt = store.isoFormatter.date(from: dateIso) else { return nil }
-        let cal = Calendar.current
-        var windowDays: [RealBiometricDaySummary] = []
-        for off in 0..<7 {
-            guard let dt = cal.date(byAdding: .day, value: -off, to: anchorDt) else { continue }
-            let k = store.isoFormatter.string(from: dt)
-            if let s = store.activeHistory[k], s.hasRecordedSleep {
-                windowDays.append(s)
-            }
-        }
-        guard windowDays.count >= 3 else { return nil }
-        return WhoopPhysiologyEngine.computeSleepConsistencyPercent(recentDays: windowDays).map { Double($0) }
+        return store.sleepConsistencyPercent(on: anchorDt).map { Double($0) }
     }
 
     var body: some View {

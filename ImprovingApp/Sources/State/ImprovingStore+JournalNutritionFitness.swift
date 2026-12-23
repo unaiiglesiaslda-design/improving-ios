@@ -298,7 +298,7 @@ extension ImprovingStore {
             guard let endEp = d?.sleepSession?.endEpochSec else { return .unset }
             let wakeC = Calendar.current.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(endEp)))
             let wakeMin = (wakeC.hour ?? 0) * 60 + (wakeC.minute ?? 0)
-            let plannedWake = computedSleepPlan.wakeHour * 60 + computedSleepPlan.wakeMinute
+            let plannedWake = notificationSettings.smartAlarmHour * 60 + notificationSettings.smartAlarmMinute
             if wakeMin - plannedWake >= 60 { return .yes }
             return .unset
 
@@ -306,7 +306,7 @@ extension ImprovingStore {
             guard let endEp = d?.sleepSession?.endEpochSec else { return .unset }
             let wakeC = Calendar.current.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(endEp)))
             let wakeMin = (wakeC.hour ?? 0) * 60 + (wakeC.minute ?? 0)
-            let plannedWake = computedSleepPlan.wakeHour * 60 + computedSleepPlan.wakeMinute
+            let plannedWake = notificationSettings.smartAlarmHour * 60 + notificationSettings.smartAlarmMinute
             return abs(wakeMin - plannedWake) <= 30 ? .yes : .no
 
         case "sleep_interrupt":

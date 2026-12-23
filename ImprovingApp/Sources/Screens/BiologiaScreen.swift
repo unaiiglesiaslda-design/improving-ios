@@ -388,7 +388,7 @@ struct BiologiaScreen: View {
                                     deltaColor: impactColor(bioEval.weeklyStrengthDelta),
                                     onTap: {
                                         if let onOpenCardioMetric {
-                                            onOpenCardioMetric(.strengthOverview)
+                                            onOpenCardioMetric(.strengthVolume)
                                         } else {
                                             onNavigate(.trainingLoad)
                                         }
