@@ -486,7 +486,7 @@ extension ImprovingStore {
                 habitCounts[hid, default: 0] += 1
             }
         }
-        let catalogMap = Dictionary(uniqueKeysWithValues: allCatalogAndCustomEntries.map { ($0.id, ($0.emoji, $0.title)) })
+        let catalogMap = Dictionary(allCatalogAndCustomEntries.map { ($0.id, ($0.emoji, $0.title)) }, uniquingKeysWith: { first, _ in first })
         let topHabits: [(emoji: String, title: String, count: Int)] = habitCounts
             .sorted { $0.value > $1.value }
             .prefix(4)
@@ -2271,7 +2271,15 @@ extension ImprovingStore {
                     (whoopSensorCacheByDate[iso]?.binsByMinute.count ?? 0) > 12 && realHistory[iso]?.hrvMs == nil
                 }
                 if recheck || bioDaysBefore < whoopSensorCacheByDate.count {
-                    reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: false)
+                    if customPersistenceURL == nil {
+                        // Never block didFinishLaunchingWithOptions on cold launch (prevents iOS 0x8badf00d watchdog kill!)
+                        Task { @MainActor [weak self] in
+                            try? await Task.sleep(nanoseconds: 250_000_000)
+                            self?.reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: false)
+                        }
+                    } else {
+                        reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: false)
+                    }
                 }
             }
             refreshStorageAndCloudStatus()
@@ -2490,7 +2498,7 @@ extension ImprovingStore {
         if let calSnap = snap.calendarContextSnapshot { calendarContextSnapshot = calSnap } else if !fromDisk { calendarContextSnapshot = nil }
         if let delIds = snap.deletedWorkoutIds { deletedWorkoutIds = Set(delIds) } else if !fromDisk { deletedWorkoutIds = [] }
         if let delEx = snap.deletedWorkoutExclusions {
-            deletedWorkoutExclusions = Dictionary(uniqueKeysWithValues: delEx.map { ($0.id, $0) })
+            deletedWorkoutExclusions = Dictionary(delEx.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         } else if !fromDisk {
             deletedWorkoutExclusions = [:]
         }

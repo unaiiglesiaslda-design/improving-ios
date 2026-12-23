@@ -450,8 +450,14 @@ enum AutonomicDeepInsightsEngine {
                 bestIdx = i
             }
         }
+        if !bestVal.isFinite || bestVal == Double.greatestFiniteMagnitude {
+            for i in rawSamples.indices where smoothedHr[i] < bestVal {
+                bestVal = smoothedHr[i]
+                bestIdx = i
+            }
+        }
         let nadirSample = rawSamples[bestIdx]
-        let nadirHr = bestVal
+        let nadirHr = bestVal.isFinite ? bestVal : sleepingMedianHr
         let minutesToNadir = max(0, Int(nadirSample.elapsedMin.rounded()))
         let nadirFrac = min(max(nadirSample.elapsedMin / max(spanMin, 1.0), 0.0), 1.0)
 

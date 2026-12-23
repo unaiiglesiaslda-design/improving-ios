@@ -39,9 +39,9 @@ struct FitnessScreen: View {
             guard let minIso = store.activeHistory.keys.min(),
                   let minDate = store.isoFormatter.date(from: minIso),
                   let diff = cal.dateComponents([.day], from: minDate, to: todayStart).day else {
-                return 730
+                return 120
             }
-            return max(730, diff + 30)
+            return max(120, diff + 30)
         }()
         let scrolledSubtitleLabel: String = {
             if let visOff = carouselVisibleOffset, visOff < -5,

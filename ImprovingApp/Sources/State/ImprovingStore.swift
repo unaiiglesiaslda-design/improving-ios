@@ -780,6 +780,11 @@ final class ImprovingStore {
     @ObservationIgnored var cachedRecoveryDrivers: RecoveryDriversBreakdown? = nil
     @ObservationIgnored var cachedDynamicLthr: LactateThresholdEstimate? = nil
     @ObservationIgnored var cachedRunningBiomechanics: NeuromuscularFatigueSnapshot?? = nil
+    @ObservationIgnored var cachedTonightSleepNeed: (baseMin: Int, debtMin: Int, strainExtraMin: Int, napCreditMin: Int, goalPct: Int, totalMin: Int)? = nil
+    @ObservationIgnored var cachedNocturnalHrMorphology: [String: NocturnalHrMorphologyReport?] = [:]
+    @ObservationIgnored var cachedMentalPhysicalStress: [String: MentalPhysicalStressReport] = [:]
+    @ObservationIgnored var cachedManualCompletedCounts: [String: Int] = [:]
+    @ObservationIgnored var cachedAutoJournalStates: [String: JournalCheckState] = [:]
 
     func ensureDerivedCacheFresh(observing domains: DerivedObservationDomains = .biometrics) {
         // Register Observation dependencies ONLY for the specific domains this metric actually depends on!
@@ -810,6 +815,11 @@ final class ImprovingStore {
             cachedRecoveryDrivers = nil
             cachedDynamicLthr = nil
             cachedRunningBiomechanics = nil
+            cachedTonightSleepNeed = nil
+            cachedNocturnalHrMorphology.removeAll(keepingCapacity: true)
+            cachedMentalPhysicalStress.removeAll(keepingCapacity: true)
+            cachedManualCompletedCounts.removeAll(keepingCapacity: true)
+            cachedAutoJournalStates.removeAll(keepingCapacity: true)
         }
     }
 

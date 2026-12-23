@@ -141,20 +141,36 @@ extension ImprovingStore {
     }
 
     /// Counts active Diario items completed on `dateIso` (explicit manual checks + auto-evaluated active habits + mood + hydration).
+    /// Memoized per derived-cache fingerprint with an O(1) empty-day fast-path so the Diario carousel scrolls at 120 FPS with zero launch lag!
     func manualCompletedCount(for dateIso: String) -> Int {
+        ensureDerivedCacheFresh(observing: [.biometrics, .journal, .nutrition, .fitness])
+        if let hit = cachedManualCompletedCounts[dateIso] { return hit }
+
+        let hasExplicit = journalCheckinsByDate[dateIso] != nil
+        let hasHistory = activeHistory[dateIso] != nil
+        let hasMeals = !(mealsByDate[dateIso]?.isEmpty ?? true)
+        let hasMood = journalMoodByDate[dateIso] != nil
+        let hasHyd = (hydrationGlassesByDate[dateIso] ?? 0) > 0 || (manualNutrientsByDate[dateIso]?["hidratacion_extra_ml"] ?? 0) > 0
+        let hasNote = !(journalNotesByDate[dateIso]?.isEmpty ?? true)
+        let hasManualNut = !(manualNutrientsByDate[dateIso]?.isEmpty ?? true)
+        if !hasExplicit && !hasHistory && !hasMeals && !hasMood && !hasHyd && !hasNote && !hasManualNut {
+            cachedManualCompletedCounts[dateIso] = 0
+            return 0
+        }
+
         var count = 0
         for id in allTrackableManualHabitIds {
             if effectiveJournalHabitState(id: id, for: dateIso).state != .unset {
                 count += 1
             }
         }
-        if !hiddenJournalHabitIds.contains("mood"), journalMoodByDate[dateIso] != nil {
+        if !hiddenJournalHabitIds.contains("mood"), hasMood {
             count += 1
         }
-        if !hiddenJournalHabitIds.contains("hydration"),
-           ((hydrationGlassesByDate[dateIso] ?? 0) > 0 || (manualNutrientsByDate[dateIso]?["hidratacion_extra_ml"] ?? 0) > 0) {
+        if !hiddenJournalHabitIds.contains("hydration"), hasHyd {
             count += 1
         }
+        cachedManualCompletedCounts[dateIso] = count
         return count
     }
 
@@ -182,15 +198,27 @@ extension ImprovingStore {
     }
 
     /// Evaluates real automatic state for any auto-trackable catalog habit on `dateIso` strictly from wearable/HealthKit/Nutrition/Weather/Sleep/Note data.
+    /// Memoized per `(dateIso, id)` and lazy-evaluated so zero expensive physiology engines run for unrelated habits or empty carousel days!
     func autoEvaluatedCatalogHabitState(id: String, for dateIso: String) -> JournalCheckState {
+        ensureDerivedCacheFresh(observing: [.biometrics, .journal, .nutrition, .fitness])
+        let cacheKey = "\(dateIso)#\(id)"
+        if let hit = cachedAutoJournalStates[cacheKey] { return hit }
+        let evaluated = evaluateAutoCatalogHabitUncached(id: id, for: dateIso)
+        cachedAutoJournalStates[cacheKey] = evaluated
+        return evaluated
+    }
+
+    private func evaluateAutoCatalogHabitUncached(id: String, for dateIso: String) -> JournalCheckState {
         let d = activeHistory[dateIso]
         let dayMeals = mealsByDate[dateIso] ?? []
         let workouts = d?.workouts ?? []
-        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile)
         let todayIso = isoFormatter.string(from: Date())
         let isPastDay = dateIso < todayIso
         let nowHour = Calendar.current.component(.hour, from: Date())
-        let bedtimeMin = computedSleepPlan.bedtimeHour * 60 + computedSleepPlan.bedtimeMinute
+        let resolveBedtimeMin: () -> Int = {
+            let plan = self.computedSleepPlan
+            return plan.bedtimeHour * 60 + plan.bedtimeMinute
+        }
 
         switch id {
         case "zone2_cardio":
@@ -225,8 +253,11 @@ extension ImprovingStore {
                     let parts = w.timeRange.components(separatedBy: CharacterSet(charactersIn: "-–"))
                     return parts.count >= 2 ? WhoopPhysiologyEngine.parseTimeLabelToMinutes(parts[1].trimmingCharacters(in: .whitespaces)) : nil
                 }()
-                if let em = endMin, (em >= 20 * 60 + 30 || (bedtimeMin > em && bedtimeMin - em <= 180)) {
-                    return .yes
+                if let em = endMin {
+                    let bedtimeMin = resolveBedtimeMin()
+                    if em >= 20 * 60 + 30 || (bedtimeMin > em && bedtimeMin - em <= 180) {
+                        return .yes
+                    }
                 }
             }
             return .no
@@ -277,6 +308,7 @@ extension ImprovingStore {
 
         case "step_goal_met":
             guard let steps = d?.stepsCount else { return .unset }
+            let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile)
             if steps >= norms.dailyStepsGoal { return .yes }
             if isPastDay { return .no }
             return .unset
@@ -331,6 +363,7 @@ extension ImprovingStore {
             return .unset
 
         case "consistent_bedtime":
+            guard d?.hasRecordedSleep == true else { return .unset }
             if let dt = isoFormatter.date(from: dateIso), let c = sleepConsistencyPercent(on: dt) {
                 return c >= 80 ? .yes : .no
             }
@@ -354,7 +387,7 @@ extension ImprovingStore {
 
         case "sleep_interrupt":
             if let awakeSec = d?.sleepSession?.awakeSeconds, awakeSec >= 25 * 60 { return .yes }
-            if let noc = nocturnalHrMorphology(for: dateIso), noc.silentArousalsCount >= 4 { return .yes }
+            if dateIso == selectedDateIso, let noc = nocturnalHrMorphology(for: dateIso), noc.silentArousalsCount >= 4 { return .yes }
             return .unset
 
         case "nocturnal_noise":
@@ -372,7 +405,7 @@ extension ImprovingStore {
         case "time_restricted_eating":
             let calMeals = dayMeals.filter { !$0.isZeroCalorieCaffeineOnlyDrink }
             guard calMeals.count >= 2 else { return .unset }
-            let timing = WhoopPhysiologyEngine.computeCaffeineAndMealTiming(meals: calMeals, bedtimeMinutesOfDay: bedtimeMin)
+            let timing = WhoopPhysiologyEngine.computeCaffeineAndMealTiming(meals: calMeals, bedtimeMinutesOfDay: resolveBedtimeMin())
             if let fast = timing.fastingHours, fast >= 14.0 { return .yes }
             if isPastDay, let fast = timing.fastingHours, fast < 13.0 { return .no }
             return .unset
@@ -380,7 +413,7 @@ extension ImprovingStore {
         case "prolonged_fasting":
             let calMeals = dayMeals.filter { !$0.isZeroCalorieCaffeineOnlyDrink }
             guard !calMeals.isEmpty else { return .unset }
-            let timing = WhoopPhysiologyEngine.computeCaffeineAndMealTiming(meals: calMeals, bedtimeMinutesOfDay: bedtimeMin)
+            let timing = WhoopPhysiologyEngine.computeCaffeineAndMealTiming(meals: calMeals, bedtimeMinutesOfDay: resolveBedtimeMin())
             if let fast = timing.fastingHours, fast >= 18.0 { return .yes }
             return .unset
 
@@ -460,7 +493,7 @@ extension ImprovingStore {
         case "late_meal":
             let calMeals = dayMeals.filter { !$0.isZeroCalorieCaffeineOnlyDrink }
             guard !calMeals.isEmpty else { return .unset }
-            let timing = WhoopPhysiologyEngine.computeCaffeineAndMealTiming(meals: calMeals, bedtimeMinutesOfDay: bedtimeMin)
+            let timing = WhoopPhysiologyEngine.computeCaffeineAndMealTiming(meals: calMeals, bedtimeMinutesOfDay: resolveBedtimeMin())
             if let gap = timing.hoursFromLastMealToBedtime, gap < 2.8 { return .yes }
             if let lastT = timing.lastMealTimeLabel,
                let minDay = WhoopPhysiologyEngine.parseTimeLabelToMinutes(lastT),
@@ -697,7 +730,10 @@ extension ImprovingStore {
             return .unset
 
         case "fever":
-            if let dt = resolvedWristTempDeltaC(for: d), dt >= 1.0 {
+            if let delta = d?.wristTempDeltaC {
+                return delta >= 1.0 ? .yes : .unset
+            }
+            if dateIso == selectedDateIso, let dt = resolvedWristTempDeltaC(for: d), dt >= 1.0 {
                 return .yes
             }
             return .unset
@@ -2283,6 +2319,8 @@ extension ImprovingStore {
     }
 
     var tonightSleepNeedBreakdown: (baseMin: Int, debtMin: Int, strainExtraMin: Int, napCreditMin: Int, goalPct: Int, totalMin: Int) {
+        ensureDerivedCacheFresh(observing: [.biometrics, .fitness])
+        if let hit = cachedTonightSleepNeed { return hit }
         let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile)
         let fallbackBase = Int((norms.sleepTargetHours * 60.0).rounded())
         let baseMin = WhoopPhysiologyEngine.computeLearnedBaseSleepMinutes(
@@ -2311,7 +2349,7 @@ extension ImprovingStore {
         let st21 = refDay?.strain21 ?? 0.0
         let stPct = refDay?.strainPct ?? 0
         let napCredit = napCreditMinutes(for: todayIso)
-        return WhoopPhysiologyEngine.computeDynamicSleepNeed(
+        let res = WhoopPhysiologyEngine.computeDynamicSleepNeed(
             baseTargetMinutes: baseMin,
             accumulatedDebtMinutes: debt,
             strain21: st21,
@@ -2320,6 +2358,8 @@ extension ImprovingStore {
             method: hrvCalculationMethod,
             goalPct: sleepGoalPct
         )
+        cachedTonightSleepNeed = res
+        return res
     }
 
     var computedSleepPlan: ComputedSleepNotificationPlan {

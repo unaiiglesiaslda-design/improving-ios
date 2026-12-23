@@ -352,7 +352,7 @@ enum JournalCatalog {
         JournalCatalogItem(id: "helped_someone", emoji: "🤝", title: "Ayudé a alguien", section: .socialIntimacy),
     ]
 
-    static let byId: [String: JournalCatalogItem] = Dictionary(uniqueKeysWithValues: allItems.map { ($0.id, $0) })
+    static let byId: [String: JournalCatalogItem] = Dictionary(allItems.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
     static func items(in section: JournalSectionKind) -> [JournalCatalogItem] {
         if section == .popular {

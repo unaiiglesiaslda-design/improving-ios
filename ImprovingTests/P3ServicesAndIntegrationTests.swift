@@ -6519,4 +6519,76 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         store.setAllAutoTrackableJournalHabitsActive(true)
         XCTAssertTrue(JournalCatalog.autoTrackableItems.allSatisfy { store.isJournalCatalogItemActive($0) })
     }
+
+    @MainActor
+    func testV193LaunchWatchdogPerformanceAndCrashGuards() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_v193_launch_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("store.json"))
+        store.hasImportedOrPairedRealData = true
+        store.setAllAutoTrackableJournalHabitsActive(true)
+
+        // Populate 90 days of history and verify scanning 365 carousel days stays well below watchdog budget
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        for back in 0..<90 {
+            if let dt = cal.date(byAdding: .day, value: -back, to: today) {
+                let k = store.isoFormatter.string(from: dt)
+                store.realHistory[k] = RealBiometricDaySummary(
+                    dateIso: k,
+                    restingHrBpm: 51.0,
+                    hrvMs: 72.0,
+                    asleepMinutes: 440,
+                    sleepPct: 84,
+                    strainPct: 48,
+                    recoveryPct: 79,
+                    stepsCount: 9500,
+                    hrZoneMinutes: [10, 24, 6, 0, 0]
+                )
+            }
+        }
+
+        let t0 = CFAbsoluteTimeGetCurrent()
+        for back in 0..<365 {
+            if let dt = cal.date(byAdding: .day, value: -back, to: today) {
+                _ = store.manualCompletedCount(for: store.isoFormatter.string(from: dt))
+            }
+        }
+        let elapsedSec = CFAbsoluteTimeGetCurrent() - t0
+        XCTAssertLessThan(elapsedSec, 2.0, "365-day Diario carousel scan must stay well under iOS launch watchdog budget (actual: \(elapsedSec)s)")
+
+        // Sparse boundary HR samples in nocturnal curve must never yield greatestFiniteMagnitude nadirHr
+        let baseEp: Int64 = 1_764_547_200
+        let edgeOnlySamples: [TimedBiometricPoint] = [
+            TimedBiometricPoint(minuteOfDay: 0, value: 58, epochSec: baseEp),
+            TimedBiometricPoint(minuteOfDay: 2, value: 56, epochSec: baseEp + 120),
+            TimedBiometricPoint(minuteOfDay: 4, value: 55, epochSec: baseEp + 240),
+            TimedBiometricPoint(minuteOfDay: 356, value: 54, epochSec: baseEp + 356 * 60),
+            TimedBiometricPoint(minuteOfDay: 358, value: 56, epochSec: baseEp + 358 * 60),
+            TimedBiometricPoint(minuteOfDay: 360, value: 59, epochSec: baseEp + 360 * 60)
+        ]
+        let edgeDay = RealBiometricDaySummary(
+            dateIso: "2026-12-23",
+            restingHrBpm: 54.0,
+            asleepMinutes: 360,
+            sleepSession: SleepSessionDetail(
+                startEpochSec: baseEp,
+                endEpochSec: baseEp + 360 * 60,
+                sleepHrSamples: edgeOnlySamples
+            )
+        )
+        let report = AutonomicDeepInsightsEngine.computeNocturnalHrMorphology(
+            daySummary: edgeDay,
+            whoopNightBins: [],
+            daytimeReferenceHrBpm: 72.0,
+            personalRhrBaselineBpm: 54.0,
+            personalHrvBaselineMs: 70.0
+        )
+        XCTAssertNotNil(report)
+        if let r = report {
+            XCTAssertTrue(r.nadirHrBpm.isFinite && r.nadirHrBpm < 200.0)
+        }
+    }
 }

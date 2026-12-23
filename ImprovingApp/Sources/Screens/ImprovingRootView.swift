@@ -26,6 +26,7 @@ struct ImprovingRootView: View {
     @ObservedObject private var themeSettings = ThemeSettings.shared
 
     @State private var selectedTab: MainTab = .hoy
+    @State private var mountedTabs: Set<MainTab> = [.hoy]
     @State private var hoyPath: [OverlayRoute] = []
     @State private var diarioPath: [OverlayRoute] = []
     @State private var fitnessPath: [OverlayRoute] = []
@@ -98,78 +99,84 @@ struct ImprovingRootView: View {
                         .allowsHitTesting(selectedTab == .hoy)
                         .zIndex(selectedTab == .hoy ? 1 : 0)
 
-                        NavigationStack(path: $diarioPath) {
-                            DiarioScreen(store: store, onNavigate: { push($0) })
+                        if selectedTab == .diario || mountedTabs.contains(.diario) {
+                            NavigationStack(path: $diarioPath) {
+                                DiarioScreen(store: store, onNavigate: { push($0) })
+                                    .toolbar(.hidden, for: .navigationBar)
+                                    .navigationDestination(for: OverlayRoute.self) { route in
+                                        overlayView(for: route)
+                                            .toolbar(.hidden, for: .navigationBar)
+                                            .background(InteractivePopGestureEnabler())
+                                    }
+                            }
+                            .opacity(selectedTab == .diario ? 1 : 0)
+                            .allowsHitTesting(selectedTab == .diario)
+                            .zIndex(selectedTab == .diario ? 1 : 0)
+                        }
+
+                        if selectedTab == .fitness || mountedTabs.contains(.fitness) {
+                            NavigationStack(path: $fitnessPath) {
+                                FitnessScreen(
+                                    store: store,
+                                    onNavigate: { push($0) },
+                                    onOpenTrainingLoad: { t in
+                                        trainingLoadTab = t
+                                        push(.trainingLoad)
+                                    },
+                                    onOpenCardioMetric: { c in
+                                        cardioRoute = c
+                                        push(.cardioMetricDetail)
+                                    },
+                                    onOpenWorkout: { w in
+                                        store.selectWorkout(w)
+                                        push(.workoutDetail)
+                                    }
+                                )
                                 .toolbar(.hidden, for: .navigationBar)
                                 .navigationDestination(for: OverlayRoute.self) { route in
                                     overlayView(for: route)
                                         .toolbar(.hidden, for: .navigationBar)
                                         .background(InteractivePopGestureEnabler())
                                 }
+                            }
+                            .opacity(selectedTab == .fitness ? 1 : 0)
+                            .allowsHitTesting(selectedTab == .fitness)
+                            .zIndex(selectedTab == .fitness ? 1 : 0)
                         }
-                        .opacity(selectedTab == .diario ? 1 : 0)
-                        .allowsHitTesting(selectedTab == .diario)
-                        .zIndex(selectedTab == .diario ? 1 : 0)
 
-                        NavigationStack(path: $fitnessPath) {
-                            FitnessScreen(
-                                store: store,
-                                onNavigate: { push($0) },
-                                onOpenTrainingLoad: { t in
-                                    trainingLoadTab = t
-                                    push(.trainingLoad)
-                                },
-                                onOpenCardioMetric: { c in
-                                    cardioRoute = c
-                                    push(.cardioMetricDetail)
-                                },
-                                onOpenWorkout: { w in
-                                    store.selectWorkout(w)
-                                    push(.workoutDetail)
+                        if selectedTab == .biologia || mountedTabs.contains(.biologia) {
+                            NavigationStack(path: $biologiaPath) {
+                                BiologiaScreen(
+                                    store: store,
+                                    onSelectHealthMetric: { kind in
+                                        store.selectedHealthMetric = kind
+                                        push(.healthMetricDetail)
+                                    },
+                                    onOpenBodyMetric: { bodyKind in
+                                        store.selectedBodyMetric = bodyKind
+                                        push(.bodyCompositionDetail)
+                                    },
+                                    onOpenVo2Max: {
+                                        cardioRoute = .vo2Max
+                                        push(.cardioMetricDetail)
+                                    },
+                                    onOpenCardioMetric: { c in
+                                        cardioRoute = c
+                                        push(.cardioMetricDetail)
+                                    },
+                                    onNavigate: { push($0) }
+                                )
+                                .toolbar(.hidden, for: .navigationBar)
+                                .navigationDestination(for: OverlayRoute.self) { route in
+                                    overlayView(for: route)
+                                        .toolbar(.hidden, for: .navigationBar)
+                                        .background(InteractivePopGestureEnabler())
                                 }
-                            )
-                            .toolbar(.hidden, for: .navigationBar)
-                            .navigationDestination(for: OverlayRoute.self) { route in
-                                overlayView(for: route)
-                                    .toolbar(.hidden, for: .navigationBar)
-                                    .background(InteractivePopGestureEnabler())
                             }
+                            .opacity(selectedTab == .biologia ? 1 : 0)
+                            .allowsHitTesting(selectedTab == .biologia)
+                            .zIndex(selectedTab == .biologia ? 1 : 0)
                         }
-                        .opacity(selectedTab == .fitness ? 1 : 0)
-                        .allowsHitTesting(selectedTab == .fitness)
-                        .zIndex(selectedTab == .fitness ? 1 : 0)
-
-                        NavigationStack(path: $biologiaPath) {
-                            BiologiaScreen(
-                                store: store,
-                                onSelectHealthMetric: { kind in
-                                    store.selectedHealthMetric = kind
-                                    push(.healthMetricDetail)
-                                },
-                                onOpenBodyMetric: { bodyKind in
-                                    store.selectedBodyMetric = bodyKind
-                                    push(.bodyCompositionDetail)
-                                },
-                                onOpenVo2Max: {
-                                    cardioRoute = .vo2Max
-                                    push(.cardioMetricDetail)
-                                },
-                                onOpenCardioMetric: { c in
-                                    cardioRoute = c
-                                    push(.cardioMetricDetail)
-                                },
-                                onNavigate: { push($0) }
-                            )
-                            .toolbar(.hidden, for: .navigationBar)
-                            .navigationDestination(for: OverlayRoute.self) { route in
-                                overlayView(for: route)
-                                    .toolbar(.hidden, for: .navigationBar)
-                                    .background(InteractivePopGestureEnabler())
-                            }
-                        }
-                        .opacity(selectedTab == .biologia ? 1 : 0)
-                        .allowsHitTesting(selectedTab == .biologia)
-                        .zIndex(selectedTab == .biologia ? 1 : 0)
                     }
 
                     if quickMenuOpen && currentOverlay != .askBevel {
@@ -294,7 +301,8 @@ struct ImprovingRootView: View {
             guard let req else { return }
             handlePendingDeepLink(req)
         }
-        .onChange(of: selectedTab) { _, _ in
+        .onChange(of: selectedTab) { _, newTab in
+            mountedTabs.insert(newTab)
             store.dismissMetricCalendar()
         }
         .onChange(of: store.coachAIEngine) { _, newEngine in
@@ -614,6 +622,7 @@ struct ImprovingRootView: View {
     }
 
     private func selectTab(_ tab: MainTab) {
+        mountedTabs.insert(tab)
         if selectedTab == tab {
             setActivePath([])
         } else {

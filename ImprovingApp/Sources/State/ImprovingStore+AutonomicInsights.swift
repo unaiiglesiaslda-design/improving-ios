@@ -6,9 +6,13 @@ extension ImprovingStore {
 
     /// 1. Nocturnal HR Curve Morphology + Truly Restorative Sleep Hours (100% real sensor data).
     func nocturnalHrMorphology(for dateIso: String? = nil) -> NocturnalHrMorphologyReport? {
-        let _ = biometricsDomainRevision
+        ensureDerivedCacheFresh(observing: [.biometrics])
         let iso = dateIso ?? selectedDateIso
-        guard let day = activeHistory[iso], day.hasRecordedSleep else { return nil }
+        if let hit = cachedNocturnalHrMorphology[iso] { return hit }
+        guard let day = activeHistory[iso], day.hasRecordedSleep else {
+            cachedNocturnalHrMorphology.updateValue(nil, forKey: iso)
+            return nil
+        }
 
         let anchorDate = isoFormatter.date(from: iso) ?? selectedDate
         let prevDate = Calendar.current.date(byAdding: .day, value: -1, to: anchorDate)
@@ -77,20 +81,22 @@ extension ImprovingStore {
         let rhrBase = trailingBaselineMean(before: anchorDate, days: 30) { $0.restingHrBpm }
         let hrvBase = trailingBaselineMean(before: anchorDate, days: 30) { $0.hrvMs }
 
-        return AutonomicDeepInsightsEngine.computeNocturnalHrMorphology(
+        let report = AutonomicDeepInsightsEngine.computeNocturnalHrMorphology(
             daySummary: day,
             whoopNightBins: nightWhoopBins,
             daytimeReferenceHrBpm: daytimeRefHr,
             personalRhrBaselineBpm: rhrBase,
             personalHrvBaselineMs: hrvBase
         )
+        cachedNocturnalHrMorphology.updateValue(report, forKey: iso)
+        return report
     }
 
     /// 2. Mental (Non-Metabolic) vs. Physical Stress Separation (100% real HR + Motion/Steps/Kcal/Workouts).
     func mentalPhysicalStress(for dateIso: String? = nil) -> MentalPhysicalStressReport {
-        let _ = biometricsDomainRevision
-        let _ = nutritionDomainRevision
+        ensureDerivedCacheFresh(observing: [.biometrics, .nutrition])
         let iso = dateIso ?? selectedDateIso
+        if let hit = cachedMentalPhysicalStress[iso] { return hit }
         let anchorDate = isoFormatter.date(from: iso) ?? selectedDate
         let day = activeHistory[iso]
         let watchRaw = watchRawByDate[iso]
@@ -117,7 +123,7 @@ extension ImprovingStore {
         let dayStartEp = Calendar.current.startOfDay(for: anchorDate).timeIntervalSince1970
         let dayMeals = mealsByDate[iso] ?? []
 
-        return AutonomicDeepInsightsEngine.computeMentalPhysicalStress(
+        let report = AutonomicDeepInsightsEngine.computeMentalPhysicalStress(
             daySummary: day,
             watchRaw: watchRaw,
             whoopCache: whoopCache,
@@ -130,6 +136,8 @@ extension ImprovingStore {
             meals: dayMeals,
             dayStartEpoch: dayStartEp
         )
+        cachedMentalPhysicalStress[iso] = report
+        return report
     }
 
     /// 3. HRV Stability (`lnRMSSD CV%`), False-Green Parasympathetic Saturation & Peak Supercompensation Window.
@@ -188,12 +196,14 @@ extension ImprovingStore {
             return sess.endTimeLabel.flatMap(parseMin)
         }()
         guard let endM = eMin else { return nil }
+        let clampedEnd = min(max(endM, 0), 1439)
         let startM = sMin ?? 0
         if startM <= endM {
-            return max(0, startM)...min(1439, endM)
+            let clampedStart = min(max(startM, 0), clampedEnd)
+            return clampedStart...clampedEnd
         } else {
             // Crossed midnight: on wake date `iso`, sleep spans 00:00 ... wake time
-            return 0...min(1439, endM)
+            return 0...clampedEnd
         }
     }
 

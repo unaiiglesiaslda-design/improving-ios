@@ -62,10 +62,11 @@ struct DiarioScreen: View {
             guard let minIso = store.activeHistory.keys.min(),
                   let minDate = store.isoFormatter.date(from: minIso),
                   let diff = cal.dateComponents([.day], from: minDate, to: todayStart).day else {
-                return 730
+                return 120
             }
-            return max(730, diff + 30)
+            return max(120, diff + 30)
         }()
+        let requiredCompletionCount = store.requiredManualCountForCompletion
         let headerMonthLabel: String = {
             if let visOff = carouselVisibleOffset,
                let visDt = cal.date(byAdding: .day, value: visOff, to: todayStart) {
@@ -201,8 +202,8 @@ struct DiarioScreen: View {
                     let dayName = monthTag ?? String(wdFmt.string(from: dt).replacingOccurrences(of: ".", with: "").prefix(3))
                     let iso = store.isoFormatter.string(from: dt)
                     let manualDone = store.manualCompletedCount(for: iso)
-                    let isCompleted = store.isDiarioDayCompleted(for: iso)
-                    let progressFrac = min(Double(manualDone) / Double(max(store.requiredManualCountForCompletion, 1)), 1.0)
+                    let isCompleted = manualDone >= requiredCompletionCount
+                    let progressFrac = min(Double(manualDone) / Double(max(requiredCompletionCount, 1)), 1.0)
 
                     Button {
                         if !isFuture {
@@ -271,7 +272,7 @@ struct DiarioScreen: View {
             Divider().background(BevelColors.divider)
 
             let todayManualDone = store.manualCompletedCount(for: store.selectedDateIso)
-            let todayCompleted = store.isDiarioDayCompleted(for: store.selectedDateIso)
+            let todayCompleted = todayManualDone >= requiredCompletionCount
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
