@@ -159,6 +159,21 @@ enum AppFormatters {
         return f
     }()
 
+    @MainActor static let decimalEs: NumberFormatter = {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.locale = Locale(identifier: "es_ES")
+        return f
+    }()
+
+    @MainActor static let shortDateTimeEs: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "es_ES")
+        f.dateStyle = .short
+        f.timeStyle = .short
+        return f
+    }()
+
     @MainActor static let dayMonthYearAtTimeEs: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "es_ES")

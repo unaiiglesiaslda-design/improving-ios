@@ -100,7 +100,6 @@ struct FitnessScreen: View {
         let topZoneIdx = zones6.enumerated().max(by: { $0.element < $1.element })?.offset ?? 1
         let lowAeroMin = zones6[0] + zones6[1] + zones6[2]
         let highAeroMin = zones6[3] + zones6[4]
-        let anaeroMin = zones6[5]
         let lowAeroPct = totalZoneMin30 > 0 ? Int((Double(lowAeroMin) / Double(totalZoneMin30) * 100.0).rounded()) : 0
         let highAeroPct = totalZoneMin30 > 0 ? Int((Double(highAeroMin) / Double(totalZoneMin30) * 100.0).rounded()) : 0
         let anaeroPct = totalZoneMin30 > 0 ? max(0, 100 - lowAeroPct - highAeroPct) : 0

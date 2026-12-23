@@ -255,8 +255,15 @@ extension ImprovingStore {
 
     /// WHOOP Healthspan-style Pace of Aging (0.3x ... 2.5x) comparing recent 30d vs prior 30d (days 31...60).
     func paceOfAgingSnapshot() -> PaceOfAgingSnapshot? {
+        ensureDerivedCacheFresh(observing: [.biometrics, .biology])
+        if let cached = cachedPaceOfAging {
+            return cached
+        }
         let cur = biologicalAgeSnapshot()
-        guard cur.hasData else { return nil }
+        guard cur.hasData else {
+            cachedPaceOfAging = .some(nil)
+            return nil
+        }
         let last60 = trailingCalendarSummaries(days: 60)
         let prior30 = Array(last60.prefix(30))
         let pRhr = prior30.compactMap { $0.summary?.restingHrBpm }
@@ -352,7 +359,9 @@ extension ImprovingStore {
             )
             : nil
 
-        return WhoopPhysiologyEngine.computePaceOfAging(currentEval: curWearableEval, priorEval: priorEval)
+        let result = WhoopPhysiologyEngine.computePaceOfAging(currentEval: curWearableEval, priorEval: priorEval)
+        cachedPaceOfAging = .some(result)
+        return result
     }
 
     private func inferDominantBioAgeHrvMethod(in summaries: [RealBiometricDaySummary]) -> HRVCalculationMethod {
@@ -1516,6 +1525,9 @@ extension ImprovingStore {
         includeCoach: Bool = true,
         includeWhoopCache: Bool = true
     ) -> PersistedSnapshot {
+        if includeBiometrics || includeWhoopCache {
+            ensureFullHistoryHydratedSync()
+        }
         let orderedSigs = processedAutoSyncSignaturesOrder.isEmpty
             ? Array(processedAutoSyncSignatures.prefix(80))
             : Array(processedAutoSyncSignaturesOrder.suffix(80))
@@ -1703,11 +1715,42 @@ extension ImprovingStore {
         persistedWatchRawRevision = watchRawRevision
         persistedMealsRevision = mealsRevision
         persistedJournalRevision = journalRevision
+        persistedStrengthLogsRevision = strengthLogsRevision
+        persistedLabReportsRevision = labReportsRevision
+        persistedSavedFoodsRevision = savedFoodsRevision
+        persistedAiCachesRevision = aiCachesRevision
         previousRealHistoryKeys = Set(realHistory.keys)
         previousWhoopCacheKeys = Set(whoopSensorCacheByDate.keys)
         previousWatchRawKeys = Set(watchRawByDate.keys)
         previousMealKeys = Set(mealsByDate.keys)
         previousJournalKeys = allCurrentJournalDates()
+        lastPersistedRealHistory = realHistory
+        lastPersistedWhoopCache = whoopSensorCacheByDate
+        lastPersistedWatchRaw = watchRawByDate
+        lastPersistedMealsByDate = mealsByDate
+        lastPersistedJournalRecords = buildCurrentJournalDayRecords()
+    }
+
+    func buildCurrentJournalDayRecords() -> [String: SQLiteJournalDayRecord] {
+        let dates = allCurrentJournalDates()
+        var out: [String: SQLiteJournalDayRecord] = [:]
+        out.reserveCapacity(dates.count)
+        for iso in dates {
+            let rec = SQLiteJournalDayRecord(
+                checkins: journalCheckinsByDate[iso],
+                mood: journalMoodByDate[iso],
+                note: journalNotesByDate[iso],
+                quantities: journalQuantitiesByDate[iso],
+                eventTimes: journalEventTimesByDate[iso],
+                napMinutes: napMinutesByDate[iso],
+                hydrationGlasses: hydrationGlassesByDate[iso],
+                manualNutrients: manualNutrientsByDate[iso]
+            )
+            if !rec.isEmpty {
+                out[iso] = rec
+            }
+        }
+        return out
     }
 
     func buildIncrementalSQLiteBatch(
@@ -1716,14 +1759,19 @@ extension ImprovingStore {
         includeWhoop: Bool,
         includeWatchRaw: Bool,
         includeMeals: Bool,
-        includeJournal: Bool
+        includeJournal: Bool,
+        includeStrengthLogs: Bool,
+        includeLabReports: Bool,
+        includeSavedFoods: Bool,
+        includeAiCaches: Bool
     ) -> (
         batch: SQLiteWriteBatch,
         bioKeys: Set<String>?,
         whoopKeys: Set<String>?,
         watchRawKeys: Set<String>?,
         mealKeys: Set<String>?,
-        journalKeys: Set<String>?
+        journalKeys: Set<String>?,
+        journalRecordsSnapshot: [String: SQLiteJournalDayRecord]?
     ) {
         let coreSnap = buildPersistedSnapshot(
             includeBiometrics: false,
@@ -1731,49 +1779,90 @@ extension ImprovingStore {
             includeWhoopCache: false
         )
         var batch = SQLiteWriteBatch()
-        batch.corePayload = ImprovingSQLiteStore.extractCorePayload(from: coreSnap)
+        batch.corePayload = ImprovingSQLiteStore.extractCorePayload(from: coreSnap, slimSeparatedDomains: true)
+        if includeStrengthLogs {
+            batch.strengthLogs = strengthLogs
+        }
+        if includeLabReports {
+            batch.labReports = labReports
+        }
+        if includeSavedFoods {
+            batch.savedFoodsLibrary = savedFoodsLibrary
+        }
+        if includeAiCaches {
+            batch.aiCaches = ImprovingSQLiteStore.extractAICachesPayload(from: coreSnap)
+        }
+
+        let hydrationCutoff = pendingHistoricalHydrationCutoffIso
+        func filterDeletions(_ candidates: Set<String>) -> Set<String> {
+            guard let cutoff = hydrationCutoff else { return candidates }
+            // Never delete older SQLite rows that haven't finished Phase-2 background hydration yet!
+            return candidates.filter { $0 >= cutoff }
+        }
 
         var nextBioKeys: Set<String>? = nil
         var nextWhoopKeys: Set<String>? = nil
         var nextWatchRawKeys: Set<String>? = nil
         var nextMealKeys: Set<String>? = nil
         var nextJournalKeys: Set<String>? = nil
+        var nextJournalRecords: [String: SQLiteJournalDayRecord]? = nil
 
         if includeBio {
             let curKeys = Set(realHistory.keys)
-            batch.upsertBiometricDays = realHistory
-            batch.deleteBiometricDates = previousRealHistoryKeys.subtracting(curKeys)
+            var changed: [String: RealBiometricDaySummary] = [:]
+            for (iso, day) in realHistory where lastPersistedRealHistory[iso] != day {
+                changed[iso] = day
+            }
+            batch.upsertBiometricDays = changed
+            batch.deleteBiometricDates = filterDeletions(previousRealHistoryKeys.subtracting(curKeys))
             nextBioKeys = curKeys
         }
         if includeWhoop {
             let curKeys = Set(whoopSensorCacheByDate.keys)
-            batch.upsertWhoopDays = whoopSensorCacheByDate
-            batch.deleteWhoopDates = previousWhoopCacheKeys.subtracting(curKeys)
+            var changed: [String: WhoopBleDailySensorCache] = [:]
+            for (iso, cache) in whoopSensorCacheByDate where lastPersistedWhoopCache[iso] != cache {
+                changed[iso] = cache
+            }
+            batch.upsertWhoopDays = changed
+            batch.deleteWhoopDates = filterDeletions(previousWhoopCacheKeys.subtracting(curKeys))
             nextWhoopKeys = curKeys
         }
         if includeWatchRaw {
             let curKeys = Set(watchRawByDate.keys)
-            batch.upsertWatchRawDays = watchRawByDate
-            batch.deleteWatchRawDates = previousWatchRawKeys.subtracting(curKeys)
+            var changed: [String: WatchRawDaySnapshot] = [:]
+            for (iso, snap) in watchRawByDate where lastPersistedWatchRaw[iso] != snap {
+                changed[iso] = snap
+            }
+            batch.upsertWatchRawDays = changed
+            batch.deleteWatchRawDates = filterDeletions(previousWatchRawKeys.subtracting(curKeys))
             nextWatchRawKeys = curKeys
         }
         if includeMeals {
             let curKeys = Set(mealsByDate.keys)
-            batch.upsertMealDays = mealsByDate
-            batch.deleteMealDates = previousMealKeys.subtracting(curKeys)
+            var changed: [String: [NutritionMealItem]] = [:]
+            for (iso, list) in mealsByDate where lastPersistedMealsByDate[iso] != list {
+                changed[iso] = list
+            }
+            batch.upsertMealDays = changed
+            batch.deleteMealDates = filterDeletions(previousMealKeys.subtracting(curKeys))
             nextMealKeys = curKeys
         }
         if includeJournal {
-            let records = ImprovingSQLiteStore.buildJournalDayRecords(from: coreSnap)
+            let records = buildCurrentJournalDayRecords()
             let curKeys = Set(records.keys)
-            batch.upsertJournalDays = records
-            batch.deleteJournalDates = previousJournalKeys.subtracting(curKeys)
+            var changed: [String: SQLiteJournalDayRecord] = [:]
+            for (iso, rec) in records where lastPersistedJournalRecords[iso] != rec {
+                changed[iso] = rec
+            }
+            batch.upsertJournalDays = changed
+            batch.deleteJournalDates = filterDeletions(previousJournalKeys.subtracting(curKeys))
             nextJournalKeys = curKeys
+            nextJournalRecords = records
         }
         if includeCoach {
             batch.replaceCoachThreads = Array(coachThreads.prefix(30))
         }
-        return (batch, nextBioKeys, nextWhoopKeys, nextWatchRawKeys, nextMealKeys, nextJournalKeys)
+        return (batch, nextBioKeys, nextWhoopKeys, nextWatchRawKeys, nextMealKeys, nextJournalKeys, nextJournalRecords)
     }
 
     func persistState(immediate: Bool = false) {
@@ -1784,6 +1873,10 @@ extension ImprovingStore {
         let watchRawRev = watchRawRevision
         let mealRev = mealsRevision
         let jRev = journalRevision
+        let strengthRev = strengthLogsRevision
+        let labsRev = labReportsRevision
+        let foodsRev = savedFoodsRevision
+        let aiCachesRev = aiCachesRevision
 
         let includeBio = (bioRev != persistedBiometricsRevision)
         let includeCoach = (coachRev != persistedCoachRevision)
@@ -1791,6 +1884,10 @@ extension ImprovingStore {
         let includeWatchRaw = (watchRawRev != persistedWatchRawRevision)
         let includeMeals = (mealRev != persistedMealsRevision)
         let includeJournal = (jRev != persistedJournalRevision)
+        let includeStrengthLogs = (strengthRev != persistedStrengthLogsRevision)
+        let includeLabReports = (labsRev != persistedLabReportsRevision)
+        let includeSavedFoods = (foodsRev != persistedSavedFoodsRevision)
+        let includeAiCaches = (aiCachesRev != persistedAiCachesRevision)
 
         let built = buildIncrementalSQLiteBatch(
             includeBio: includeBio,
@@ -1798,15 +1895,36 @@ extension ImprovingStore {
             includeWhoop: includeWhoop,
             includeWatchRaw: includeWatchRaw,
             includeMeals: includeMeals,
-            includeJournal: includeJournal
+            includeJournal: includeJournal,
+            includeStrengthLogs: includeStrengthLogs,
+            includeLabReports: includeLabReports,
+            includeSavedFoods: includeSavedFoods,
+            includeAiCaches: includeAiCaches
         )
-        // Record any newly added keys into `previous*Keys` synchronously BEFORE dispatching async writes
-        // so a rapid add → delete (while batch 1 is still in flight) ALWAYS emits a SQLite DELETE instead of resurrecting!
-        if let k = built.bioKeys { previousRealHistoryKeys.formUnion(k) }
-        if let k = built.whoopKeys { previousWhoopCacheKeys.formUnion(k) }
-        if let k = built.watchRawKeys { previousWatchRawKeys.formUnion(k) }
-        if let k = built.mealKeys { previousMealKeys.formUnion(k) }
-        if let k = built.journalKeys { previousJournalKeys.formUnion(k) }
+        // Record any newly added keys and CoW snapshots synchronously BEFORE dispatching async writes
+        // so rapid add -> delete or edit -> revert sequences ALWAYS emit exact SQLite deltas!
+        if let k = built.bioKeys {
+            previousRealHistoryKeys.formUnion(k)
+            lastPersistedRealHistory = realHistory
+        }
+        if let k = built.whoopKeys {
+            previousWhoopCacheKeys.formUnion(k)
+            lastPersistedWhoopCache = whoopSensorCacheByDate
+        }
+        if let k = built.watchRawKeys {
+            previousWatchRawKeys.formUnion(k)
+            lastPersistedWatchRaw = watchRawByDate
+        }
+        if let k = built.mealKeys {
+            previousMealKeys.formUnion(k)
+            lastPersistedMealsByDate = mealsByDate
+        }
+        if let k = built.journalKeys {
+            previousJournalKeys.formUnion(k)
+            if let jr = built.journalRecordsSnapshot {
+                lastPersistedJournalRecords = jr
+            }
+        }
 
         let batch = built.batch
         publishWidgetSnapshot(triggerReload: true)
@@ -1845,6 +1963,17 @@ extension ImprovingStore {
                     persistedJournalRevision = jRev
                     if let k = built.journalKeys { previousJournalKeys = k }
                 }
+                if includeStrengthLogs { persistedStrengthLogsRevision = strengthRev }
+                if includeLabReports { persistedLabReportsRevision = labsRev }
+                if includeSavedFoods { persistedSavedFoodsRevision = foodsRev }
+                if includeAiCaches { persistedAiCachesRevision = aiCachesRev }
+            } else {
+                // Force lossless full rescan on next save if transaction rolled back
+                if includeBio { lastPersistedRealHistory.removeAll() }
+                if includeWhoop { lastPersistedWhoopCache.removeAll() }
+                if includeWatchRaw { lastPersistedWatchRaw.removeAll() }
+                if includeMeals { lastPersistedMealsByDate.removeAll() }
+                if includeJournal { lastPersistedJournalRecords.removeAll() }
             }
             if sqliteStats != freshStats {
                 sqliteStats = freshStats
@@ -1883,6 +2012,24 @@ extension ImprovingStore {
                         self.persistedJournalRevision = jRev
                         if let k = built.journalKeys { self.previousJournalKeys = k }
                     }
+                    if includeStrengthLogs && self.persistedStrengthLogsRevision < strengthRev {
+                        self.persistedStrengthLogsRevision = strengthRev
+                    }
+                    if includeLabReports && self.persistedLabReportsRevision < labsRev {
+                        self.persistedLabReportsRevision = labsRev
+                    }
+                    if includeSavedFoods && self.persistedSavedFoodsRevision < foodsRev {
+                        self.persistedSavedFoodsRevision = foodsRev
+                    }
+                    if includeAiCaches && self.persistedAiCachesRevision < aiCachesRev {
+                        self.persistedAiCachesRevision = aiCachesRev
+                    }
+                } else {
+                    if includeBio { self.lastPersistedRealHistory.removeAll() }
+                    if includeWhoop { self.lastPersistedWhoopCache.removeAll() }
+                    if includeWatchRaw { self.lastPersistedWatchRaw.removeAll() }
+                    if includeMeals { self.lastPersistedMealsByDate.removeAll() }
+                    if includeJournal { self.lastPersistedJournalRecords.removeAll() }
                 }
                 if self.sqliteStats != freshStats {
                     self.sqliteStats = freshStats
@@ -1916,7 +2063,8 @@ extension ImprovingStore {
             subset = whoopSensorCacheByDate
         }
         let curKeys = Set(whoopSensorCacheByDate.keys)
-        let deletedDates = previousWhoopCacheKeys.subtracting(curKeys)
+        let rawDeleted = previousWhoopCacheKeys.subtracting(curKeys)
+        let deletedDates = pendingHistoricalHydrationCutoffIso.map { cutoff in rawDeleted.filter { $0 >= cutoff } } ?? rawDeleted
         let targetRev = whoopCacheRevision
         let skipStats = whoopOffloadingHistory
         persistenceQueue.async { [weak self] in
@@ -1926,9 +2074,13 @@ extension ImprovingStore {
             guard let weakTarget = self else { return }
             Task { @MainActor [weak weakTarget] in
                 guard let self = weakTarget else { return }
-                if committed && self.persistedWhoopCacheRevision < targetRev {
-                    self.persistedWhoopCacheRevision = targetRev
-                    self.previousWhoopCacheKeys = curKeys
+                if committed {
+                    for (iso, cache) in subset { self.lastPersistedWhoopCache[iso] = cache }
+                    for iso in deletedDates { self.lastPersistedWhoopCache.removeValue(forKey: iso) }
+                    if self.persistedWhoopCacheRevision < targetRev {
+                        self.persistedWhoopCacheRevision = targetRev
+                        self.previousWhoopCacheKeys = curKeys
+                    }
                 }
                 if let freshStats, self.sqliteStats != freshStats {
                     self.sqliteStats = freshStats
@@ -1955,7 +2107,8 @@ extension ImprovingStore {
             }
         }
         let curKeys = Set(whoopSensorCacheByDate.keys)
-        let deletedDates = previousWhoopCacheKeys.subtracting(curKeys)
+        let rawDeleted = previousWhoopCacheKeys.subtracting(curKeys)
+        let deletedDates = pendingHistoricalHydrationCutoffIso.map { cutoff in rawDeleted.filter { $0 >= cutoff } } ?? rawDeleted
         let targetRev = whoopCacheRevision
         persistenceQueue.async { [weak self] in
             let committed = sqlite.commitBatchedWhoopDays(
@@ -1968,6 +2121,8 @@ extension ImprovingStore {
             Task { @MainActor [weak weakTarget] in
                 guard let self = weakTarget else { return }
                 if committed {
+                    for (iso, cache) in subset { self.lastPersistedWhoopCache[iso] = cache }
+                    for iso in deletedDates { self.lastPersistedWhoopCache.removeValue(forKey: iso) }
                     if self.persistedWhoopCacheRevision < targetRev {
                         self.persistedWhoopCacheRevision = targetRev
                         self.previousWhoopCacheKeys = curKeys
@@ -2018,6 +2173,243 @@ extension ImprovingStore {
         if cloudSyncStatus != status {
             cloudSyncStatus = status
         }
+        refreshDetailedStorageBreakdown()
+    }
+
+    // MARK: - Storage Health Breakdown, TTL Pruning, Orphan Photo Sweep & SQLite VACUUM
+
+    func referencedMediaPhotoFilenames() -> Set<String> {
+        var names = Set<String>()
+        for list in mealsByDate.values {
+            for meal in list {
+                if let f = meal.photoFilename, !f.isEmpty {
+                    names.insert((f as NSString).lastPathComponent)
+                }
+            }
+        }
+        for thread in coachThreads {
+            for msg in thread.messages {
+                if let f = msg.attachedPhotoFilename, !f.isEmpty {
+                    names.insert((f as NSString).lastPathComponent)
+                }
+            }
+        }
+        for msg in coachMessages {
+            if let f = msg.attachedPhotoFilename, !f.isEmpty {
+                names.insert((f as NSString).lastPathComponent)
+            }
+        }
+        return names
+    }
+
+    func refreshDetailedStorageBreakdown() {
+        let sqlite = sqliteStore
+        let refs = referencedMediaPhotoFilenames()
+        let legacyURL = persistenceURL
+        let includeMediaOnDisk = (customPersistenceURL == nil)
+        persistenceQueue.async { [weak self] in
+            let mealStats = includeMediaOnDisk
+                ? MealPhotoStorage.storageUsage(referencedFilenames: refs)
+                : (totalBytes: Int64(0), fileCount: 0, orphanCount: 0, orphanBytes: Int64(0))
+            let avatarBytes = includeMediaOnDisk ? ProfilePhotoStorage.totalBytesOnDisk() : 0
+            let bd = sqlite.detailedStorageBreakdown(
+                mealPhotosBytes: mealStats.totalBytes,
+                mealPhotosCount: mealStats.fileCount,
+                orphanMealPhotosCount: mealStats.orphanCount,
+                orphanMealPhotosBytes: mealStats.orphanBytes,
+                profileAvatarsBytes: avatarBytes,
+                legacyJsonURL: legacyURL
+            )
+            guard let weakTarget = self else { return }
+            Task { @MainActor [weak weakTarget] in
+                guard let self = weakTarget else { return }
+                if self.storageBreakdown != bd {
+                    self.storageBreakdown = bd
+                }
+            }
+        }
+    }
+
+    private static func extractFirstIsoDay(in rawKey: String) -> String? {
+        for token in rawKey.split(separator: "_") {
+            if token.count == 10, AppFormatters.parseIsoDay(String(token)) != nil {
+                return String(token)
+            }
+        }
+        return nil
+    }
+
+    @discardableResult
+    func pruneExpiredCaches(
+        watchRawKeepDays: Int = 120,
+        whoopKeepDays: Int = 90,
+        aiCacheKeepDays: Int = 45,
+        maxSectionCoachingEntries: Int = 60,
+        maxWeeklyAiEntries: Int = 26,
+        referenceDate: Date = Date()
+    ) -> (prunedAi: Int, prunedWatchRaw: Int, prunedWhoop: Int) {
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: referenceDate)
+
+        // 1. Prune raw Watch intraday layers older than 120d (keeps `realHistory` daily summaries intact forever!)
+        var prunedWatchRaw = 0
+        if let watchCutoffDate = cal.date(byAdding: .day, value: -watchRawKeepDays, to: todayStart) {
+            let watchCutoffIso = isoFormatter.string(from: watchCutoffDate)
+            let oldWatchKeys = watchRawByDate.keys.filter { $0 < watchCutoffIso }
+            if !oldWatchKeys.isEmpty {
+                var updated = watchRawByDate
+                for k in oldWatchKeys {
+                    updated.removeValue(forKey: k)
+                }
+                watchRawByDate = updated
+                prunedWatchRaw = oldWatchKeys.count
+            }
+        }
+
+        // 2. Prune WHOOP 5-min sensor cache older than 90d
+        var prunedWhoop = 0
+        if !whoopSensorCacheByDate.isEmpty {
+            var wCache = whoopSensorCacheByDate
+            let before = wCache.count
+            _ = DualSensorFusionEngine.pruneOldCache(&wCache, keepDays: whoopKeepDays, referenceDate: referenceDate)
+            prunedWhoop = max(0, before - wCache.count)
+            if prunedWhoop > 0 {
+                whoopSensorCacheByDate = wCache
+            }
+        }
+
+        // 3. Prune expired AI section coaching cache (> 45d or > maxSectionCoachingEntries)
+        var prunedAi = 0
+        if !sectionCoachingCache.isEmpty {
+            let aiCutoffIso = cal.date(byAdding: .day, value: -aiCacheKeepDays, to: todayStart).map { isoFormatter.string(from: $0) } ?? ""
+            var kept = sectionCoachingCache
+            let expiredKeys = kept.keys.filter { k in
+                guard let iso = Self.extractFirstIsoDay(in: k), !aiCutoffIso.isEmpty else { return false }
+                return iso < aiCutoffIso
+            }
+            for k in expiredKeys {
+                kept.removeValue(forKey: k)
+                prunedAi += 1
+            }
+            if kept.count > maxSectionCoachingEntries {
+                let sortedKeys = kept.keys.sorted { lhs, rhs in
+                    (Self.extractFirstIsoDay(in: lhs) ?? "") > (Self.extractFirstIsoDay(in: rhs) ?? "")
+                }
+                for dropKey in sortedKeys.dropFirst(maxSectionCoachingEntries) {
+                    kept.removeValue(forKey: dropKey)
+                    prunedAi += 1
+                }
+            }
+            if kept.count != sectionCoachingCache.count {
+                sectionCoachingCache = kept
+            }
+        }
+
+        // 4. Cap weekly AI insights cache to latest 26 weeks
+        if weeklyAiInsightsCache.count > maxWeeklyAiEntries {
+            let sortedWeekKeys = weeklyAiInsightsCache.keys.sorted { lhs, rhs in
+                (Self.extractFirstIsoDay(in: lhs) ?? lhs) > (Self.extractFirstIsoDay(in: rhs) ?? rhs)
+            }
+            var kept = weeklyAiInsightsCache
+            for dropKey in sortedWeekKeys.dropFirst(maxWeeklyAiEntries) {
+                kept.removeValue(forKey: dropKey)
+                prunedAi += 1
+            }
+            if kept.count != weeklyAiInsightsCache.count {
+                weeklyAiInsightsCache = kept
+            }
+        }
+
+        return (prunedAi, prunedWatchRaw, prunedWhoop)
+    }
+
+    func schedulePeriodicTTLPruneIfNeeded() {
+        guard customPersistenceURL == nil else { return }
+        let sqlite = sqliteStore
+        let nowEpoch = Date().timeIntervalSince1970
+        let sevenDays: TimeInterval = 7 * 86_400
+        if let lastStr = sqlite.getSyncMetadata(key: "last_ttl_prune_epoch"),
+           let lastEp = Double(lastStr),
+           (nowEpoch - lastEp) < sevenDays {
+            return
+        }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard let self else { return }
+            self.ensureFullHistoryHydratedSync()
+            let res = self.pruneExpiredCaches()
+            sqlite.setSyncMetadata(key: "last_ttl_prune_epoch", value: String(Int64(Date().timeIntervalSince1970)))
+            if res.prunedAi > 0 || res.prunedWatchRaw > 0 || res.prunedWhoop > 0 {
+                self.persistState()
+            }
+        }
+    }
+
+    /// Runs full safe storage optimization: ensures complete history hydration, prunes expired caches & orphan media,
+    /// commits changes to SQLite, runs WAL truncate + `VACUUM` + `PRAGMA optimize`, and updates the breakdown.
+    @discardableResult
+    func runStorageMaintenanceAndOptimization() async -> StorageMaintenanceReport {
+        isRunningStorageMaintenance = true
+        defer { isRunningStorageMaintenance = false }
+
+        ensureFullHistoryHydratedSync()
+        let beforeBytes = storageBreakdown.totalAppDataBytes > 0
+            ? storageBreakdown.totalAppDataBytes
+            : sqliteStore.stats().totalBytesOnDisk
+
+        let pruneRes = pruneExpiredCaches()
+        let includeMediaOnDisk = (customPersistenceURL == nil)
+        let refs = referencedMediaPhotoFilenames()
+        let activeAvatar = userProfile.profilePhotoPath
+
+        let photoCleanup: (removedCount: Int, freedBytes: Int64) = includeMediaOnDisk
+            ? await Task.detached(priority: .utility) {
+                let m = MealPhotoStorage.pruneOrphanPhotos(referencedFilenames: refs)
+                let a = ProfilePhotoStorage.pruneOrphanAvatars(keeping: activeAvatar)
+                return (m.removedCount + a.removedCount, m.freedBytes + a.freedBytes)
+            }.value
+            : (0, 0)
+
+        // Flush any pruned tables to SQLite synchronously before VACUUM
+        persistState(immediate: true)
+
+        let sqlite = sqliteStore
+        let legacyURL = persistenceURL
+        let (vacuumOk, freshStats, freshBreakdown): (Bool, SQLiteDatabaseStats, SQLiteStorageBreakdown) = await withCheckedContinuation { cont in
+            persistenceQueue.async {
+                let ok = sqlite.compactAndVacuum()
+                sqlite.setSyncMetadata(key: "last_ttl_prune_epoch", value: String(Int64(Date().timeIntervalSince1970)))
+                let stats = sqlite.stats()
+                let mealStats = includeMediaOnDisk
+                    ? MealPhotoStorage.storageUsage(referencedFilenames: refs)
+                    : (totalBytes: Int64(0), fileCount: 0, orphanCount: 0, orphanBytes: Int64(0))
+                let avatarBytes = includeMediaOnDisk ? ProfilePhotoStorage.totalBytesOnDisk() : 0
+                let bd = sqlite.detailedStorageBreakdown(
+                    mealPhotosBytes: mealStats.totalBytes,
+                    mealPhotosCount: mealStats.fileCount,
+                    orphanMealPhotosCount: mealStats.orphanCount,
+                    orphanMealPhotosBytes: mealStats.orphanBytes,
+                    profileAvatarsBytes: avatarBytes,
+                    legacyJsonURL: legacyURL
+                )
+                cont.resume(returning: (ok, stats, bd))
+            }
+        }
+
+        sqliteStats = freshStats
+        storageBreakdown = freshBreakdown
+        let afterBytes = freshBreakdown.totalAppDataBytes
+        let freed = max(photoCleanup.freedBytes, max(0, beforeBytes - afterBytes))
+        let report = StorageMaintenanceReport(
+            freedBytes: freed,
+            prunedAiCachesCount: pruneRes.prunedAi,
+            prunedWatchRawDaysCount: pruneRes.prunedWatchRaw,
+            prunedWhoopCacheDaysCount: pruneRes.prunedWhoop,
+            removedOrphanPhotosCount: photoCleanup.removedCount,
+            vacuumSucceeded: vacuumOk
+        )
+        lastStorageMaintenanceReport = report
+        return report
     }
 
     @discardableResult
@@ -2262,8 +2654,39 @@ extension ImprovingStore {
             geminiApiKey = kcKey
         }
 
-        // 1. Primary Native SQLite3 WAL Database (fast indexed load, zero monolithic JSON parsing!)
-        if let sqliteSnap = sqliteStore.loadFullSnapshot() {
+        // 1. Primary Native SQLite3 WAL Database
+        // On live app launch (`customPersistenceURL == nil`), use 2-phase hydration:
+        // Phase 1 loads core settings + last 100 days immediately (instant cold start!),
+        // Phase 2 streams older historical archives off the main thread right after first paint.
+        if customPersistenceURL == nil {
+            let cutoffDate = Calendar.current.date(byAdding: .day, value: -100, to: Calendar.current.startOfDay(for: Date())) ?? Date()
+            let cutoffIso = isoFormatter.string(from: cutoffDate)
+            if let recent = sqliteStore.loadRecentSnapshot(cutoffIso: cutoffIso) {
+                let sqliteSnap = recent.snapshot
+                let bioDaysBefore = sqliteSnap.realHistory.values.compactMap { $0.hrvMs != nil ? $0.dateIso : nil }.count
+                applyPersistedSnapshot(sqliteSnap, fromDisk: true)
+                if recent.olderRowsCount > 0 {
+                    pendingHistoricalHydrationCutoffIso = cutoffIso
+                    isHydratingHistoricalArchive = true
+                    scheduleBackgroundHistoricalHydration(cutoffIso: cutoffIso)
+                }
+                if !whoopSensorCacheByDate.isEmpty {
+                    let recheck = whoopSensorCacheByDate.keys.contains { iso in
+                        (whoopSensorCacheByDate[iso]?.binsByMinute.count ?? 0) > 12 && realHistory[iso]?.hrvMs == nil
+                    }
+                    if recheck || bioDaysBefore < whoopSensorCacheByDate.count {
+                        // Never block didFinishLaunchingWithOptions on cold launch (prevents iOS 0x8badf00d watchdog kill!)
+                        Task { @MainActor [weak self] in
+                            try? await Task.sleep(nanoseconds: 250_000_000)
+                            self?.reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: false)
+                        }
+                    }
+                }
+                refreshStorageAndCloudStatus()
+                schedulePeriodicTTLPruneIfNeeded()
+                return
+            }
+        } else if let sqliteSnap = sqliteStore.loadFullSnapshot() {
             let bioDaysBefore = sqliteSnap.realHistory.values.compactMap { $0.hrvMs != nil ? $0.dateIso : nil }.count
             applyPersistedSnapshot(sqliteSnap, fromDisk: true)
             if !whoopSensorCacheByDate.isEmpty {
@@ -2271,15 +2694,7 @@ extension ImprovingStore {
                     (whoopSensorCacheByDate[iso]?.binsByMinute.count ?? 0) > 12 && realHistory[iso]?.hrvMs == nil
                 }
                 if recheck || bioDaysBefore < whoopSensorCacheByDate.count {
-                    if customPersistenceURL == nil {
-                        // Never block didFinishLaunchingWithOptions on cold launch (prevents iOS 0x8badf00d watchdog kill!)
-                        Task { @MainActor [weak self] in
-                            try? await Task.sleep(nanoseconds: 250_000_000)
-                            self?.reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: false)
-                        }
-                    } else {
-                        reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: false)
-                    }
+                    reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: false)
                 }
             }
             refreshStorageAndCloudStatus()
@@ -2596,6 +3011,11 @@ extension ImprovingStore {
             previousWatchRawKeys = Set(watchRawByDate.keys)
             previousMealKeys = Set(mealsByDate.keys)
             previousJournalKeys = allCurrentJournalDates()
+            lastPersistedRealHistory = realHistory
+            lastPersistedWhoopCache = whoopSensorCacheByDate
+            lastPersistedWatchRaw = watchRawByDate
+            lastPersistedMealsByDate = mealsByDate
+            lastPersistedJournalRecords = buildCurrentJournalDayRecords()
             if !didSanitizeSleepGate {
                 persistedBiometricsRevision = biometricsRevision
             }
@@ -2604,6 +3024,10 @@ extension ImprovingStore {
             persistedWatchRawRevision = watchRawRevision
             persistedMealsRevision = mealsRevision
             persistedJournalRevision = journalRevision
+            persistedStrengthLogsRevision = strengthLogsRevision
+            persistedLabReportsRevision = labReportsRevision
+            persistedSavedFoodsRevision = savedFoodsRevision
+            persistedAiCachesRevision = aiCachesRevision
         }
 
         // One-time self-healing migration for days corrupted by the v1 3-decimal kcal multiplier (>6,000 kcal -> 100% strain)
@@ -2659,5 +3083,133 @@ extension ImprovingStore {
             recomputeMetricsForCurrentProfile()
             persistState()
         }
+    }
+
+    // MARK: - Phase-2 Background Historical Archive Hydration
+
+    private func scheduleBackgroundHistoricalHydration(cutoffIso: String) {
+        historicalHydrationTask?.cancel()
+        let sqlite = sqliteStore
+        historicalHydrationTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 160_000_000)
+            guard !Task.isCancelled, let self, self.pendingHistoricalHydrationCutoffIso == cutoffIso else { return }
+            let bundle: SQLiteOlderRowsBundle = await Task.detached(priority: .utility) {
+                sqlite.loadOlderRows(beforeCutoffIso: cutoffIso)
+            }.value
+            guard !Task.isCancelled, self.pendingHistoricalHydrationCutoffIso == cutoffIso else { return }
+            self.mergeHydratedOlderRows(bundle)
+        }
+    }
+
+    /// Ensures any deferred Phase-2 historical archive rows are synchronously hydrated before full backups or maintenance.
+    func ensureFullHistoryHydratedSync() {
+        guard let cutoffIso = pendingHistoricalHydrationCutoffIso else { return }
+        historicalHydrationTask?.cancel()
+        historicalHydrationTask = nil
+        let bundle = sqliteStore.loadOlderRows(beforeCutoffIso: cutoffIso)
+        mergeHydratedOlderRows(bundle)
+    }
+
+    private func mergeHydratedOlderRows(_ bundle: SQLiteOlderRowsBundle) {
+        let wasRestoring = isRestoringPersistedState
+        isRestoringPersistedState = true
+
+        var mergedBio = realHistory
+        for (iso, rawDay) in bundle.biometricDays where mergedBio[iso] == nil {
+            var day = rawDay
+            if !day.hasRecordedSleep && (day.recoveryPct != nil || day.sleepPct != nil || day.sleepDebtMinutes != nil) {
+                day.recoveryPct = nil
+                day.sleepPct = nil
+                day.sleepDebtMinutes = nil
+            }
+            mergedBio[iso] = day
+            lastPersistedRealHistory[iso] = rawDay
+            previousRealHistoryKeys.insert(iso)
+        }
+        if mergedBio.count != realHistory.count {
+            realHistory = mergedBio
+        }
+
+        if !bundle.whoopDays.isEmpty {
+            var mergedWhoop = whoopSensorCacheByDate
+            for (iso, cache) in bundle.whoopDays where mergedWhoop[iso] == nil {
+                mergedWhoop[iso] = cache
+                lastPersistedWhoopCache[iso] = cache
+                previousWhoopCacheKeys.insert(iso)
+            }
+            if mergedWhoop.count != whoopSensorCacheByDate.count {
+                whoopSensorCacheByDate = mergedWhoop
+            }
+        }
+
+        if !bundle.watchRawDays.isEmpty {
+            var mergedWatch = watchRawByDate
+            for (iso, raw) in bundle.watchRawDays where mergedWatch[iso] == nil {
+                mergedWatch[iso] = raw
+                lastPersistedWatchRaw[iso] = raw
+                previousWatchRawKeys.insert(iso)
+            }
+            if mergedWatch.count != watchRawByDate.count {
+                watchRawByDate = mergedWatch
+            }
+        }
+
+        if !bundle.mealDays.isEmpty {
+            var mergedMeals = mealsByDate
+            for (iso, list) in bundle.mealDays where mergedMeals[iso] == nil {
+                mergedMeals[iso] = list
+                lastPersistedMealsByDate[iso] = list
+                previousMealKeys.insert(iso)
+            }
+            if mergedMeals.count != mealsByDate.count {
+                mealsByDate = mergedMeals
+            }
+        }
+
+        if !bundle.journalDays.isEmpty {
+            var checkins = journalCheckinsByDate
+            var moods = journalMoodByDate
+            var notes = journalNotesByDate
+            var quantities = journalQuantitiesByDate
+            var eventTimes = journalEventTimesByDate
+            var naps = napMinutesByDate
+            var hyds = hydrationGlassesByDate
+            var manualNuts = manualNutrientsByDate
+            var changedJournal = false
+
+            for (iso, rec) in bundle.journalDays {
+                if let c = rec.checkins, !c.isEmpty, checkins[iso] == nil { checkins[iso] = c; changedJournal = true }
+                if let m = rec.mood, moods[iso] == nil { moods[iso] = m; changedJournal = true }
+                if let n = rec.note, !n.isEmpty, notes[iso] == nil { notes[iso] = n; changedJournal = true }
+                if let q = rec.quantities, !q.isEmpty, quantities[iso] == nil { quantities[iso] = q; changedJournal = true }
+                if let t = rec.eventTimes, !t.isEmpty, eventTimes[iso] == nil { eventTimes[iso] = t; changedJournal = true }
+                if let np = rec.napMinutes, naps[iso] == nil { naps[iso] = np; changedJournal = true }
+                if let hg = rec.hydrationGlasses, hyds[iso] == nil { hyds[iso] = hg; changedJournal = true }
+                if let mn = rec.manualNutrients, !mn.isEmpty, manualNuts[iso] == nil { manualNuts[iso] = mn; changedJournal = true }
+                if lastPersistedJournalRecords[iso] == nil {
+                    lastPersistedJournalRecords[iso] = rec
+                }
+                previousJournalKeys.insert(iso)
+            }
+            if changedJournal {
+                journalCheckinsByDate = checkins
+                journalMoodByDate = moods
+                journalNotesByDate = notes
+                journalQuantitiesByDate = quantities
+                journalEventTimesByDate = eventTimes
+                napMinutesByDate = naps
+                hydrationGlassesByDate = hyds
+                manualNutrientsByDate = manualNuts
+            }
+        }
+
+        isRestoringPersistedState = wasRestoring
+        pendingHistoricalHydrationCutoffIso = nil
+        isHydratingHistoricalArchive = false
+        historicalHydrationTask = nil
+        // Bump domain revisions once so historical calendars/charts smoothly reflect hydrated older years
+        biometricsDomainRevision &+= 1
+        journalDomainRevision &+= 1
+        nutritionDomainRevision &+= 1
     }
 }

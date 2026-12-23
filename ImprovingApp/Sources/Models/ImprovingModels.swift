@@ -54,6 +54,18 @@ enum OverlayRoute: String, Equatable, Hashable, Identifiable {
     case allCategories
     case askBevel
     case dispositivos
+    case settingsProfile
+    case settingsPhysiology
+    case settingsSensors
+    case settingsWhoop
+    case settingsHelio
+    case settingsAppleHealth
+    case settingsShortcuts
+    case settingsAI
+    case settingsNotifications
+    case settingsIntegrations
+    case settingsAppearance
+    case settingsDataStorage
 
     var id: String { rawValue }
 }

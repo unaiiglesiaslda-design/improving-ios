@@ -550,7 +550,31 @@ struct ImprovingRootView: View {
         case .askBevel:
             AskBevelScreen(store: store, onClose: { pop() }, onOpenSettings: { push(.dispositivos) })
         case .dispositivos:
-            DispositivosScreen(store: store, onBack: { pop() })
+            DispositivosScreen(store: store, onBack: { pop() }, onNavigate: { push($0) })
+        case .settingsProfile:
+            SettingsProfileScreen(store: store, onBack: { pop() })
+        case .settingsPhysiology:
+            SettingsPhysiologyCalibrationScreen(store: store, onBack: { pop() }, onOpenSensors: { push(.settingsSensors) })
+        case .settingsSensors:
+            SettingsSensorsHubScreen(store: store, onBack: { pop() }, onNavigate: { push($0) })
+        case .settingsWhoop:
+            SettingsWhoopScreen(store: store, onBack: { pop() })
+        case .settingsHelio:
+            SettingsHelioScreen(store: store, onBack: { pop() })
+        case .settingsAppleHealth:
+            SettingsAppleHealthScreen(store: store, onBack: { pop() }, onNavigate: { push($0) })
+        case .settingsShortcuts:
+            SettingsShortcutsScreen(store: store, onBack: { pop() })
+        case .settingsAI:
+            SettingsAIScreen(store: store, onBack: { pop() })
+        case .settingsNotifications:
+            SettingsNotificationsScreen(store: store, onBack: { pop() })
+        case .settingsIntegrations:
+            SettingsIntegrationsScreen(store: store, onBack: { pop() })
+        case .settingsAppearance:
+            SettingsAppearanceScreen(store: store, onBack: { pop() }, onReturnToRoot: { setActivePath([]) })
+        case .settingsDataStorage:
+            SettingsDataStorageScreen(store: store, onBack: { pop() })
         }
     }
 

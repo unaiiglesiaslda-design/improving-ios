@@ -36,9 +36,108 @@ struct SQLiteDatabaseStats: Equatable, Sendable {
     }
 }
 
+struct SQLiteStorageBreakdown: Equatable, Sendable {
+    let biometricDaysBytes: Int64
+    let biometricDaysCount: Int
+    let whoopSensorDaysBytes: Int64
+    let whoopSensorDaysCount: Int
+    let watchRawDaysBytes: Int64
+    let watchRawDaysCount: Int
+    let mealsBytes: Int64
+    let mealsDaysCount: Int
+    let journalBytes: Int64
+    let journalDaysCount: Int
+    let coachThreadsBytes: Int64
+    let coachThreadsCount: Int
+    let coreSettingsBytes: Int64
+    let strengthLogsBytes: Int64
+    let labReportsBytes: Int64
+    let savedFoodsBytes: Int64
+    let aiCachesBytes: Int64
+    let sqliteTotalOnDiskBytes: Int64
+    let backupFilesBytes: Int64
+    let mealPhotosBytes: Int64
+    let mealPhotosCount: Int
+    let orphanMealPhotosCount: Int
+    let orphanMealPhotosBytes: Int64
+    let profileAvatarsBytes: Int64
+    let isWALModeActive: Bool
+
+    static let empty = SQLiteStorageBreakdown(
+        biometricDaysBytes: 0, biometricDaysCount: 0,
+        whoopSensorDaysBytes: 0, whoopSensorDaysCount: 0,
+        watchRawDaysBytes: 0, watchRawDaysCount: 0,
+        mealsBytes: 0, mealsDaysCount: 0,
+        journalBytes: 0, journalDaysCount: 0,
+        coachThreadsBytes: 0, coachThreadsCount: 0,
+        coreSettingsBytes: 0, strengthLogsBytes: 0,
+        labReportsBytes: 0, savedFoodsBytes: 0, aiCachesBytes: 0,
+        sqliteTotalOnDiskBytes: 0, backupFilesBytes: 0,
+        mealPhotosBytes: 0, mealPhotosCount: 0,
+        orphanMealPhotosCount: 0, orphanMealPhotosBytes: 0,
+        profileAvatarsBytes: 0, isWALModeActive: false
+    )
+
+    var totalAppDataBytes: Int64 {
+        sqliteTotalOnDiskBytes + backupFilesBytes + mealPhotosBytes + profileAvatarsBytes
+    }
+
+    var sensorsCacheBytes: Int64 {
+        whoopSensorDaysBytes + watchRawDaysBytes
+    }
+
+    var mediaPhotosBytes: Int64 {
+        mealPhotosBytes + profileAvatarsBytes
+    }
+
+    var aiAndChatsBytes: Int64 {
+        aiCachesBytes + coachThreadsBytes
+    }
+
+    var logsAndLibraryBytes: Int64 {
+        strengthLogsBytes + labReportsBytes + savedFoodsBytes + mealsBytes + journalBytes
+    }
+
+    static func formatBytes(_ bytes: Int64) -> String {
+        let safe = max(0, bytes)
+        if safe < 1024 {
+            return "\(safe) B"
+        } else if safe < 1_048_576 {
+            return String(format: "%.1f KB", Double(safe) / 1024.0)
+        } else {
+            return String(format: "%.2f MB", Double(safe) / 1_048_576.0)
+        }
+    }
+}
+
+struct StorageMaintenanceReport: Equatable, Sendable {
+    let freedBytes: Int64
+    let prunedAiCachesCount: Int
+    let prunedWatchRawDaysCount: Int
+    let prunedWhoopCacheDaysCount: Int
+    let removedOrphanPhotosCount: Int
+    let vacuumSucceeded: Bool
+}
+
+struct SQLiteAICachesPayload: Codable, Equatable {
+    var sectionCoachingCache: [String: SectionCoachingCard]
+    var weeklyAiInsightsCache: [String: WeeklyAiReviewInsight]
+    var archivedAiInsights: [ArchivedAiInsight]
+    var coachMemories: [CoachMemoryRecord]
+    var coachEpisodes: [CoachEpisodeSummary]
+}
+
+struct SQLiteOlderRowsBundle: @unchecked Sendable {
+    let biometricDays: [String: RealBiometricDaySummary]
+    let whoopDays: [String: WhoopBleDailySensorCache]
+    let watchRawDays: [String: WatchRawDaySnapshot]
+    let mealDays: [String: [NutritionMealItem]]
+    let journalDays: [String: SQLiteJournalDayRecord]
+}
+
 /// Compact per-day bundle stored in SQLite `journal_by_day` so editing one day's habits, note, mood, or nap
 /// updates exactly 1 indexed row instead of re-encoding all historical journal dictionaries.
-struct SQLiteJournalDayRecord: Codable {
+struct SQLiteJournalDayRecord: Codable, Equatable {
     var checkins: [String: JournalCheckState]?
     var mood: Int?
     var note: String?
@@ -134,11 +233,17 @@ struct SQLiteCoreStatePayload: Codable {
     var deletedWorkoutIds: [String]? = nil
     var deletedWorkoutExclusions: [DeletedWorkoutExclusion]? = nil
     var calendarSelectionExplicitlyEmpty: Bool? = nil
+    var enabledExtraJournalHabitIds: [String]? = nil
+    var hideAiMessages: Bool? = nil
 }
 
 /// Incremental write delta dispatched to `ImprovingSQLiteStore` on a serial background queue.
 struct SQLiteWriteBatch {
     var corePayload: SQLiteCoreStatePayload? = nil
+    var strengthLogs: [StrengthLoggedSet]? = nil
+    var labReports: [LabReportRecord]? = nil
+    var savedFoodsLibrary: [SavedFoodLibraryItem]? = nil
+    var aiCaches: SQLiteAICachesPayload? = nil
     var upsertBiometricDays: [String: RealBiometricDaySummary] = [:]
     var deleteBiometricDates: Set<String> = []
     var upsertWhoopDays: [String: WhoopBleDailySensorCache] = [:]
@@ -153,6 +258,10 @@ struct SQLiteWriteBatch {
 
     var isEmpty: Bool {
         corePayload == nil
+            && strengthLogs == nil
+            && labReports == nil
+            && savedFoodsLibrary == nil
+            && aiCaches == nil
             && upsertBiometricDays.isEmpty
             && deleteBiometricDates.isEmpty
             && upsertWhoopDays.isEmpty
@@ -490,6 +599,19 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             }
         }
 
+        if ok, let logs = batch.strengthLogs {
+            ok = upsertKVEncodableLocked(db: db, key: "strength_logs_v1", value: logs, updatedAt: now, encoder: enc)
+        }
+        if ok, let labs = batch.labReports {
+            ok = upsertKVEncodableLocked(db: db, key: "lab_reports_v1", value: labs, updatedAt: now, encoder: enc)
+        }
+        if ok, let foods = batch.savedFoodsLibrary {
+            ok = upsertKVEncodableLocked(db: db, key: "saved_foods_v1", value: foods, updatedAt: now, encoder: enc)
+        }
+        if ok, let caches = batch.aiCaches {
+            ok = upsertKVEncodableLocked(db: db, key: "ai_caches_v1", value: caches, updatedAt: now, encoder: enc)
+        }
+
         if ok && !batch.upsertBiometricDays.isEmpty {
             ok = upsertRowDictLocked(db: db, table: "biometric_days", sql: "INSERT OR REPLACE INTO biometric_days (date_iso, updated_at, payload) VALUES (?, ?, ?);", dict: batch.upsertBiometricDays, updatedAt: now, encoder: enc)
         }
@@ -662,6 +784,88 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
     func loadFullSnapshot() -> ImprovingStore.PersistedSnapshot? {
         lock.lock()
         defer { lock.unlock() }
+        return loadSnapshotLocked(cutoffIso: nil)?.snapshot
+    }
+
+    /// Phase-1 fast cold-launch loader: loads core settings + separated collections + rows with `date_iso >= cutoffIso`
+    /// plus the count of older rows still on disk for Phase-2 background hydration.
+    func loadRecentSnapshot(cutoffIso: String) -> (snapshot: ImprovingStore.PersistedSnapshot, olderRowsCount: Int)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return loadSnapshotLocked(cutoffIso: cutoffIso)
+    }
+
+    /// Phase-2 background historical archive loader: loads all rows strictly older than `cutoffIso`
+    /// without clobbering already-loaded recent fingerprints.
+    func loadOlderRows(beforeCutoffIso cutoffIso: String) -> SQLiteOlderRowsBundle {
+        lock.lock()
+        defer { lock.unlock() }
+        openAndMigrateLocked()
+        guard let db else {
+            return SQLiteOlderRowsBundle(biometricDays: [:], whoopDays: [:], watchRawDays: [:], mealDays: [:], journalDays: [:])
+        }
+        let dec = JSONDecoder()
+        var ignoredCorrupt = false
+        let bioDays: [String: RealBiometricDaySummary] = loadRowsFilteredLocked(
+            db: db,
+            table: "biometric_days",
+            sql: "SELECT date_iso, payload FROM biometric_days WHERE date_iso < ?;",
+            cutoffIso: cutoffIso,
+            mergeIntoExistingFingerprints: true,
+            type: RealBiometricDaySummary.self,
+            decoder: dec,
+            corrupted: &ignoredCorrupt
+        )
+        let whoopDays: [String: WhoopBleDailySensorCache] = loadRowsFilteredLocked(
+            db: db,
+            table: "whoop_sensor_days",
+            sql: "SELECT date_iso, payload FROM whoop_sensor_days WHERE date_iso < ?;",
+            cutoffIso: cutoffIso,
+            mergeIntoExistingFingerprints: true,
+            type: WhoopBleDailySensorCache.self,
+            decoder: dec,
+            corrupted: &ignoredCorrupt
+        )
+        let watchRawDays: [String: WatchRawDaySnapshot] = loadRowsFilteredLocked(
+            db: db,
+            table: "watch_raw_days",
+            sql: "SELECT date_iso, payload FROM watch_raw_days WHERE date_iso < ?;",
+            cutoffIso: cutoffIso,
+            mergeIntoExistingFingerprints: true,
+            type: WatchRawDaySnapshot.self,
+            decoder: dec,
+            corrupted: &ignoredCorrupt
+        )
+        let mealDays: [String: [NutritionMealItem]] = loadRowsFilteredLocked(
+            db: db,
+            table: "meals_by_day",
+            sql: "SELECT date_iso, payload FROM meals_by_day WHERE date_iso < ?;",
+            cutoffIso: cutoffIso,
+            mergeIntoExistingFingerprints: true,
+            type: [NutritionMealItem].self,
+            decoder: dec,
+            corrupted: &ignoredCorrupt
+        )
+        let journalDays: [String: SQLiteJournalDayRecord] = loadRowsFilteredLocked(
+            db: db,
+            table: "journal_by_day",
+            sql: "SELECT date_iso, payload FROM journal_by_day WHERE date_iso < ?;",
+            cutoffIso: cutoffIso,
+            mergeIntoExistingFingerprints: true,
+            type: SQLiteJournalDayRecord.self,
+            decoder: dec,
+            corrupted: &ignoredCorrupt
+        )
+        return SQLiteOlderRowsBundle(
+            biometricDays: bioDays,
+            whoopDays: whoopDays,
+            watchRawDays: watchRawDays,
+            mealDays: mealDays,
+            journalDays: journalDays
+        )
+    }
+
+    private func loadSnapshotLocked(cutoffIso: String?) -> (snapshot: ImprovingStore.PersistedSnapshot, olderRowsCount: Int)? {
         openAndMigrateLocked()
         guard let db else { return nil }
 
@@ -672,19 +876,58 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         }
         rowFingerprints["kv_state", default: [:]]["core_v4"] = Self.blobFingerprint(coreData)
 
+        // Read decoupled heavy collections from their dedicated kv_state rows, seamlessly falling back
+        // to legacy embedded `core_v4` arrays when upgrading from older databases!
+        let strengthLogs: [StrengthLoggedSet] = {
+            if let data = readKeyBlobLocked(db: db, table: "kv_state", keyCol: "key", key: "strength_logs_v1"),
+               let decoded = try? dec.decode([StrengthLoggedSet].self, from: data) {
+                rowFingerprints["kv_state", default: [:]]["strength_logs_v1"] = Self.blobFingerprint(data)
+                return decoded
+            }
+            return core.strengthLogs
+        }()
+        let labReports: [LabReportRecord] = {
+            if let data = readKeyBlobLocked(db: db, table: "kv_state", keyCol: "key", key: "lab_reports_v1"),
+               let decoded = try? dec.decode([LabReportRecord].self, from: data) {
+                rowFingerprints["kv_state", default: [:]]["lab_reports_v1"] = Self.blobFingerprint(data)
+                return decoded
+            }
+            return core.labReports
+        }()
+        let savedFoodsLibrary: [SavedFoodLibraryItem] = {
+            if let data = readKeyBlobLocked(db: db, table: "kv_state", keyCol: "key", key: "saved_foods_v1"),
+               let decoded = try? dec.decode([SavedFoodLibraryItem].self, from: data) {
+                rowFingerprints["kv_state", default: [:]]["saved_foods_v1"] = Self.blobFingerprint(data)
+                return decoded
+            }
+            return core.savedFoodsLibrary
+        }()
+        let aiCaches: SQLiteAICachesPayload? = {
+            if let data = readKeyBlobLocked(db: db, table: "kv_state", keyCol: "key", key: "ai_caches_v1"),
+               let decoded = try? dec.decode(SQLiteAICachesPayload.self, from: data) {
+                rowFingerprints["kv_state", default: [:]]["ai_caches_v1"] = Self.blobFingerprint(data)
+                return decoded
+            }
+            return nil
+        }()
+
         var readCorrupted = false
-        let bioDays: [String: RealBiometricDaySummary] = loadAllRowsLocked(
+        let bioDays: [String: RealBiometricDaySummary] = loadRowsFilteredLocked(
             db: db,
             table: "biometric_days",
-            sql: "SELECT date_iso, payload FROM biometric_days;",
+            sql: cutoffIso == nil ? "SELECT date_iso, payload FROM biometric_days;" : "SELECT date_iso, payload FROM biometric_days WHERE date_iso >= ?;",
+            cutoffIso: cutoffIso,
+            mergeIntoExistingFingerprints: false,
             type: RealBiometricDaySummary.self,
             decoder: dec,
             corrupted: &readCorrupted
         )
-        var whoopDays: [String: WhoopBleDailySensorCache] = loadAllRowsLocked(
+        var whoopDays: [String: WhoopBleDailySensorCache] = loadRowsFilteredLocked(
             db: db,
             table: "whoop_sensor_days",
-            sql: "SELECT date_iso, payload FROM whoop_sensor_days;",
+            sql: cutoffIso == nil ? "SELECT date_iso, payload FROM whoop_sensor_days;" : "SELECT date_iso, payload FROM whoop_sensor_days WHERE date_iso >= ?;",
+            cutoffIso: cutoffIso,
+            mergeIntoExistingFingerprints: false,
             type: WhoopBleDailySensorCache.self,
             decoder: dec,
             corrupted: &readCorrupted
@@ -769,26 +1012,32 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
                 }
             }
         }
-        let watchRawDays: [String: WatchRawDaySnapshot] = loadAllRowsLocked(
+        let watchRawDays: [String: WatchRawDaySnapshot] = loadRowsFilteredLocked(
             db: db,
             table: "watch_raw_days",
-            sql: "SELECT date_iso, payload FROM watch_raw_days;",
+            sql: cutoffIso == nil ? "SELECT date_iso, payload FROM watch_raw_days;" : "SELECT date_iso, payload FROM watch_raw_days WHERE date_iso >= ?;",
+            cutoffIso: cutoffIso,
+            mergeIntoExistingFingerprints: false,
             type: WatchRawDaySnapshot.self,
             decoder: dec,
             corrupted: &readCorrupted
         )
-        let mealDays: [String: [NutritionMealItem]] = loadAllRowsLocked(
+        let mealDays: [String: [NutritionMealItem]] = loadRowsFilteredLocked(
             db: db,
             table: "meals_by_day",
-            sql: "SELECT date_iso, payload FROM meals_by_day;",
+            sql: cutoffIso == nil ? "SELECT date_iso, payload FROM meals_by_day;" : "SELECT date_iso, payload FROM meals_by_day WHERE date_iso >= ?;",
+            cutoffIso: cutoffIso,
+            mergeIntoExistingFingerprints: false,
             type: [NutritionMealItem].self,
             decoder: dec,
             corrupted: &readCorrupted
         )
-        let journalDays: [String: SQLiteJournalDayRecord] = loadAllRowsLocked(
+        let journalDays: [String: SQLiteJournalDayRecord] = loadRowsFilteredLocked(
             db: db,
             table: "journal_by_day",
-            sql: "SELECT date_iso, payload FROM journal_by_day;",
+            sql: cutoffIso == nil ? "SELECT date_iso, payload FROM journal_by_day;" : "SELECT date_iso, payload FROM journal_by_day WHERE date_iso >= ?;",
+            cutoffIso: cutoffIso,
+            mergeIntoExistingFingerprints: false,
             type: SQLiteJournalDayRecord.self,
             decoder: dec,
             corrupted: &readCorrupted
@@ -799,6 +1048,17 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             return nil
         }
         let threads: [CoachChatThread] = loadOrderedCoachThreadsLocked(db: db, decoder: dec)
+
+        let olderCount: Int
+        if let cutoff = cutoffIso {
+            olderCount = countRowsBeforeCutoffLocked(db: db, table: "biometric_days", cutoffIso: cutoff)
+                + countRowsBeforeCutoffLocked(db: db, table: "whoop_sensor_days", cutoffIso: cutoff)
+                + countRowsBeforeCutoffLocked(db: db, table: "watch_raw_days", cutoffIso: cutoff)
+                + countRowsBeforeCutoffLocked(db: db, table: "meals_by_day", cutoffIso: cutoff)
+                + countRowsBeforeCutoffLocked(db: db, table: "journal_by_day", cutoffIso: cutoff)
+        } else {
+            olderCount = 0
+        }
 
         var checkins: [String: [String: JournalCheckState]] = [:]
         var moods: [String: Int] = [:]
@@ -820,7 +1080,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             if let mn = rec.manualNutrients, !mn.isEmpty { manualNuts[iso] = mn }
         }
 
-        return ImprovingStore.PersistedSnapshot(
+        let snapshot = ImprovingStore.PersistedSnapshot(
             schemaVersion: core.schemaVersion,
             userProfile: core.userProfile,
             isDarkMode: core.isDarkMode,
@@ -836,29 +1096,31 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             wakeOffsetMinutes: core.wakeOffsetMinutes,
             sleepGoalPct: core.sleepGoalPct,
             visibleTabs: core.visibleTabs,
-            sectionCoachingCache: core.sectionCoachingCache,
+            sectionCoachingCache: aiCaches?.sectionCoachingCache ?? core.sectionCoachingCache,
             processedAutoSyncSignatures: core.processedAutoSyncSignatures,
             lastAutoSyncStatus: core.lastAutoSyncStatus,
             shortcutSyncName: core.shortcutSyncName,
             autoRunShortcutOnOpen: core.autoRunShortcutOnOpen,
             workoutRoutines: core.workoutRoutines,
-            strengthLogs: core.strengthLogs,
+            strengthLogs: strengthLogs,
             manualNutrientsByDate: manualNuts,
             hiddenJournalHabitIds: core.hiddenJournalHabitIds,
+            enabledExtraJournalHabitIds: core.enabledExtraJournalHabitIds,
             customJournalHabits: core.customJournalHabits,
             journalNotesByDate: notes,
             journalEventTimesByDate: eventTimes,
             notificationSettings: core.notificationSettings,
-            savedFoodsLibrary: core.savedFoodsLibrary,
+            savedFoodsLibrary: savedFoodsLibrary,
             customNutritionGoals: core.customNutritionGoals,
             homeLayout: core.homeLayout,
             coachThreads: threads,
             activeCoachThreadId: core.activeCoachThreadId,
-            labReports: core.labReports,
-            weeklyAiInsightsCache: core.weeklyAiInsightsCache,
+            labReports: labReports,
+            weeklyAiInsightsCache: aiCaches?.weeklyAiInsightsCache ?? core.weeklyAiInsightsCache,
             cloudAIEnabled: core.cloudAIEnabled,
             allowKeylessAIFallback: core.allowKeylessAIFallback,
             redactPIIFromAI: core.redactPIIFromAI,
+            hideAiMessages: core.hideAiMessages,
             healthKitPreviouslyAuthorized: core.healthKitPreviouslyAuthorized,
             napMinutesByDate: naps,
             journalQuantitiesByDate: quantities,
@@ -871,7 +1133,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             weatherSnapshot: core.weatherSnapshot,
             coachPersonalityTone: core.coachPersonalityTone,
             coachDetailLevel: core.coachDetailLevel,
-            archivedAiInsights: core.archivedAiInsights,
+            archivedAiInsights: aiCaches?.archivedAiInsights ?? core.archivedAiInsights,
             dynamicStrainNutritionEnabled: core.dynamicStrainNutritionEnabled,
             activeGoalEventPlan: core.activeGoalEventPlan,
             voiceReadoutAutoEnabled: core.voiceReadoutAutoEnabled,
@@ -890,8 +1152,8 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             whoopSensorCacheByDate: whoopDays,
             coachAIEngine: core.coachAIEngine,
             watchRawByDate: watchRawDays.isEmpty ? nil : watchRawDays,
-            coachMemories: core.coachMemories,
-            coachEpisodes: core.coachEpisodes,
+            coachMemories: aiCaches?.coachMemories ?? core.coachMemories,
+            coachEpisodes: aiCaches?.coachEpisodes ?? core.coachEpisodes,
             coachAutoMemoryMode: core.coachAutoMemoryMode,
             physiologyCalibrationVersion: core.physiologyCalibrationVersion,
             autoSensorModeSwitchingEnabled: core.autoSensorModeSwitchingEnabled,
@@ -906,6 +1168,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             deletedWorkoutExclusions: core.deletedWorkoutExclusions,
             calendarSelectionExplicitlyEmpty: core.calendarSelectionExplicitlyEmpty
         )
+        return (snapshot, olderCount)
     }
 
     /// Replaces the entire SQLite database atomically from a full `PersistedSnapshot`
@@ -919,7 +1182,8 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
 
         let enc = Self.makeDeterministicEncoder()
         let now = Date().timeIntervalSince1970
-        let core = Self.extractCorePayload(from: snap)
+        let core = Self.extractCorePayload(from: snap, slimSeparatedDomains: true)
+        let aiCaches = Self.extractAICachesPayload(from: snap)
         let journalDays = Self.buildJournalDayRecords(from: snap)
 
         guard let coreData = try? enc.encode(core) else {
@@ -935,6 +1199,18 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         if ok {
             ok = upsertKeyBlobLocked(db: db, table: "kv_state", keyCol: "key", key: "core_v4", updatedAt: now, data: coreData)
             if ok { rowFingerprints["kv_state", default: [:]]["core_v4"] = Self.blobFingerprint(coreData) }
+        }
+        if ok {
+            ok = upsertKVEncodableLocked(db: db, key: "strength_logs_v1", value: snap.strengthLogs ?? [], updatedAt: now, encoder: enc)
+        }
+        if ok {
+            ok = upsertKVEncodableLocked(db: db, key: "lab_reports_v1", value: snap.labReports ?? [], updatedAt: now, encoder: enc)
+        }
+        if ok {
+            ok = upsertKVEncodableLocked(db: db, key: "saved_foods_v1", value: snap.savedFoodsLibrary ?? [], updatedAt: now, encoder: enc)
+        }
+        if ok {
+            ok = upsertKVEncodableLocked(db: db, key: "ai_caches_v1", value: aiCaches, updatedAt: now, encoder: enc)
         }
         if ok && !snap.realHistory.isEmpty {
             ok = upsertRowDictLocked(db: db, table: "biometric_days", sql: "INSERT OR REPLACE INTO biometric_days (date_iso, updated_at, payload) VALUES (?, ?, ?);", dict: snap.realHistory, updatedAt: now, encoder: enc)
@@ -969,6 +1245,98 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             rowFingerprints.removeAll()
         }
         return ok
+    }
+
+    /// Truncates the WAL, runs SQLite `VACUUM` + `PRAGMA optimize`, and refreshes `.sqlite.bak` to reclaim disk space.
+    @discardableResult
+    func compactAndVacuum() -> Bool {
+        lock.lock()
+        openAndMigrateLocked()
+        guard let db else {
+            lock.unlock()
+            return false
+        }
+        _ = sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
+        let vacuumOk = execLocked("VACUUM;")
+        _ = execLocked("PRAGMA optimize;")
+        _ = sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil)
+        applyFileProtectionLocked()
+        lock.unlock()
+        if vacuumOk {
+            _ = writeHotBackup()
+        }
+        return vacuumOk
+    }
+
+    func detailedStorageBreakdown(
+        mealPhotosBytes: Int64,
+        mealPhotosCount: Int,
+        orphanMealPhotosCount: Int,
+        orphanMealPhotosBytes: Int64,
+        profileAvatarsBytes: Int64,
+        legacyJsonURL: URL?
+    ) -> SQLiteStorageBreakdown {
+        lock.lock()
+        defer { lock.unlock() }
+        openAndMigrateLocked()
+        guard let db else { return .empty }
+
+        let fm = FileManager.default
+        var sqliteDiskBytes: Int64 = 0
+        for suffix in ["", "-wal", "-shm"] {
+            let p = dbURL.path + suffix
+            if let a = try? fm.attributesOfItem(atPath: p), let n = a[.size] as? NSNumber {
+                sqliteDiskBytes += n.int64Value
+            }
+        }
+        var backupBytes: Int64 = 0
+        let bakPath = Self.sqliteBackupURL(for: dbURL).path
+        if let a = try? fm.attributesOfItem(atPath: bakPath), let n = a[.size] as? NSNumber {
+            backupBytes += n.int64Value
+        }
+        if let legacy = legacyJsonURL {
+            let legacyBase = legacy.deletingPathExtension().lastPathComponent
+            let legacyDir = legacy.deletingLastPathComponent()
+            for candidate in [
+                legacy,
+                legacy.appendingPathExtension("bak"),
+                legacyDir.appendingPathComponent("\(legacyBase)_biometrics.json"),
+                legacyDir.appendingPathComponent("\(legacyBase)_coach.json"),
+                legacyDir.appendingPathComponent("\(legacyBase)_whoopcache.json")
+            ] {
+                if let a = try? fm.attributesOfItem(atPath: candidate.path), let n = a[.size] as? NSNumber {
+                    backupBytes += n.int64Value
+                }
+            }
+        }
+
+        return SQLiteStorageBreakdown(
+            biometricDaysBytes: sumPayloadBytesLocked(db: db, table: "biometric_days"),
+            biometricDaysCount: countRowsLocked(db: db, table: "biometric_days"),
+            whoopSensorDaysBytes: sumPayloadBytesLocked(db: db, table: "whoop_sensor_days"),
+            whoopSensorDaysCount: countRowsLocked(db: db, table: "whoop_sensor_days"),
+            watchRawDaysBytes: sumPayloadBytesLocked(db: db, table: "watch_raw_days"),
+            watchRawDaysCount: countRowsLocked(db: db, table: "watch_raw_days"),
+            mealsBytes: sumPayloadBytesLocked(db: db, table: "meals_by_day"),
+            mealsDaysCount: countRowsLocked(db: db, table: "meals_by_day"),
+            journalBytes: sumPayloadBytesLocked(db: db, table: "journal_by_day"),
+            journalDaysCount: countRowsLocked(db: db, table: "journal_by_day"),
+            coachThreadsBytes: sumPayloadBytesLocked(db: db, table: "coach_threads"),
+            coachThreadsCount: countRowsLocked(db: db, table: "coach_threads"),
+            coreSettingsBytes: kvPayloadBytesLocked(db: db, key: "core_v4"),
+            strengthLogsBytes: kvPayloadBytesLocked(db: db, key: "strength_logs_v1"),
+            labReportsBytes: kvPayloadBytesLocked(db: db, key: "lab_reports_v1"),
+            savedFoodsBytes: kvPayloadBytesLocked(db: db, key: "saved_foods_v1"),
+            aiCachesBytes: kvPayloadBytesLocked(db: db, key: "ai_caches_v1"),
+            sqliteTotalOnDiskBytes: sqliteDiskBytes,
+            backupFilesBytes: backupBytes,
+            mealPhotosBytes: mealPhotosBytes,
+            mealPhotosCount: mealPhotosCount,
+            orphanMealPhotosCount: orphanMealPhotosCount,
+            orphanMealPhotosBytes: orphanMealPhotosBytes,
+            profileAvatarsBytes: profileAvatarsBytes,
+            isWALModeActive: walActive
+        )
     }
 
     func setSyncMetadata(key: String, value: String) {
@@ -1030,7 +1398,20 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
 
     // MARK: - Snapshot Decomposition Helpers
 
-    static func extractCorePayload(from snap: ImprovingStore.PersistedSnapshot) -> SQLiteCoreStatePayload {
+    static func extractAICachesPayload(from snap: ImprovingStore.PersistedSnapshot) -> SQLiteAICachesPayload {
+        SQLiteAICachesPayload(
+            sectionCoachingCache: snap.sectionCoachingCache ?? [:],
+            weeklyAiInsightsCache: snap.weeklyAiInsightsCache ?? [:],
+            archivedAiInsights: snap.archivedAiInsights ?? [],
+            coachMemories: snap.coachMemories ?? [],
+            coachEpisodes: snap.coachEpisodes ?? []
+        )
+    }
+
+    static func extractCorePayload(
+        from snap: ImprovingStore.PersistedSnapshot,
+        slimSeparatedDomains: Bool = true
+    ) -> SQLiteCoreStatePayload {
         SQLiteCoreStatePayload(
             schemaVersion: snap.schemaVersion ?? ImprovingStore.currentSchemaVersion,
             userProfile: snap.userProfile,
@@ -1042,22 +1423,22 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             wakeOffsetMinutes: snap.wakeOffsetMinutes,
             sleepGoalPct: snap.sleepGoalPct,
             visibleTabs: snap.visibleTabs,
-            sectionCoachingCache: snap.sectionCoachingCache ?? [:],
+            sectionCoachingCache: slimSeparatedDomains ? [:] : (snap.sectionCoachingCache ?? [:]),
             processedAutoSyncSignatures: snap.processedAutoSyncSignatures ?? [],
             lastAutoSyncStatus: snap.lastAutoSyncStatus ?? "Listo · Esperando Atajos o carpeta Improving",
             shortcutSyncName: snap.shortcutSyncName ?? "Sync Improving",
             autoRunShortcutOnOpen: snap.autoRunShortcutOnOpen ?? false,
             workoutRoutines: snap.workoutRoutines ?? [],
-            strengthLogs: snap.strengthLogs ?? [],
+            strengthLogs: slimSeparatedDomains ? [] : (snap.strengthLogs ?? []),
             hiddenJournalHabitIds: snap.hiddenJournalHabitIds ?? [],
             customJournalHabits: snap.customJournalHabits ?? [],
             notificationSettings: snap.notificationSettings ?? SmartNotificationSettings(),
-            savedFoodsLibrary: snap.savedFoodsLibrary ?? [],
+            savedFoodsLibrary: slimSeparatedDomains ? [] : (snap.savedFoodsLibrary ?? []),
             customNutritionGoals: snap.customNutritionGoals ?? CustomNutritionGoals(),
             homeLayout: snap.homeLayout ?? HomeLayoutPreferences(),
             activeCoachThreadId: snap.activeCoachThreadId,
-            labReports: snap.labReports ?? [],
-            weeklyAiInsightsCache: snap.weeklyAiInsightsCache ?? [:],
+            labReports: slimSeparatedDomains ? [] : (snap.labReports ?? []),
+            weeklyAiInsightsCache: slimSeparatedDomains ? [:] : (snap.weeklyAiInsightsCache ?? [:]),
             cloudAIEnabled: snap.cloudAIEnabled ?? true,
             allowKeylessAIFallback: snap.allowKeylessAIFallback ?? false,
             redactPIIFromAI: snap.redactPIIFromAI ?? false,
@@ -1071,7 +1452,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             weatherSnapshot: snap.weatherSnapshot,
             coachPersonalityTone: snap.coachPersonalityTone ?? .directo,
             coachDetailLevel: snap.coachDetailLevel ?? .equilibrado,
-            archivedAiInsights: snap.archivedAiInsights ?? [],
+            archivedAiInsights: slimSeparatedDomains ? [] : (snap.archivedAiInsights ?? []),
             dynamicStrainNutritionEnabled: snap.dynamicStrainNutritionEnabled ?? true,
             activeGoalEventPlan: snap.activeGoalEventPlan,
             voiceReadoutAutoEnabled: snap.voiceReadoutAutoEnabled ?? false,
@@ -1082,8 +1463,8 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             whoopBroadcastHrEnabled: snap.whoopBroadcastHrEnabled ?? false,
             whoopFirmwareAlarmSyncEnabled: snap.whoopFirmwareAlarmSyncEnabled ?? true,
             coachAIEngine: snap.coachAIEngine ?? .gemini,
-            coachMemories: snap.coachMemories,
-            coachEpisodes: snap.coachEpisodes,
+            coachMemories: slimSeparatedDomains ? nil : snap.coachMemories,
+            coachEpisodes: slimSeparatedDomains ? nil : snap.coachEpisodes,
             coachAutoMemoryMode: snap.coachAutoMemoryMode,
             physiologyCalibrationVersion: snap.physiologyCalibrationVersion,
             autoSensorModeSwitchingEnabled: snap.autoSensorModeSwitchingEnabled,
@@ -1102,7 +1483,9 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             orthostaticTestHistory: snap.orthostaticTestHistory,
             deletedWorkoutIds: snap.deletedWorkoutIds,
             deletedWorkoutExclusions: snap.deletedWorkoutExclusions,
-            calendarSelectionExplicitlyEmpty: snap.calendarSelectionExplicitlyEmpty
+            calendarSelectionExplicitlyEmpty: snap.calendarSelectionExplicitlyEmpty,
+            enabledExtraJournalHabitIds: snap.enabledExtraJournalHabitIds,
+            hideAiMessages: snap.hideAiMessages
         )
     }
 
@@ -1138,6 +1521,25 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
     }
 
     // MARK: - Low-Level SQLite Statement Helpers
+
+    private func upsertKVEncodableLocked<T: Encodable>(
+        db: OpaquePointer,
+        key: String,
+        value: T,
+        updatedAt: Double,
+        encoder: JSONEncoder
+    ) -> Bool {
+        guard let data = try? encoder.encode(value) else { return false }
+        let fp = Self.blobFingerprint(data)
+        if let prev = rowFingerprints["kv_state"]?[key], prev == fp {
+            return true
+        }
+        let ok = upsertKeyBlobLocked(db: db, table: "kv_state", keyCol: "key", key: key, updatedAt: updatedAt, data: data)
+        if ok {
+            rowFingerprints["kv_state", default: [:]][key] = fp
+        }
+        return ok
+    }
 
     private func upsertKeyBlobLocked(db: OpaquePointer, table: String, keyCol: String, key: String, updatedAt: Double, data: Data) -> Bool {
         var stmt: OpaquePointer?
@@ -1247,16 +1649,18 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         return Data(bytes: ptr, count: len)
     }
 
-    private func loadAllRowsLocked<T: Decodable>(
+    private func loadRowsFilteredLocked<T: Decodable>(
         db: OpaquePointer,
         table: String,
         sql: String,
+        cutoffIso: String?,
+        mergeIntoExistingFingerprints: Bool,
         type: T.Type,
         decoder: JSONDecoder,
         corrupted: inout Bool
     ) -> [String: T] {
         var out: [String: T] = [:]
-        var tableMap: [String: (Int, UInt64)] = [:]
+        var tableMap: [String: (Int, UInt64)] = mergeIntoExistingFingerprints ? (rowFingerprints[table] ?? [:]) : [:]
         var stmt: OpaquePointer?
         let prepRc = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
         guard prepRc == SQLITE_OK, let stmt else {
@@ -1266,6 +1670,9 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             return out
         }
         defer { sqlite3_finalize(stmt) }
+        if let cutoff = cutoffIso {
+            sqlite3_bind_text(stmt, 1, cutoff, -1, Self.sqliteTransient)
+        }
         var stepRc = sqlite3_step(stmt)
         while stepRc == SQLITE_ROW {
             if let keyCStr = sqlite3_column_text(stmt, 0),
@@ -1275,7 +1682,9 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
                 let data = Data(bytes: blobPtr, count: len)
                 if let decoded = try? decoder.decode(type, from: data) {
                     out[key] = decoded
-                    tableMap[key] = Self.blobFingerprint(data)
+                    if !mergeIntoExistingFingerprints || tableMap[key] == nil {
+                        tableMap[key] = Self.blobFingerprint(data)
+                    }
                 }
             }
             stepRc = sqlite3_step(stmt)
@@ -1285,6 +1694,38 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         }
         rowFingerprints[table] = tableMap
         return out
+    }
+
+    private func countRowsBeforeCutoffLocked(db: OpaquePointer, table: String, cutoffIso: String) -> Int {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM \(table) WHERE date_iso < ?;", -1, &stmt, nil) == SQLITE_OK, let stmt else { return 0 }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, cutoffIso, -1, Self.sqliteTransient)
+        if sqlite3_step(stmt) == SQLITE_ROW {
+            return Int(sqlite3_column_int(stmt, 0))
+        }
+        return 0
+    }
+
+    private func sumPayloadBytesLocked(db: OpaquePointer, table: String) -> Int64 {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT COALESCE(SUM(LENGTH(payload)), 0) FROM \(table);", -1, &stmt, nil) == SQLITE_OK, let stmt else { return 0 }
+        defer { sqlite3_finalize(stmt) }
+        if sqlite3_step(stmt) == SQLITE_ROW {
+            return sqlite3_column_int64(stmt, 0)
+        }
+        return 0
+    }
+
+    private func kvPayloadBytesLocked(db: OpaquePointer, key: String) -> Int64 {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT COALESCE(LENGTH(payload), 0) FROM kv_state WHERE key = ?;", -1, &stmt, nil) == SQLITE_OK, let stmt else { return 0 }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, key, -1, Self.sqliteTransient)
+        if sqlite3_step(stmt) == SQLITE_ROW {
+            return sqlite3_column_int64(stmt, 0)
+        }
+        return 0
     }
 
     private func loadOrderedCoachThreadsLocked(db: OpaquePointer, decoder: JSONDecoder) -> [CoachChatThread] {

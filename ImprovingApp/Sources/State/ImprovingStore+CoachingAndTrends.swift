@@ -480,9 +480,26 @@ extension ImprovingStore {
     // MARK: - Trailing Calendar Days Helper (Sparse, Zero-Fabrication!)
 
     func trailingCalendarSummaries(days: Int, endingAt endDate: Date? = nil) -> [(iso: String, summary: RealBiometricDaySummary?)] {
-        let anchor = Calendar.current.startOfDay(for: endDate ?? selectedDate)
+        if endDate == nil {
+            ensureDerivedCacheFresh(observing: .biometrics)
+            let cacheKey = "\(selectedDateIso)_\(days)"
+            if let cached = cachedTrailingSummaries[cacheKey] {
+                return cached
+            }
+            let cal = Calendar.current
+            let anchor = cal.startOfDay(for: selectedDate)
+            let result: [(iso: String, summary: RealBiometricDaySummary?)] = (0..<days).reversed().compactMap { back in
+                guard let d = cal.date(byAdding: .day, value: -back, to: anchor) else { return nil }
+                let iso = isoFormatter.string(from: d)
+                return (iso, activeHistory[iso])
+            }
+            cachedTrailingSummaries[cacheKey] = result
+            return result
+        }
+        let cal = Calendar.current
+        let anchor = cal.startOfDay(for: endDate!)
         return (0..<days).reversed().compactMap { back in
-            guard let d = Calendar.current.date(byAdding: .day, value: -back, to: anchor) else { return nil }
+            guard let d = cal.date(byAdding: .day, value: -back, to: anchor) else { return nil }
             let iso = isoFormatter.string(from: d)
             return (iso, activeHistory[iso])
         }

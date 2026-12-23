@@ -91,6 +91,76 @@ enum MealPhotoStorage {
         let url = folderURL.appendingPathComponent(filename)
         try? FileManager.default.removeItem(at: url)
     }
+
+    static func storageUsage(
+        referencedFilenames: Set<String>,
+        minOrphanAgeSeconds: TimeInterval = 3600
+    ) -> (totalBytes: Int64, fileCount: Int, orphanCount: Int, orphanBytes: Int64) {
+        let fm = FileManager.default
+        let dir = folderURL
+        guard let files = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return (0, 0, 0, 0)
+        }
+        let now = Date()
+        var totalBytes: Int64 = 0
+        var count = 0
+        var orphanCount = 0
+        var orphanBytes: Int64 = 0
+        for file in files {
+            let ext = file.pathExtension.lowercased()
+            guard ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "heic" else { continue }
+            let vals = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let sz = Int64(vals?.fileSize ?? 0)
+            totalBytes += sz
+            count += 1
+            if !referencedFilenames.contains(file.lastPathComponent) {
+                let mtime = vals?.contentModificationDate ?? .distantPast
+                if now.timeIntervalSince(mtime) >= minOrphanAgeSeconds {
+                    orphanCount += 1
+                    orphanBytes += sz
+                }
+            }
+        }
+        return (totalBytes, count, orphanCount, orphanBytes)
+    }
+
+    @discardableResult
+    static func pruneOrphanPhotos(
+        referencedFilenames: Set<String>,
+        minOrphanAgeSeconds: TimeInterval = 3600
+    ) -> (removedCount: Int, freedBytes: Int64) {
+        let fm = FileManager.default
+        let dir = folderURL
+        guard let files = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return (0, 0)
+        }
+        let now = Date()
+        var removedCount = 0
+        var freedBytes: Int64 = 0
+        for file in files {
+            let ext = file.pathExtension.lowercased()
+            guard ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "heic" else { continue }
+            guard !referencedFilenames.contains(file.lastPathComponent) else { continue }
+            let vals = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let mtime = vals?.contentModificationDate ?? .distantPast
+            guard now.timeIntervalSince(mtime) >= minOrphanAgeSeconds else { continue }
+            let sz = Int64(vals?.fileSize ?? 0)
+            if (try? fm.removeItem(at: file)) != nil {
+                imageCache.removeObject(forKey: file.lastPathComponent as NSString)
+                removedCount += 1
+                freedBytes += sz
+            }
+        }
+        return (removedCount, freedBytes)
+    }
 }
 
 // MARK: - Main Nutrition Screen (Exact Match to Screenshots 2–7 + Multimodal Gemini AI Scanner!)

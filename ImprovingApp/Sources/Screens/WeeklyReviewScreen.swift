@@ -15,14 +15,13 @@ struct WeeklyReviewScreen: View {
         "\(mins / 60)h \(String(format: "%02d", mins % 60))m"
     }
 
-    private func computePeriodSummary(days: Int) -> (
+    private func computePeriodSummary(days: Int, window: [(iso: String, summary: RealBiometricDaySummary?)]) -> (
         avgRec: Int?, recDelta: Int?,
         avgHrv: Double?, hrvDelta: Double?,
         avgSleepMin: Int?, sleepDelta: Int?,
         avgStrain: Int?, strainDelta: Int?,
         daysWithData: Int
     ) {
-        let window = store.trailingCalendarSummaries(days: days * 2)
         let prev = Array(window.prefix(days))
         let cur = Array(window.suffix(days))
 
@@ -52,8 +51,9 @@ struct WeeklyReviewScreen: View {
         let report = store.computeWeeklyReview()
         let aiInsight = store.weeklyAiInsightsCache[report.weekKey]
         let span = selectedPeriod.rawValue
-        let periodStats = computePeriodSummary(days: span)
-        let curWindow = store.trailingCalendarSummaries(days: span)
+        let doubleWindow = store.trailingCalendarSummaries(days: span * 2)
+        let periodStats = computePeriodSummary(days: span, window: doubleWindow)
+        let curWindow = Array(doubleWindow.suffix(span))
         let recSeries: [Double?] = curWindow.map { $0.summary?.recoveryPct.map { Double($0) } }
         let sleepSeries: [Double?] = curWindow.map { $0.summary?.asleepMinutes.map { Double($0) / 60.0 } }
         let strainSeries: [Double?] = curWindow.map { $0.summary?.strainPct.map { Double($0) } }

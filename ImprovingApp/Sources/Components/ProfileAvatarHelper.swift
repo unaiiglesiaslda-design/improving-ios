@@ -96,6 +96,44 @@ enum ProfilePhotoStorage {
         }
     }
 
+    static func totalBytesOnDisk() -> Int64 {
+        let fm = FileManager.default
+        let dir = avatarsDirectory
+        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsHiddenFiles]) else {
+            return 0
+        }
+        return files.reduce(Int64(0)) { acc, file in
+            let sz = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            return acc + Int64(sz)
+        }
+    }
+
+    @discardableResult
+    static func pruneOrphanAvatars(keeping activePhotoPath: String?, minAgeSeconds: TimeInterval = 3600) -> (removedCount: Int, freedBytes: Int64) {
+        let fm = FileManager.default
+        let dir = avatarsDirectory
+        let keepName = activePhotoPath.map { ($0 as NSString).lastPathComponent }
+        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey], options: [.skipsHiddenFiles]) else {
+            return (0, 0)
+        }
+        let now = Date()
+        var removed = 0
+        var freed: Int64 = 0
+        for f in files where f.lastPathComponent.hasPrefix(filePrefix) {
+            if let keepName, f.lastPathComponent == keepName { continue }
+            let vals = try? f.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let mtime = vals?.contentModificationDate ?? .distantPast
+            guard now.timeIntervalSince(mtime) >= minAgeSeconds else { continue }
+            let sz = Int64(vals?.fileSize ?? 0)
+            if (try? fm.removeItem(at: f)) != nil {
+                imageCache.removeObject(forKey: f.lastPathComponent as NSString)
+                removed += 1
+                freed += sz
+            }
+        }
+        return (removed, freed)
+    }
+
     private static func normalizeAndCenterCropSquare(_ image: UIImage, targetSide: CGFloat) -> UIImage {
         let size = image.size
         guard size.width > 0, size.height > 0 else { return image }

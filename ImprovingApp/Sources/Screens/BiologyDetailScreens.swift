@@ -894,10 +894,7 @@ struct BioLongevityMetricDetailScreen: View {
         switch kind {
         case .dailySteps:
             let n = Int(val.rounded())
-            let fmt = NumberFormatter()
-            fmt.numberStyle = .decimal
-            fmt.locale = Locale(identifier: "es_ES")
-            return "\(fmt.string(from: NSNumber(value: n)) ?? "\(n)") pasos"
+            return "\(AppFormatters.decimalEs.string(from: NSNumber(value: n)) ?? "\(n)") pasos"
         case .sleepConsistency:
             return "\(Int(val.rounded()))%"
         }

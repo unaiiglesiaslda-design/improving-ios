@@ -19,7 +19,7 @@ struct BiologiaScreen: View {
     @State private var pendingDeleteLabReport: LabReportRecord? = nil
 
     var body: some View {
-        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: store.userProfile)
+        let norms = store.personalizedNorms
         let recent30 = store.trailingCalendarSummaries(days: 30)
         let bioSnap = store.biologicalAgeSnapshot()
         let bioEval = bioSnap.eval
@@ -92,7 +92,7 @@ struct BiologiaScreen: View {
                             bioAgeYears: bioAge,
                             chronoAgeYears: chronologicalAge,
                             diffYears: bioDelta,
-                            sampledDays: store.trailingCalendarSummaries(days: 30).filter { $0.summary != nil }.count,
+                            sampledDays: recent30.filter { $0.summary != nil }.count,
                             hasData: hasBioBase
                         )
                         .accessibilityElement(children: .combine)

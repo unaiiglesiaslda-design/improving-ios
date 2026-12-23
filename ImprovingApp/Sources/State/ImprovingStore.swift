@@ -238,6 +238,10 @@ final class ImprovingStore {
 
     // Native SQLite WAL & AES-256-GCM Encrypted iCloud status (tracked ONLY by DispositivosScreen!)
     var sqliteStats: SQLiteDatabaseStats = .empty
+    var storageBreakdown: SQLiteStorageBreakdown = .empty
+    var isRunningStorageMaintenance: Bool = false
+    var lastStorageMaintenanceReport: StorageMaintenanceReport? = nil
+    var isHydratingHistoricalArchive: Bool = false
     var cloudSyncStatus: CloudSyncStatusSnapshot = CloudSyncStatusSnapshot()
 
     // Domain-scoped tracked revision tokens so memoized derived calls subscribe ONLY to their own domain!
@@ -496,7 +500,11 @@ final class ImprovingStore {
     }
     var notificationSettings: SmartNotificationSettings = SmartNotificationSettings()
     var notificationStatusText: String = "Avisos listos para configurar"
-    var savedFoodsLibrary: [SavedFoodLibraryItem] = []
+    var savedFoodsLibrary: [SavedFoodLibraryItem] = [] {
+        didSet {
+            if !isRestoringPersistedState { savedFoodsRevision &+= 1 }
+        }
+    }
     var customNutritionGoals: CustomNutritionGoals = CustomNutritionGoals() {
         didSet {
             _nutritionGen &+= 1
@@ -516,10 +524,17 @@ final class ImprovingStore {
     var labReports: [LabReportRecord] = [] {
         didSet {
             _biologyGen &+= 1
-            if !isRestoringPersistedState { biologyDomainRevision &+= 1 }
+            if !isRestoringPersistedState {
+                biologyDomainRevision &+= 1
+                labReportsRevision &+= 1
+            }
         }
     }
-    var weeklyAiInsightsCache: [String: WeeklyAiReviewInsight] = [:]
+    var weeklyAiInsightsCache: [String: WeeklyAiReviewInsight] = [:] {
+        didSet {
+            if !isRestoringPersistedState { aiCachesRevision &+= 1 }
+        }
+    }
     var isGeneratingWeeklyReviewAI: Bool = false
 
     var smartAlarmEnabled: Bool = true
@@ -551,8 +566,16 @@ final class ImprovingStore {
         }
     }
     var coachMemoryNotes: [String] = []
-    var coachMemories: [CoachMemoryRecord] = []
-    var coachEpisodes: [CoachEpisodeSummary] = []
+    var coachMemories: [CoachMemoryRecord] = [] {
+        didSet {
+            if !isRestoringPersistedState { aiCachesRevision &+= 1 }
+        }
+    }
+    var coachEpisodes: [CoachEpisodeSummary] = [] {
+        didSet {
+            if !isRestoringPersistedState { aiCachesRevision &+= 1 }
+        }
+    }
     var coachAutoMemoryMode: CoachAutoMemoryMode = .automatic
     var dismissedCoachingSlotKeys: Set<String> = []
     var physiologyCalibrationVersion: Int = 0
@@ -594,7 +617,11 @@ final class ImprovingStore {
     var isRefreshingWeather: Bool = false
     var coachPersonalityTone: CoachPersonalityTone = .directo
     var coachDetailLevel: CoachDetailLevel = .equilibrado
-    var archivedAiInsights: [ArchivedAiInsight] = []
+    var archivedAiInsights: [ArchivedAiInsight] = [] {
+        didSet {
+            if !isRestoringPersistedState { aiCachesRevision &+= 1 }
+        }
+    }
     var dynamicStrainNutritionEnabled: Bool = true {
         didSet {
             _nutritionGen &+= 1
@@ -785,6 +812,21 @@ final class ImprovingStore {
     @ObservationIgnored var cachedMentalPhysicalStress: [String: MentalPhysicalStressReport] = [:]
     @ObservationIgnored var cachedManualCompletedCounts: [String: Int] = [:]
     @ObservationIgnored var cachedAutoJournalStates: [String: JournalCheckState] = [:]
+    @ObservationIgnored var cachedPaceOfAging: PaceOfAgingSnapshot?? = nil
+    @ObservationIgnored var cachedTrailingSummaries: [String: [(iso: String, summary: RealBiometricDaySummary?)]] = [:]
+    @ObservationIgnored var cachedPersonalizedNorms: PersonalizedPhysiologyNorms? = nil
+    @ObservationIgnored var cachedPersonalizedNormsProfile: UserPhysiologyProfile? = nil
+
+    var personalizedNorms: PersonalizedPhysiologyNorms {
+        let prof = userProfile
+        if let cached = cachedPersonalizedNorms, cachedPersonalizedNormsProfile == prof {
+            return cached
+        }
+        let computed = WhoopPhysiologyEngine.computePersonalizedNorms(profile: prof)
+        cachedPersonalizedNorms = computed
+        cachedPersonalizedNormsProfile = prof
+        return computed
+    }
 
     func ensureDerivedCacheFresh(observing domains: DerivedObservationDomains = .biometrics) {
         // Register Observation dependencies ONLY for the specific domains this metric actually depends on!
@@ -820,6 +862,8 @@ final class ImprovingStore {
             cachedMentalPhysicalStress.removeAll(keepingCapacity: true)
             cachedManualCompletedCounts.removeAll(keepingCapacity: true)
             cachedAutoJournalStates.removeAll(keepingCapacity: true)
+            cachedPaceOfAging = nil
+            cachedTrailingSummaries.removeAll(keepingCapacity: true)
         }
     }
 
@@ -909,16 +953,36 @@ final class ImprovingStore {
     @ObservationIgnored var persistedMealsRevision: UInt64 = 0
     @ObservationIgnored var journalRevision: UInt64 = 0
     @ObservationIgnored var persistedJournalRevision: UInt64 = 0
+    @ObservationIgnored var strengthLogsRevision: UInt64 = 0
+    @ObservationIgnored var persistedStrengthLogsRevision: UInt64 = 0
+    @ObservationIgnored var labReportsRevision: UInt64 = 0
+    @ObservationIgnored var persistedLabReportsRevision: UInt64 = 0
+    @ObservationIgnored var savedFoodsRevision: UInt64 = 0
+    @ObservationIgnored var persistedSavedFoodsRevision: UInt64 = 0
+    @ObservationIgnored var aiCachesRevision: UInt64 = 0
+    @ObservationIgnored var persistedAiCachesRevision: UInt64 = 0
     @ObservationIgnored var previousRealHistoryKeys: Set<String> = []
     @ObservationIgnored var previousWhoopCacheKeys: Set<String> = []
     @ObservationIgnored var previousWatchRawKeys: Set<String> = []
     @ObservationIgnored var previousMealKeys: Set<String> = []
     @ObservationIgnored var previousJournalKeys: Set<String> = []
+    // CoW last-dispatched dictionary snapshots for O(1) dirty-date SQLite diffing (zero extra heap copies!)
+    @ObservationIgnored var lastPersistedRealHistory: [String: RealBiometricDaySummary] = [:]
+    @ObservationIgnored var lastPersistedWhoopCache: [String: WhoopBleDailySensorCache] = [:]
+    @ObservationIgnored var lastPersistedWatchRaw: [String: WatchRawDaySnapshot] = [:]
+    @ObservationIgnored var lastPersistedMealsByDate: [String: [NutritionMealItem]] = [:]
+    @ObservationIgnored var lastPersistedJournalRecords: [String: SQLiteJournalDayRecord] = [:]
+    @ObservationIgnored var pendingHistoricalHydrationCutoffIso: String? = nil
+    @ObservationIgnored var historicalHydrationTask: Task<Void, Never>? = nil
     @ObservationIgnored var lastCloudSyncUploadAt: TimeInterval = 0
     @ObservationIgnored var cloudSyncTask: Task<Void, Never>? = nil
 
     // 4-Hour Time-Aware Section Coaching Cache
-    var sectionCoachingCache: [String: SectionCoachingCard] = [:]
+    var sectionCoachingCache: [String: SectionCoachingCard] = [:] {
+        didSet {
+            if !isRestoringPersistedState { aiCachesRevision &+= 1 }
+        }
+    }
     var loadingCoachingSections: Set<CoachingSection> = []
     var dataRevision: Int = 0 {
         didSet { _dataRevMirror = dataRevision }
@@ -936,7 +1000,10 @@ final class ImprovingStore {
     var strengthLogs: [StrengthLoggedSet] = [] {
         didSet {
             _fitnessGen &+= 1
-            if !isRestoringPersistedState { fitnessDomainRevision &+= 1 }
+            if !isRestoringPersistedState {
+                fitnessDomainRevision &+= 1
+                strengthLogsRevision &+= 1
+            }
         }
     }
     @ObservationIgnored var restTimerEndDate: Date? = nil
@@ -1035,6 +1102,7 @@ final class ImprovingStore {
 
     deinit {
         pendingPersistWorkItem?.cancel()
+        historicalHydrationTask?.cancel()
         pendingWhoopFusionTask?.cancel()
         activeOffMainFusionTask?.cancel()
         bleStallRetryTask?.cancel()
