@@ -1270,6 +1270,9 @@ struct EffortEventItem: Identifiable, Codable, Hashable {
     var avgGroundContactTimeMs: Double? = nil
     var avgVerticalOscillationCm: Double? = nil
     var avgStrideLengthM: Double? = nil
+    var hrRecoveryPeakHrBpm: Int? = nil
+    var hrRecoveryAfter1MinBpm: Int? = nil
+    var hrRecoveryPeakEpochSec: Int64? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, title, timeRange, durationMin, avgHrBpm, strainScore, strainPct
@@ -1281,6 +1284,7 @@ struct EffortEventItem: Identifiable, Codable, Hashable {
         case routePoints, locationName, splits, loggedExercises
         case hrRecovery2MinBpm, aerobicDecouplingPct, powerTss
         case avgGroundContactTimeMs, avgVerticalOscillationCm, avgStrideLengthM
+        case hrRecoveryPeakHrBpm, hrRecoveryAfter1MinBpm, hrRecoveryPeakEpochSec
     }
 
     init(
@@ -1323,7 +1327,10 @@ struct EffortEventItem: Identifiable, Codable, Hashable {
         powerTss: Double? = nil,
         avgGroundContactTimeMs: Double? = nil,
         avgVerticalOscillationCm: Double? = nil,
-        avgStrideLengthM: Double? = nil
+        avgStrideLengthM: Double? = nil,
+        hrRecoveryPeakHrBpm: Int? = nil,
+        hrRecoveryAfter1MinBpm: Int? = nil,
+        hrRecoveryPeakEpochSec: Int64? = nil
     ) {
         self.id = id
         self.title = title
@@ -1365,6 +1372,9 @@ struct EffortEventItem: Identifiable, Codable, Hashable {
         self.avgGroundContactTimeMs = avgGroundContactTimeMs
         self.avgVerticalOscillationCm = avgVerticalOscillationCm
         self.avgStrideLengthM = avgStrideLengthM
+        self.hrRecoveryPeakHrBpm = hrRecoveryPeakHrBpm
+        self.hrRecoveryAfter1MinBpm = hrRecoveryAfter1MinBpm
+        self.hrRecoveryPeakEpochSec = hrRecoveryPeakEpochSec
     }
 
     init(from decoder: Decoder) throws {
@@ -1409,6 +1419,9 @@ struct EffortEventItem: Identifiable, Codable, Hashable {
         avgGroundContactTimeMs = try c.decodeIfPresent(Double.self, forKey: .avgGroundContactTimeMs)
         avgVerticalOscillationCm = try c.decodeIfPresent(Double.self, forKey: .avgVerticalOscillationCm)
         avgStrideLengthM = try c.decodeIfPresent(Double.self, forKey: .avgStrideLengthM)
+        hrRecoveryPeakHrBpm = try c.decodeIfPresent(Int.self, forKey: .hrRecoveryPeakHrBpm)
+        hrRecoveryAfter1MinBpm = try c.decodeIfPresent(Int.self, forKey: .hrRecoveryAfter1MinBpm)
+        hrRecoveryPeakEpochSec = try c.decodeIfPresent(Int64.self, forKey: .hrRecoveryPeakEpochSec)
     }
 }
 

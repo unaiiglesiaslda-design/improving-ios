@@ -1350,4 +1350,39 @@ extension WhoopPhysiologyEngine {
         let idx = min(max(Int(floor(Double(awakeStillHrs.count - 1) * 0.10)), 0), awakeStillHrs.count - 1)
         return AppleHealthExportImporter.round1(awakeStillHrs[idx])
     }
+
+    // MARK: - Peak-Anchored Bevel-Style Heart Rate Recovery (End-of-Workout Independent)
+
+    /// Wraps `HealthKitReader.computePeakAnchoredHeartRateRecovery` for `TimedBiometricPoint` arrays
+    /// (Watch, WHOOP BLE, Helio Strap, and dual-fused sessions) so HRR ALWAYS anchors to the true
+    /// workout peak HR (e.g. 174 bpm) rather than when the user remembers to tap "End Workout"!
+    static func computePeakAnchoredHeartRateRecovery(
+        workoutHrSamples: [TimedBiometricPoint],
+        postWorkoutHrSamples: [TimedBiometricPoint] = [],
+        workoutEndEpochSec: Int64? = nil,
+        rhrBpm: Double,
+        maxHrBpm: Double
+    ) -> PeakAnchoredHrrTelemetry? {
+        let rhr = min(max(rhrBpm, 38.0), 95.0)
+        let maxHr = max(maxHrBpm, rhr + 45.0)
+        let zone4Floor = rhr + 0.80 * max(maxHr - rhr, 40.0)
+
+        let wkTimed: [TimedHealthSample] = workoutHrSamples.compactMap { pt in
+            guard let ep = pt.epochSec, (30.0...235.0).contains(pt.value) else { return nil }
+            return TimedHealthSample(date: Date(timeIntervalSince1970: TimeInterval(ep)), value: pt.value)
+        }
+        guard !wkTimed.isEmpty else { return nil }
+
+        let postTimed: [TimedHealthSample] = postWorkoutHrSamples.compactMap { pt in
+            guard let ep = pt.epochSec, (30.0...235.0).contains(pt.value) else { return nil }
+            return TimedHealthSample(date: Date(timeIntervalSince1970: TimeInterval(ep)), value: pt.value)
+        }
+        let endDate = workoutEndEpochSec.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+        return HealthKitReader.computePeakAnchoredHeartRateRecovery(
+            workoutSamples: wkTimed,
+            postWorkoutSamples: postTimed,
+            workoutEndDate: endDate,
+            zone4FloorBpm: zone4Floor
+        )
+    }
 }

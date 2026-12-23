@@ -1054,8 +1054,14 @@ struct WorkoutChartsModalSheet: View {
                                 }
                             }
                             if hrPoints.count >= 2 {
-                                WorkoutZoneColoredHRChart(samples: hrPoints, zoneBounds: zoneBounds, timeRange: workout.timeRange)
-                                    .frame(height: 185)
+                                WorkoutZoneColoredHRChart(
+                                    samples: hrPoints,
+                                    zoneBounds: zoneBounds,
+                                    timeRange: workout.timeRange,
+                                    hrrPeakEpochSec: workout.hrRecoveryPeakEpochSec,
+                                    hrr1MinBpm: workout.hrRecovery1MinBpm
+                                )
+                                .frame(height: 210)
                             } else {
                                 Text("No hay serie de muestras de frecuencia cardíaca registrada para este entrenamiento.")
                                     .font(ImprovingFont.caption(13))
@@ -1279,6 +1285,10 @@ struct WorkoutZoneColoredHRChart: View {
     let samples: [TimedBiometricPoint]
     let zoneBounds: (rhr: Int, maxHr: Int, z1Low: Int, z2Low: Int, z3Low: Int, z4Low: Int, z5Low: Int)
     let timeRange: String
+    var hrrPeakEpochSec: Int64? = nil
+    var hrr1MinBpm: Double? = nil
+
+    @State private var selectedIdx: Int? = nil
 
     private func colorForBpm(_ bpm: Double) -> Color {
         if bpm >= Double(zoneBounds.z5Low) { return Color(hex: 0xEF4444) }
@@ -1289,12 +1299,57 @@ struct WorkoutZoneColoredHRChart: View {
         return Color(hex: 0x93C5FD)
     }
 
+    private func zoneIndexForBpm(_ bpm: Double) -> Int {
+        if bpm >= Double(zoneBounds.z5Low) { return 5 }
+        if bpm >= Double(zoneBounds.z4Low) { return 4 }
+        if bpm >= Double(zoneBounds.z3Low) { return 3 }
+        if bpm >= Double(zoneBounds.z2Low) { return 2 }
+        if bpm >= Double(zoneBounds.z1Low) { return 1 }
+        return 0
+    }
+
+    private func formatSampleClock(_ pt: TimedBiometricPoint, includeSeconds: Bool = false) -> String {
+        if let ep = pt.epochSec, ep > 0 {
+            let dt = Date(timeIntervalSince1970: TimeInterval(ep))
+            let comps = Calendar.current.dateComponents([.hour, .minute, .second], from: dt)
+            let h = comps.hour ?? 0
+            let m = comps.minute ?? 0
+            let s = comps.second ?? 0
+            return includeSeconds ? String(format: "%02d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", h, m)
+        }
+        let mod = ((pt.minuteOfDay % 1440) + 1440) % 1440
+        return String(format: "%02d:%02d", mod / 60, mod % 60)
+    }
+
     var body: some View {
-        let vals = samples.map(\.value)
+        let ordered: [TimedBiometricPoint] = samples.sorted {
+            ($0.epochSec ?? Int64($0.minuteOfDay * 60)) < ($1.epochSec ?? Int64($1.minuteOfDay * 60))
+        }
+        let vals = ordered.map(\.value)
         let dataMin = vals.min() ?? Double(zoneBounds.z1Low)
         let dataMax = vals.max() ?? Double(zoneBounds.z5Low)
         let yMin = min(dataMin - 10.0, Double(zoneBounds.z1Low) - 18.0)
         let yMax = max(dataMax + 10.0, Double(zoneBounds.z5Low) + 8.0)
+
+        let epochs = ordered.compactMap(\.epochSec)
+        let minEpoch = epochs.min()
+        let maxEpoch = epochs.max()
+        let useEpochAxis: Bool = {
+            guard epochs.count == ordered.count, let lo = minEpoch, let hi = maxEpoch else { return false }
+            return (hi - lo) >= 10
+        }()
+        let epochSpan = max(Double((maxEpoch ?? 1) - (minEpoch ?? 0)), 1.0)
+
+        let xFracForIndex: (Int) -> CGFloat = { idx in
+            guard ordered.count >= 2 else { return 0.5 }
+            if useEpochAxis, let ep = ordered[idx].epochSec, let lo = minEpoch {
+                return CGFloat(min(max(Double(ep - lo) / epochSpan, 0.0), 1.0))
+            }
+            return CGFloat(idx) / CGFloat(ordered.count - 1)
+        }
+
+        let peakIdx: Int? = ordered.indices.max(by: { ordered[$0].value < ordered[$1].value })
+        let activeIdx: Int? = selectedIdx.flatMap { ordered.indices.contains($0) ? $0 : nil }
 
         let thresholds: [(bpm: Int, color: Color)] = [
             (zoneBounds.z5Low, Color(hex: 0xEF4444)),
@@ -1305,7 +1360,11 @@ struct WorkoutZoneColoredHRChart: View {
         ]
 
         let timeLabels: (String, String, String) = {
-            if let f = samples.first, let l = samples.last {
+            if let f = ordered.first, let l = ordered.last {
+                if useEpochAxis, let lo = minEpoch, let hi = maxEpoch {
+                    let midPt = TimedBiometricPoint(minuteOfDay: 0, value: 0, epochSec: (lo + hi) / 2)
+                    return (formatSampleClock(f), formatSampleClock(midPt), formatSampleClock(l))
+                }
                 let endAdj = l.minuteOfDay < f.minuteOfDay ? (l.minuteOfDay + 1440) : l.minuteOfDay
                 let midMod = ((f.minuteOfDay + endAdj) / 2) % 1440
                 let fmt: (Int) -> String = { String(format: "%02d:%02d", ($0 / 60) % 24, $0 % 60) }
@@ -1317,40 +1376,208 @@ struct WorkoutZoneColoredHRChart: View {
         }()
 
         VStack(spacing: 6) {
+            // Fixed-height interactive HUD bar (zero layout jitter while scrubbing & never obscured by finger!)
+            HStack(spacing: 8) {
+                if let idx = activeIdx {
+                    let pt = ordered[idx]
+                    let bpmInt = Int(pt.value.rounded())
+                    let zNum = zoneIndexForBpm(pt.value)
+                    let zColor = colorForBpm(pt.value)
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(zColor)
+                            .frame(width: 7, height: 7)
+                        Text("\(bpmInt) ppm")
+                            .font(ImprovingFont.cardTitle(13.5))
+                            .monospacedDigit()
+                            .foregroundColor(zColor)
+                        Text("Z\(zNum)")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundColor(zColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(zColor.opacity(0.16), in: Capsule())
+                        Text("· \(formatSampleClock(pt, includeSeconds: useEpochAxis))")
+                            .font(ImprovingFont.caption(12))
+                            .monospacedDigit()
+                            .foregroundColor(BevelColors.textSecondary)
+                    }
+                    Spacer()
+                } else {
+                    HStack(spacing: 5) {
+                        Image(systemName: "hand.draw")
+                            .font(.system(size: 10.5))
+                            .foregroundColor(BevelColors.textMuted)
+                        Text("Desliza para inspeccionar la FC")
+                            .font(ImprovingFont.caption(11.5))
+                            .foregroundColor(BevelColors.textMuted)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    if let pIdx = peakIdx {
+                        let pkPt = ordered[pIdx]
+                        let pkBpm = Int(pkPt.value.rounded())
+                        let pkColor = colorForBpm(pkPt.value)
+                        Text("Pico \(pkBpm) · \(formatSampleClock(pkPt))")
+                            .font(ImprovingFont.caption(11.5))
+                            .fontWeight(.semibold)
+                            .monospacedDigit()
+                            .foregroundColor(pkColor)
+                    }
+                }
+            }
+            .frame(height: 22)
+
             HStack(spacing: 6) {
-                Canvas { ctx, sz in
-                    let w = sz.width
-                    let h = sz.height
+                GeometryReader { geo in
+                    let w = geo.size.width
+                    let h = geo.size.height
                     let yFor: (Double) -> CGFloat = { v in
                         let norm = (v - yMin) / max(yMax - yMin, 1.0)
                         return h - 6 - CGFloat(min(max(norm, 0), 1)) * (h - 12)
                     }
 
-                    // Horizontal dashed zone threshold lines (matching screenshots 5 & 10)
-                    for th in thresholds {
-                        let y = yFor(Double(th.bpm))
-                        var g = Path()
-                        g.move(to: CGPoint(x: 0, y: y))
-                        g.addLine(to: CGPoint(x: w, y: y))
-                        ctx.stroke(g, with: .color(th.color.opacity(0.42)), style: StrokeStyle(lineWidth: 0.9, dash: [2.5, 3.5]))
-                    }
+                    ZStack {
+                        Canvas { ctx, sz in
+                            let cw = sz.width
+                            let ch = sz.height
+                            let yAt: (Double) -> CGFloat = { v in
+                                let norm = (v - yMin) / max(yMax - yMin, 1.0)
+                                return ch - 6 - CGFloat(min(max(norm, 0), 1)) * (ch - 12)
+                            }
 
-                    // Draw per-segment zone-colored HR polyline!
-                    if samples.count >= 2 {
-                        let stepX = w / CGFloat(samples.count - 1)
-                        for i in 1..<samples.count {
-                            let p0 = CGPoint(x: CGFloat(i - 1) * stepX, y: yFor(samples[i - 1].value))
-                            let p1 = CGPoint(x: CGFloat(i) * stepX, y: yFor(samples[i].value))
-                            var seg = Path()
-                            seg.move(to: p0)
-                            seg.addLine(to: p1)
-                            let segColor = colorForBpm((samples[i - 1].value + samples[i].value) / 2.0)
-                            ctx.stroke(seg, with: .color(segColor), style: StrokeStyle(lineWidth: 2.1, lineCap: .round, lineJoin: .round))
+                            // Optional Peak-Anchored HRR +1 min recovery window highlight band
+                            if useEpochAxis, let pkEp = hrrPeakEpochSec, let lo = minEpoch, let hi = maxEpoch,
+                               pkEp >= lo && pkEp <= hi {
+                                let xStart = CGFloat(min(max(Double(pkEp - lo) / epochSpan, 0.0), 1.0)) * cw
+                                let xEnd = CGFloat(min(max(Double(min(pkEp + 60, hi) - lo) / epochSpan, 0.0), 1.0)) * cw
+                                if xEnd > xStart + 2 {
+                                    let bandRect = CGRect(x: xStart, y: 2, width: xEnd - xStart, height: ch - 4)
+                                    ctx.fill(Path(roundedRect: bandRect, cornerRadius: 4), with: .color(Color(hex: 0x22C55E).opacity(0.11)))
+                                }
+                            }
+
+                            // Horizontal dashed zone threshold lines
+                            for th in thresholds {
+                                let y = yAt(Double(th.bpm))
+                                var g = Path()
+                                g.move(to: CGPoint(x: 0, y: y))
+                                g.addLine(to: CGPoint(x: cw, y: y))
+                                ctx.stroke(g, with: .color(th.color.opacity(0.42)), style: StrokeStyle(lineWidth: 0.9, dash: [2.5, 3.5]))
+                            }
+
+                            // Subtle translucent area wash underneath HR curve
+                            if ordered.count >= 2 {
+                                var fillPath = Path()
+                                let firstX = xFracForIndex(0) * cw
+                                fillPath.move(to: CGPoint(x: firstX, y: ch - 4))
+                                for i in 0..<ordered.count {
+                                    let px = xFracForIndex(i) * cw
+                                    let py = yAt(ordered[i].value)
+                                    fillPath.addLine(to: CGPoint(x: px, y: py))
+                                }
+                                let lastX = xFracForIndex(ordered.count - 1) * cw
+                                fillPath.addLine(to: CGPoint(x: lastX, y: ch - 4))
+                                fillPath.closeSubpath()
+                                let peakTint = colorForBpm(dataMax)
+                                ctx.fill(
+                                    fillPath,
+                                    with: .linearGradient(
+                                        Gradient(colors: [peakTint.opacity(0.14), peakTint.opacity(0.01)]),
+                                        startPoint: CGPoint(x: cw * 0.5, y: 0),
+                                        endPoint: CGPoint(x: cw * 0.5, y: ch)
+                                    )
+                                )
+
+                                // Draw per-segment zone-colored HR polyline (real chronological X positions!)
+                                for i in 1..<ordered.count {
+                                    let p0 = CGPoint(x: xFracForIndex(i - 1) * cw, y: yAt(ordered[i - 1].value))
+                                    let p1 = CGPoint(x: xFracForIndex(i) * cw, y: yAt(ordered[i].value))
+                                    var seg = Path()
+                                    seg.move(to: p0)
+                                    seg.addLine(to: p1)
+                                    let segColor = colorForBpm((ordered[i - 1].value + ordered[i].value) / 2.0)
+                                    ctx.stroke(seg, with: .color(segColor), style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+                                }
+                            }
+
+                            // Subtle peak marker dot when idle
+                            if activeIdx == nil, let pIdx = peakIdx {
+                                let px = xFracForIndex(pIdx) * cw
+                                let py = yAt(ordered[pIdx].value)
+                                let pkColor = colorForBpm(ordered[pIdx].value)
+                                ctx.fill(Path(ellipseIn: CGRect(x: px - 5.5, y: py - 5.5, width: 11, height: 11)), with: .color(pkColor.opacity(0.24)))
+                                ctx.fill(Path(ellipseIn: CGRect(x: px - 3.0, y: py - 3.0, width: 6, height: 6)), with: .color(pkColor))
+                            }
+
+                            // Interactive scrub guide line & glowing dot
+                            if let idx = activeIdx {
+                                let px = xFracForIndex(idx) * cw
+                                let py = yAt(ordered[idx].value)
+                                let c = colorForBpm(ordered[idx].value)
+                                var vLine = Path()
+                                vLine.move(to: CGPoint(x: px, y: 2))
+                                vLine.addLine(to: CGPoint(x: px, y: ch - 2))
+                                ctx.stroke(vLine, with: .color(c.opacity(0.70)), style: StrokeStyle(lineWidth: 1.2, dash: [3, 3]))
+                                ctx.fill(Path(ellipseIn: CGRect(x: px - 8, y: py - 8, width: 16, height: 16)), with: .color(c.opacity(0.26)))
+                                ctx.fill(Path(ellipseIn: CGRect(x: px - 4.5, y: py - 4.5, width: 9, height: 9)), with: .color(c))
+                                ctx.stroke(Path(ellipseIn: CGRect(x: px - 4.5, y: py - 4.5, width: 9, height: 9)), with: .color(Color.white.opacity(0.95)), lineWidth: 1.5)
+                            }
+                        }
+
+                        // Compact floating pill over selected point (smartly clamped inside plot bounds)
+                        if let idx = activeIdx {
+                            let pt = ordered[idx]
+                            let rawX = xFracForIndex(idx) * w
+                            let ptY = yFor(pt.value)
+                            let clampedX = min(max(rawX, 38), max(w - 38, 38))
+                            let pillY = ptY > 32 ? (ptY - 22) : min(ptY + 22, h - 14)
+                            let c = colorForBpm(pt.value)
+                            Text("\(Int(pt.value.rounded()))")
+                                .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .background(c.opacity(0.92), in: Capsule())
+                                .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
+                                .position(x: clampedX, y: pillY)
+                                .allowsHitTesting(false)
                         }
                     }
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                guard !ordered.isEmpty, w > 1 else { return }
+                                let targetFrac = min(max(value.location.x / w, 0.0), 1.0)
+                                var bestIdx = 0
+                                var bestDist = CGFloat.greatestFiniteMagnitude
+                                for i in 0..<ordered.count {
+                                    let d = abs(xFracForIndex(i) - targetFrac)
+                                    if d < bestDist {
+                                        bestDist = d
+                                        bestIdx = i
+                                    }
+                                }
+                                if selectedIdx != bestIdx {
+                                    selectedIdx = bestIdx
+                                    AppHaptics.selection()
+                                }
+                            }
+                            .onEnded { value in
+                                // Clear smoothly after a scrub drag; keep pinned on a quick tap until next tap/drag
+                                let dragDist = hypot(value.translation.width, value.translation.height)
+                                if dragDist >= 8 {
+                                    withAnimation(.easeOut(duration: 0.16)) {
+                                        selectedIdx = nil
+                                    }
+                                }
+                            }
+                    )
                 }
 
-                // Right Y-axis threshold labels matching screenshots 5 & 10
+                // Right Y-axis threshold labels
                 GeometryReader { geo in
                     let h = geo.size.height
                     let yFor: (Double) -> CGFloat = { v in

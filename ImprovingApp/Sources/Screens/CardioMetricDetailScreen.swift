@@ -868,8 +868,8 @@ struct CardioMetricDetailScreen: View {
 
                         BevelCard(cornerRadius: 20) {
                             VStack(alignment: .leading, spacing: 12) {
-                                Text("La recuperación de la frecuencia cardíaca (HRR) mide la rapidez con la que tu frecuencia cardíaca vuelve a los valores normales después de hacer ejercicio, lo que indica tu estado cardiovascular y tu capacidad de recuperación.")
-                                Text("Una HRR más rápida es señal de buena salud cardíaca, mientras que una recuperación más lenta puede indicar fatiga o la necesidad de mejorar tu capacidad aeróbica. Puedes mejorar la HRR con entrenamiento aeróbico, hidratación, sueño y control del estrés.")
+                                Text("La recuperación de la frecuencia cardíaca (HRR) mide cuántas pulsaciones cae tu corazón en el primer minuto tras alcanzar el pico real de esfuerzo en Zona 4 o superior, independientemente de cuándo pulses finalizar el entrenamiento.")
+                                Text("Una caída más rápida refleja una fuerte reactivación vagal y buena forma cardiovascular, mientras que una bajada más lenta puede avisar de fatiga acumulada o necesidad de trabajo aeróbico.")
                             }
                             .font(ImprovingFont.body(14))
                             .foregroundColor(BevelColors.textSecondary)

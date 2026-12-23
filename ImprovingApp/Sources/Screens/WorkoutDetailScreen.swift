@@ -1,5 +1,6 @@
 import SwiftUI
 import MapKit
+import AppleWatchReader
 
 struct WorkoutDetailScreen: View {
     var store: ImprovingStore
@@ -120,10 +121,27 @@ struct WorkoutDetailScreen: View {
         let activeSec = w.activeDurationSec ?? (w.durationMin * 60)
         let totalSec = max(w.totalDurationSec ?? activeSec, activeSec)
 
-        // Strictly real HR samples (workout's own HealthKit samples only — ZERO fabrication!)
+        // Strictly real HR samples — reconciled 1:1 with Mín. / Máx. so chart and header tiles NEVER contradict each other!
         let hrSamples = w.hrSamples ?? []
-        let minHrVal: Int? = w.minHrBpm ?? hrSamples.map(\.value).min().map { Int($0.rounded()) }
-        let maxHrVal: Int? = w.maxHrBpm ?? hrSamples.map(\.value).max().map { Int($0.rounded()) }
+        let sampleMinHr = hrSamples.map(\.value).min().map { Int($0.rounded()) }
+        let sampleMaxHr = hrSamples.map(\.value).max().map { Int($0.rounded()) }
+        let minHrVal: Int? = sampleMinHr ?? w.minHrBpm
+        let maxHrVal: Int? = sampleMaxHr ?? w.maxHrBpm
+
+        // Bevel-style peak-anchored HRR (live on-the-fly upgrade if cached workout predates peak-anchored sync!)
+        let livePeakHrr: PeakAnchoredHrrTelemetry? = {
+            guard hrSamples.count >= 2 else { return nil }
+            let endEp = w.startEpochSec.map { $0 + Int64(max(totalSec, 60)) }
+            return WhoopPhysiologyEngine.computePeakAnchoredHeartRateRecovery(
+                workoutHrSamples: hrSamples,
+                postWorkoutHrSamples: [],
+                workoutEndEpochSec: endEp,
+                rhrBpm: Double(zoneBounds.rhr),
+                maxHrBpm: Double(zoneBounds.maxHr)
+            )
+        }()
+        let useLivePeak = livePeakHrr != nil && (w.hrRecoveryPeakHrBpm == nil || (livePeakHrr!.peakHrBpm > (w.hrRecoveryPeakHrBpm ?? 0)))
+        let hrrVal: Double? = useLivePeak ? livePeakHrr?.hrr1MinBpm : (w.hrRecovery1MinBpm ?? livePeakHrr?.hrr1MinBpm)
 
         // Strictly real zone seconds Z0..Z5
         let zoneSeconds6: [Int]? = {
@@ -137,7 +155,6 @@ struct WorkoutDetailScreen: View {
             }
             return nil
         }()
-        let hrrVal = w.hrRecovery1MinBpm
 
         ZStack(alignment: .top) {
             ScrollView {
@@ -1448,8 +1465,14 @@ struct WorkoutDetailScreen: View {
                     }
 
                     if hrSamples.count >= 2 {
-                        WorkoutZoneColoredHRChart(samples: hrSamples, zoneBounds: zoneBounds, timeRange: w.timeRange)
-                            .frame(height: 168)
+                        WorkoutZoneColoredHRChart(
+                            samples: hrSamples,
+                            zoneBounds: zoneBounds,
+                            timeRange: w.timeRange,
+                            hrrPeakEpochSec: w.hrRecoveryPeakEpochSec ?? hrrPeakEpochFallback(w: w, zoneBounds: zoneBounds),
+                            hrr1MinBpm: hrrVal
+                        )
+                        .frame(height: 194)
                     } else {
                         Text("No hay muestras detalladas de frecuencia cardíaca registradas para esta sesión.")
                             .font(ImprovingFont.caption(12.5))
@@ -1580,8 +1603,8 @@ struct WorkoutDetailScreen: View {
                 .padding(16)
             }
 
-            // Card E: Recuperación de frecuencia cardíaca (RFC — exact match to screenshot 7!)
-            heartRateRecoveryCard(hrrVal: hrrVal)
+            // Card E: Recuperación de frecuencia cardíaca (RFC — Bevel-style peak-anchored!)
+            heartRateRecoveryCard(w: w, hrrVal: hrrVal, zoneBounds: zoneBounds)
         }
     }
 
@@ -1636,7 +1659,43 @@ struct WorkoutDetailScreen: View {
         }
     }
 
-    private func heartRateRecoveryCard(hrrVal: Double?) -> some View {
+    private func hrrPeakEpochFallback(
+        w: EffortEventItem,
+        zoneBounds: (rhr: Int, maxHr: Int, z1Low: Int, z2Low: Int, z3Low: Int, z4Low: Int, z5Low: Int)
+    ) -> Int64? {
+        guard let samples = w.hrSamples, samples.count >= 2 else { return nil }
+        let totalSec = max(w.totalDurationSec ?? (w.durationMin * 60), 60)
+        let endEp = w.startEpochSec.map { $0 + Int64(totalSec) }
+        return WhoopPhysiologyEngine.computePeakAnchoredHeartRateRecovery(
+            workoutHrSamples: samples,
+            postWorkoutHrSamples: [],
+            workoutEndEpochSec: endEp,
+            rhrBpm: Double(zoneBounds.rhr),
+            maxHrBpm: Double(zoneBounds.maxHr)
+        )?.peakEpochSec
+    }
+
+    private func heartRateRecoveryCard(
+        w: EffortEventItem,
+        hrrVal: Double?,
+        zoneBounds: (rhr: Int, maxHr: Int, z1Low: Int, z2Low: Int, z3Low: Int, z4Low: Int, z5Low: Int)
+    ) -> some View {
+        let livePeak: PeakAnchoredHrrTelemetry? = {
+            guard let samples = w.hrSamples, samples.count >= 2 else { return nil }
+            let totalSec = max(w.totalDurationSec ?? (w.durationMin * 60), 60)
+            let endEp = w.startEpochSec.map { $0 + Int64(totalSec) }
+            return WhoopPhysiologyEngine.computePeakAnchoredHeartRateRecovery(
+                workoutHrSamples: samples,
+                postWorkoutHrSamples: [],
+                workoutEndEpochSec: endEp,
+                rhrBpm: Double(zoneBounds.rhr),
+                maxHrBpm: Double(zoneBounds.maxHr)
+            )
+        }()
+        let resolvedPeakHr = w.hrRecoveryPeakHrBpm ?? livePeak?.peakHrBpm
+        let resolvedAfter1m = w.hrRecoveryAfter1MinBpm ?? livePeak?.hrAt1MinBpm
+        let resolvedHrr2 = w.hrRecovery2MinBpm ?? livePeak?.hrr2MinBpm
+
         let eval = hrrVal.map { WhoopPhysiologyEngine.standardizeHrRecovery($0, profile: store.userProfile) }
         let refEval = eval ?? WhoopPhysiologyEngine.standardizeHrRecovery(25.0, profile: store.userProfile)
         let labels = ["Deficiente", "Aceptable", "Bien", "Excelente", "Superior"]
@@ -1660,8 +1719,8 @@ struct WorkoutDetailScreen: View {
                         .foregroundColor(BevelColors.textSecondary)
                 }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Diferencia de FC")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Diferencia de FC (1 min desde el pico)")
                         .font(ImprovingFont.caption(12))
                         .foregroundColor(BevelColors.textMuted)
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
@@ -1678,6 +1737,31 @@ struct WorkoutDetailScreen: View {
                                 .fontWeight(.semibold)
                                 .foregroundColor(e.activeColor)
                         }
+                        Spacer()
+                        if let h2 = resolvedHrr2 {
+                            Text("2 min: \(Int(h2.rounded())) ppm")
+                                .font(ImprovingFont.caption(11.5))
+                                .fontWeight(.semibold)
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textSecondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(BevelColors.chartTrackSubtle, in: Capsule())
+                        }
+                    }
+
+                    if hrrVal != nil, let pk = resolvedPeakHr {
+                        let dropText = resolvedAfter1m.map { "Pico real \(pk) ppm → \($0) ppm (+1 min)" } ?? "Anclada al pico real de \(pk) ppm"
+                        HStack(spacing: 5) {
+                            Image(systemName: "scope")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(eval?.activeColor ?? BevelColors.greenPrimary)
+                            Text("\(dropText) · independiente del fin del entreno")
+                                .font(ImprovingFont.caption(11.5))
+                                .foregroundColor(BevelColors.textSecondary)
+                                .lineLimit(2)
+                        }
+                        .padding(.top, 2)
                     }
                 }
 

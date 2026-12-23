@@ -238,31 +238,64 @@ extension ImprovingStore {
                     "titulo": AppSecurityGuard.sanitizeUntrustedTextForAI(m.title, maxLength: 100),
                     "kcal": m.kcal
                 ]
-            }
+            },
+            "micronutrientes_hoy": dailyMicronutrientsSnapshot.map { mn -> [String: Any] in
+                [
+                    "nombre": mn.name,
+                    "valor": mn.currentValue,
+                    "objetivo": mn.targetValue,
+                    "unidad": mn.unit
+                ]
+            } + [[
+                "nombre": "Calcio",
+                "valor": Int(totalCalciumTodayMg.rounded()),
+                "objetivo": 1000,
+                "unidad": "mg"
+            ]]
         ]
 
-        let latestLabsSummary: [[String: Any]] = latestBiomarkersByName.prefix(14).map { b in
-            [
+        let latestLabsSummary: [[String: Any]] = latestBiomarkersByName.prefix(24).map { b in
+            var row: [String: Any] = [
                 "nombre": AppSecurityGuard.sanitizeUntrustedTextForAI(b.name, maxLength: 80),
                 "valor": b.value,
                 "unidad": AppSecurityGuard.sanitizeUntrustedTextForAI(b.unit, maxLength: 32),
                 "estado": b.status.rawValue,
                 "categoria": AppSecurityGuard.sanitizeUntrustedTextForAI(b.category, maxLength: 60)
             ]
+            if let rMin = b.refMin { row["ref_min"] = rMin }
+            if let rMax = b.refMax { row["ref_max"] = rMax }
+            if let oMin = b.optimalMin { row["optimo_min"] = oMin }
+            if let oMax = b.optimalMax { row["optimo_max"] = oMax }
+            return row
         }
 
         let bioSnap = biologicalAgeSnapshot()
-        let edadBiologicaDict: [String: Any] = [
+        var edadBiologicaDict: [String: Any] = [
             "edad_biologica_anos": bioSnap.hasData ? bioSnap.eval.bioAgeYears : bioSnap.eval.chronoAgeYears,
             "edad_cronologica_anos": bioSnap.eval.chronoAgeYears,
             "diferencia_total_anos": bioSnap.hasData ? bioSnap.eval.deltaYears : 0.0,
             "impacto_sueno_anos": bioSnap.eval.sleepDelta,
+            "impacto_consistencia_sueno_anos": bioSnap.eval.sleepConsistencyDelta,
             "impacto_actividad_anos": bioSnap.eval.activityDelta,
             "impacto_fitness_anos": bioSnap.eval.fitnessDelta,
+            "impacto_vo2_anos": bioSnap.eval.vo2Delta,
+            "impacto_fcr_anos": bioSnap.eval.rhrDelta,
+            "impacto_zonas_semanales_anos": bioSnap.eval.weeklyZonesDelta,
+            "impacto_fuerza_semanal_anos": bioSnap.eval.weeklyStrengthDelta,
             "impacto_vfc_anos": bioSnap.eval.autonomicDelta,
             "impacto_cuerpo_anos": bioSnap.eval.bodyDelta,
             "impacto_analiticas_anos": bioSnap.eval.bloodLabsDelta
         ]
+        if !redactPIIFromAI && !bioSnap.eval.labImpacts.isEmpty {
+            edadBiologicaDict["impacto_biomarcadores_sangre"] = bioSnap.eval.labImpacts.prefix(12).map { imp -> [String: Any] in
+                [
+                    "biomarcador": AppSecurityGuard.sanitizeUntrustedTextForAI(imp.biomarker.name, maxLength: 60),
+                    "valor": imp.biomarker.value,
+                    "unidad": AppSecurityGuard.sanitizeUntrustedTextForAI(imp.biomarker.unit, maxLength: 24),
+                    "delta_anos": imp.deltaYears
+                ]
+            }
+        }
 
         let muscleSnaps = muscleGroupSnapshots()
         let freshMuscles = muscleSnaps.filter { $0.state == .recovered || $0.freshnessPct >= 80 }.map(\.muscle.rawValue)
@@ -401,7 +434,17 @@ extension ImprovingStore {
             "frescura_muscular": [
                 "musculos_frescos": freshMuscles,
                 "musculos_fatigados": fatiguedMuscles,
-                "auto_deload_activo": autoDeloadModeActive
+                "auto_deload_activo": autoDeloadModeActive,
+                "todos_los_musculos": muscleSnaps.map { m -> [String: Any] in
+                    [
+                        "musculo": m.muscle.rawValue,
+                        "frescura_pct": m.freshnessPct,
+                        "estado": m.state.rawValue,
+                        "series_recientes": m.recentSets,
+                        "volumen_kg": AppleHealthExportImporter.round1(m.recentVolumeKg),
+                        "carga": m.loadScore
+                    ]
+                }
             ],
             "ajustes_app_actuales": buildCoachAppSettingsContext(),
             "causalidad_cruzada_local": causalRows
@@ -760,6 +803,380 @@ extension ImprovingStore {
         if !recentVbtSummaries.isEmpty {
             payload["laboratorio_bilateral_vbt_200hz"] = recentVbtSummaries
         }
+
+        // MARK: - Complete Full-App Context Blocks (100% Visibility Across Every Screen & History Domain)
+
+        // 1. Pace of Aging (WHOOP Healthspan-style 30d vs prior 30d)
+        if let pace = paceOfAgingSnapshot() {
+            var paceDict: [String: Any] = [
+                "multiplicador_x": pace.multiplier,
+                "estado": pace.statusLabel,
+                "explicacion": pace.explanation
+            ]
+            if let d30 = pace.deltaVsPrior30d {
+                paceDict["delta_vs_30d_anteriores_anos"] = d30
+            }
+            payload["ritmo_envejecimiento_pace_of_aging"] = paceDict
+        }
+
+        // 2. Clinical Biology, Peak-Anchored HRR, Body Composition & Health Monitor
+        let hrr30Vals = trail30.compactMap(\.hrRecoveryBpm)
+        let recentHrrWorkouts: [[String: Any]] = trail30
+            .flatMap { day in
+                day.workouts.compactMap { w -> [String: Any]? in
+                    guard let h1 = w.hrRecovery1MinBpm else { return nil }
+                    var row: [String: Any] = [
+                        "fecha": day.dateIso,
+                        "entreno": AppSecurityGuard.sanitizeUntrustedTextForAI(w.title, maxLength: 60),
+                        "hrr_1m_ppm": h1
+                    ]
+                    if let h2 = w.hrRecovery2MinBpm { row["hrr_2m_ppm"] = h2 }
+                    if let pk = w.hrRecoveryPeakHrBpm ?? w.maxHrBpm { row["pico_fc_ppm"] = pk }
+                    if let a1 = w.hrRecoveryAfter1MinBpm { row["fc_tras_1m_ppm"] = a1 }
+                    return row
+                }
+            }
+            .suffix(6)
+        var bioClinical: [String: Any] = [
+            "alertas_health_monitor": [
+                "cantidad": hmAlert.count,
+                "critica": hmAlert.isCritical,
+                "vitales_desviados": hmAlert.flaggedVitals,
+                "titular": hmAlert.headline,
+                "ajuste_esfuerzo_sugerido_pct": hmAlert.strainReductionPct
+            ]
+        ]
+        if let vo2Rec = latestVo2MaxRecord {
+            bioClinical["vo2_max_ml_kg_min"] = vo2Rec.value
+            bioClinical["vo2_max_fecha"] = vo2Rec.dateIso
+        }
+        if let hrrRec = latestHrRecoveryRecord {
+            bioClinical["hrr_ultima_1m_ppm"] = hrrRec.value
+            bioClinical["hrr_ultima_fecha"] = hrrRec.dateIso
+        }
+        if let hrrAvg30 = meanD(hrr30Vals) {
+            bioClinical["hrr_media_30d_ppm"] = hrrAvg30
+        }
+        if !recentHrrWorkouts.isEmpty {
+            bioClinical["hrr_entrenos_recientes_anclados_al_pico"] = recentHrrWorkouts
+        }
+        if let wt = latestBodyWeightKg { bioClinical["peso_kg"] = wt }
+        if let bf = latestBodyFatPct { bioClinical["grasa_corporal_pct"] = bf }
+        if let lm = latestLeanMassKg { bioClinical["masa_magra_kg"] = lm }
+        if let bp = latestBloodPressure {
+            bioClinical["tension_arterial_sistolica_mmhg"] = bp.sys
+            bioClinical["tension_arterial_diastolica_mmhg"] = bp.dia
+        }
+        if let glu = cgmMgDl { bioClinical["glucosa_mg_dl"] = glu }
+        if let dl = d?.daylightMinutes { bioClinical["luz_solar_min"] = dl }
+        if let noise = d?.sleepNoiseOver50Db { bioClinical["ruido_nocturno_sobre_50db_min"] = noise }
+        if let ak = d?.activeKcal { bioClinical["kcal_activas_hoy"] = ak }
+        if let bk = d?.basalKcal { bioClinical["kcal_basales_hoy"] = bk }
+        if cycleTrackingSettings.isEnabled,
+           let cyc = WhoopPhysiologyEngine.computeCyclePhase(settings: cycleTrackingSettings, referenceDate: selectedDate) {
+            bioClinical["seguimiento_ciclo"] = [
+                "fase": cyc.phase.rawValue,
+                "dia_ciclo": cyc.dayOfCycle,
+                "duracion_ciclo_dias": cyc.cycleLengthDays,
+                "dias_hasta_proximo_periodo": cyc.daysUntilNextPeriod,
+                "calibracion_lutea_activa": cyc.isLutealCalibrationActive,
+                "consejo_entreno": cyc.trainingAdvice,
+                "consejo_nutricion": cyc.nutritionAdvice
+            ]
+        }
+        payload["biologia_y_salud_clinica"] = bioClinical
+
+        // Full Lab Reports archive (dates, titles, summaries, all biomarkers with ref/optimal bounds) when PII mode allows
+        if !redactPIIFromAI && !labReports.isEmpty {
+            payload["analiticas_historial_completo"] = labReports
+                .sorted { $0.dateIso > $1.dateIso }
+                .prefix(3)
+                .map { rep -> [String: Any] in
+                    [
+                        "fecha": rep.dateIso,
+                        "titulo": AppSecurityGuard.sanitizeUntrustedTextForAI(rep.title, maxLength: 80),
+                        "fuente": AppSecurityGuard.sanitizeUntrustedTextForAI(rep.sourceLabel, maxLength: 50),
+                        "resumen": AppSecurityGuard.sanitizeUntrustedTextForAI(rep.summary, maxLength: 220),
+                        "total_biomarcadores": rep.biomarkers.count,
+                        "biomarcadores": rep.biomarkers.prefix(40).map { b -> [String: Any] in
+                            var bd: [String: Any] = [
+                                "nombre": AppSecurityGuard.sanitizeUntrustedTextForAI(b.name, maxLength: 70),
+                                "valor": b.value,
+                                "unidad": AppSecurityGuard.sanitizeUntrustedTextForAI(b.unit, maxLength: 24),
+                                "estado": b.status.rawValue
+                            ]
+                            if let rLo = b.refMin { bd["ref_min"] = rLo }
+                            if let rHi = b.refMax { bd["ref_max"] = rHi }
+                            if let oLo = b.optimalMin { bd["opt_min"] = oLo }
+                            if let oHi = b.optimalMax { bd["opt_max"] = oHi }
+                            return bd
+                        }
+                    ]
+                }
+        }
+
+        // 3. Detailed Sleep Today + Tonight Sleep Plan + Pending Naps + Caffeine & Meal Timing Window
+        let caffSnap = caffeineAndMealTimingToday
+        let sleepPlan = computedSleepPlan
+        var caffDict: [String: Any] = [
+            "cafeina_total_mg": Int(caffSnap.totalCaffeineTodayMg.rounded()),
+            "cafeina_residual_al_acostarse_mg": Int(caffSnap.estimatedCaffeineAtBedtimeMg.rounded()),
+            "libre_cafeina_para_dormir": caffSnap.caffeineClearForSleep,
+            "resumen": caffSnap.statusSummary
+        ]
+        if let lc = caffSnap.lastCaffeineTimeLabel { caffDict["ultima_cafeina_hora"] = lc }
+        if let fm = caffSnap.firstMealTimeLabel { caffDict["primera_comida_hora"] = fm }
+        if let lm = caffSnap.lastMealTimeLabel { caffDict["ultima_comida_hora"] = lm }
+        if let ew = caffSnap.eatingWindowHours { caffDict["ventana_alimentacion_h"] = AppleHealthExportImporter.round1(ew) }
+        if let fh = caffSnap.fastingHours { caffDict["ayuno_h"] = AppleHealthExportImporter.round1(fh) }
+        if let hBed = caffSnap.hoursFromLastMealToBedtime { caffDict["horas_ultima_comida_a_dormir"] = AppleHealthExportImporter.round1(hBed) }
+
+        let pendingNapsForAi: [[String: Any]] = pendingNapSessions(for: selectedDateIso).map { n in
+            [
+                "horario": n.timeRangeLabel(),
+                "duracion_min": n.durationMinutes,
+                "origen": n.source.displayBadge
+            ]
+        }
+        var suenoDetallado: [String: Any] = [
+            "tiene_sueno_registrado": d?.hasRecordedSleep ?? false,
+            "necesidad_sueno_min": d?.sleepNeedMinutes ?? tonightSleepNeedBreakdown.totalMin,
+            "deuda_sueno_min": d?.sleepDebtMinutes ?? 0,
+            "plan_sueno_esta_noche": [
+                "hora_acostarse_recomendada": sleepPlan.bedtimeLabel,
+                "hora_aviso_acostarse": sleepPlan.notifyLabel,
+                "hora_despertar_alarma": sleepPlan.wakeLabel,
+                "necesidad_objetivo": sleepPlan.sleepNeedLabel,
+                "objetivo_sueno_pct": sleepGoalPct
+            ],
+            "siestas_pendientes_confirmar": pendingNapsForAi,
+            "ventana_cafeina_y_comidas": caffDict
+        ]
+        if let asleep = d?.asleepMinutes { suenoDetallado["dormido_min"] = asleep }
+        if let inBed = d?.inBedMinutes { suenoDetallado["en_cama_min"] = inBed }
+        if let deep = d?.deepMinutes { suenoDetallado["profundo_min"] = deep }
+        if let rem = d?.remMinutes { suenoDetallado["rem_min"] = rem }
+        if let core = d?.coreMinutes { suenoDetallado["ligero_core_min"] = core }
+        if let awake = d?.awakeMinutes { suenoDetallado["despierto_min"] = awake }
+        if let sp = d?.sleepPerformancePct { suenoDetallado["rendimiento_sueno_pct"] = sp }
+        if let cons = sleepConsistencyPct { suenoDetallado["consistencia_sueno_pct"] = cons }
+        if let sess = d?.sleepSession {
+            if let st = sess.startTimeLabel { suenoDetallado["hora_inicio_sueno"] = st }
+            if let en = sess.endTimeLabel { suenoDetallado["hora_fin_sueno"] = en }
+            if let lat = sess.latencyMinutes { suenoDetallado["latencia_conciliacion_min"] = lat }
+            if let eff = sess.efficiencyPct { suenoDetallado["eficiencia_pct"] = eff }
+            if let dip = sess.hrDipPct { suenoDetallado["dip_fc_nocturno_pct"] = AppleHealthExportImporter.round1(dip) }
+        }
+        payload["sueno_detallado_hoy"] = suenoDetallado
+
+        // 4. Intraday Classic Stress + Body Battery / Energy Profile
+        var estresEnergia: [String: Any] = [
+            "estado_estres": stressStatusLabel,
+            "energia_actual_pct": av.hasEnergyData ? (energyPercent as Any) : "NO_DISPONIBLE"
+        ]
+        if av.hasStressData {
+            estresEnergia["estres_actual"] = displayStressScore
+            if let avgS = stressAvg { estresEnergia["estres_medio_despierto"] = avgS }
+            if let maxS = stressMax { estresEnergia["estres_max"] = maxS }
+            if let minS = stressMin { estresEnergia["estres_min"] = minS }
+            if let lastT = lastStressSampleTimeLabel { estresEnergia["ultima_lectura_estres_hora"] = lastT }
+            if let src = d?.stressSourceLabel { estresEnergia["fuente_estres"] = src }
+            if !stressSamplesToday.isEmpty {
+                let tot = Double(stressSamplesToday.count)
+                let restCnt = stressSamplesToday.filter { $0.value <= 25 }.count
+                let lowCnt = stressSamplesToday.filter { $0.value > 25 && $0.value <= 50 }.count
+                let modCnt = stressSamplesToday.filter { $0.value > 50 && $0.value <= 75 }.count
+                let hiCnt = stressSamplesToday.filter { $0.value > 75 }.count
+                estresEnergia["reparto_estres_pct"] = [
+                    "descanso": Int((Double(restCnt) / tot * 100).rounded()),
+                    "bajo": Int((Double(lowCnt) / tot * 100).rounded()),
+                    "moderado": Int((Double(modCnt) / tot * 100).rounded()),
+                    "alto": Int((Double(hiCnt) / tot * 100).rounded())
+                ]
+            }
+        }
+        if let eSamples = d?.energySamples5m, !eSamples.isEmpty {
+            let eVals = eSamples.map(\.value)
+            if let firstE = eSamples.first?.value { estresEnergia["energia_inicio_dia_pct"] = Int(firstE.rounded()) }
+            if let maxE = eVals.max() { estresEnergia["energia_max_hoy_pct"] = Int(maxE.rounded()) }
+            if let minE = eVals.min() { estresEnergia["energia_min_hoy_pct"] = Int(minE.rounded()) }
+        }
+        payload["estres_y_energia_intradia"] = estresEnergia
+
+        // 5. Full Fitness, Cardio & Muscular Load, Longevity Progress, 14d Detailed Workouts & 30d Totals
+        let muscularLoadSnap = trainingLoadAnalysis(tab: .muscular, spanDays: 30, windowPageOffset: 0)
+        let longProg = longevityZoneProgress
+        let entrenos14d: [[String: Any]] = trailingCalendarSummaries(days: 14).flatMap { item in
+            (item.summary?.workouts ?? []).map { w in
+                buildDetailedWorkoutContextDict(
+                    w,
+                    dateIso: item.iso,
+                    includeExercises: (item.iso == selectedDateIso) || !(w.loggedExercises?.isEmpty ?? true)
+                )
+            }
+        }
+        let allWorkouts30d = trail30.flatMap(\.workouts)
+        var catCounts30d: [String: Int] = [:]
+        for w in allWorkouts30d { catCounts30d[w.categoryLabel, default: 0] += 1 }
+        let todayZones6: [Int] = [d?.hrZone0Minutes ?? 0] + (d?.hrZoneMinutes.count == 5 ? (d?.hrZoneMinutes ?? [0, 0, 0, 0, 0]) : [0, 0, 0, 0, 0])
+        payload["fitness_y_cargas_completo"] = [
+            "carga_cardio": [
+                "actual": cardioLoadSnap.currentLoad,
+                "cronica": cardioLoadSnap.chronicLoad.map { AppleHealthExportImporter.round1($0) } ?? 0.0,
+                "estado": cardioLoadSnap.currentState.rawValue,
+                "rango_optimo": "\(cardioLoadSnap.optimalLow)-\(cardioLoadSnap.optimalHigh)"
+            ],
+            "carga_muscular": [
+                "actual": muscularLoadSnap.currentLoad,
+                "cronica": muscularLoadSnap.chronicLoad.map { AppleHealthExportImporter.round1($0) } ?? 0.0,
+                "estado": muscularLoadSnap.currentState.rawValue,
+                "rango_optimo": "\(muscularLoadSnap.optimalLow)-\(muscularLoadSnap.optimalHigh)"
+            ],
+            "sobreentrenamiento_y_descarga": [
+                "nivel_riesgo_0_a_2": overtrain.riskLevel,
+                "estado": overtrain.statusTitle,
+                "acwr": AppleHealthExportImporter.round1(overtrain.acwr),
+                "pendiente_vfc_3d_ms": AppleHealthExportImporter.round1(overtrain.hrv3DaySlopeMs)
+            ],
+            "longevidad_semanal": [
+                "z1_a_z3_min": longProg.weeklyZone1To3Minutes,
+                "meta_z1_a_z3_min": longProg.targetZone1To3Minutes,
+                "z4_a_z5_min": longProg.weeklyZone4To5Minutes,
+                "meta_z4_a_z5_min": longProg.targetZone4To5Minutes,
+                "sesiones_fuerza": longProg.weeklyStrengthSessions,
+                "meta_sesiones_fuerza": longProg.targetStrengthSessions,
+                "fuerza_min_semana": longProg.weeklyStrengthMinutes,
+                "cumplimiento_pct": longProg.overallCompliancePct
+            ],
+            "zonas_fc_hoy_min_z0_a_z5": todayZones6,
+            "resumen_entrenos_30d": [
+                "total_sesiones": allWorkouts30d.count,
+                "minutos_totales": allWorkouts30d.reduce(0) { $0 + $1.durationMin },
+                "kcal_totales": allWorkouts30d.reduce(0) { $0 + $1.kcal },
+                "fc_max_30d_ppm": allWorkouts30d.compactMap(\.maxHrBpm).max() ?? 0,
+                "por_categoria": catCounts30d
+            ]
+        ]
+        if !entrenos14d.isEmpty {
+            payload["entrenamientos_ultimos_14d"] = entrenos14d
+        }
+
+        // 6. Nutrition 7-Day History + Favorite Foods Library + Saved Recipes
+        var nut7dRows: [[String: Any]] = []
+        for item in trailingCalendarSummaries(days: 7) {
+            let dayMeals = mealsByDate[item.iso] ?? []
+            let manNuts = manualNutrientsByDate[item.iso] ?? [:]
+            let kcalSum = dayMeals.reduce(0) { $0 + $1.kcal }
+            let protSum = dayMeals.reduce(0) { $0 + $1.proteinG } + Int((manNuts["Proteína"] ?? 0).rounded())
+            let carbSum = dayMeals.reduce(0) { $0 + $1.carbsG } + Int((manNuts["Carbohidratos"] ?? 0).rounded())
+            let fatSum = dayMeals.reduce(0) { $0 + $1.fatG } + Int((manNuts["Grasas"] ?? 0).rounded())
+            let waterMl = Int((manNuts["Hidratación"] ?? 0).rounded())
+            let caffMg = Int((dayMeals.compactMap(\.caffeineMg).reduce(0, +) + (manNuts["Cafeína"] ?? 0)).rounded())
+            guard kcalSum > 0 || waterMl > 0 || caffMg > 0 else { continue }
+            var r: [String: Any] = [
+                "fecha": item.iso,
+                "kcal": kcalSum,
+                "proteina_g": protSum,
+                "carbos_g": carbSum,
+                "grasas_g": fatSum,
+                "hidratacion_ml": waterMl
+            ]
+            if caffMg > 0 { r["cafeina_mg"] = caffMg }
+            nut7dRows.append(r)
+        }
+        var nutLibraryBlock: [String: Any] = [:]
+        if !nut7dRows.isEmpty { nutLibraryBlock["historial_7d"] = nut7dRows }
+        if !savedFoodsLibrary.isEmpty {
+            nutLibraryBlock["alimentos_guardados"] = savedFoodsLibrary.prefix(15).map { f -> [String: Any] in
+                [
+                    "titulo": AppSecurityGuard.sanitizeUntrustedTextForAI(f.title, maxLength: 70),
+                    "tipo": f.kind.rawValue,
+                    "kcal": f.kcal,
+                    "proteina_g": f.proteinG,
+                    "carbos_g": f.carbsG,
+                    "grasas_g": f.fatG
+                ]
+            }
+        }
+        if !nutritionRecipes.isEmpty {
+            nutLibraryBlock["recetas_guardadas"] = nutritionRecipes.prefix(10).map { rec -> [String: Any] in
+                [
+                    "titulo": AppSecurityGuard.sanitizeUntrustedTextForAI(rec.title, maxLength: 70),
+                    "raciones": rec.safeServings,
+                    "kcal_por_racion": rec.kcalPerServing,
+                    "proteina_por_racion_g": rec.proteinPerServing,
+                    "carbos_por_racion_g": rec.carbsPerServing,
+                    "grasas_por_racion_g": rec.fatPerServing
+                ]
+            }
+        }
+        if !nutLibraryBlock.isEmpty {
+            payload["nutricion_completa_7d_y_biblioteca"] = nutLibraryBlock
+        }
+
+        // 7. Diario 14-Day History + Custom Habits
+        var diario14dRows: [[String: Any]] = []
+        for item in trailingCalendarSummaries(days: 14) {
+            let checks = journalCheckinsByDate[item.iso] ?? [:]
+            let mood = journalMoodByDate[item.iso]
+            let yesIds = checks.filter { $0.value == .yes }.map(\.key).sorted()
+            let noIds = checks.filter { $0.value == .no }.map(\.key).sorted()
+            guard !yesIds.isEmpty || !noIds.isEmpty || mood != nil else { continue }
+            var row: [String: Any] = ["fecha": item.iso]
+            if let m = mood { row["animo_1_a_5"] = m }
+            if !yesIds.isEmpty { row["si"] = yesIds.prefix(16).map { $0 } }
+            if !noIds.isEmpty { row["no"] = noIds.prefix(10).map { $0 } }
+            diario14dRows.append(row)
+        }
+        if !diario14dRows.isEmpty || !customJournalHabits.isEmpty {
+            var dHist: [String: Any] = ["dias_registrados_14d": diario14dRows]
+            if !customJournalHabits.isEmpty {
+                dHist["habitos_personalizados"] = customJournalHabits.map { AppSecurityGuard.sanitizeUntrustedTextForAI($0.title, maxLength: 60) }
+            }
+            payload["diario_historial_14d"] = dHist
+        }
+
+        // 8. Live Devices, Wear Detection, Fusion Provenance & Security Posture
+        let wearSnap = currentSensorWearSnapshot
+        var devSec: [String: Any] = [
+            "deteccion_uso_sensores": [
+                "apple_watch": wearSnap.watchStatus.displayLabel,
+                "whoop": wearSnap.whoopStatus.feminineLabel,
+                "modo_recomendado": wearSnap.recommendedMode?.displayName ?? dualSensorFusionMode.displayName,
+                "motivo": wearSnap.reason
+            ],
+            "whoop_estado": [
+                "conectada_ble": whoopConnected,
+                "modelo": preferredWhoopModel.displayName,
+                "colocacion": whoopWearPlacementMode.displayName,
+                "bateria_pct": liveBleTelemetry.batteryPercent.map { $0 as Any } ?? "NO_DISPONIBLE",
+                "cargando": liveBleTelemetry.isCharging,
+                "dias_cache": whoopSensorCacheByDate.count
+            ],
+            "seguridad_y_privacidad": [
+                "bloqueo_biometrico_faceid": biometricAppLockEnabled,
+                "escudo_privacidad_multitarea": privacyBlurOnBackgroundEnabled,
+                "ocultar_mensajes_ia_integrados": hideAiMessages,
+                "ocultar_pii_ia": redactPIIFromAI,
+                "dias_historial_total": realHistory.count
+            ]
+        ]
+        if let prov = d?.fusionProvenance {
+            var pDict: [String: Any] = [
+                "modo": prov.fusionModeRaw,
+                "fuente_sueno": prov.sleepSource,
+                "fuente_vfc": prov.hrvSource,
+                "fuente_fcr": prov.rhrSource,
+                "fuente_recuperacion": prov.recoverySource,
+                "fuente_vitales": prov.vitalsSource,
+                "fuente_estres": prov.stressSource,
+                "alerta_divergencia": prov.hasDivergenceWarning
+            ]
+            if let div = prov.divergenceSummary { pDict["detalle_divergencia"] = div }
+            if let lock = prov.morningLockSummary { pDict["sellado_matutino"] = lock }
+            devSec["procedencia_fusion_hoy"] = pDict
+        }
+        payload["dispositivos_sensores_y_seguridad"] = devSec
 
         // Compact JSON (no .prettyPrinted) cuts Gemini input tokens by ~25-35%!
         if let data = try? JSONSerialization.data(withJSONObject: payload, options: []),

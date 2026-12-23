@@ -214,17 +214,84 @@ actor AppleIntelligenceCoachService {
 
         if let hrvS = root["estabilidad_vfc_y_pico"] as? [String: Any],
            (hrvS["datos_suficientes_cv"] as? Bool) == true {
-            var hParts: [String] = []
+            var hArr: [String] = []
             if let cv = (hrvS["ln_vfc_cv_7d_pct"] as? NSNumber)?.doubleValue {
-                hParts.append(String(format: "CV 7d %.1f%%", cv))
+                hArr.append(String(format: "CV 7d %.1f%%", cv))
             }
-            if let st = hrvS["estado_preparacion"] as? String { hParts.append(st) }
+            if let st = hrvS["estado_preparacion"] as? String { hArr.append(st) }
             if (hrvS["posible_falso_verde_saturacion_parasimpatica"] as? Bool) == true {
-                hParts.append("ALERTA FALSO VERDE")
+                hArr.append("ALERTA FALSO VERDE")
             } else if (hrvS["ventana_pico_supercompensacion"] as? Bool) == true {
-                hParts.append("VENTANA DE PICO")
+                hArr.append("VENTANA DE PICO")
             }
-            if !hParts.isEmpty { lines.append("Estabilidad VFC: " + hParts.joined(separator: " · ")) }
+            if !hArr.isEmpty { lines.append("Estabilidad VFC: " + hArr.joined(separator: " · ")) }
+        }
+
+        if let bioAge = root["edad_biologica"] as? [String: Any],
+           let bAge = (bioAge["edad_biologica_anos"] as? NSNumber)?.doubleValue,
+           let cAge = (bioAge["edad_cronologica_anos"] as? NSNumber)?.doubleValue {
+            var baLine = String(format: "Edad biológica: %.1f años (crono %.1f)", bAge, cAge)
+            if let pace = root["ritmo_envejecimiento_pace_of_aging"] as? [String: Any],
+               let mult = (pace["multiplicador_x"] as? NSNumber)?.doubleValue {
+                baLine += String(format: " · Pace %.2fx", mult)
+            }
+            lines.append(baLine)
+        }
+
+        if let clin = root["biologia_y_salud_clinica"] as? [String: Any] {
+            var cParts: [String] = []
+            if let vo2 = (clin["vo2_max_ml_kg_min"] as? NSNumber)?.doubleValue {
+                cParts.append(String(format: "VO2 %.1f", vo2))
+            }
+            if let hrr = (clin["hrr_ultima_1m_ppm"] as? NSNumber)?.doubleValue {
+                cParts.append("HRR pico \(Int(hrr.rounded())) ppm")
+            }
+            if let wt = (clin["peso_kg"] as? NSNumber)?.doubleValue {
+                cParts.append(String(format: "Peso %.1f kg", wt))
+            }
+            if let bf = (clin["grasa_corporal_pct"] as? NSNumber)?.doubleValue {
+                cParts.append(String(format: "Grasa %.1f%%", bf))
+            }
+            if let sys = (clin["tension_arterial_sistolica_mmhg"] as? NSNumber)?.intValue,
+               let dia = (clin["tension_arterial_diastolica_mmhg"] as? NSNumber)?.intValue {
+                cParts.append("TA \(sys)/\(dia)")
+            }
+            if !cParts.isEmpty { lines.append("Biología: " + cParts.joined(separator: " · ")) }
+        }
+
+        if let fit = root["fitness_y_cargas_completo"] as? [String: Any] {
+            var fParts: [String] = []
+            if let cl = fit["carga_cardio"] as? [String: Any],
+               let cur = (cl["actual"] as? NSNumber)?.intValue,
+               let st = cl["estado"] as? String {
+                fParts.append("Cardio \(cur) (\(st))")
+            }
+            if let ml = fit["carga_muscular"] as? [String: Any],
+               let cur = (ml["actual"] as? NSNumber)?.intValue,
+               let st = ml["estado"] as? String {
+                fParts.append("Muscular \(cur) (\(st))")
+            }
+            if let lg = fit["longevidad_semanal"] as? [String: Any],
+               let z13 = (lg["z1_a_z3_min"] as? NSNumber)?.intValue,
+               let z45 = (lg["z4_a_z5_min"] as? NSNumber)?.intValue,
+               let stS = (lg["sesiones_fuerza"] as? NSNumber)?.intValue {
+                fParts.append("Sem: Z1-3 \(z13)m, Z4-5 \(z45)m, Fuerza \(stS)")
+            }
+            if !fParts.isEmpty { lines.append("Fitness: " + fParts.joined(separator: " · ")) }
+        }
+
+        if let slp = root["sueno_detallado_hoy"] as? [String: Any],
+           let caff = slp["ventana_cafeina_y_comidas"] as? [String: Any],
+           let mg = (caff["cafeina_total_mg"] as? NSNumber)?.intValue, mg > 0 {
+            let resMg = (caff["cafeina_residual_al_acostarse_mg"] as? NSNumber)?.intValue ?? 0
+            lines.append("Cafeína: \(mg) mg hoy (residual al acostarse \(resMg) mg)")
+        }
+
+        if let dev = root["dispositivos_sensores_y_seguridad"] as? [String: Any],
+           let wear = dev["deteccion_uso_sensores"] as? [String: Any] {
+            let aw = wear["apple_watch"] as? String ?? "?"
+            let wh = wear["whoop"] as? String ?? "?"
+            lines.append("Sensores: Watch \(aw) · WHOOP \(wh)")
         }
 
         let built = lines.joined(separator: "\n")

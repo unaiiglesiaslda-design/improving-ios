@@ -883,33 +883,83 @@ extension DualSensorFusionEngine {
                 d.parasympatheticSaturationFlag = (zH <= -0.80 && zR >= 0.80) ? true : nil
             }
 
-            // 5. Recompute Workout & Daily Strain
+            // 5. Recompute Workout & Daily Strain + Peak-Anchored HRR (Bevel-style, independent of workout end!)
             let finalRhrRef = d.restingHrBpm ?? rhrBase.mean
             if !d.workouts.isEmpty {
+                let dayPostWhoop1m = whoopDayBins.isEmpty
+                    ? []
+                    : DualSensorFusionEngine.expandBinsToOneMinutePoints(whoopDayBins, preserveBinExtrema: true)
+                let dayWatchIntraday = watchRaw?.intradayHr5m ?? []
+
                 d.workouts = d.workouts.map { w in
+                    var copy = w
+                    if let samples = copy.hrSamples, samples.count >= 2, let sEp = copy.startEpochSec {
+                        let eEp = sEp + Int64(max(copy.totalDurationSec ?? (copy.durationMin * 60), 60))
+                        var postPts: [TimedBiometricPoint] = dayPostWhoop1m.filter { pt in
+                            guard let ep = pt.epochSec else { return false }
+                            return ep >= eEp && ep <= eEp + 240
+                        }
+                        if postPts.isEmpty {
+                            postPts = dayWatchIntraday.filter { pt in
+                                guard let ep = pt.epochSec else { return false }
+                                return ep >= eEp && ep <= eEp + 240
+                            }
+                        }
+                        if let peakHrr = WhoopPhysiologyEngine.computePeakAnchoredHeartRateRecovery(
+                            workoutHrSamples: samples,
+                            postWorkoutHrSamples: postPts,
+                            workoutEndEpochSec: eEp,
+                            rhrBpm: finalRhrRef,
+                            maxHrBpm: maxHr
+                        ) {
+                            let shouldUpgrade = (copy.hrRecoveryPeakHrBpm == nil)
+                                || (peakHrr.peakHrBpm >= (copy.hrRecoveryPeakHrBpm ?? 0))
+                            if shouldUpgrade {
+                                copy.hrRecovery1MinBpm = peakHrr.hrr1MinBpm
+                                if let h2 = peakHrr.hrr2MinBpm { copy.hrRecovery2MinBpm = h2 }
+                                copy.hrRecoveryPeakHrBpm = peakHrr.peakHrBpm
+                                copy.hrRecoveryAfter1MinBpm = peakHrr.hrAt1MinBpm
+                                copy.hrRecoveryPeakEpochSec = peakHrr.peakEpochSec
+                            }
+                        }
+                    }
+
                     let bioMuscular = WhoopPhysiologyEngine.computeBiomechanicalMuscularLoad(
-                        for: w,
+                        for: copy,
                         userWeightKg: config.profile.weightKg,
                         historicalBest1RMByExercise: histBest1RM
                     )
                     let ws = WhoopPhysiologyEngine.computeWorkoutStrain(
-                        durationMin: w.durationMin,
-                        kcal: w.kcal,
-                        avgHrBpm: w.avgHrBpm,
+                        durationMin: copy.durationMin,
+                        kcal: copy.kcal,
+                        avgHrBpm: copy.avgHrBpm,
                         rhrBpm: finalRhrRef,
                         maxHrBpm: maxHr,
                         banisterB: config.profile.sex.banisterB,
-                        totalSets: w.totalSets ?? 0,
-                        totalVolumeKg: w.totalVolumeKg ?? 0,
-                        rpe: w.rpe,
-                        hrSamples: w.hrSamples,
-                        hrZoneSeconds6: w.hrZoneSeconds6,
+                        totalSets: copy.totalSets ?? 0,
+                        totalVolumeKg: copy.totalVolumeKg ?? 0,
+                        rpe: copy.rpe,
+                        hrSamples: copy.hrSamples,
+                        hrZoneSeconds6: copy.hrZoneSeconds6,
                         muscularLoadOverride: bioMuscular > 0 ? bioMuscular : nil
                     )
-                    var copy = w
                     copy.strainScore = ws.strain21
                     copy.strainPct = ws.strainPct
                     return copy
+                }
+
+                // Propagate the day's best peak-anchored workout HRR into `d.hrRecoveryBpm` so Fitness,
+                // CardioMetricDetailScreen & Biología always match the peak-anchored workout recovery!
+                if let bestPeakHrr = d.workouts
+                    .compactMap({ wk -> (peak: Int, hrr: Double)? in
+                        guard let hrr = wk.hrRecovery1MinBpm, hrr >= 4.0 else { return nil }
+                        return (wk.hrRecoveryPeakHrBpm ?? wk.maxHrBpm ?? 0, hrr)
+                    })
+                    .max(by: { lhs, rhs in
+                        if abs(lhs.peak - rhs.peak) >= 2 { return lhs.peak < rhs.peak }
+                        return lhs.hrr < rhs.hrr
+                    }) {
+                    d.hrRecoveryBpm = AppleHealthExportImporter.round1(bestPeakHrr.hrr)
                 }
             }
             if let strainPair = WhoopPhysiologyEngine.computeBevelStrain(

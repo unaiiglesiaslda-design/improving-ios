@@ -16,6 +16,9 @@ struct WorkoutWindowHeartRateAttachment: Equatable {
     let activeKcal: Int?
     let hrRecovery1MinBpm: Double?
     let hrRecovery2MinBpm: Double?
+    let hrRecoveryPeakHrBpm: Int?
+    let hrRecoveryAfter1MinBpm: Int?
+    let hrRecoveryPeakEpochSec: Int64?
     let sourceLabel: String
 }
 
@@ -36,7 +39,17 @@ extension ImprovingStore {
             "strain_pct": w.strainPct
         ]
         if w.avgHrBpm > 0 { row["fc_media_ppm"] = w.avgHrBpm }
+        if let minHr = w.minHrBpm, minHr > 0 { row["fc_min_ppm"] = minHr }
         if let maxHr = w.maxHrBpm, maxHr > 0 { row["fc_max_ppm"] = maxHr }
+        if let hrr1 = w.hrRecovery1MinBpm { row["hrr_1m_ppm"] = hrr1 }
+        if let hrr2 = w.hrRecovery2MinBpm { row["hrr_2m_ppm"] = hrr2 }
+        if let hrrPk = w.hrRecoveryPeakHrBpm { row["hrr_pico_ppm"] = hrrPk }
+        if let hrrAfter = w.hrRecoveryAfter1MinBpm { row["hrr_tras_1m_ppm"] = hrrAfter }
+        if let zm = w.hrZoneMinutes6, zm.count == 6, zm.reduce(0, +) > 0 {
+            row["zonas_fc_min_z0_a_z5"] = zm
+        }
+        if let tss = w.powerTss, tss > 0 { row["potencia_tss"] = tss }
+        if let dec = w.aerobicDecouplingPct { row["desacoplamiento_aerobico_pct"] = dec }
         if let samples = w.hrSamples, !samples.isEmpty { row["muestras_fc"] = samples.count }
         if let rpe = w.rpe { row["rpe"] = rpe }
         if let note = w.reflectionNote, !note.isEmpty { row["nota"] = note }
@@ -104,7 +117,10 @@ extension ImprovingStore {
             "motor_ia": coachAIEngine.shortTitle,
             "memoria_automatica_ia": coachAutoMemoryMode.displayName,
             "lectura_voz_automatica": voiceReadoutAutoEnabled,
+            "ocultar_mensajes_ia_integrados": hideAiMessages,
             "ocultar_datos_personales_ia": redactPIIFromAI,
+            "bloqueo_biometrico_faceid": biometricAppLockEnabled,
+            "escudo_privacidad_multitarea": privacyBlurOnBackgroundEnabled,
             "modo_fusion_sensores": dualSensorFusionMode.displayName,
             "cambio_automatico_sensor": autoSensorModeSwitchingEnabled,
             "metodo_vfc": hrvCalculationMethod.displayName,
@@ -190,7 +206,7 @@ extension ImprovingStore {
                 $0.avgHrBpm >= 35.0 && $0.epochSec >= (startEpochSec - 180) && $0.epochSec <= (endEpochSec + 180)
             }
             guard !matchedBins.isEmpty else { return nil }
-            let oneMinPts = DualSensorFusionEngine.expandBinsToOneMinutePoints(matchedBins).filter { pt in
+            let oneMinPts = DualSensorFusionEngine.expandBinsToOneMinutePoints(matchedBins, preserveBinExtrema: true).filter { pt in
                 guard let ep = pt.epochSec else { return false }
                 return ep >= startEpochSec && ep <= endEpochSec
             }
@@ -200,36 +216,31 @@ extension ImprovingStore {
                     TimedBiometricPoint(minuteOfDay: $0.minuteOfDay, value: AppleHealthExportImporter.round1($0.avgHrBpm), epochSec: $0.epochSec)
                 }
             guard !samples.isEmpty else { return nil }
-            let meanHr = samples.map(\.value).reduce(0, +) / Double(samples.count)
+            let unboostedMeans = DualSensorFusionEngine.expandBinsToOneMinutePoints(matchedBins, preserveBinExtrema: false).filter { pt in
+                guard let ep = pt.epochSec else { return false }
+                return ep >= startEpochSec && ep <= endEpochSec
+            }
+            let meanSrc = unboostedMeans.isEmpty ? samples : unboostedMeans
+            let meanHr = meanSrc.map(\.value).reduce(0, +) / Double(meanSrc.count)
             let avgInt = Int(meanHr.rounded())
-            let minInt = Int((matchedBins.map(\.minHrBpm).filter { $0 >= 35 }.min() ?? samples.map(\.value).min() ?? meanHr).rounded())
-            let maxInt = Int((matchedBins.map(\.maxHrBpm).max() ?? samples.map(\.value).max() ?? meanHr).rounded())
+            let minInt = Int((samples.map(\.value).min() ?? meanHr).rounded())
+            let maxInt = Int((samples.map(\.value).max() ?? meanHr).rounded())
             let zoneSec6 = DualSensorFusionEngine.karvonenZoneSeconds6(from: matchedBins, rhrRef: rhrRef, maxHr: maxHr)
             let zoneMin6 = zoneSec6.map { Int((Double($0) / 60.0).rounded()) }
 
-            // Optional real post-workout HRR1 / HRR2 if WHOOP post-bins exist
-            var hrr1: Double? = nil
-            var hrr2: Double? = nil
-            let postBins = candidateBins.filter { $0.avgHrBpm >= 35.0 && $0.epochSec >= endEpochSec - 300 && $0.epochSec <= endEpochSec + 300 }
-            let post1m = DualSensorFusionEngine.expandBinsToOneMinutePoints(postBins)
-            if !post1m.isEmpty {
-                let endWin = post1m.filter { pt in
-                    guard let ep = pt.epochSec else { return false }
-                    return ep >= endEpochSec - 120 && ep <= endEpochSec + 30
-                }
-                if let peakEndHr = endWin.map(\.value).max(), peakEndHr >= rhrRef + 25.0 {
-                    if let hr60 = post1m.min(by: { abs(($0.epochSec ?? 0) - (endEpochSec + 60)) < abs(($1.epochSec ?? 0) - (endEpochSec + 60)) }),
-                       let ep60 = hr60.epochSec, abs(ep60 - (endEpochSec + 60)) <= 45 {
-                        let d1 = peakEndHr - hr60.value
-                        if d1 >= 4.0 && d1 <= 75.0 { hrr1 = AppleHealthExportImporter.round1(d1) }
-                    }
-                    if let hr120 = post1m.min(by: { abs(($0.epochSec ?? 0) - (endEpochSec + 120)) < abs(($1.epochSec ?? 0) - (endEpochSec + 120)) }),
-                       let ep120 = hr120.epochSec, abs(ep120 - (endEpochSec + 120)) <= 45 {
-                        let d2 = peakEndHr - hr120.value
-                        if d2 >= 6.0 && d2 <= 95.0 { hrr2 = AppleHealthExportImporter.round1(d2) }
-                    }
-                }
+            // Bevel-style peak-anchored HRR1 / HRR2 using workout + post-workout (+240s) WHOOP samples
+            let postBins = candidateBins.filter { $0.avgHrBpm >= 35.0 && $0.epochSec >= endEpochSec - 60 && $0.epochSec <= endEpochSec + 300 }
+            let post1m = DualSensorFusionEngine.expandBinsToOneMinutePoints(postBins, preserveBinExtrema: true).filter { pt in
+                guard let ep = pt.epochSec else { return false }
+                return ep >= endEpochSec && ep <= endEpochSec + 240
             }
+            let peakHrr = WhoopPhysiologyEngine.computePeakAnchoredHeartRateRecovery(
+                workoutHrSamples: samples,
+                postWorkoutHrSamples: post1m,
+                workoutEndEpochSec: endEpochSec,
+                rhrBpm: rhrRef,
+                maxHrBpm: maxHr
+            )
             let devLabel = whoopSensorCacheByDate[dateIso]?.displayDeviceLabel ?? preferredWhoopModel.displayName
             return WorkoutWindowHeartRateAttachment(
                 hrSamples: samples,
@@ -239,8 +250,11 @@ extension ImprovingStore {
                 hrZoneSeconds6: zoneSec6,
                 hrZoneMinutes6: zoneMin6,
                 activeKcal: keytelActiveKcal(avgHr: meanHr, minutes: Double(durationMin)),
-                hrRecovery1MinBpm: hrr1,
-                hrRecovery2MinBpm: hrr2,
+                hrRecovery1MinBpm: peakHrr?.hrr1MinBpm,
+                hrRecovery2MinBpm: peakHrr?.hrr2MinBpm,
+                hrRecoveryPeakHrBpm: peakHrr?.peakHrBpm,
+                hrRecoveryAfter1MinBpm: peakHrr?.hrAt1MinBpm,
+                hrRecoveryPeakEpochSec: peakHrr?.peakEpochSec,
                 sourceLabel: "\(devLabel) BLE"
             )
         }()
@@ -265,6 +279,13 @@ extension ImprovingStore {
                         epochSec: Int64(s.date.timeIntervalSince1970)
                     )
                 }
+                let hkPeakHrr = WhoopPhysiologyEngine.computePeakAnchoredHeartRateRecovery(
+                    workoutHrSamples: pts,
+                    postWorkoutHrSamples: [],
+                    workoutEndEpochSec: endEpochSec,
+                    rhrBpm: rhrRef,
+                    maxHrBpm: maxHr
+                )
                 let zoneMin6 = hk.zoneSeconds6.map { Int((Double($0) / 60.0).rounded()) }
                 let kcalVal = hk.activeCalories ?? keytelActiveKcal(avgHr: Double(hk.avgHeartRate), minutes: Double(durationMin))
                 healthKitCandidate = WorkoutWindowHeartRateAttachment(
@@ -275,8 +296,11 @@ extension ImprovingStore {
                     hrZoneSeconds6: hk.zoneSeconds6,
                     hrZoneMinutes6: zoneMin6,
                     activeKcal: kcalVal,
-                    hrRecovery1MinBpm: nil,
-                    hrRecovery2MinBpm: nil,
+                    hrRecovery1MinBpm: hkPeakHrr?.hrr1MinBpm,
+                    hrRecovery2MinBpm: hkPeakHrr?.hrr2MinBpm,
+                    hrRecoveryPeakHrBpm: hkPeakHrr?.peakHrBpm,
+                    hrRecoveryAfter1MinBpm: hkPeakHrr?.hrAt1MinBpm,
+                    hrRecoveryPeakEpochSec: hkPeakHrr?.peakEpochSec,
                     sourceLabel: hk.sourceLabel
                 )
             }
@@ -301,6 +325,13 @@ extension ImprovingStore {
                     sec6[z] += perPtSec
                 }
                 let min6 = sec6.map { Int((Double($0) / 60.0).rounded()) }
+                let rawPeakHrr = WhoopPhysiologyEngine.computePeakAnchoredHeartRateRecovery(
+                    workoutHrSamples: winPts,
+                    postWorkoutHrSamples: [],
+                    workoutEndEpochSec: endEpochSec,
+                    rhrBpm: rhrRef,
+                    maxHrBpm: maxHr
+                )
                 healthKitCandidate = WorkoutWindowHeartRateAttachment(
                     hrSamples: winPts,
                     avgHrBpm: avgInt,
@@ -309,8 +340,11 @@ extension ImprovingStore {
                     hrZoneSeconds6: sec6,
                     hrZoneMinutes6: min6,
                     activeKcal: keytelActiveKcal(avgHr: meanHr, minutes: Double(durationMin)),
-                    hrRecovery1MinBpm: nil,
-                    hrRecovery2MinBpm: nil,
+                    hrRecovery1MinBpm: rawPeakHrr?.hrr1MinBpm,
+                    hrRecovery2MinBpm: rawPeakHrr?.hrr2MinBpm,
+                    hrRecoveryPeakHrBpm: rawPeakHrr?.peakHrBpm,
+                    hrRecoveryAfter1MinBpm: rawPeakHrr?.hrAt1MinBpm,
+                    hrRecoveryPeakEpochSec: rawPeakHrr?.peakEpochSec,
                     sourceLabel: raw.primaryWearableSourceLabel ?? "Apple Watch"
                 )
             }
@@ -658,7 +692,10 @@ extension ImprovingStore {
             reflectionNote: noteVal,
             hrZoneSeconds6: hrAttach?.hrZoneSeconds6,
             hrSamples: hrAttach?.hrSamples,
-            hrRecovery2MinBpm: hrAttach?.hrRecovery2MinBpm
+            hrRecovery2MinBpm: hrAttach?.hrRecovery2MinBpm,
+            hrRecoveryPeakHrBpm: hrAttach?.hrRecoveryPeakHrBpm,
+            hrRecoveryAfter1MinBpm: hrAttach?.hrRecoveryAfter1MinBpm,
+            hrRecoveryPeakEpochSec: hrAttach?.hrRecoveryPeakEpochSec
         )
 
         updateWorkout(wk, originalDateIso: iso)
@@ -906,6 +943,9 @@ extension ImprovingStore {
                     edited.hrZoneMinutes6 = hr.hrZoneMinutes6
                     if let h1 = hr.hrRecovery1MinBpm { edited.hrRecovery1MinBpm = h1 }
                     if let h2 = hr.hrRecovery2MinBpm { edited.hrRecovery2MinBpm = h2 }
+                    if let pk = hr.hrRecoveryPeakHrBpm { edited.hrRecoveryPeakHrBpm = pk }
+                    if let a1 = hr.hrRecoveryAfter1MinBpm { edited.hrRecoveryAfter1MinBpm = a1 }
+                    if let ep = hr.hrRecoveryPeakEpochSec { edited.hrRecoveryPeakEpochSec = ep }
                     if parseCoachInt(args["new_kcal"]) == nil, edited.kcal <= 0, let k = hr.activeKcal {
                         edited.kcal = k
                     }

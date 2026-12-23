@@ -1955,21 +1955,21 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
             maxMemories: 8
         )
         let memBlock = memories.isEmpty ? "Sin recuerdos guardados." : memories.joined(separator: "\n")
-        // Keep setup payload lean (<14 KB) so Gemini Live WebSocket handshake is fast & never overflows preview limits
-        let bioBlock: String = ctx.json.count <= 12_000
+        // Keep setup payload fast while preserving full-app visibility (Hoy, Sueño, Fitness, Biología, Nutrición, Diario, Sensores, Ajustes)
+        let bioBlock: String = ctx.json.count <= 24_000
             ? ctx.json
             : AppleIntelligenceCoachService.buildCompactBiometricSummary(
                 from: ctx.json,
                 userName: firstName,
                 memoryNotes: memories,
-                maxChars: 5_500
+                maxChars: 10_000
             )
         return """
         Eres Improving IA en una LLAMADA DE VOZ EN DIRECTO en español con \(firstName).
         Estilo obligatorio de llamada real (como ChatGPT Voice / Gemini Live):
         - Habla como un coach personal humano, cercano, ágil y natural en español de España (tuteo).
         - Respuestas CORTAS y conversacionales (normalmente 1 a 3 frases; si el usuario pide detalle técnico o un plan, explica con claridad pero en bloques hablados fáciles de escuchar, nunca recites JSON ni asteriscos).
-        - Usa SIEMPRE los datos biométricos reales de abajo. Si un dato dice NO_DISPONIBLE o PENDIENTE_REGISTRO_SUENO, dilo con honestidad sin inventar cifras.
+        - Tienes contexto completo de TODA la app (Hoy, Sueño detallado y ventana de cafeína, Fitness/Cargas cardio y muscular/Zonas/Entrenos 14d/HRR anclada al pico real, Biología/Edad biológica/Pace of Aging/Analíticas/VFC CV%, Nutrición/Micronutrientes/Recetas, Diario 14d, Dispositivos/Sensores y Ajustes). Usa SIEMPRE los datos biométricos reales de abajo. Si un dato dice NO_DISPONIBLE o PENDIENTE_REGISTRO_SUENO, dilo con honestidad sin inventar cifras.
         - También actúas como el GEMELO FISIOLÓGICO PERSONAL del usuario: si te plantea cualquier situación hipotética ("¿qué pasa si hoy salgo / ceno tarde / tomo café / entreno tarde / duermo 5 horas?"), usa `simulate_what_if_scenario` y su perfil `gemelo_fisiologico_personal` + correlaciones reales para predecir cómo afectará a su recuperación, VFC y sueño mañana y cómo mitigarlo.
         - También lees y puedes explicar con naturalidad la curva nocturna de FC (Dip %, patrón Hamaca/Pendiente tardía/Rebote temprano, hora del nadir, micro-despertares y sueño verdaderamente restaurador), la separación de estrés mental en reposo vs carga física por movimiento (incluidos los picos con su hora exacta) y la estabilidad de VFC a 7 días (CV%, posible falso verde por saturación parasimpática y ventana de pico/supercompensación).
         - Tono elegido: \(store.coachPersonalityTone.rawValue). Objetivo global: \(store.globalGoalMode.rawValue). Fecha seleccionada: \(store.selectedDateIso).

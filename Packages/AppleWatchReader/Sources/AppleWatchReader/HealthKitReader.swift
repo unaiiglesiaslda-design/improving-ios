@@ -68,6 +68,28 @@ public struct WindowHeartRateTelemetry: Sendable {
     }
 }
 
+public struct PeakAnchoredHrrTelemetry: Sendable, Equatable {
+    public let hrr1MinBpm: Double
+    public let hrr2MinBpm: Double?
+    public let peakHrBpm: Int
+    public let hrAt1MinBpm: Int
+    public let peakEpochSec: Int64
+
+    public init(
+        hrr1MinBpm: Double,
+        hrr2MinBpm: Double? = nil,
+        peakHrBpm: Int,
+        hrAt1MinBpm: Int,
+        peakEpochSec: Int64
+    ) {
+        self.hrr1MinBpm = hrr1MinBpm
+        self.hrr2MinBpm = hrr2MinBpm
+        self.peakHrBpm = peakHrBpm
+        self.hrAt1MinBpm = hrAt1MinBpm
+        self.peakEpochSec = peakEpochSec
+    }
+}
+
 public struct DetailedWorkoutTelemetry: Sendable {
     public let workoutId: UUID
     public let activeDurationSeconds: Int
@@ -82,6 +104,10 @@ public struct DetailedWorkoutTelemetry: Sendable {
     public let zoneSeconds6: [Int] // [Z0, Z1, Z2, Z3, Z4, Z5]
     public let hrSamples: [TimedHealthSample]
     public let hrRecovery1MinBpm: Double?
+    public let hrRecovery2MinBpm: Double?
+    public let hrRecoveryPeakHrBpm: Int?
+    public let hrRecoveryAfter1MinBpm: Int?
+    public let hrRecoveryPeakEpochSec: Int64?
     public let routePoints: [WorkoutRouteCoordinate]
     public let splits: [WorkoutKmSplit]
     public let sourceName: String?
@@ -115,6 +141,10 @@ public struct WorkoutSummary: Sendable {
     public let zoneSeconds6: [Int]
     public let hrSamples: [TimedHealthSample]
     public let hrRecovery1MinBpm: Double?
+    public let hrRecovery2MinBpm: Double?
+    public let hrRecoveryPeakHrBpm: Int?
+    public let hrRecoveryAfter1MinBpm: Int?
+    public let hrRecoveryPeakEpochSec: Int64?
     public let routePoints: [WorkoutRouteCoordinate]
     public let splits: [WorkoutKmSplit]
     public let avgPowerW: Double?
@@ -145,6 +175,10 @@ public struct WorkoutSummary: Sendable {
         zoneSeconds6: [Int] = [],
         hrSamples: [TimedHealthSample] = [],
         hrRecovery1MinBpm: Double? = nil,
+        hrRecovery2MinBpm: Double? = nil,
+        hrRecoveryPeakHrBpm: Int? = nil,
+        hrRecoveryAfter1MinBpm: Int? = nil,
+        hrRecoveryPeakEpochSec: Int64? = nil,
         routePoints: [WorkoutRouteCoordinate] = [],
         splits: [WorkoutKmSplit] = [],
         avgPowerW: Double? = nil,
@@ -175,6 +209,10 @@ public struct WorkoutSummary: Sendable {
         self.zoneSeconds6 = zoneSeconds6
         self.hrSamples = hrSamples
         self.hrRecovery1MinBpm = hrRecovery1MinBpm
+        self.hrRecovery2MinBpm = hrRecovery2MinBpm
+        self.hrRecoveryPeakHrBpm = hrRecoveryPeakHrBpm
+        self.hrRecoveryAfter1MinBpm = hrRecoveryAfter1MinBpm
+        self.hrRecoveryPeakEpochSec = hrRecoveryPeakEpochSec
         self.routePoints = routePoints
         self.splits = splits
         self.avgPowerW = avgPowerW
@@ -2246,6 +2284,10 @@ public final class HealthKitReader: ObservableObject {
                 zoneSeconds6: telemetry.zoneSeconds6,
                 hrSamples: telemetry.hrSamples,
                 hrRecovery1MinBpm: telemetry.hrRecovery1MinBpm,
+                hrRecovery2MinBpm: telemetry.hrRecovery2MinBpm,
+                hrRecoveryPeakHrBpm: telemetry.hrRecoveryPeakHrBpm,
+                hrRecoveryAfter1MinBpm: telemetry.hrRecoveryAfter1MinBpm,
+                hrRecoveryPeakEpochSec: telemetry.hrRecoveryPeakEpochSec,
                 routePoints: telemetry.routePoints,
                 splits: telemetry.splits,
                 avgPowerW: telemetry.avgPowerW,
@@ -2401,10 +2443,22 @@ public final class HealthKitReader: ObservableObject {
         }
 
         // Heart Rate samples, zones (Z0..Z5 in exact seconds, excluding workout pauses & using THAT day's RHR), min/avg/max
-        let hrDist = await computeWorkoutHRZones(workout: w, age: configuredAgeYears, restingHr: dayRestingHr ?? configuredRestingHrBpm)
+        let effectiveRhr = min(max(dayRestingHr ?? configuredRestingHrBpm, 38.0), 95.0)
+        let effAge = Double(min(max(configuredAgeYears, 13), 95))
+        let effectiveMaxHr: Double = {
+            if let ov = configuredMaxHrOverride, ov >= 120 && ov <= 230 { return Double(ov) }
+            return max(125.0, 208.0 - 0.7 * effAge)
+        }()
+        let zone4FloorBpm = effectiveRhr + 0.80 * max(effectiveMaxHr - effectiveRhr, 40.0)
+        let hrDist = await computeWorkoutHRZones(workout: w, age: configuredAgeYears, restingHr: effectiveRhr)
 
-        // Real 1-min Heart Rate Recovery (strictly real: Apple Watch HRR sample OR real 1-min drop ONLY when Zone 4 reached)
-        let hrr1Min = await extractWorkoutHeartRateRecovery(workout: w, reachedZone4: hrDist.reachedZone4, peakHr: hrDist.maxHeartRate)
+        // Bevel-style Peak-Anchored Heart Rate Recovery (independent of when user taps End Workout; Zone 4 required)
+        let hrrResult = await extractWorkoutHeartRateRecovery(
+            workout: w,
+            workoutHrSamples: hrDist.samples,
+            reachedZone4: hrDist.reachedZone4,
+            zone4FloorBpm: zone4FloorBpm
+        )
 
         // Elevation gained from HealthKit metadata first
         var elevM: Double? = nil
@@ -2445,8 +2499,8 @@ public final class HealthKitReader: ObservableObject {
             }
         }
 
-        // Downsample workout HR curve to at most 140 points for crisp rendering & compact JSON persistence
-        let storedHrSamples = downsampleTimedSamples(hrDist.samples, maxPoints: 140)
+        // Extrema-preserving downsampling: NEVER drops the true workout peak (e.g. 174 bpm) or min sample!
+        let storedHrSamples = Self.downsampleTimedSamples(hrDist.samples, maxPoints: 140)
         let srcName: String? = {
             let s = w.sourceRevision.source.name.trimmingCharacters(in: .whitespacesAndNewlines)
             if !s.isEmpty { return s }
@@ -2490,7 +2544,11 @@ public final class HealthKitReader: ObservableObject {
             maxHeartRate: Int(hrDist.maxHeartRate.rounded()),
             zoneSeconds6: hrDist.zoneSeconds6,
             hrSamples: storedHrSamples,
-            hrRecovery1MinBpm: hrr1Min,
+            hrRecovery1MinBpm: hrrResult?.hrr1MinBpm,
+            hrRecovery2MinBpm: hrrResult?.hrr2MinBpm,
+            hrRecoveryPeakHrBpm: hrrResult?.peakHrBpm,
+            hrRecoveryAfter1MinBpm: hrrResult?.hrAt1MinBpm,
+            hrRecoveryPeakEpochSec: hrrResult?.peakEpochSec,
             routePoints: routeCoords,
             splits: splits,
             sourceName: srcName,
@@ -2502,48 +2560,229 @@ public final class HealthKitReader: ObservableObject {
         )
     }
 
-    private func extractWorkoutHeartRateRecovery(workout: HKWorkout, reachedZone4: Bool, peakHr: Double) async -> Double? {
-        // 1. Official Apple Watch Heart Rate Recovery 1-Minute quantity near workout end
+    /// Pure Bevel-style Peak-Anchored Heart Rate Recovery calculator:
+    /// Anchors to the true peak HR reached during the workout (handling peak plateaus within 2 bpm)
+    /// and measures the real 1-minute & 2-minute HR drop across workout + post-workout HR telemetry,
+    /// making HRR completely independent of how late the user ends the workout!
+    public static func computePeakAnchoredHeartRateRecovery(
+        workoutSamples: [TimedHealthSample],
+        postWorkoutSamples: [TimedHealthSample] = [],
+        workoutEndDate: Date? = nil,
+        zone4FloorBpm: Double
+    ) -> PeakAnchoredHrrTelemetry? {
+        let validWorkout = workoutSamples
+            .filter { (30.0...235.0).contains($0.value) }
+            .sorted { $0.date < $1.date }
+        guard !validWorkout.isEmpty else { return nil }
+
+        let validPost = postWorkoutSamples
+            .filter { (30.0...235.0).contains($0.value) }
+            .sorted { $0.date < $1.date }
+
+        let combined = (validWorkout + validPost).sorted { $0.date < $1.date }
+        guard combined.count >= 2,
+              let firstDt = combined.first?.date,
+              let lastDt = combined.last?.date,
+              lastDt.timeIntervalSince(firstDt) >= 45.0 else {
+            return nil
+        }
+
+        let endCutoff = workoutEndDate?.addingTimeInterval(15.0)
+        let workoutIndices: [Int] = combined.indices.filter { idx in
+            guard let cut = endCutoff else { return true }
+            return combined[idx].date <= cut
+        }
+        guard !workoutIndices.isEmpty else { return nil }
+
+        let globalPeakBpm = workoutIndices.map { combined[$0].value }.max() ?? 0.0
+        guard globalPeakBpm >= zone4FloorBpm, globalPeakBpm >= 90.0 else { return nil }
+
+        func measureBandHr(anchorDate: Date, tightLo: Double, tightHi: Double, wideLo: Double, wideHi: Double, targetSec: Double) -> Double? {
+            let tight = combined.filter {
+                let dt = $0.date.timeIntervalSince(anchorDate)
+                return dt >= tightLo && dt <= tightHi
+            }
+            if !tight.isEmpty {
+                return tight.map(\.value).reduce(0.0, +) / Double(tight.count)
+            }
+            let wide = combined.filter {
+                let dt = $0.date.timeIntervalSince(anchorDate)
+                return dt >= wideLo && dt <= wideHi
+            }
+            return wide.min(by: {
+                abs($0.date.timeIntervalSince(anchorDate) - targetSec) < abs($1.date.timeIntervalSince(anchorDate) - targetSec)
+            })?.value
+        }
+
+        func evaluatePeak(at startIdx: Int) -> PeakAnchoredHrrTelemetry? {
+            let seed = combined[startIdx]
+            var peakBpm = seed.value
+            var anchorIdx = startIdx
+
+            // Walk to the end of the sustained peak plateau (within 2 bpm of peak & <= 45 s burst)
+            // so the 60-second recovery clock starts when peak effort releases, not mid-sprint!
+            var j = startIdx + 1
+            while j < combined.count {
+                let cand = combined[j]
+                if let cut = endCutoff, cand.date > cut { break }
+                let dtFromSeed = cand.date.timeIntervalSince(seed.date)
+                if dtFromSeed > 45.0 { break }
+                if cand.value > peakBpm {
+                    peakBpm = cand.value
+                    anchorIdx = j
+                } else if cand.value >= peakBpm - 2.0 {
+                    anchorIdx = j
+                } else {
+                    break
+                }
+                j += 1
+            }
+
+            let anchorDate = combined[anchorIdx].date
+            // Ensure HR did not immediately shoot higher right after anchorDate
+            let shotHigher = combined.contains { s in
+                let dt = s.date.timeIntervalSince(anchorDate)
+                return dt > 0.0 && dt <= 35.0 && s.value > peakBpm + 2.0
+            }
+            if shotHigher { return nil }
+
+            guard let hrAt1Min = measureBandHr(
+                anchorDate: anchorDate,
+                tightLo: 52.0, tightHi: 68.0,
+                wideLo: 45.0, wideHi: 78.0,
+                targetSec: 60.0
+            ) else { return nil }
+
+            let drop1 = peakBpm - hrAt1Min
+            guard drop1 >= 4.0 && drop1 <= 110.0 else { return nil }
+
+            var drop2Rounded: Double? = nil
+            if let hrAt2Min = measureBandHr(
+                anchorDate: anchorDate,
+                tightLo: 110.0, tightHi: 130.0,
+                wideLo: 102.0, wideHi: 140.0,
+                targetSec: 120.0
+            ) {
+                let d2 = peakBpm - hrAt2Min
+                if d2 >= 6.0 && d2 <= 125.0 {
+                    drop2Rounded = (d2 * 10.0).rounded() / 10.0
+                }
+            }
+
+            return PeakAnchoredHrrTelemetry(
+                hrr1MinBpm: (drop1 * 10.0).rounded() / 10.0,
+                hrr2MinBpm: drop2Rounded,
+                peakHrBpm: Int(peakBpm.rounded()),
+                hrAt1MinBpm: Int(hrAt1Min.rounded()),
+                peakEpochSec: Int64(anchorDate.timeIntervalSince1970)
+            )
+        }
+
+        // Step A: Anchor to the true global workout peak (within 1 bpm) with the cleanest 60s recovery drop
+        var globalPeakResults: [PeakAnchoredHrrTelemetry] = []
+        var lastEvaluatedEpoch: TimeInterval = -.infinity
+        for idx in workoutIndices where combined[idx].value >= globalPeakBpm - 1.0 {
+            let t = combined[idx].date.timeIntervalSince1970
+            if t - lastEvaluatedEpoch < 15.0 { continue }
+            if let res = evaluatePeak(at: idx) {
+                globalPeakResults.append(res)
+                lastEvaluatedEpoch = TimeInterval(res.peakEpochSec)
+            }
+        }
+        if let bestGlobal = globalPeakResults.max(by: { lhs, rhs in
+            if abs(lhs.peakHrBpm - rhs.peakHrBpm) >= 2 { return lhs.peakHrBpm < rhs.peakHrBpm }
+            return lhs.hrr1MinBpm < rhs.hrr1MinBpm
+        }) {
+            return bestGlobal
+        }
+
+        // Step B: Fallback if the single global max occurred mid-sprint with no recovery right after:
+        // scan all Zone 4+ local peaks (>= max(zone4Floor, globalPeak - 10)) followed by a real 1-min drop!
+        let fallbackFloor = max(zone4FloorBpm, globalPeakBpm - 10.0)
+        var localResults: [PeakAnchoredHrrTelemetry] = []
+        var lastLocalEpoch: TimeInterval = -.infinity
+        for idx in workoutIndices where combined[idx].value >= fallbackFloor {
+            let s = combined[idx]
+            let t = s.date.timeIntervalSince1970
+            if t - lastLocalEpoch < 20.0 { continue }
+            // Check local maximum in ±25s window
+            let isLocalPeak = !combined.contains { other in
+                let dt = abs(other.date.timeIntervalSince(s.date))
+                return dt > 0 && dt <= 25.0 && other.value > s.value + 1.0
+            }
+            guard isLocalPeak else { continue }
+            if let res = evaluatePeak(at: idx) {
+                localResults.append(res)
+                lastLocalEpoch = TimeInterval(res.peakEpochSec)
+            }
+        }
+        return localResults.max(by: { lhs, rhs in
+            if abs(lhs.peakHrBpm - rhs.peakHrBpm) >= 3 { return lhs.peakHrBpm < rhs.peakHrBpm }
+            return lhs.hrr1MinBpm < rhs.hrr1MinBpm
+        })
+    }
+
+    private func extractWorkoutHeartRateRecovery(
+        workout: HKWorkout,
+        workoutHrSamples: [TimedHealthSample],
+        reachedZone4: Bool,
+        zone4FloorBpm: Double
+    ) async -> PeakAnchoredHrrTelemetry? {
         let bpmUnit = HKUnit.count().unitDivided(by: .minute())
+
+        // 1. Primary: Bevel-style Peak-Anchored HRR across full workout HR + real post-workout HR (+240 s)
+        if !workoutHrSamples.isEmpty {
+            var postSamples: [TimedHealthSample] = []
+            if let hrType = HKQuantityType.quantityType(forIdentifier: .heartRate) {
+                let pred = HKQuery.predicateForSamples(
+                    withStart: workout.endDate,
+                    end: workout.endDate.addingTimeInterval(240),
+                    options: []
+                )
+                let sortAsc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
+                let rawPost: [HKQuantitySample] = await withCheckedContinuation { continuation in
+                    let q = HKSampleQuery(sampleType: hrType, predicate: pred, limit: 120, sortDescriptors: [sortAsc]) { _, res, _ in
+                        continuation.resume(returning: (res as? [HKQuantitySample]) ?? [])
+                    }
+                    healthStore.execute(q)
+                }
+                postSamples = rawPost
+                    .filter { !Self.isWhoopHealthKitSource($0) }
+                    .compactMap { s in
+                        let v = s.quantity.doubleValue(for: bpmUnit)
+                        return (30.0...235.0).contains(v) ? TimedHealthSample(date: s.startDate, value: v) : nil
+                    }
+            }
+            if let peakHrr = Self.computePeakAnchoredHeartRateRecovery(
+                workoutSamples: workoutHrSamples,
+                postWorkoutSamples: postSamples,
+                workoutEndDate: workout.endDate,
+                zone4FloorBpm: zone4FloorBpm
+            ) {
+                return peakHrr
+            }
+        }
+
+        // 2. Fallback ONLY when dense HR samples did not yield a peak-anchored drop:
+        // official Apple Watch Heart Rate Recovery 1-Minute quantity (only when Zone 4 reached!)
+        guard reachedZone4 else { return nil }
         if let official = await queryMeanQuantity(
             .heartRateRecoveryOneMinute,
             unit: bpmUnit,
             start: workout.endDate.addingTimeInterval(-60),
             end: workout.endDate.addingTimeInterval(240)
-        ), official > 0 {
-            return (official * 10.0).rounded() / 10.0
+        ), official >= 4.0 && official <= 110.0 {
+            let peakApprox = Int((workoutHrSamples.map(\.value).max() ?? zone4FloorBpm).rounded())
+            let afterApprox = max(peakApprox - Int(official.rounded()), 35)
+            return PeakAnchoredHrrTelemetry(
+                hrr1MinBpm: (official * 10.0).rounded() / 10.0,
+                hrr2MinBpm: nil,
+                peakHrBpm: peakApprox,
+                hrAt1MinBpm: afterApprox,
+                peakEpochSec: Int64(workout.endDate.timeIntervalSince1970)
+            )
         }
-
-        // 2. Strictly real post-workout 1-minute HR drop ONLY when session reached Zone 4 (matching Bevel's physiological rule!)
-        guard reachedZone4, peakHr > 90,
-              let hrType = HKQuantityType.quantityType(forIdentifier: .heartRate) else {
-            return nil
-        }
-        let pred = HKQuery.predicateForSamples(
-            withStart: workout.endDate.addingTimeInterval(-25),
-            end: workout.endDate.addingTimeInterval(90),
-            options: []
-        )
-        let sortAsc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
-        let postSamples: [HKQuantitySample] = await withCheckedContinuation { continuation in
-            let q = HKSampleQuery(sampleType: hrType, predicate: pred, limit: 60, sortDescriptors: [sortAsc]) { _, res, _ in
-                continuation.resume(returning: (res as? [HKQuantitySample]) ?? [])
-            }
-            healthStore.execute(q)
-        }
-        let cleanPostSamples = postSamples.filter { !Self.isWhoopHealthKitSource($0) }
-        let atEnd = cleanPostSamples.filter { abs($0.startDate.timeIntervalSince(workout.endDate)) <= 20 }
-            .map { $0.quantity.doubleValue(for: bpmUnit) }
-        let atOneMin = cleanPostSamples.filter {
-            let dt = $0.startDate.timeIntervalSince(workout.endDate)
-            return dt >= 48 && dt <= 78
-        }.map { $0.quantity.doubleValue(for: bpmUnit) }
-
-        guard !atEnd.isEmpty, !atOneMin.isEmpty else { return nil }
-        let endMean = atEnd.reduce(0, +) / Double(atEnd.count)
-        let oneMinMean = atOneMin.reduce(0, +) / Double(atOneMin.count)
-        let drop = endMean - oneMinMean
-        return (drop >= 2.0 && drop <= 110.0) ? (drop * 10.0).rounded() / 10.0 : nil
+        return nil
     }
 
     private func extractWorkoutRouteLocations(for workout: HKWorkout) async -> [CLLocation] {
@@ -2699,13 +2938,38 @@ public final class HealthKitReader: ObservableObject {
         return out
     }
 
-    private func downsampleTimedSamples(_ samples: [TimedHealthSample], maxPoints: Int) -> [TimedHealthSample] {
-        guard samples.count > maxPoints, maxPoints >= 2 else { return samples }
-        let step = Double(samples.count - 1) / Double(maxPoints - 1)
-        return (0..<maxPoints).map { i in
-            let idx = min(Int((Double(i) * step).rounded()), samples.count - 1)
-            return samples[idx]
+    /// Extrema-preserving min/max bucket downsampler: preserves first, last, exact global max/min,
+    /// and per-bucket local peaks/valleys in strict chronological order so true peak HR (e.g. 174 bpm) is NEVER lost!
+    public static func downsampleTimedSamples(_ samples: [TimedHealthSample], maxPoints: Int) -> [TimedHealthSample] {
+        guard samples.count > maxPoints, maxPoints >= 4 else { return samples }
+        let sorted = samples.sorted { $0.date < $1.date }
+        let n = sorted.count
+        var selected = Set<Int>([0, n - 1])
+
+        if let maxIdx = sorted.indices.max(by: { sorted[$0].value < sorted[$1].value }) {
+            selected.insert(maxIdx)
         }
+        if let minIdx = sorted.indices.min(by: { sorted[$0].value < sorted[$1].value }) {
+            selected.insert(minIdx)
+        }
+
+        let bucketCount = max(1, (maxPoints - 2) / 2)
+        let interiorCount = n - 2
+        for b in 0..<bucketCount {
+            let lo = 1 + Int(floor(Double(b) * Double(interiorCount) / Double(bucketCount)))
+            let hi = min(1 + Int(floor(Double(b + 1) * Double(interiorCount) / Double(bucketCount))), n - 1)
+            guard lo < hi else { continue }
+            var bMinIdx = lo
+            var bMaxIdx = lo
+            for idx in lo..<hi {
+                if sorted[idx].value < sorted[bMinIdx].value { bMinIdx = idx }
+                if sorted[idx].value > sorted[bMaxIdx].value { bMaxIdx = idx }
+            }
+            selected.insert(bMinIdx)
+            selected.insert(bMaxIdx)
+        }
+
+        return selected.sorted().map { sorted[$0] }
     }
 
     /// Resolves contiguous active (non-paused) intervals inside a workout from `.pause`/`.resume` events.

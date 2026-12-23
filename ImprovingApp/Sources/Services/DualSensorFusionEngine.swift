@@ -1336,6 +1336,48 @@ enum DualSensorFusionEngine {
     ///    gaps `> 90 seconds` (wrist flexion / cold hands / barbell grip) and splices 1-min WHOOP HR
     ///    strictly inside those dropout gaps, recalculating exact Karvonen zones & strain while preserving
     ///    100% of Apple Watch GPS route, splits, distance, elevation, calories & logged sets!
+    /// Ensures `minHrBpm`, `maxHrBpm`, and (when requested or out-of-bounds) `avgHrBpm` match `hrSamples` 1:1
+    /// so the plotted workout HR curve and the summary header tiles NEVER contradict each other under dual fusion!
+    static func reconcileWorkoutHrConsistency(
+        _ w: inout EffortEventItem,
+        recomputeAvgFromSamples: Bool
+    ) {
+        guard let rawSamples = w.hrSamples else { return }
+        let valid = rawSamples
+            .filter { (30.0...235.0).contains($0.value) }
+            .sorted { ($0.epochSec ?? Int64($0.minuteOfDay * 60)) < ($1.epochSec ?? Int64($1.minuteOfDay * 60)) }
+        guard valid.count >= 2,
+              let minVal = valid.map(\.value).min(),
+              let maxVal = valid.map(\.value).max() else {
+            return
+        }
+        let sampleMin = Int(minVal.rounded())
+        let sampleMax = Int(maxVal.rounded())
+        w.minHrBpm = sampleMin
+        w.maxHrBpm = sampleMax
+
+        let outOfRange = w.avgHrBpm <= 0 || w.avgHrBpm < sampleMin || w.avgHrBpm > sampleMax
+        if recomputeAvgFromSamples || outOfRange {
+            var wSum = 0.0
+            var dtSum = 0.0
+            for idx in 0..<valid.count {
+                let cur = valid[idx]
+                let dt: Double = {
+                    if idx + 1 < valid.count, let a = cur.epochSec, let b = valid[idx + 1].epochSec {
+                        return min(max(Double(b - a), 1.0), 120.0)
+                    }
+                    return 30.0
+                }()
+                wSum += cur.value * dt
+                dtSum += dt
+            }
+            let computedAvg = dtSum > 0
+                ? Int((wSum / dtSum).rounded())
+                : Int((valid.map(\.value).reduce(0.0, +) / Double(valid.count)).rounded())
+            w.avgHrBpm = min(max(computedAvg, sampleMin), sampleMax)
+        }
+    }
+
     static func enrichWorkoutWithWhoop(
         workout: EffortEventItem,
         bins: [WhoopBleFiveMinBin],
@@ -1348,39 +1390,39 @@ enum DualSensorFusionEngine {
         let matchedBins = bins.filter { $0.avgHrBpm >= 35.0 && $0.epochSec >= startEp - 180 && $0.epochSec <= endEp + 180 }
         guard !matchedBins.isEmpty else { return workout }
 
-        let whoop1mPoints = expandBinsToOneMinutePoints(matchedBins)
+        // Preserve true 1 Hz bin peaks/troughs when WHOOP provides workout HR so maxHrBpm == max(hrSamples)!
+        let whoop1mPoints = expandBinsToOneMinutePoints(matchedBins, preserveBinExtrema: true)
             .filter { pt in
                 guard let ep = pt.epochSec else { return false }
                 return ep >= startEp && ep <= endEp
             }
 
         var copy = workout
-        // Helper: attach automatic WHOOP 4.0 post-workout HRR (60 s & 120 s) + Power TSS / Aerobic Decoupling!
+        // Helper: attach Bevel-style peak-anchored HRR (60s & 120s, independent of when workout ended!)
+        // + Power TSS / Aerobic Decoupling!
         func attachPostWorkoutPrecisionMetrics(_ w: inout EffortEventItem) {
-            let postBins = bins.filter { $0.avgHrBpm >= 35.0 && $0.epochSec >= endEp - 300 && $0.epochSec <= endEp + 300 }
-            let post1m = expandBinsToOneMinutePoints(postBins)
-            if !post1m.isEmpty {
-                let endWindow = post1m.filter { pt in
+            let postBins = bins.filter { $0.avgHrBpm >= 35.0 && $0.epochSec >= endEp - 60 && $0.epochSec <= endEp + 300 }
+            let post1m = expandBinsToOneMinutePoints(postBins, preserveBinExtrema: true)
+                .filter { pt in
                     guard let ep = pt.epochSec else { return false }
-                    return ep >= endEp - 120 && ep <= endEp + 30
+                    return ep >= endEp && ep <= endEp + 240
                 }
-                if let peakEndHr = endWindow.map(\.value).max(), peakEndHr >= rhrRef + 25.0 {
-                    if w.hrRecovery1MinBpm == nil,
-                       let hr60 = post1m.min(by: { abs(($0.epochSec ?? 0) - (endEp + 60)) < abs(($1.epochSec ?? 0) - (endEp + 60)) }),
-                       let ep60 = hr60.epochSec, abs(ep60 - (endEp + 60)) <= 45 {
-                        let drop1 = peakEndHr - hr60.value
-                        if drop1 >= 4.0 && drop1 <= 75.0 {
-                            w.hrRecovery1MinBpm = AppleHealthExportImporter.round1(drop1)
-                        }
-                    }
-                    if w.hrRecovery2MinBpm == nil,
-                       let hr120 = post1m.min(by: { abs(($0.epochSec ?? 0) - (endEp + 120)) < abs(($1.epochSec ?? 0) - (endEp + 120)) }),
-                       let ep120 = hr120.epochSec, abs(ep120 - (endEp + 120)) <= 45 {
-                        let drop2 = peakEndHr - hr120.value
-                        if drop2 >= 6.0 && drop2 <= 95.0 {
-                            w.hrRecovery2MinBpm = AppleHealthExportImporter.round1(drop2)
-                        }
-                    }
+            let workoutPts = (w.hrSamples?.count ?? 0) >= 2 ? (w.hrSamples ?? []) : whoop1mPoints
+            if let peakHrr = WhoopPhysiologyEngine.computePeakAnchoredHeartRateRecovery(
+                workoutHrSamples: workoutPts,
+                postWorkoutHrSamples: post1m,
+                workoutEndEpochSec: endEp,
+                rhrBpm: rhrRef,
+                maxHrBpm: maxHr
+            ) {
+                let shouldUpgrade = (w.hrRecoveryPeakHrBpm == nil)
+                    || (peakHrr.peakHrBpm >= (w.hrRecoveryPeakHrBpm ?? 0))
+                if shouldUpgrade {
+                    w.hrRecovery1MinBpm = peakHrr.hrr1MinBpm
+                    if let h2 = peakHrr.hrr2MinBpm { w.hrRecovery2MinBpm = h2 }
+                    w.hrRecoveryPeakHrBpm = peakHrr.peakHrBpm
+                    w.hrRecoveryAfter1MinBpm = peakHrr.hrAt1MinBpm
+                    w.hrRecoveryPeakEpochSec = peakHrr.peakEpochSec
                 }
             }
             if let pRes = WhoopPhysiologyEngine.computePowerTssAndDecoupling(workout: w, ftpW: nil, rhrBpm: rhrRef, maxHrBpm: maxHr) {
@@ -1389,8 +1431,10 @@ enum DualSensorFusionEngine {
             }
         }
 
-        let needsFullRescue = (workout.hrSamples?.count ?? 0) < 3 || workout.avgHrBpm <= 0 || workout.hrZoneSeconds6 == nil
-        if needsFullRescue {
+        let hasUsableWatchSamples = (workout.hrSamples?.count ?? 0) >= 3
+
+        // Branch 1: Watch had < 3 HR samples -> full WHOOP rescue (curve, avg, min, max, zones all from WHOOP!)
+        if !hasUsableWatchSamples {
             guard matchedBins.count >= 2 || whoop1mPoints.count >= 3 else {
                 attachPostWorkoutPrecisionMetrics(&copy)
                 return copy
@@ -1398,17 +1442,18 @@ enum DualSensorFusionEngine {
             let hrSamples = whoop1mPoints.count >= 3 ? whoop1mPoints : matchedBins.map {
                 TimedBiometricPoint(minuteOfDay: $0.minuteOfDay, value: AppleHealthExportImporter.round1($0.avgHrBpm), epochSec: $0.epochSec)
             }
-            let avgHr = Int((hrSamples.map(\.value).reduce(0, +) / Double(hrSamples.count)).rounded())
-            let minHr = Int((matchedBins.map(\.minHrBpm).min() ?? Double(avgHr)).rounded())
-            let maxHrObserved = Int((matchedBins.map(\.maxHrBpm).max() ?? Double(avgHr)).rounded())
+            let unboostedMeans = expandBinsToOneMinutePoints(matchedBins, preserveBinExtrema: false)
+                .filter { pt in
+                    guard let ep = pt.epochSec else { return false }
+                    return ep >= startEp && ep <= endEp
+                }
+            let meanSource = unboostedMeans.isEmpty ? hrSamples : unboostedMeans
+            let avgHr = Int((meanSource.map(\.value).reduce(0, +) / Double(meanSource.count)).rounded())
             let zoneSec6 = karvonenZoneSeconds6(from: matchedBins, rhrRef: rhrRef, maxHr: maxHr)
 
-            if copy.hrSamples == nil || (copy.hrSamples?.count ?? 0) < 3 {
-                copy.hrSamples = hrSamples
-            }
+            copy.hrSamples = hrSamples
             if copy.avgHrBpm <= 0 { copy.avgHrBpm = avgHr }
-            if copy.minHrBpm == nil { copy.minHrBpm = minHr }
-            if copy.maxHrBpm == nil { copy.maxHrBpm = maxHrObserved }
+            reconcileWorkoutHrConsistency(&copy, recomputeAvgFromSamples: false)
             if copy.hrZoneSeconds6 == nil {
                 copy.hrZoneSeconds6 = zoneSec6
                 copy.hrZoneMinutes6 = zoneSec6.map { Int((Double($0) / 60.0).rounded()) }
@@ -1432,10 +1477,26 @@ enum DualSensorFusionEngine {
             return copy
         }
 
+        // Branch 2: Watch ALREADY owns `hrSamples` (>= 3 samples).
+        // NEVER mix Watch `hrSamples` with WHOOP `maxHrBpm`/`minHrBpm`! Fill any missing zones/stats strictly from Watch samples first.
+        if copy.hrZoneSeconds6 == nil || copy.avgHrBpm <= 0 || copy.minHrBpm == nil || copy.maxHrBpm == nil {
+            if let existing = copy.hrSamples {
+                if copy.hrZoneSeconds6 == nil {
+                    let watchZ6 = integrateKarvonenZoneSecondsFromPoints(existing, rhrRef: rhrRef, maxHr: maxHr)
+                    if watchZ6.reduce(0, +) > 0 {
+                        copy.hrZoneSeconds6 = watchZ6
+                        copy.hrZoneMinutes6 = watchZ6.map { Int((Double($0) / 60.0).rounded()) }
+                    }
+                }
+                reconcileWorkoutHrConsistency(&copy, recomputeAvgFromSamples: copy.avgHrBpm <= 0)
+            }
+        }
+
         // Pause-aware severe optical dropout gap-healing:
         // Only heal genuine prolonged Watch sensor dropouts (>= 180 s gap AND >= 25% of active workout duration missing!)
         // so normal Apple Watch strength/cardio workouts preserve 1:1 Apple Fitness avg/max HR & zones untouched.
-        guard let existingSamples = workout.hrSamples, existingSamples.count >= 3, !whoop1mPoints.isEmpty else {
+        guard let existingSamples = copy.hrSamples, existingSamples.count >= 3, !whoop1mPoints.isEmpty else {
+            reconcileWorkoutHrConsistency(&copy, recomputeAvgFromSamples: false)
             attachPostWorkoutPrecisionMetrics(&copy)
             return copy
         }
@@ -1443,6 +1504,7 @@ enum DualSensorFusionEngine {
             .filter { $0.epochSec != nil && (35.0...235.0).contains($0.value) }
             .sorted { ($0.epochSec ?? 0) < ($1.epochSec ?? 0) }
         guard sortedWatch.count >= 3 else {
+            reconcileWorkoutHrConsistency(&copy, recomputeAvgFromSamples: false)
             attachPostWorkoutPrecisionMetrics(&copy)
             return copy
         }
@@ -1467,6 +1529,7 @@ enum DualSensorFusionEngine {
         }
         let activeDur = max(workout.activeDurationSec ?? (workout.durationMin * 60), 60)
         guard !gapSpans.isEmpty, Double(totalGapSeconds) >= Double(activeDur) * 0.25 else {
+            reconcileWorkoutHrConsistency(&copy, recomputeAvgFromSamples: false)
             attachPostWorkoutPrecisionMetrics(&copy)
             return copy
         }
@@ -1474,7 +1537,7 @@ enum DualSensorFusionEngine {
         let pausedSeconds = max((workout.totalDurationSec ?? activeDur) - activeDur, 0)
         let hasRecordedPauses = pausedSeconds >= 45
         let hrr = max(maxHr - rhrRef, 45.0)
-        let pauseActiveMedianFloor = max(rhrRef + 0.40 * hrr, Double(workout.avgHrBpm) * 0.78)
+        let pauseActiveMedianFloor = max(rhrRef + 0.40 * hrr, Double(copy.avgHrBpm) * 0.78)
         let pauseActiveMinFloor = rhrRef + 0.28 * hrr
 
         var splicePoints: [TimedBiometricPoint] = []
@@ -1497,36 +1560,16 @@ enum DualSensorFusionEngine {
             }
         }
         guard splicePoints.count >= 2 else {
+            reconcileWorkoutHrConsistency(&copy, recomputeAvgFromSamples: false)
             attachPostWorkoutPrecisionMetrics(&copy)
             return copy
         }
 
         let healedSamples = (sortedWatch + splicePoints).sorted { ($0.epochSec ?? 0) < ($1.epochSec ?? 0) }
         let healedZones6 = integrateKarvonenZoneSecondsFromPoints(healedSamples, rhrRef: rhrRef, maxHr: maxHr)
-        // Time-weighted (dt) average so dense Watch intervals and 1-min WHOOP dropout fills are weighted accurately!
-        let healedAvg: Int = {
-            var wSum = 0.0
-            var dtSum = 0.0
-            for idx in 0..<healedSamples.count {
-                let cur = healedSamples[idx]
-                let dt: Double = {
-                    if idx + 1 < healedSamples.count, let a = cur.epochSec, let b = healedSamples[idx + 1].epochSec {
-                        return min(max(Double(b - a), 1.0), 120.0)
-                    }
-                    return 30.0
-                }()
-                wSum += cur.value * dt
-                dtSum += dt
-            }
-            return dtSum > 0
-                ? Int((wSum / dtSum).rounded())
-                : Int((healedSamples.map(\.value).reduce(0.0, +) / Double(healedSamples.count)).rounded())
-        }()
-        let healedMax = Int((max(Double(workout.maxHrBpm ?? 0), healedSamples.map(\.value).max() ?? 0.0)).rounded())
 
         copy.hrSamples = healedSamples
-        copy.avgHrBpm = healedAvg
-        if healedMax > 0 { copy.maxHrBpm = healedMax }
+        reconcileWorkoutHrConsistency(&copy, recomputeAvgFromSamples: true)
         if healedZones6.reduce(0, +) > 0 {
             copy.hrZoneSeconds6 = healedZones6
             copy.hrZoneMinutes6 = healedZones6.map { Int((Double($0) / 60.0).rounded()) }
@@ -1687,12 +1730,24 @@ enum DualSensorFusionEngine {
             let endDt = Date(timeIntervalSince1970: TimeInterval(endEp))
             let rangeStr = "\(AppFormatters.hhmmString(from: startDt, calendar: calendar)) - \(AppFormatters.hhmmString(from: endDt, calendar: calendar))"
 
-            let expanded1m = expandBinsToOneMinutePoints(bout)
+            let expanded1m = expandBinsToOneMinutePoints(bout, preserveBinExtrema: true)
             let hrPts = expanded1m.count >= bout.count ? expanded1m : bout.map {
                 TimedBiometricPoint(minuteOfDay: $0.minuteOfDay, value: AppleHealthExportImporter.round1($0.avgHrBpm), epochSec: $0.epochSec)
             }
-            let minHr = Int((bout.map(\.minHrBpm).min() ?? meanHr).rounded())
-            let maxHrVal = Int(peakHr.rounded())
+            let minHr = Int((hrPts.map(\.value).min() ?? meanHr).rounded())
+            let maxHrVal = Int((hrPts.map(\.value).max() ?? peakHr).rounded())
+            let postBoutBins = bins.filter { $0.avgHrBpm >= 35.0 && $0.epochSec >= endEp - 60 && $0.epochSec <= endEp + 300 }
+            let postBout1m = expandBinsToOneMinutePoints(postBoutBins, preserveBinExtrema: true).filter { pt in
+                guard let ep = pt.epochSec else { return false }
+                return ep >= endEp && ep <= endEp + 240
+            }
+            let peakHrr = WhoopPhysiologyEngine.computePeakAnchoredHeartRateRecovery(
+                workoutHrSamples: hrPts,
+                postWorkoutHrSamples: postBout1m,
+                workoutEndEpochSec: endEp,
+                rhrBpm: rhrRef,
+                maxHrBpm: maxHr
+            )
             let estKcal = estimateKeytelKcal(avgHr: meanHr, durationMin: Double(durMin), profile: profile)
             let ws = WhoopPhysiologyEngine.computeWorkoutStrain(
                 durationMin: durMin,
@@ -1731,13 +1786,18 @@ enum DualSensorFusionEngine {
                 dateIso: dateIso,
                 startEpochSec: startEp,
                 hrZoneMinutes6: zoneSec6.map { Int((Double($0) / 60.0).rounded()) },
+                hrRecovery1MinBpm: peakHrr?.hrr1MinBpm,
                 activeDurationSec: durMin * 60,
                 totalDurationSec: durMin * 60,
                 minHrBpm: minHr,
                 maxHrBpm: maxHrVal,
                 sourceName: "\(deviceLabel) BLE",
                 hrZoneSeconds6: zoneSec6,
-                hrSamples: hrPts
+                hrSamples: hrPts,
+                hrRecovery2MinBpm: peakHrr?.hrr2MinBpm,
+                hrRecoveryPeakHrBpm: peakHrr?.peakHrBpm,
+                hrRecoveryAfter1MinBpm: peakHrr?.hrAt1MinBpm,
+                hrRecoveryPeakEpochSec: peakHrr?.peakEpochSec
             )
 
             let overlapsExisting = existingWorkouts.contains { WhoopExportImporter.workoutsOverlapOrMatch($0, candidate) }
@@ -2718,6 +2778,18 @@ enum DualSensorFusionEngine {
                 usedWhoopData = true
             }
             d.workouts = updatedWorkouts
+            // Propagate Bevel-style peak-anchored workout HRR into day.hrRecoveryBpm
+            if let bestPeakWorkoutHrr = updatedWorkouts
+                .compactMap({ wk -> (peak: Int, hrr: Double)? in
+                    guard let hrr = wk.hrRecovery1MinBpm, hrr >= 4.0 else { return nil }
+                    return (wk.hrRecoveryPeakHrBpm ?? wk.maxHrBpm ?? 0, hrr)
+                })
+                .max(by: { lhs, rhs in
+                    if abs(lhs.peak - rhs.peak) >= 2 { return lhs.peak < rhs.peak }
+                    return lhs.hrr < rhs.hrr
+                }) {
+                d.hrRecoveryBpm = AppleHealthExportImporter.round1(bestPeakWorkoutHrr.hrr)
+            }
 
             // M1 Multi-Sensor Daytime Nap Detection (preserves user confirmed/dismissed/manual decisions!)
             let reconciledNaps = NapDetectionEngine.detectAndReconcileNaps(
@@ -3297,19 +3369,55 @@ enum DualSensorFusionEngine {
         return sec6
     }
 
-    static func expandBinsToOneMinutePoints(_ bins: [WhoopBleFiveMinBin]) -> [TimedBiometricPoint] {
+    static func expandBinsToOneMinutePoints(
+        _ bins: [WhoopBleFiveMinBin],
+        preserveBinExtrema: Bool = false
+    ) -> [TimedBiometricPoint] {
         var out: [TimedBiometricPoint] = []
+        let validBins = bins.filter { $0.avgHrBpm >= 35.0 }
+        let globalMinBinEpoch = validBins.filter { (35.0...235.0).contains($0.minHrBpm) }.min(by: { $0.minHrBpm < $1.minHrBpm })?.epochSec
+
         for b in bins {
+            var binPts: [TimedBiometricPoint] = []
             if let mins = b.minuteHrValues, !mins.isEmpty {
                 for off in mins.keys.sorted() {
                     guard let val = mins[off], (35.0...235.0).contains(val) else { continue }
                     let mod = min(max(b.minuteOfDay + off, 0), 1439)
                     let ep = b.epochSec + Int64(off * 60)
-                    out.append(TimedBiometricPoint(minuteOfDay: mod, value: AppleHealthExportImporter.round1(val), epochSec: ep))
+                    binPts.append(TimedBiometricPoint(minuteOfDay: mod, value: AppleHealthExportImporter.round1(val), epochSec: ep))
                 }
             } else if b.avgHrBpm >= 35.0 {
-                out.append(TimedBiometricPoint(minuteOfDay: b.minuteOfDay, value: AppleHealthExportImporter.round1(b.avgHrBpm), epochSec: b.epochSec))
+                binPts.append(TimedBiometricPoint(minuteOfDay: b.minuteOfDay, value: AppleHealthExportImporter.round1(b.avgHrBpm), epochSec: b.epochSec))
             }
+
+            if preserveBinExtrema, !binPts.isEmpty {
+                // Inject real 1 Hz bin max when higher than the 1-min mean so true peaks (e.g. 174 ppm) appear on the curve!
+                if (35.0...235.0).contains(b.maxHrBpm),
+                   let hotPt = binPts.max(by: { $0.value < $1.value }),
+                   b.maxHrBpm >= hotPt.value + 1.0,
+                   let hotEp = hotPt.epochSec {
+                    let peakEp = min(hotEp + 25, b.epochSec + 295)
+                    binPts.append(TimedBiometricPoint(
+                        minuteOfDay: hotPt.minuteOfDay,
+                        value: AppleHealthExportImporter.round1(b.maxHrBpm),
+                        epochSec: peakEp
+                    ))
+                }
+                // Preserve real 1 Hz bin min on the global-minimum bin so Mín. matches the curve 1:1
+                if b.epochSec == globalMinBinEpoch,
+                   (35.0...235.0).contains(b.minHrBpm),
+                   let coolPt = binPts.min(by: { $0.value < $1.value }),
+                   b.minHrBpm <= coolPt.value - 1.0,
+                   let coolEp = coolPt.epochSec {
+                    let troughEp = min(coolEp + 15, b.epochSec + 290)
+                    binPts.append(TimedBiometricPoint(
+                        minuteOfDay: coolPt.minuteOfDay,
+                        value: AppleHealthExportImporter.round1(b.minHrBpm),
+                        epochSec: troughEp
+                    ))
+                }
+            }
+            out.append(contentsOf: binPts)
         }
         return out.sorted { ($0.epochSec ?? 0) < ($1.epochSec ?? 0) }
     }

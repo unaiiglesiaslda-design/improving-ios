@@ -874,7 +874,20 @@ extension ImprovingStore {
         let lowCat = "\(current.title) \(current.categoryLabel)".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
         let isPotentiallyOutdoor = !lowCat.contains("indoor") && !lowCat.contains("cinta") && !lowCat.contains("fuerza")
             && (lowCat.contains("bici") || lowCat.contains("ciclism") || lowCat.contains("carrera") || lowCat.contains("run") || lowCat.contains("caminat") || lowCat.contains("sender"))
-        let needsTelemetry = current.hrSamples == nil || current.hrZoneSeconds6 == nil || current.sourceName == nil || current.totalKcal == nil || (isPotentiallyOutdoor && current.routePoints == nil)
+        let samplePeakMismatch: Bool = {
+            guard let maxH = current.maxHrBpm, let pts = current.hrSamples, pts.count >= 2,
+                  let curveMax = pts.map(\.value).max() else { return false }
+            return abs(Int(curveMax.rounded()) - maxH) >= 2
+        }()
+        let z4Floor = userKarvonenZoneBoundaries(for: targetIso).z4Low
+        let needsPeakAnchoredHrr = (current.maxHrBpm ?? 0) >= z4Floor && current.hrRecoveryPeakHrBpm == nil
+        let needsTelemetry = current.hrSamples == nil
+            || current.hrZoneSeconds6 == nil
+            || current.sourceName == nil
+            || current.totalKcal == nil
+            || samplePeakMismatch
+            || needsPeakAnchoredHrr
+            || (isPotentiallyOutdoor && current.routePoints == nil)
         if healthKitAuthorized && needsTelemetry {
             syncHealthKitConfiguration()
             let startDt: Date = {
@@ -913,6 +926,18 @@ extension ImprovingStore {
                 if let hrr = t.hrRecovery1MinBpm {
                     current.hrRecovery1MinBpm = hrr
                 }
+                if let hrr2 = t.hrRecovery2MinBpm {
+                    current.hrRecovery2MinBpm = hrr2
+                }
+                if let pkHr = t.hrRecoveryPeakHrBpm {
+                    current.hrRecoveryPeakHrBpm = pkHr
+                }
+                if let after1 = t.hrRecoveryAfter1MinBpm {
+                    current.hrRecoveryAfter1MinBpm = after1
+                }
+                if let pkEp = t.hrRecoveryPeakEpochSec {
+                    current.hrRecoveryPeakEpochSec = pkEp
+                }
                 if !t.routePoints.isEmpty {
                     current.routePoints = t.routePoints.map {
                         WorkoutRoutePoint(latitude: $0.latitude, longitude: $0.longitude, altitudeM: $0.altitudeM, speedMps: $0.speedMps, epochSec: $0.epochSec)
@@ -946,11 +971,17 @@ extension ImprovingStore {
         if mutated {
             if var day = realHistory[targetIso], let idx = day.workouts.firstIndex(where: { $0.id == current.id }) {
                 day.workouts[idx] = Self.mergeWorkoutPreservingUserAnnotations(fresh: current, existing: day.workouts[idx])
+                if let hrr = day.workouts[idx].hrRecovery1MinBpm, hrr >= 4.0 {
+                    day.hrRecoveryBpm = AppleHealthExportImporter.round1(hrr)
+                }
                 realHistory[targetIso] = day
             }
             // Mirror hydrated HealthKit HR/zones/route into watchRawByDate so future reconciles never regress it!
             if var rawDay = watchRawByDate[targetIso], let rawIdx = rawDay.workouts.firstIndex(where: { $0.id == current.id }) {
                 rawDay.workouts[rawIdx] = Self.mergeWorkoutPreservingUserAnnotations(fresh: current, existing: rawDay.workouts[rawIdx])
+                if let hrr = rawDay.workouts[rawIdx].hrRecovery1MinBpm, hrr >= 4.0 {
+                    rawDay.hrRecoveryBpm = AppleHealthExportImporter.round1(hrr)
+                }
                 watchRawByDate[targetIso] = rawDay
             }
             recomputeWorkoutAndDayStrain(dateIso: targetIso, mutatedWorkoutId: current.id)
@@ -987,6 +1018,10 @@ extension ImprovingStore {
         if merged.distanceKm == nil { merged.distanceKm = existing.distanceKm }
         if merged.elevationM == nil { merged.elevationM = existing.elevationM }
         if merged.hrRecovery1MinBpm == nil { merged.hrRecovery1MinBpm = existing.hrRecovery1MinBpm }
+        if merged.hrRecovery2MinBpm == nil { merged.hrRecovery2MinBpm = existing.hrRecovery2MinBpm }
+        if merged.hrRecoveryPeakHrBpm == nil { merged.hrRecoveryPeakHrBpm = existing.hrRecoveryPeakHrBpm }
+        if merged.hrRecoveryAfter1MinBpm == nil { merged.hrRecoveryAfter1MinBpm = existing.hrRecoveryAfter1MinBpm }
+        if merged.hrRecoveryPeakEpochSec == nil { merged.hrRecoveryPeakEpochSec = existing.hrRecoveryPeakEpochSec }
         return merged
     }
 
@@ -1307,9 +1342,13 @@ extension ImprovingStore {
                 hrSamples: hrPts,
                 routePoints: rPts,
                 splits: splitItems,
+                hrRecovery2MinBpm: w.hrRecovery2MinBpm,
                 avgGroundContactTimeMs: w.avgGroundContactTimeMs,
                 avgVerticalOscillationCm: w.avgVerticalOscillationCm,
-                avgStrideLengthM: w.avgStrideLengthM
+                avgStrideLengthM: w.avgStrideLengthM,
+                hrRecoveryPeakHrBpm: w.hrRecoveryPeakHrBpm,
+                hrRecoveryAfter1MinBpm: w.hrRecoveryAfter1MinBpm,
+                hrRecoveryPeakEpochSec: w.hrRecoveryPeakEpochSec
             )
             if let pRes = WhoopPhysiologyEngine.computePowerTssAndDecoupling(workout: wkItem, ftpW: nil, rhrBpm: rhrRef, maxHrBpm: maxHr) {
                 if pRes.tss > 0 { wkItem.powerTss = pRes.tss }
@@ -1418,7 +1457,17 @@ extension ImprovingStore {
             basalKcal: snap.basalCalories.flatMap { $0 > 100 ? Int($0.rounded()) : nil },
             daylightMinutes: snap.daylightMinutes,
             vo2MaxMlKgMin: snap.vo2Max.map { AppleHealthExportImporter.round1($0) },
-            hrRecoveryBpm: snap.hrRecoveryBpm.map { AppleHealthExportImporter.round1($0) },
+            hrRecoveryBpm: workouts
+                .compactMap({ wk -> (peak: Int, hrr: Double)? in
+                    guard let hrr = wk.hrRecovery1MinBpm, hrr >= 4.0 else { return nil }
+                    return (wk.hrRecoveryPeakHrBpm ?? wk.maxHrBpm ?? 0, hrr)
+                })
+                .max(by: { lhs, rhs in
+                    if abs(lhs.peak - rhs.peak) >= 2 { return lhs.peak < rhs.peak }
+                    return lhs.hrr < rhs.hrr
+                })
+                .map({ AppleHealthExportImporter.round1($0.hrr) })
+                ?? snap.hrRecoveryBpm.map { AppleHealthExportImporter.round1($0) },
             bodyWeightKg: snap.bodyWeightKg.map { AppleHealthExportImporter.round1($0) },
             bodyFatPct: snap.bodyFatPct.map { AppleHealthExportImporter.round1($0) },
             leanMassKg: snap.leanMassKg.map { AppleHealthExportImporter.round1($0) },
