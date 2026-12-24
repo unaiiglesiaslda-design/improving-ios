@@ -53,14 +53,17 @@ struct DiarioScreen: View {
         let visibleCustomHabits = store.customJournalHabits.filter { !store.isHabitHidden($0.id) }
 
         // Compute effective habit states ONCE per active item (reused by filter counts, section headers, and rows!)
-        var habitStatesById: [String: (state: JournalCheckState, isAuto: Bool)] = [:]
-        habitStatesById.reserveCapacity(activeItems.count + visibleCustomHabits.count)
-        for item in activeItems where !item.isMoodSpecial && !item.isHydrationSpecial {
-            habitStatesById[item.id] = store.effectiveJournalHabitState(id: item.id, for: selectedIso)
-        }
-        for custom in visibleCustomHabits {
-            habitStatesById[custom.id] = store.effectiveJournalHabitState(id: custom.id, for: selectedIso)
-        }
+        let habitStatesById: [String: (state: JournalCheckState, isAuto: Bool)] = {
+            var map: [String: (state: JournalCheckState, isAuto: Bool)] = [:]
+            map.reserveCapacity(activeItems.count + visibleCustomHabits.count)
+            for item in activeItems where !item.isMoodSpecial && !item.isHydrationSpecial {
+                map[item.id] = store.effectiveJournalHabitState(id: item.id, for: selectedIso)
+            }
+            for custom in visibleCustomHabits {
+                map[custom.id] = store.effectiveJournalHabitState(id: custom.id, for: selectedIso)
+            }
+            return map
+        }()
 
         let _ = calendarDayToken
         let cal = Calendar.current
@@ -359,7 +362,7 @@ struct DiarioScreen: View {
                                         }
                                         .buttonStyle(.plain)
                                     } else {
-                                        let eff = habitStatesById[item.id] ?? (.unset, false)
+                                        let eff = habitStatesById[item.id] ?? (state: .unset, isAuto: false)
                                         triStateRow(
                                             habitId: item.id,
                                             emoji: item.emoji,
@@ -415,7 +418,7 @@ struct DiarioScreen: View {
 
                             if !isCustomCollapsed {
                                 ForEach(filteredCustomHabits) { custom in
-                                    let eff = habitStatesById[custom.id] ?? (.unset, false)
+                                    let eff = habitStatesById[custom.id] ?? (state: .unset, isAuto: false)
                                     triStateRow(
                                         habitId: custom.id,
                                         emoji: custom.emoji,
