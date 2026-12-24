@@ -121,6 +121,7 @@ struct ImprovingApp: App {
                 if lockManager.isBiometricLockEnabled && lockManager.isLocked {
                     await lockManager.authenticateToUnlock()
                 }
+                await store.checkForAppUpdate(force: false)
             }
             .onOpenURL { url in
                 guard !lockManager.isLocked else { return }

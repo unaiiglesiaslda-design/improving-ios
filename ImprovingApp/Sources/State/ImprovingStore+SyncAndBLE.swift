@@ -141,7 +141,59 @@ extension ImprovingStore {
         if calendarSyncEnabled {
             await refreshCalendarContext(force: true)
         }
+        await checkForAppUpdate(force: true)
         try? await Task.sleep(nanoseconds: 450_000_000)
+    }
+
+    /// Checks the CI-published GitHub Release `version.json` (zero secrets, zero disk cache) and surfaces
+    /// an in-app `"Actualización disponible"` banner on `HoyScreen` whenever a newer TestFlight build exists.
+    func checkForAppUpdate(force: Bool = false) async {
+        let now = Date().timeIntervalSince1970
+        if !force && (now - lastAppUpdateCheckEpoch) < 900.0 { return }
+        guard !appUpdateCheckInProgress else { return }
+        appUpdateCheckInProgress = true
+        lastAppUpdateCheckEpoch = now
+        defer { appUpdateCheckInProgress = false }
+
+        let installed = AppUpdateChecker.installedVersionAndBuild()
+        guard let manifest = await AppUpdateChecker.fetchLatestManifest() else {
+            if force {
+                lastAppUpdateStatusLabel = "v\(installed.version) (Build \(installed.build)) · Sin conexión o sin release"
+            }
+            return
+        }
+
+        if AppUpdateChecker.isRemoteNewer(
+            remoteVersion: manifest.version,
+            remoteBuild: manifest.build,
+            installedVersion: installed.version,
+            installedBuild: installed.build
+        ) {
+            availableAppUpdate = manifest
+            lastAppUpdateStatusLabel = "Nueva v\(manifest.version) (Build \(manifest.build)) lista en TestFlight"
+        } else {
+            availableAppUpdate = nil
+            lastAppUpdateStatusLabel = "v\(installed.version) (Build \(installed.build)) · Al día ✓"
+        }
+    }
+
+    func dismissAvailableAppUpdate() {
+        guard let key = availableAppUpdate?.releaseKey else { return }
+        dismissedAppUpdateKey = key
+        if customPersistenceURL == nil {
+            UserDefaults.standard.set(key, forKey: "improving_dismissed_app_update_key_v1")
+        }
+    }
+
+    func openTestFlightForUpdate() {
+        #if os(iOS)
+        let primaryURL = AppUpdateChecker.resolvedSafeUpdateURL(from: availableAppUpdate?.testflightUrl)
+        UIApplication.shared.open(primaryURL, options: [:]) { opened in
+            if !opened {
+                UIApplication.shared.open(AppUpdateChecker.testFlightWebFallbackURL, options: [:], completionHandler: nil)
+            }
+        }
+        #endif
     }
 
     /// Called whenever the app enters `.background` (or wakes silently in background for BLE).
@@ -219,6 +271,7 @@ extension ImprovingStore {
         if calendarSyncEnabled {
             Task { await self.refreshCalendarContext(force: false) }
         }
+        Task { await self.checkForAppUpdate(force: false) }
         #else
         evaluateAutoSensorFusionModeIfNeeded(force: true)
         #endif

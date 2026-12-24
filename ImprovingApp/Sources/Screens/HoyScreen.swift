@@ -269,6 +269,24 @@ struct HoyScreen: View {
                     store.openLiveWorkout()
                 }
 
+                // Aviso directo de nueva actualización disponible en TestFlight
+                if let appUpdate = store.visibleAppUpdateBanner {
+                    AppUpdateAvailableHomeCard(
+                        manifest: appUpdate,
+                        onUpdate: {
+                            AppHaptics.selection()
+                            store.openTestFlightForUpdate()
+                        },
+                        onDismiss: {
+                            AppHaptics.selection()
+                            withAnimation(.easeOut(duration: 0.20)) {
+                                store.dismissAvailableAppUpdate()
+                            }
+                        }
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+
                 // Clean HealthKit connection CTA when no real data has been synced yet (strict zero-fabrication!)
                 if !store.hasImportedOrPairedRealData && store.realHistory.isEmpty {
                     Button { onNavigate(.dispositivos) } label: {
@@ -1737,5 +1755,101 @@ private struct HelioLiveHeaderPill: View {
                 startHeartPulse(for: newBucket)
             }
         }
+    }
+}
+
+/// Clean in-app TestFlight update notification card displayed directly at the top of `HoyScreen`.
+private struct AppUpdateAvailableHomeCard: View {
+    let manifest: AppUpdateManifest
+    let onUpdate: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        BevelCard(cornerRadius: 20) {
+            HStack(alignment: .center, spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(
+                            LinearGradient(
+                                colors: [BevelColors.skyBlue, BevelColors.indigoEnd],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 38, height: 38)
+                    Image(systemName: "arrow.down.app.fill")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundColor(.white)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text("Actualización disponible")
+                            .font(ImprovingFont.cardTitle(14.5))
+                            .foregroundColor(BevelColors.textPrimary)
+                        Text("v\(manifest.version)")
+                            .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(BevelColors.skyBlue)
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(BevelColors.skyBlue.opacity(0.16)))
+                    }
+                    if let notes = manifest.notes, !notes.isEmpty {
+                        Text(notes)
+                            .font(ImprovingFont.caption(11.5))
+                            .foregroundColor(BevelColors.textSecondary)
+                            .lineLimit(2)
+                    }
+                    Text(
+                        manifest.isLikelyProcessingInTestFlight
+                        ? "Build #\(manifest.build) · Recién subida (puede tardar 2–3 min en TestFlight)"
+                        : "Build #\(manifest.build) · Lista en TestFlight"
+                    )
+                    .font(ImprovingFont.caption(10.5))
+                    .monospacedDigit()
+                    .foregroundColor(BevelColors.textMuted)
+                }
+
+                Spacer(minLength: 4)
+
+                VStack(alignment: .trailing, spacing: 6) {
+                    Button(action: onDismiss) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(BevelColors.textMuted)
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(BevelColors.cardSubtle))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Descartar aviso de actualización")
+
+                    Button(action: onUpdate) {
+                        Text("Actualizar")
+                            .font(ImprovingFont.caption(12))
+                            .fontWeight(.bold)
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(
+                                Capsule().fill(
+                                    LinearGradient(
+                                        colors: [BevelColors.skyBlue, BevelColors.indigoEnd],
+                                        startPoint: .leading,
+                                        endPoint: .trailing
+                                    )
+                                )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(14)
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(BevelColors.skyBlue.opacity(0.32), lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
     }
 }

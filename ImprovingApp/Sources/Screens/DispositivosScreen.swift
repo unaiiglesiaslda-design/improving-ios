@@ -349,6 +349,29 @@ struct DispositivosScreen: View {
             ) {
                 onNavigate(.settingsDataStorage)
             }
+
+            Divider().background(BevelColors.divider).padding(.leading, 52)
+
+            let installed = AppUpdateChecker.installedVersionAndBuild()
+            let pendingUpd = store.availableAppUpdate
+            SettingsMenuRowView(
+                icon: pendingUpd != nil ? "arrow.down.app.fill" : "checkmark.seal.fill",
+                iconColor: pendingUpd != nil ? BevelColors.skyBlue : BevelColors.textSecondary,
+                title: pendingUpd != nil ? "Actualización disponible (v\(pendingUpd!.version))" : "Actualizaciones de Improving",
+                subtitle: pendingUpd != nil
+                    ? "Instalada v\(installed.version) (#\(installed.build)) · Toca para abrir TestFlight"
+                    : (store.appUpdateCheckInProgress
+                        ? "Comprobando última build…"
+                        : (store.lastAppUpdateStatusLabel ?? "v\(installed.version) (Build \(installed.build)) · Toca para comprobar")),
+                badge: pendingUpd != nil ? "Nueva" : nil,
+                badgeColor: BevelColors.skyBlue
+            ) {
+                if pendingUpd != nil {
+                    store.openTestFlightForUpdate()
+                } else {
+                    Task { await store.checkForAppUpdate(force: true) }
+                }
+            }
         }
     }
 

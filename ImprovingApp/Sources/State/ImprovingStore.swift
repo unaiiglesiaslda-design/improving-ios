@@ -911,6 +911,16 @@ final class ImprovingStore {
     var hideAiMessages: Bool = false
     var biometricAppLockEnabled: Bool = false
     var privacyBlurOnBackgroundEnabled: Bool = true
+    var availableAppUpdate: AppUpdateManifest? = nil
+    var appUpdateCheckInProgress: Bool = false
+    var lastAppUpdateStatusLabel: String? = nil
+    @ObservationIgnored var lastAppUpdateCheckEpoch: TimeInterval = 0
+    var dismissedAppUpdateKey: String = UserDefaults.standard.string(forKey: "improving_dismissed_app_update_key_v1") ?? ""
+
+    var visibleAppUpdateBanner: AppUpdateManifest? {
+        guard let upd = availableAppUpdate, upd.releaseKey != dismissedAppUpdateKey else { return nil }
+        return upd
+    }
 
     var isAIEnabled: Bool {
         coachAIEngine != .disabled

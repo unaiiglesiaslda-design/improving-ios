@@ -1,7 +1,7 @@
 name: iOS TestFlight Release
 
 permissions:
-  contents: read
+  contents: write
 
 on:
   push:
@@ -340,6 +340,55 @@ jobs:
             --apiKey "$ASC_KEY_ID" \
             --apiIssuer "$ASC_ISSUER_ID" \
             --show-progress
+
+      - name: Publish In-App Update Feed (version.json)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.upload_to_testflight }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_SUBJECT: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          export BUILD_NUM="${RESOLVED_BUILD_NUM:-$((100 + GITHUB_RUN_NUMBER))}"
+          export RESOLVED_VER=$(python3 -c 'import re; t=open("project.yml").read(); m=re.search(r"MARKETING_VERSION:\s*\"?([^\s\"]+)\"?", t); print(m.group(1) if m else "1.0.0")')
+          if [ -z "${COMMIT_SUBJECT:-}" ]; then
+            export COMMIT_SUBJECT="$(git log -1 --pretty=%s 2>/dev/null || true)"
+          fi
+          python3 - <<'PY'
+          import json, os, re, time
+
+          ver = os.environ.get("RESOLVED_VER", "").strip()
+          build_str = os.environ.get("BUILD_NUM", "1").strip()
+          raw_msg = (os.environ.get("COMMIT_SUBJECT", "") or "").splitlines()[0].strip() if os.environ.get("COMMIT_SUBJECT") else ""
+          clean_msg = re.sub(r'^[a-zA-Z]+(?:\([^)]*\))?:\s*', '', raw_msg).strip()
+          clean_msg = re.sub(r'\s*\(v\d+\.\d+(?:\.\d+)?\)\s*$', '', clean_msg).strip()
+          if not clean_msg:
+              clean_msg = "Mejoras de rendimiento, precisión y correcciones."
+          if len(clean_msg) > 140:
+              clean_msg = clean_msg[:137].rstrip() + "…"
+
+          payload = {
+              "version": ver,
+              "build": int(build_str),
+              "notes": clean_msg,
+              "publishedAtEpoch": int(time.time()),
+              "testflightUrl": "itms-beta://"
+          }
+          os.makedirs("build", exist_ok=True)
+          with open("build/version.json", "w", encoding="utf-8") as f:
+              json.dump(payload, f, ensure_ascii=False, indent=2)
+          print("Generated build/version.json:", payload)
+          PY
+          TAG="v${RESOLVED_VER}-b${BUILD_NUM}"
+          NOTES_LINE=$(python3 -c 'import json; print(json.load(open("build/version.json"))["notes"])')
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" build/version.json --clobber
+          else
+            gh release create "$TAG" build/version.json \
+              --title "Improving v${RESOLVED_VER} (Build ${BUILD_NUM})" \
+              --notes "${NOTES_LINE}" \
+              --latest
+          fi
 
       - name: Upload Signed IPA Artifact
         uses: actions/upload-artifact@v4

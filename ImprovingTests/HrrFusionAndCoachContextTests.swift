@@ -354,4 +354,24 @@ final class HrrFusionAndCoachContextTests: XCTestCase {
         XCTAssertEqual(rec.windowRangeText, "09:19–09:39")
         XCTAssertEqual(rec.nowText, "01:12")
     }
+
+    // MARK: - 6. In-App TestFlight Update Checker (Semver, Build Fallback & Safe URL Allowlist)
+
+    func testAppUpdateCheckerSemverBuildComparisonAndSafeURLAllowlist() {
+        XCTAssertTrue(AppUpdateChecker.isRemoteNewer(remoteVersion: "1.12.2", remoteBuild: 205, installedVersion: "1.12.1", installedBuild: 204))
+        XCTAssertTrue(AppUpdateChecker.isRemoteNewer(remoteVersion: "1.12.10", remoteBuild: 210, installedVersion: "1.12.2", installedBuild: 205))
+        XCTAssertTrue(AppUpdateChecker.isRemoteNewer(remoteVersion: "1.12.2", remoteBuild: 206, installedVersion: "1.12.2", installedBuild: 205))
+        XCTAssertFalse(AppUpdateChecker.isRemoteNewer(remoteVersion: "1.12.2", remoteBuild: 205, installedVersion: "1.12.2", installedBuild: 205))
+        XCTAssertFalse(AppUpdateChecker.isRemoteNewer(remoteVersion: "1.12.1", remoteBuild: 999, installedVersion: "1.12.2", installedBuild: 205))
+        XCTAssertFalse(AppUpdateChecker.isRemoteNewer(remoteVersion: "bad.ver", remoteBuild: 300, installedVersion: "1.12.1", installedBuild: 200))
+
+        XCTAssertEqual(AppUpdateChecker.resolvedSafeUpdateURL(from: "itms-beta://").absoluteString, "itms-beta://")
+        XCTAssertEqual(
+            AppUpdateChecker.resolvedSafeUpdateURL(from: "https://testflight.apple.com/join/abc").absoluteString,
+            "https://testflight.apple.com/join/abc"
+        )
+        // Untrusted redirect / scheme must strictly fall back to itms-beta://
+        XCTAssertEqual(AppUpdateChecker.resolvedSafeUpdateURL(from: "https://evil.example/phish").absoluteString, "itms-beta://")
+        XCTAssertEqual(AppUpdateChecker.resolvedSafeUpdateURL(from: "javascript:alert(1)").absoluteString, "itms-beta://")
+    }
 }
