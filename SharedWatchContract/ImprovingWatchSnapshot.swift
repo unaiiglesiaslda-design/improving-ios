@@ -167,6 +167,40 @@ struct WatchSmartAlarmConfig: Codable, Equatable, Hashable, Sendable {
         effectiveWindowMinutes > 0 ? "\(windowStartTimeText)–\(targetTimeText)" : targetTimeText
     }
 
+    var sleepNeedFormattedText: String {
+        let h = sleepNeedMinutes / 60
+        let m = sleepNeedMinutes % 60
+        return String(format: "%dh %02dm", h, m)
+    }
+
+    /// Computes the recommended wake-up time when setting the "Necesidad de sueño" (`.sleepGoal`) alarm
+    /// at `referenceDate`, accounting for sleep onset latency (`latencyMinutes`, default 12 min) + `sleepNeedMinutes`.
+    func recommendedSleepNeedWakeTime(
+        from referenceDate: Date = Date(),
+        latencyMinutes: Int = 12,
+        calendar: Calendar = .current
+    ) -> (hour: Int, minute: Int, wakeDate: Date, timeText: String, windowRangeText: String, nowText: String) {
+        let safeLatency = min(max(latencyMinutes, 0), 45)
+        let totalOffsetSec = TimeInterval((sleepNeedMinutes + safeLatency) * 60)
+        let wakeDate = referenceDate.addingTimeInterval(totalOffsetSec)
+        let comps = calendar.dateComponents([.hour, .minute], from: wakeDate)
+        let h = comps.hour ?? targetHour
+        let m = comps.minute ?? targetMinute
+        let timeText = String(format: "%02d:%02d", h, m)
+        let win = effectiveWindowMinutes
+        let rangeText: String
+        if win > 0 {
+            let startTot = (((h * 60 + m - win) % 1440) + 1440) % 1440
+            let startStr = String(format: "%02d:%02d", startTot / 60, startTot % 60)
+            rangeText = "\(startStr)–\(timeText)"
+        } else {
+            rangeText = timeText
+        }
+        let nowComps = calendar.dateComponents([.hour, .minute], from: referenceDate)
+        let nowText = String(format: "%02d:%02d", nowComps.hour ?? 0, nowComps.minute ?? 0)
+        return (h, m, wakeDate, timeText, rangeText, nowText)
+    }
+
     /// Stable fingerprint so Watch and iPhone know whether the currently armed `WKExtendedRuntimeSession`
     /// matches the user's latest hour/window/mode configuration.
     var configSignature: String {

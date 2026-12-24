@@ -490,7 +490,17 @@ struct SettingsNotificationsScreen: View {
                         VStack(spacing: 8) {
                             Toggle(isOn: Binding(
                                 get: { store.smartAlarmEnabled },
-                                set: { store.setSmartAlarmEnabled($0, promptPermission: true) }
+                                set: { enabled in
+                                    if enabled && !store.smartAlarmEnabled && store.notificationSettings.smartAlarmMode == .sleepGoal {
+                                        let lat = min(max(store.circadianAndLatencySnapshot.estimatedLatencyMinutes ?? 12, 5), 30)
+                                        let rec = store.currentWatchAlarmConfig.recommendedSleepNeedWakeTime(from: Date(), latencyMinutes: lat)
+                                        var next = store.notificationSettings
+                                        next.smartAlarmHour = rec.hour
+                                        next.smartAlarmMinute = rec.minute
+                                        store.updateNotificationSettings(next, promptPermission: false)
+                                    }
+                                    store.setSmartAlarmEnabled(enabled, promptPermission: true)
+                                }
                             )) {
                                 Text("Alarma de despertar")
                                     .font(ImprovingFont.body(13.5))
@@ -518,6 +528,47 @@ struct SettingsNotificationsScreen: View {
                                         }
                                     ), displayedComponents: .hourAndMinute)
                                     .labelsHidden()
+                                }
+                                if store.notificationSettings.smartAlarmMode == .sleepGoal {
+                                    let lat = min(max(store.circadianAndLatencySnapshot.estimatedLatencyMinutes ?? 12, 5), 30)
+                                    let watchCfg = store.currentWatchAlarmConfig
+                                    TimelineView(.periodic(from: .now, by: 30)) { ctx in
+                                        let rec = watchCfg.recommendedSleepNeedWakeTime(from: ctx.date, latencyMinutes: lat)
+                                        let isApplied = (store.notificationSettings.smartAlarmHour == rec.hour && store.notificationSettings.smartAlarmMinute == rec.minute)
+                                        HStack(spacing: 8) {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text("Recomendada ahora (\(rec.nowText)): \(rec.timeText)")
+                                                    .font(ImprovingFont.caption(11.5))
+                                                    .fontWeight(.semibold)
+                                                    .monospacedDigit()
+                                                    .foregroundColor(BevelColors.periwinkleStart)
+                                                Text("Necesidad \(watchCfg.sleepNeedFormattedText) + \(lat) min · Ventana \(rec.windowRangeText)")
+                                                    .font(ImprovingFont.caption(10.5))
+                                                    .monospacedDigit()
+                                                    .foregroundColor(BevelColors.textMuted)
+                                            }
+                                            Spacer(minLength: 4)
+                                            Button {
+                                                AppHaptics.selection()
+                                                var cfg = store.notificationSettings
+                                                cfg.smartAlarmHour = rec.hour
+                                                cfg.smartAlarmMinute = rec.minute
+                                                store.updateNotificationSettings(cfg, promptPermission: store.smartAlarmEnabled || cfg.bedtimeReminderEnabled)
+                                            } label: {
+                                                Text(isApplied ? "Aplicada ✓" : "Usar \(rec.timeText)")
+                                                    .font(ImprovingFont.caption(11))
+                                                    .fontWeight(.bold)
+                                                    .monospacedDigit()
+                                                    .foregroundColor(isApplied ? BevelColors.greenPrimary : .white)
+                                                    .padding(.horizontal, 9)
+                                                    .padding(.vertical, 5)
+                                                    .background(Capsule().fill(isApplied ? BevelColors.greenPrimary.opacity(0.16) : BevelColors.indigoEnd))
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                        .padding(9)
+                                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.periwinkleStart.opacity(0.10)))
+                                    }
                                 }
                             }
                         }

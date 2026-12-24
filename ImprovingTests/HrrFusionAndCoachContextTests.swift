@@ -331,4 +331,27 @@ final class HrrFusionAndCoachContextTests: XCTestCase {
         let diarioRed = try XCTUnwrap(redObj["diario_hoy"] as? [String: Any])
         XCTAssertEqual(diarioRed["nota_del_dia"] as? String, "OMITIDA_POR_PRIVACIDAD")
     }
+
+    // MARK: - 5. Sleep-Need Smart Alarm Live Recommended Wake-Up Time
+
+    func testSleepNeedRecommendedWakeTimeMatchesBedtimeMomentAndNeed() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let bedtime = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 1, minute: 12)))
+
+        let cfg = WatchSmartAlarmConfig(
+            enabled: true,
+            targetHour: 7,
+            targetMinute: 30,
+            windowMinutes: 20,
+            mode: .sleepGoal,
+            sleepNeedMinutes: 495 // 8h 15m
+        )
+        let rec = cfg.recommendedSleepNeedWakeTime(from: bedtime, latencyMinutes: 12, calendar: cal)
+        XCTAssertEqual(rec.hour, 9)
+        XCTAssertEqual(rec.minute, 39)
+        XCTAssertEqual(rec.timeText, "09:39")
+        XCTAssertEqual(rec.windowRangeText, "09:19–09:39")
+        XCTAssertEqual(rec.nowText, "01:12")
+    }
 }

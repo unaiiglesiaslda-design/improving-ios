@@ -2564,7 +2564,7 @@ public final class HealthKitReader: ObservableObject {
     /// Anchors to the true peak HR reached during the workout (handling peak plateaus within 2 bpm)
     /// and measures the real 1-minute & 2-minute HR drop across workout + post-workout HR telemetry,
     /// making HRR completely independent of how late the user ends the workout!
-    public static func computePeakAnchoredHeartRateRecovery(
+    public nonisolated static func computePeakAnchoredHeartRateRecovery(
         workoutSamples: [TimedHealthSample],
         postWorkoutSamples: [TimedHealthSample] = [],
         workoutEndDate: Date? = nil,
@@ -2940,7 +2940,7 @@ public final class HealthKitReader: ObservableObject {
 
     /// Extrema-preserving min/max bucket downsampler: preserves first, last, exact global max/min,
     /// and per-bucket local peaks/valleys in strict chronological order so true peak HR (e.g. 174 bpm) is NEVER lost!
-    public static func downsampleTimedSamples(_ samples: [TimedHealthSample], maxPoints: Int) -> [TimedHealthSample] {
+    public nonisolated static func downsampleTimedSamples(_ samples: [TimedHealthSample], maxPoints: Int) -> [TimedHealthSample] {
         guard samples.count > maxPoints, maxPoints >= 4 else { return samples }
         let sorted = samples.sorted { $0.date < $1.date }
         let n = sorted.count

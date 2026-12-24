@@ -1456,7 +1456,17 @@ struct SleepNeedDetailScreen: View {
                 // Header + Master Toggle
                 Toggle(isOn: Binding(
                     get: { store.smartAlarmEnabled },
-                    set: { store.setSmartAlarmEnabled($0, promptPermission: true) }
+                    set: { enabled in
+                        if enabled && !store.smartAlarmEnabled && store.notificationSettings.smartAlarmMode == .sleepGoal {
+                            let lat = min(max(store.circadianAndLatencySnapshot.estimatedLatencyMinutes ?? 12, 5), 30)
+                            let rec = store.currentWatchAlarmConfig.recommendedSleepNeedWakeTime(from: Date(), latencyMinutes: lat)
+                            var next = store.notificationSettings
+                            next.smartAlarmHour = rec.hour
+                            next.smartAlarmMinute = rec.minute
+                            store.updateNotificationSettings(next, promptPermission: false)
+                        }
+                        store.setSmartAlarmEnabled(enabled, promptPermission: true)
+                    }
                 )) {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
@@ -1501,6 +1511,11 @@ struct SleepNeedDetailScreen: View {
 
                 // 3-Mode Selector (Bevel Light Sleep / WHOOP Sleep Goal / Exact Time)
                 smartAlarmModePicker(currentMode: cfg.smartAlarmMode)
+
+                // Live recommended wake-up time banner for "Meta / Necesidad de sueño" based on the exact moment it is being set!
+                if cfg.smartAlarmMode == .sleepGoal {
+                    sleepNeedRecommendedWakeBanner(watchCfg: watchCfg)
+                }
 
                 // Optimal Window Chips (watchOS 30-min WKExtendedRuntimeSession sweet spot)
                 if cfg.smartAlarmMode != .exactTime {
@@ -1641,6 +1656,16 @@ struct SleepNeedDetailScreen: View {
                         if mode != .exactTime && next.smartAlarmWindowMinutes == 0 {
                             next.smartAlarmWindowMinutes = 20
                         }
+                        if mode == .sleepGoal {
+                            let lat = min(max(store.circadianAndLatencySnapshot.estimatedLatencyMinutes ?? 12, 5), 30)
+                            let previewCfg = next.toWatchConfig(
+                                enabled: true,
+                                sleepNeedMinutes: store.tonightSleepNeedBreakdown.totalMin
+                            )
+                            let rec = previewCfg.recommendedSleepNeedWakeTime(from: Date(), latencyMinutes: lat)
+                            next.smartAlarmHour = rec.hour
+                            next.smartAlarmMinute = rec.minute
+                        }
                         store.updateNotificationSettings(next, promptPermission: store.smartAlarmEnabled)
                     } label: {
                         VStack(spacing: 3) {
@@ -1661,6 +1686,56 @@ struct SleepNeedDetailScreen: View {
             Text(currentMode.subtitle)
                 .font(ImprovingFont.caption(11.5))
                 .foregroundColor(BevelColors.textMuted)
+        }
+    }
+
+    private func sleepNeedRecommendedWakeBanner(watchCfg: WatchSmartAlarmConfig) -> some View {
+        let lat = min(max(store.circadianAndLatencySnapshot.estimatedLatencyMinutes ?? 12, 5), 30)
+        return TimelineView(.periodic(from: .now, by: 30)) { ctx in
+            let rec = watchCfg.recommendedSleepNeedWakeTime(from: ctx.date, latencyMinutes: lat)
+            let isMatching = (store.notificationSettings.smartAlarmHour == rec.hour && store.notificationSettings.smartAlarmMinute == rec.minute)
+            HStack(spacing: 10) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(BevelColors.periwinkleStart)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Despertar recomendado ahora (\(rec.nowText)): \(rec.timeText)")
+                        .font(ImprovingFont.caption(12.5))
+                        .fontWeight(.bold)
+                        .monospacedDigit()
+                        .foregroundColor(BevelColors.textPrimary)
+                    Text("Necesidad \(watchCfg.sleepNeedFormattedText) + \(lat) min para dormir · Ventana \(rec.windowRangeText)")
+                        .font(ImprovingFont.caption(11))
+                        .monospacedDigit()
+                        .foregroundColor(BevelColors.textSecondary)
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    AppHaptics.selection()
+                    var next = store.notificationSettings
+                    next.smartAlarmHour = rec.hour
+                    next.smartAlarmMinute = rec.minute
+                    store.updateNotificationSettings(next, promptPermission: store.smartAlarmEnabled)
+                } label: {
+                    Text(isMatching ? "Aplicada ✓" : "Usar \(rec.timeText)")
+                        .font(ImprovingFont.caption(11.5))
+                        .fontWeight(.bold)
+                        .monospacedDigit()
+                        .foregroundColor(isMatching ? BevelColors.greenPrimary : .white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            Capsule().fill(isMatching ? BevelColors.greenPrimary.opacity(0.16) : BevelColors.indigoEnd)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(11)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.periwinkleStart.opacity(0.10)))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(BevelColors.periwinkleStart.opacity(0.28), lineWidth: 1))
         }
     }
 

@@ -147,6 +147,38 @@ struct WatchSmartAlarmView: View {
             }
             .buttonStyle(.plain)
 
+            // Live recommended wake-up time pill when using "Nec. de sueño" (updates to current bedtime moment!)
+            if cfg.enabled && cfg.mode == .sleepGoal && !armed {
+                TimelineView(.periodic(from: .now, by: 30)) { ctx in
+                    let rec = cfg.recommendedSleepNeedWakeTime(from: ctx.date)
+                    let matches = (cfg.targetHour == rec.hour && cfg.targetMinute == rec.minute)
+                    Button {
+                        WKInterfaceDevice.current().play(.click)
+                        var updated = cfg
+                        updated.targetHour = rec.hour
+                        updated.targetMinute = rec.minute
+                        applyConfigUpdate(updated, rearmIfArmed: false)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: matches ? "checkmark.circle.fill" : "sparkles")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(matches ? WatchPalette.recoveryGreen : WatchPalette.sleepPeriwinkle)
+                            Text(matches ? "Rec. ahora: \(rec.timeText) ✓" : "Usar rec. \(rec.timeText) (\(cfg.sleepNeedFormattedText))")
+                                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(matches ? WatchPalette.recoveryGreen : WatchPalette.sleepPeriwinkle)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(WatchPalette.sleepPeriwinkle.opacity(0.14)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
             if armed, let target = alarmManager.armedState.targetWakeDate {
                 VStack(spacing: 6) {
                     HStack(spacing: 5) {
@@ -504,7 +536,8 @@ private struct WatchAlarmSettingsSheet: View {
         case .exactTime:
             return "La alarma sonará exactamente a las \(config.targetTimeText)."
         case .sleepGoal:
-            return "Te despertará al cumplir tu necesidad de sueño dentro de \(config.windowStartTimeText) - \(config.targetTimeText)."
+            let rec = config.recommendedSleepNeedWakeTime(from: Date())
+            return "Poniéndola ahora (\(rec.nowText)), despertar recomendado a las \(rec.timeText) (\(config.sleepNeedFormattedText) + 12 min). Ventana \(config.windowStartTimeText) - \(config.targetTimeText)."
         }
     }
 
@@ -532,6 +565,9 @@ private struct WatchAlarmSettingsSheet: View {
                             config.enabled = true
                             config.mode = .sleepGoal
                             if config.windowMinutes == 0 { config.windowMinutes = 30 }
+                            let rec = config.recommendedSleepNeedWakeTime(from: Date())
+                            config.targetHour = rec.hour
+                            config.targetMinute = rec.minute
                             emit()
                         }
                         rowDivider
