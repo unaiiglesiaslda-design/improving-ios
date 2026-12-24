@@ -323,7 +323,7 @@ struct NutricionScreen: View {
         let protPct = hasAnyMacro ? max(0, 100 - fatPct - carbsPct) : 0
 
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 18) {
+            LazyVStack(alignment: .leading, spacing: 16) {
                 // 1. Atmospheric Top Bar + Title + Date Selector + Ceramic Plate & Cutlery (Screenshot 2)
                 ZStack(alignment: .top) {
                     LinearGradient(
@@ -428,8 +428,9 @@ struct NutricionScreen: View {
                         .padding(.bottom, 4)
                     }
                 }
+                .padding(.bottom, 2)
 
-                VStack(alignment: .leading, spacing: 16) {
+                Group {
                     // 2. "Mis alimentos" Notebook-Bound Card (Exact Screenshot 2!)
                     Button { activeSheet = .myFoods } label: {
                         ZStack(alignment: .leading) {

@@ -530,11 +530,28 @@ enum AutonomicDeepInsightsEngine {
         let avgStepMin = spanMin / Double(max(rawSamples.count - 1, 1))
         let hasHighDensity = rawSamples.count >= 24 && avgStepMin <= 12.0
 
+        var winLo = 0
+        var winHi = 0
+        var localBuf: [Double] = []
+        localBuf.reserveCapacity(32)
+
         for i in rawSamples.indices {
             let s = rawSamples[i]
-            // Local rolling median within ±25 min
-            let localSlice = rawSamples.filter { abs($0.elapsedMin - s.elapsedMin) <= 25.0 }.map(\.hrBpm)
-            let localMed = WhoopPhysiologyEngine.robustMedian(localSlice) ?? sleepingMedianHr
+            // O(N) two-pointer sliding window within ±25 min on chronologically sorted `rawSamples`
+            let minElapsed = s.elapsedMin - 25.0
+            let maxElapsed = s.elapsedMin + 25.0
+            while winLo < rawSamples.count && rawSamples[winLo].elapsedMin < minElapsed {
+                winLo += 1
+            }
+            if winHi < winLo { winHi = winLo }
+            while winHi < rawSamples.count && rawSamples[winHi].elapsedMin <= maxElapsed {
+                winHi += 1
+            }
+            localBuf.removeAll(keepingCapacity: true)
+            for j in winLo..<winHi {
+                localBuf.append(rawSamples[j].hrBpm)
+            }
+            let localMed = WhoopPhysiologyEngine.robustMedian(localBuf) ?? sleepingMedianHr
 
             // Check if already marked awake in hypnogram
             let isMarkedAwake: Bool = {

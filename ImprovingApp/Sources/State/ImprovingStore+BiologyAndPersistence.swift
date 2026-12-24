@@ -212,6 +212,8 @@ extension ImprovingStore {
     }
 
     var longevityZoneProgress: LongevityZoneProgressSnapshot {
+        ensureDerivedCacheFresh(observing: [.biometrics, .fitness, .biology])
+        if let hit = cachedLongevityZoneProgress { return hit }
         let recent7 = trailingCalendarSummaries(days: 7)
         var z13 = 0
         var z45 = 0
@@ -230,7 +232,7 @@ extension ImprovingStore {
         let p2 = min(Double(z45) / 25.0, 1.0)
         let p3 = min(Double(strengthSessions) / 3.0, 1.0)
         let overall = Int(((p1 * 0.45 + p2 * 0.25 + p3 * 0.30) * 100.0).rounded())
-        return LongevityZoneProgressSnapshot(
+        let snap = LongevityZoneProgressSnapshot(
             weeklyZone1To3Minutes: z13,
             targetZone1To3Minutes: 150,
             weeklyZone4To5Minutes: z45,
@@ -240,14 +242,20 @@ extension ImprovingStore {
             weeklyStrengthMinutes: strengthMin,
             overallCompliancePct: overall
         )
+        cachedLongevityZoneProgress = snap
+        return snap
     }
 
     var circadianAndLatencySnapshot: CircadianAndLatencySnapshot {
+        ensureDerivedCacheFresh(observing: .biometrics)
+        if let hit = cachedCircadianAndLatency { return hit }
         let recent14 = trailingCalendarSummaries(days: 14).compactMap { $0.summary?.sleepSession }
-        return WhoopPhysiologyEngine.computeCircadianAndLatency(
+        let snap = WhoopPhysiologyEngine.computeCircadianAndLatency(
             currentDay: currentDaySummary,
             recentSessions: recent14
         )
+        cachedCircadianAndLatency = snap
+        return snap
     }
 
     /// WHOOP Healthspan-style Pace of Aging (0.3x ... 2.5x) comparing recent 30d vs prior 30d (days 31...60).
@@ -375,17 +383,20 @@ extension ImprovingStore {
     }
 
     var latestBiomarkersByName: [LabBiomarkerItem] {
+        ensureDerivedCacheFresh(observing: .biology)
+        if let hit = cachedLatestBiomarkers { return hit }
         let sortedReports = labReports.sorted { $0.dateIso > $1.dateIso }
         var seen = Set<String>()
         var result: [LabBiomarkerItem] = []
         for rep in sortedReports {
             for b in rep.biomarkers {
-                let key = b.name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+                let key = b.name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
                 if seen.insert(key).inserted {
                     result.append(b)
                 }
             }
         }
+        cachedLatestBiomarkers = result
         return result
     }
 

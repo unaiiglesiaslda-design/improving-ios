@@ -953,48 +953,67 @@ struct BioDotRangeSlider: View {
                     }
                     .frame(height: 30)
 
-                    GeometryReader { geo in
+                    Canvas { ctx, sz in
+                        let w = max(sz.width, 1)
                         let count = 34
                         let gap: CGFloat = 2.6
-                        let barW = max((geo.size.width - gap * CGFloat(count - 1)) / CGFloat(count), 2)
+                        let barW = max((w - gap * CGFloat(count - 1)) / CGFloat(count), 2)
                         let cursorIdx = min(max(Int((clampedFrac * Double(count - 1)).rounded()), 0), count - 1)
                         let startIdx = Int((fillStartFrac * Double(count - 1)).rounded())
                         let endIdx = Int((fillEndFrac * Double(count - 1)).rounded())
 
-                        HStack(spacing: gap) {
-                            ForEach(0..<count, id: \.self) { i in
-                                let isCursor = i == cursorIdx
-                                let inBand = i >= startIdx && i <= endIdx
-                                Capsule()
-                                    .fill(isCursor ? accentColor : (inBand ? accentColor.opacity(0.62) : BevelColors.chartTrackSubtle))
-                                    .frame(width: isCursor ? barW + 1.5 : barW, height: isCursor ? 18 : 9)
-                                    .shadow(color: isCursor ? accentColor.opacity(0.75) : .clear, radius: 4)
+                        var trackPath = Path()
+                        var bandPath = Path()
+                        var cursorPath = Path()
+                        let midY: CGFloat = 10.0
+
+                        for i in 0..<count {
+                            let isCursor = (i == cursorIdx)
+                            let bw = isCursor ? (barW + 1.5) : barW
+                            let bh: CGFloat = isCursor ? 18.0 : 9.0
+                            let x = CGFloat(i) * (barW + gap) - (isCursor ? 0.75 : 0)
+                            let rect = CGRect(x: x, y: midY - bh * 0.5, width: bw, height: bh)
+                            let r = bw * 0.5
+                            if isCursor {
+                                cursorPath.addRoundedRect(in: rect, cornerSize: CGSize(width: r, height: r))
+                            } else if i >= startIdx && i <= endIdx {
+                                bandPath.addRoundedRect(in: rect, cornerSize: CGSize(width: r, height: r))
+                            } else {
+                                trackPath.addRoundedRect(in: rect, cornerSize: CGSize(width: r, height: r))
                             }
                         }
-                        .frame(maxHeight: .infinity, alignment: .center)
+
+                        if !trackPath.isEmpty {
+                            ctx.fill(trackPath, with: .color(BevelColors.chartTrackSubtle))
+                        }
+                        if !bandPath.isEmpty {
+                            ctx.fill(bandPath, with: .color(accentColor.opacity(0.62)))
+                        }
+                        if !cursorPath.isEmpty {
+                            ctx.drawLayer { layer in
+                                layer.addFilter(.shadow(color: accentColor.opacity(0.75), radius: 4))
+                                layer.fill(cursorPath, with: .color(accentColor))
+                            }
+                        }
+
+                        if showMinMax {
+                            let segs = zoneSegments
+                            let stripY: CGFloat = 26.0
+                            let stripH: CGFloat = 3.5
+                            for (idx, seg) in segs.enumerated() {
+                                let x1 = CGFloat(seg.start) * w
+                                let segW = max(CGFloat(seg.end - seg.start) * w - (idx < segs.count - 1 ? 1.8 : 0), 2)
+                                let segRect = CGRect(x: x1, y: stripY, width: segW, height: stripH)
+                                ctx.fill(
+                                    Path(roundedRect: segRect, cornerRadius: stripH * 0.5),
+                                    with: .color(seg.color.opacity(0.88))
+                                )
+                            }
+                        }
                     }
-                    .frame(height: 20)
+                    .frame(height: showMinMax ? 30 : 20)
 
                     if showMinMax {
-                        // Slim 3-zone physiological scale strip right below the untouched 34-bar chart:
-                        // Malo (Rojo), Normal (Verde), Óptimo (Azul) aligned to this biomarker's real ranges!
-                        GeometryReader { geo in
-                            let w = max(geo.size.width, 1)
-                            let segs = zoneSegments
-                            ZStack(alignment: .leading) {
-                                ForEach(Array(segs.enumerated()), id: \.offset) { idx, seg in
-                                    let x1 = CGFloat(seg.start) * w
-                                    let segW = max(CGFloat(seg.end - seg.start) * w - (idx < segs.count - 1 ? 1.8 : 0), 2)
-                                    Capsule()
-                                        .fill(seg.color.opacity(0.88))
-                                        .frame(width: segW, height: 3.5)
-                                        .offset(x: x1)
-                                }
-                            }
-                        }
-                        .frame(height: 4)
-                        .padding(.top, 2)
-
                         HStack(spacing: 4) {
                             Text(minLabel)
                                 .font(ImprovingFont.caption(10.5))

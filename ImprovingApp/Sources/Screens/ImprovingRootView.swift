@@ -1,6 +1,108 @@
 import SwiftUI
 import UIKit
 
+// MARK: - Active Tab Visibility Environment Key (Pauses hidden .repeatForever animations on offscreen tabs)
+
+private struct IsTabActiveKey: EnvironmentKey {
+    static let defaultValue: Bool = true
+}
+
+extension EnvironmentValues {
+    var isTabActive: Bool {
+        get { self[IsTabActiveKey.self] }
+        set { self[IsTabActiveKey.self] = newValue }
+    }
+}
+
+/// Isolated observable state for the floating bottom bar & quick-actions sheet.
+/// Mutating `isCollapsed` on scroll or toggling `quickMenuOpen` ONLY re-renders the floating chrome —
+/// NEVER `ImprovingRootView` or any mounted tab screen!
+@MainActor
+@Observable
+final class BottomBarChromeState {
+    var isCollapsed: Bool = false
+    var quickMenuOpen: Bool = false
+}
+
+/// Isolated reference-type router for the 4 persistent tab `NavigationStack`s.
+/// Because each tab host holds only `(store, router, chrome)` reference identities and conforms to `Equatable`,
+/// switching `selectedTab` flips `.opacity`/`.zIndex` instantaneously with ZERO cross-tab `body` re-evaluations!
+@MainActor
+@Observable
+final class RootTabRouter {
+    var selectedTab: MainTab = .hoy
+    var mountedTabs: Set<MainTab> = [.hoy]
+    var hoyPath: [OverlayRoute] = []
+    var diarioPath: [OverlayRoute] = []
+    var fitnessPath: [OverlayRoute] = []
+    var biologiaPath: [OverlayRoute] = []
+    var trainingLoadTab: TrainingLoadTab = .cardio
+    var cardioRoute: CardioMetricRoute = .activitiesDuration
+
+    var activePath: [OverlayRoute] {
+        switch selectedTab {
+        case .hoy: return hoyPath
+        case .diario: return diarioPath
+        case .fitness: return fitnessPath
+        case .biologia: return biologiaPath
+        }
+    }
+
+    var currentOverlay: OverlayRoute { activePath.last ?? .none }
+
+    func setActivePath(_ routes: [OverlayRoute]) {
+        switch selectedTab {
+        case .hoy: hoyPath = routes
+        case .diario: diarioPath = routes
+        case .fitness: fitnessPath = routes
+        case .biologia: biologiaPath = routes
+        }
+    }
+
+    func selectTab(_ tab: MainTab, chrome: BottomBarChromeState, store: ImprovingStore) {
+        if !mountedTabs.contains(tab) {
+            mountedTabs.insert(tab)
+        }
+        if selectedTab == tab {
+            if !activePath.isEmpty {
+                setActivePath([])
+            }
+        } else {
+            selectedTab = tab
+        }
+        if chrome.quickMenuOpen { chrome.quickMenuOpen = false }
+        if chrome.isCollapsed { chrome.isCollapsed = false }
+        store.dismissMetricCalendar()
+    }
+
+    func push(_ route: OverlayRoute, chrome: BottomBarChromeState, store: ImprovingStore) {
+        if route == .askBevel && !store.isAIEnabled { return }
+        if chrome.quickMenuOpen { chrome.quickMenuOpen = false }
+        if chrome.isCollapsed { chrome.isCollapsed = false }
+        if activePath.last != route {
+            var next = activePath
+            next.append(route)
+            setActivePath(next)
+        }
+    }
+
+    func pop(chrome: BottomBarChromeState) {
+        if chrome.isCollapsed { chrome.isCollapsed = false }
+        var next = activePath
+        if !next.isEmpty {
+            next.removeLast()
+            setActivePath(next)
+        }
+    }
+
+    func stripAskBevelFromAllPaths() {
+        if hoyPath.contains(.askBevel) { hoyPath.removeAll { $0 == .askBevel } }
+        if diarioPath.contains(.askBevel) { diarioPath.removeAll { $0 == .askBevel } }
+        if fitnessPath.contains(.askBevel) { fitnessPath.removeAll { $0 == .askBevel } }
+        if biologiaPath.contains(.askBevel) { biologiaPath.removeAll { $0 == .askBevel } }
+    }
+}
+
 /// Enables native iOS interactive edge-swipe back gesture when custom screen headers hide the system nav bar.
 private struct InteractivePopGestureEnabler: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIViewController {
@@ -25,16 +127,8 @@ struct ImprovingRootView: View {
     @Environment(ImprovingStore.self) var store
     @ObservedObject private var themeSettings = ThemeSettings.shared
 
-    @State private var selectedTab: MainTab = .hoy
-    @State private var mountedTabs: Set<MainTab> = [.hoy]
-    @State private var hoyPath: [OverlayRoute] = []
-    @State private var diarioPath: [OverlayRoute] = []
-    @State private var fitnessPath: [OverlayRoute] = []
-    @State private var biologiaPath: [OverlayRoute] = []
-    @State private var quickMenuOpen: Bool = false
-    @State private var isBottomBarCollapsed: Bool = false
-    @State private var trainingLoadTab: TrainingLoadTab = .cardio
-    @State private var cardioRoute: CardioMetricRoute = .activitiesDuration
+    @State private var router = RootTabRouter()
+    @State private var chrome = BottomBarChromeState()
     @State private var showLaunchSplash: Bool = true
 
     // Quick Action 1-tap sheets (P7!)
@@ -42,17 +136,6 @@ struct ImprovingRootView: View {
     @State private var quickNoteDraft: String = ""
     @State private var showQuickScaleSheet: Bool = false
     @State private var showQuickWorkoutSheet: Bool = false
-
-    private var activePath: [OverlayRoute] {
-        switch selectedTab {
-        case .hoy: return hoyPath
-        case .diario: return diarioPath
-        case .fitness: return fitnessPath
-        case .biologia: return biologiaPath
-        }
-    }
-
-    private var currentOverlay: OverlayRoute { activePath.last ?? .none }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -73,208 +156,59 @@ struct ImprovingRootView: View {
                 .transition(.opacity)
             } else {
                 ZStack(alignment: .bottom) {
-                    // Per-tab native NavigationStacks kept alive to preserve scroll position & provide interactive swipe-back!
+                    // Per-tab persistent NavigationStacks wrapped in isolated Equatable hosts:
+                    // tapping any bottom tab flips visibility instantaneously without re-evaluating hidden tabs!
                     ZStack {
-                        NavigationStack(path: $hoyPath) {
-                            HoyScreen(
-                                store: store,
-                                onNavigate: { push($0) },
-                                onSelectHealthMetric: { kind in
-                                    store.selectedHealthMetric = kind
-                                    push(.healthMetricDetail)
-                                },
-                                onOpenWorkout: { w in
-                                    store.selectWorkout(w)
-                                    push(.workoutDetail)
-                                }
-                            )
-                            .toolbar(.hidden, for: .navigationBar)
-                            .navigationDestination(for: OverlayRoute.self) { route in
-                                overlayView(for: route)
-                                    .toolbar(.hidden, for: .navigationBar)
-                                    .background(InteractivePopGestureEnabler())
-                            }
+                        TabVisibilitySlot(tab: .hoy, router: router) {
+                            HoyTabHost(store: store, router: router, chrome: chrome)
+                                .equatable()
                         }
-                        .opacity(selectedTab == .hoy ? 1 : 0)
-                        .allowsHitTesting(selectedTab == .hoy)
-                        .zIndex(selectedTab == .hoy ? 1 : 0)
-
-                        if selectedTab == .diario || mountedTabs.contains(.diario) {
-                            NavigationStack(path: $diarioPath) {
-                                DiarioScreen(store: store, onNavigate: { push($0) })
-                                    .toolbar(.hidden, for: .navigationBar)
-                                    .navigationDestination(for: OverlayRoute.self) { route in
-                                        overlayView(for: route)
-                                            .toolbar(.hidden, for: .navigationBar)
-                                            .background(InteractivePopGestureEnabler())
-                                    }
-                            }
-                            .opacity(selectedTab == .diario ? 1 : 0)
-                            .allowsHitTesting(selectedTab == .diario)
-                            .zIndex(selectedTab == .diario ? 1 : 0)
+                        TabVisibilitySlot(tab: .diario, router: router) {
+                            DiarioTabHost(store: store, router: router, chrome: chrome)
+                                .equatable()
                         }
-
-                        if selectedTab == .fitness || mountedTabs.contains(.fitness) {
-                            NavigationStack(path: $fitnessPath) {
-                                FitnessScreen(
-                                    store: store,
-                                    onNavigate: { push($0) },
-                                    onOpenTrainingLoad: { t in
-                                        trainingLoadTab = t
-                                        push(.trainingLoad)
-                                    },
-                                    onOpenCardioMetric: { c in
-                                        cardioRoute = c
-                                        push(.cardioMetricDetail)
-                                    },
-                                    onOpenWorkout: { w in
-                                        store.selectWorkout(w)
-                                        push(.workoutDetail)
-                                    }
-                                )
-                                .toolbar(.hidden, for: .navigationBar)
-                                .navigationDestination(for: OverlayRoute.self) { route in
-                                    overlayView(for: route)
-                                        .toolbar(.hidden, for: .navigationBar)
-                                        .background(InteractivePopGestureEnabler())
-                                }
-                            }
-                            .opacity(selectedTab == .fitness ? 1 : 0)
-                            .allowsHitTesting(selectedTab == .fitness)
-                            .zIndex(selectedTab == .fitness ? 1 : 0)
+                        TabVisibilitySlot(tab: .fitness, router: router) {
+                            FitnessTabHost(store: store, router: router, chrome: chrome)
+                                .equatable()
                         }
-
-                        if selectedTab == .biologia || mountedTabs.contains(.biologia) {
-                            NavigationStack(path: $biologiaPath) {
-                                BiologiaScreen(
-                                    store: store,
-                                    onSelectHealthMetric: { kind in
-                                        store.selectedHealthMetric = kind
-                                        push(.healthMetricDetail)
-                                    },
-                                    onOpenBodyMetric: { bodyKind in
-                                        store.selectedBodyMetric = bodyKind
-                                        push(.bodyCompositionDetail)
-                                    },
-                                    onOpenVo2Max: {
-                                        cardioRoute = .vo2Max
-                                        push(.cardioMetricDetail)
-                                    },
-                                    onOpenCardioMetric: { c in
-                                        cardioRoute = c
-                                        push(.cardioMetricDetail)
-                                    },
-                                    onNavigate: { push($0) }
-                                )
-                                .toolbar(.hidden, for: .navigationBar)
-                                .navigationDestination(for: OverlayRoute.self) { route in
-                                    overlayView(for: route)
-                                        .toolbar(.hidden, for: .navigationBar)
-                                        .background(InteractivePopGestureEnabler())
-                                }
-                            }
-                            .opacity(selectedTab == .biologia ? 1 : 0)
-                            .allowsHitTesting(selectedTab == .biologia)
-                            .zIndex(selectedTab == .biologia ? 1 : 0)
+                        TabVisibilitySlot(tab: .biologia, router: router) {
+                            BiologiaTabHost(store: store, router: router, chrome: chrome)
+                                .equatable()
+                        }
+                    }
+                    .onVerticalScrollCollapse {
+                        if !chrome.quickMenuOpen && router.currentOverlay != .askBevel && !chrome.isCollapsed {
+                            chrome.isCollapsed = true
                         }
                     }
 
-                    if quickMenuOpen && currentOverlay != .askBevel {
-                        QuickActionsOverlaySheet(
-                            hydrationTodayMl: Int(store.totalHydrationTodayMl.rounded()),
-                            isAIEnabled: store.isAIEnabled,
-                            onDismiss: { quickMenuOpen = false },
-                            onCaptureFoodAI: {
-                                store.pendingNutritionLaunchMode = .camera
-                                push(.nutricion)
-                            },
-                            onScanBarcode: {
-                                store.pendingNutritionLaunchMode = .barcode
-                                push(.nutricion)
-                            },
-                            onDescribeFoodAI: {
-                                store.pendingNutritionLaunchMode = .standard
-                                push(.nutricion)
-                            },
-                            onAddWater250ml: {
-                                store.addNutrientAmount(key: "Hidratación", amount: 250)
-                            },
-                            onOpenAskBevel: {
-                                store.startNewCleanChat()
-                                push(.askBevel)
-                            },
-                            onQuickJournalNote: {
-                                quickMenuOpen = false
-                                quickNoteDraft = store.journalNote()
-                                showQuickNoteSheet = true
-                            },
-                            onLogScale: {
-                                quickMenuOpen = false
-                                showQuickScaleSheet = true
-                            },
-                            onLogWorkout: {
-                                quickMenuOpen = false
-                                showQuickWorkoutSheet = true
-                            },
-                            onOpenWeeklyReview: {
-                                push(.weeklyReview)
-                            },
-                            onOpenDevices: {
-                                push(.dispositivos)
-                            },
-                            onOpenLiveWorkout: {
-                                quickMenuOpen = false
-                                store.openLiveWorkout()
-                            }
-                        )
-                        .zIndex(15)
-                    }
+                    QuickActionsOverlayHost(
+                        store: store,
+                        router: router,
+                        chrome: chrome,
+                        onQuickJournalNote: {
+                            chrome.quickMenuOpen = false
+                            quickNoteDraft = store.journalNote()
+                            showQuickNoteSheet = true
+                        },
+                        onLogScale: {
+                            chrome.quickMenuOpen = false
+                            showQuickScaleSheet = true
+                        },
+                        onLogWorkout: {
+                            chrome.quickMenuOpen = false
+                            showQuickWorkoutSheet = true
+                        }
+                    )
+                    .zIndex(15)
 
-                    if currentOverlay == .none {
-                        FloatingPillBottomBar(
-                            selectedTab: selectedTab,
-                            visibleTabs: store.visibleTabs,
-                            isQuickMenuOpen: quickMenuOpen,
-                            isCollapsed: isBottomBarCollapsed,
-                            isAIEnabled: store.isAIEnabled,
-                            onSelectTab: { tab in
-                                isBottomBarCollapsed = false
-                                selectTab(tab)
-                            },
-                            onToggleQuickMenu: {
-                                isBottomBarCollapsed = false
-                                withAnimation { quickMenuOpen.toggle() }
-                            },
-                            onOpenAskBevel: {
-                                store.startNewCleanChat()
-                                push(.askBevel)
-                            },
-                            onExpand: {
-                                isBottomBarCollapsed = false
-                            }
-                        )
+                    FloatingPillBottomBarHost(store: store, router: router, chrome: chrome)
                         .zIndex(20)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-                }
-                .onVerticalScrollCollapse {
-                    if !quickMenuOpen && currentOverlay != .askBevel && !isBottomBarCollapsed {
-                        isBottomBarCollapsed = true
-                    }
                 }
             }
 
-            if let calPresentation = store.metricCalendarPresentation {
-                AnchoredMetricCalendarOverlay(
-                    store: store,
-                    presentation: calPresentation,
-                    onDismissFinished: {
-                        store.clearMetricCalendarPresentationIfMatching(calPresentation.id)
-                    }
-                )
-                .id(calPresentation.id)
+            MetricCalendarOverlayHost(store: store)
                 .zIndex(40)
-            }
 
             if showLaunchSplash {
                 LaunchMotionGraphicOverlay(isOnboardingNext: !store.userProfile.onboardingCompleted) {
@@ -286,7 +220,13 @@ struct ImprovingRootView: View {
             }
         }
         .preferredColorScheme(themeSettings.isDarkMode ? .dark : .light)
-        .animation(.easeInOut(duration: 0.25), value: currentOverlay)
+        .task {
+            // Silently warm heavy pure-data caches (BioAge, LatestBiometrics, MuscleRecovery) while launch splash runs
+            // so the very first tap on Diario, Fitness, or Biología renders instantaneously!
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled else { return }
+            store.prewarmTabDataCachesIfNeeded()
+        }
         .onAppear {
             if let req = store.pendingDeepLinkRoute {
                 handlePendingDeepLink(req)
@@ -301,16 +241,9 @@ struct ImprovingRootView: View {
             guard let req else { return }
             handlePendingDeepLink(req)
         }
-        .onChange(of: selectedTab) { _, newTab in
-            mountedTabs.insert(newTab)
-            store.dismissMetricCalendar()
-        }
         .onChange(of: store.coachAIEngine) { _, newEngine in
             if newEngine == .disabled {
-                hoyPath.removeAll { $0 == .askBevel }
-                diarioPath.removeAll { $0 == .askBevel }
-                fitnessPath.removeAll { $0 == .askBevel }
-                biologiaPath.removeAll { $0 == .askBevel }
+                router.stripAskBevelFromAllPaths()
             }
         }
         .sheet(isPresented: $showQuickNoteSheet) {
@@ -329,7 +262,7 @@ struct ImprovingRootView: View {
                         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
                     Button {
                         store.setJournalNote(quickNoteDraft)
-                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                        AppHaptics.success()
                         showQuickNoteSheet = false
                     } label: {
                         Text("Guardar nota del día")
@@ -373,8 +306,364 @@ struct ImprovingRootView: View {
         }
     }
 
-    @ViewBuilder
-    private func overlayView(for route: OverlayRoute) -> some View {
+    private func handlePendingDeepLink(_ req: DeepLinkRequest) {
+        LocalNotificationManager.shared.clearPendingLaunchRoute()
+        showLaunchSplash = false
+        chrome.quickMenuOpen = false
+        chrome.isCollapsed = false
+        showQuickNoteSheet = false
+        showQuickScaleSheet = false
+        showQuickWorkoutSheet = false
+        store.pendingLaunchRoutine = nil
+
+        switch req.destination {
+        case .hoy:
+            if let iso = req.dateIso { store.selectDate(iso: iso) } else { store.selectDayOffset(0) }
+            router.selectedTab = .hoy
+            router.mountedTabs.insert(.hoy)
+            router.hoyPath = []
+        case .diario:
+            if let iso = req.dateIso { store.selectDate(iso: iso) } else { store.selectDayOffset(0) }
+            router.selectedTab = .diario
+            router.mountedTabs.insert(.diario)
+            router.diarioPath = []
+        case .fitness:
+            router.selectedTab = .fitness
+            router.mountedTabs.insert(.fitness)
+            router.fitnessPath = []
+        case .biologia:
+            router.selectedTab = .biologia
+            router.mountedTabs.insert(.biologia)
+            router.biologiaPath = []
+        case .nutricion:
+            if let iso = req.dateIso { store.selectDate(iso: iso) } else { store.selectDayOffset(0) }
+            router.selectedTab = .hoy
+            router.mountedTabs.insert(.hoy)
+            router.hoyPath = [.nutricion]
+        case .sueno:
+            if let iso = req.dateIso { store.selectDate(iso: iso) } else { store.selectDayOffset(0) }
+            router.selectedTab = .hoy
+            router.mountedTabs.insert(.hoy)
+            router.hoyPath = [.suenoDetail]
+        case .esfuerzo:
+            if let iso = req.dateIso { store.selectDate(iso: iso) } else { store.selectDayOffset(0) }
+            router.selectedTab = .hoy
+            router.mountedTabs.insert(.hoy)
+            router.hoyPath = [.esfuerzo]
+        case .workoutDetail:
+            router.selectedTab = .hoy
+            router.mountedTabs.insert(.hoy)
+            if let wid = req.workoutId,
+               store.selectWorkoutById(wid, preferredDateIso: req.dateIso) {
+                router.hoyPath = [.esfuerzo, .workoutDetail]
+            } else {
+                if let iso = req.dateIso { store.selectDate(iso: iso) } else { store.selectDayOffset(0) }
+                router.hoyPath = [.esfuerzo]
+            }
+        case .liveWorkout:
+            store.openLiveWorkout()
+        case .dispositivos:
+            router.setActivePath([.dispositivos])
+        case .askBevel:
+            if store.isAIEnabled {
+                router.setActivePath([.askBevel])
+            }
+        }
+        store.pendingDeepLinkRoute = nil
+    }
+}
+
+// MARK: - Isolated Per-Tab Visibility Slot & Equatable Tab Hosts (Zero Cross-Tab Re-Evaluation!)
+
+private struct TabVisibilitySlot<Content: View>: View {
+    let tab: MainTab
+    var router: RootTabRouter
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let isSelected = (router.selectedTab == tab)
+        let isMounted = isSelected || router.mountedTabs.contains(tab)
+        if isMounted {
+            content()
+                .opacity(isSelected ? 1 : 0)
+                .allowsHitTesting(isSelected)
+                .zIndex(isSelected ? 1 : 0)
+                .environment(\.isTabActive, isSelected)
+        }
+    }
+}
+
+private struct HoyTabHost: View, Equatable {
+    let store: ImprovingStore
+    let router: RootTabRouter
+    let chrome: BottomBarChromeState
+
+    static func == (lhs: HoyTabHost, rhs: HoyTabHost) -> Bool {
+        lhs.store === rhs.store && lhs.router === rhs.router && lhs.chrome === rhs.chrome
+    }
+
+    var body: some View {
+        let pathBinding = Binding<[OverlayRoute]>(
+            get: { router.hoyPath },
+            set: { router.hoyPath = $0 }
+        )
+        NavigationStack(path: pathBinding) {
+            HoyScreen(
+                store: store,
+                onNavigate: { router.push($0, chrome: chrome, store: store) },
+                onSelectHealthMetric: { kind in
+                    store.selectedHealthMetric = kind
+                    router.push(.healthMetricDetail, chrome: chrome, store: store)
+                },
+                onOpenWorkout: { w in
+                    store.selectWorkout(w)
+                    router.push(.workoutDetail, chrome: chrome, store: store)
+                }
+            )
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: OverlayRoute.self) { route in
+                RootOverlayDestinationView(route: route, store: store, router: router, chrome: chrome)
+                    .toolbar(.hidden, for: .navigationBar)
+                    .background(InteractivePopGestureEnabler())
+            }
+        }
+    }
+}
+
+private struct DiarioTabHost: View, Equatable {
+    let store: ImprovingStore
+    let router: RootTabRouter
+    let chrome: BottomBarChromeState
+
+    static func == (lhs: DiarioTabHost, rhs: DiarioTabHost) -> Bool {
+        lhs.store === rhs.store && lhs.router === rhs.router && lhs.chrome === rhs.chrome
+    }
+
+    var body: some View {
+        let pathBinding = Binding<[OverlayRoute]>(
+            get: { router.diarioPath },
+            set: { router.diarioPath = $0 }
+        )
+        NavigationStack(path: pathBinding) {
+            DiarioScreen(store: store, onNavigate: { router.push($0, chrome: chrome, store: store) })
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(for: OverlayRoute.self) { route in
+                    RootOverlayDestinationView(route: route, store: store, router: router, chrome: chrome)
+                        .toolbar(.hidden, for: .navigationBar)
+                        .background(InteractivePopGestureEnabler())
+                }
+        }
+    }
+}
+
+private struct FitnessTabHost: View, Equatable {
+    let store: ImprovingStore
+    let router: RootTabRouter
+    let chrome: BottomBarChromeState
+
+    static func == (lhs: FitnessTabHost, rhs: FitnessTabHost) -> Bool {
+        lhs.store === rhs.store && lhs.router === rhs.router && lhs.chrome === rhs.chrome
+    }
+
+    var body: some View {
+        let pathBinding = Binding<[OverlayRoute]>(
+            get: { router.fitnessPath },
+            set: { router.fitnessPath = $0 }
+        )
+        NavigationStack(path: pathBinding) {
+            FitnessScreen(
+                store: store,
+                onNavigate: { router.push($0, chrome: chrome, store: store) },
+                onOpenTrainingLoad: { t in
+                    router.trainingLoadTab = t
+                    router.push(.trainingLoad, chrome: chrome, store: store)
+                },
+                onOpenCardioMetric: { c in
+                    router.cardioRoute = c
+                    router.push(.cardioMetricDetail, chrome: chrome, store: store)
+                },
+                onOpenWorkout: { w in
+                    store.selectWorkout(w)
+                    router.push(.workoutDetail, chrome: chrome, store: store)
+                }
+            )
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: OverlayRoute.self) { route in
+                RootOverlayDestinationView(route: route, store: store, router: router, chrome: chrome)
+                    .toolbar(.hidden, for: .navigationBar)
+                    .background(InteractivePopGestureEnabler())
+            }
+        }
+    }
+}
+
+private struct BiologiaTabHost: View, Equatable {
+    let store: ImprovingStore
+    let router: RootTabRouter
+    let chrome: BottomBarChromeState
+
+    static func == (lhs: BiologiaTabHost, rhs: BiologiaTabHost) -> Bool {
+        lhs.store === rhs.store && lhs.router === rhs.router && lhs.chrome === rhs.chrome
+    }
+
+    var body: some View {
+        let pathBinding = Binding<[OverlayRoute]>(
+            get: { router.biologiaPath },
+            set: { router.biologiaPath = $0 }
+        )
+        NavigationStack(path: pathBinding) {
+            BiologiaScreen(
+                store: store,
+                onSelectHealthMetric: { kind in
+                    store.selectedHealthMetric = kind
+                    router.push(.healthMetricDetail, chrome: chrome, store: store)
+                },
+                onOpenBodyMetric: { bodyKind in
+                    store.selectedBodyMetric = bodyKind
+                    router.push(.bodyCompositionDetail, chrome: chrome, store: store)
+                },
+                onOpenVo2Max: {
+                    router.cardioRoute = .vo2Max
+                    router.push(.cardioMetricDetail, chrome: chrome, store: store)
+                },
+                onOpenCardioMetric: { c in
+                    router.cardioRoute = c
+                    router.push(.cardioMetricDetail, chrome: chrome, store: store)
+                },
+                onNavigate: { router.push($0, chrome: chrome, store: store) }
+            )
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: OverlayRoute.self) { route in
+                RootOverlayDestinationView(route: route, store: store, router: router, chrome: chrome)
+                    .toolbar(.hidden, for: .navigationBar)
+                    .background(InteractivePopGestureEnabler())
+            }
+        }
+    }
+}
+
+// MARK: - Isolated Chrome & Overlay Hosts (Never Invalidate Mounted Tabs!)
+
+private struct FloatingPillBottomBarHost: View {
+    var store: ImprovingStore
+    var router: RootTabRouter
+    var chrome: BottomBarChromeState
+
+    var body: some View {
+        let overlay = router.currentOverlay
+        Group {
+            if overlay == .none {
+                FloatingPillBottomBar(
+                    selectedTab: router.selectedTab,
+                    visibleTabs: store.visibleTabs,
+                    isQuickMenuOpen: chrome.quickMenuOpen,
+                    isCollapsed: chrome.isCollapsed,
+                    isAIEnabled: store.isAIEnabled,
+                    onSelectTab: { tab in
+                        router.selectTab(tab, chrome: chrome, store: store)
+                    },
+                    onToggleQuickMenu: {
+                        chrome.isCollapsed = false
+                        withAnimation { chrome.quickMenuOpen.toggle() }
+                    },
+                    onOpenAskBevel: {
+                        store.startNewCleanChat()
+                        router.push(.askBevel, chrome: chrome, store: store)
+                    },
+                    onExpand: {
+                        chrome.isCollapsed = false
+                    }
+                )
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: overlay)
+    }
+}
+
+private struct QuickActionsOverlayHost: View {
+    var store: ImprovingStore
+    var router: RootTabRouter
+    var chrome: BottomBarChromeState
+    let onQuickJournalNote: () -> Void
+    let onLogScale: () -> Void
+    let onLogWorkout: () -> Void
+
+    var body: some View {
+        if chrome.quickMenuOpen && router.currentOverlay != .askBevel {
+            QuickActionsOverlaySheet(
+                hydrationTodayMl: Int(store.totalHydrationTodayMl.rounded()),
+                isAIEnabled: store.isAIEnabled,
+                onDismiss: { chrome.quickMenuOpen = false },
+                onCaptureFoodAI: {
+                    store.pendingNutritionLaunchMode = .camera
+                    router.push(.nutricion, chrome: chrome, store: store)
+                },
+                onScanBarcode: {
+                    store.pendingNutritionLaunchMode = .barcode
+                    router.push(.nutricion, chrome: chrome, store: store)
+                },
+                onDescribeFoodAI: {
+                    store.pendingNutritionLaunchMode = .standard
+                    router.push(.nutricion, chrome: chrome, store: store)
+                },
+                onAddWater250ml: {
+                    store.addNutrientAmount(key: "Hidratación", amount: 250)
+                },
+                onOpenAskBevel: {
+                    store.startNewCleanChat()
+                    router.push(.askBevel, chrome: chrome, store: store)
+                },
+                onQuickJournalNote: onQuickJournalNote,
+                onLogScale: onLogScale,
+                onLogWorkout: onLogWorkout,
+                onOpenWeeklyReview: {
+                    router.push(.weeklyReview, chrome: chrome, store: store)
+                },
+                onOpenDevices: {
+                    router.push(.dispositivos, chrome: chrome, store: store)
+                },
+                onOpenLiveWorkout: {
+                    chrome.quickMenuOpen = false
+                    store.openLiveWorkout()
+                }
+            )
+        }
+    }
+}
+
+private struct MetricCalendarOverlayHost: View {
+    var store: ImprovingStore
+
+    var body: some View {
+        if let calPresentation = store.metricCalendarPresentation {
+            AnchoredMetricCalendarOverlay(
+                store: store,
+                presentation: calPresentation,
+                onDismissFinished: {
+                    store.clearMetricCalendarPresentationIfMatching(calPresentation.id)
+                }
+            )
+            .id(calPresentation.id)
+        }
+    }
+}
+
+private struct RootOverlayDestinationView: View {
+    let route: OverlayRoute
+    var store: ImprovingStore
+    var router: RootTabRouter
+    var chrome: BottomBarChromeState
+
+    private func push(_ r: OverlayRoute) {
+        router.push(r, chrome: chrome, store: store)
+    }
+
+    private func pop() {
+        router.pop(chrome: chrome)
+    }
+
+    var body: some View {
         switch route {
         case .none:
             EmptyView()
@@ -486,11 +775,11 @@ struct ImprovingRootView: View {
                 HealthMetricDetailScreen(store: store, onBack: { pop() })
             }
         case .trainingLoad:
-            TrainingLoadDetailScreen(store: store, initialTab: trainingLoadTab, onBack: { pop() })
+            TrainingLoadDetailScreen(store: store, initialTab: router.trainingLoadTab, onBack: { pop() })
         case .cardioMetricDetail:
             CardioMetricDetailScreen(
                 store: store,
-                route: cardioRoute,
+                route: router.cardioRoute,
                 onBack: { pop() },
                 onOpenWorkout: { w in
                     store.selectWorkout(w)
@@ -501,7 +790,7 @@ struct ImprovingRootView: View {
             if let workout = store.selectedWorkoutItem {
                 WorkoutDetailScreen(store: store, workout: workout, onBack: { pop() })
             } else {
-                CardioMetricDetailScreen(store: store, route: cardioRoute, onBack: { pop() })
+                CardioMetricDetailScreen(store: store, route: router.cardioRoute, onBack: { pop() })
             }
         case .bodyCompositionDetail:
             BodyCompositionDetailScreen(
@@ -532,7 +821,7 @@ struct ImprovingRootView: View {
                     push(.healthMetricDetail)
                 },
                 onOpenCardioMetric: { c in
-                    cardioRoute = c
+                    router.cardioRoute = c
                     push(.cardioMetricDetail)
                 },
                 onOpenBodyMetric: { b in
@@ -544,7 +833,7 @@ struct ImprovingRootView: View {
                     push(.nutrientDetail)
                 },
                 onSelectMainTab: { tab in
-                    selectTab(tab)
+                    router.selectTab(tab, chrome: chrome, store: store)
                 }
             )
         case .askBevel:
@@ -572,107 +861,9 @@ struct ImprovingRootView: View {
         case .settingsIntegrations:
             SettingsIntegrationsScreen(store: store, onBack: { pop() })
         case .settingsAppearance:
-            SettingsAppearanceScreen(store: store, onBack: { pop() }, onReturnToRoot: { setActivePath([]) })
+            SettingsAppearanceScreen(store: store, onBack: { pop() }, onReturnToRoot: { router.setActivePath([]) })
         case .settingsDataStorage:
             SettingsDataStorageScreen(store: store, onBack: { pop() })
-        }
-    }
-
-    private func handlePendingDeepLink(_ req: DeepLinkRequest) {
-        LocalNotificationManager.shared.clearPendingLaunchRoute()
-        showLaunchSplash = false
-        quickMenuOpen = false
-        isBottomBarCollapsed = false
-        showQuickNoteSheet = false
-        showQuickScaleSheet = false
-        showQuickWorkoutSheet = false
-        store.pendingLaunchRoutine = nil
-
-        switch req.destination {
-        case .hoy:
-            if let iso = req.dateIso { store.selectDate(iso: iso) } else { store.selectDayOffset(0) }
-            selectedTab = .hoy
-            hoyPath = []
-        case .diario:
-            if let iso = req.dateIso { store.selectDate(iso: iso) } else { store.selectDayOffset(0) }
-            selectedTab = .diario
-            diarioPath = []
-        case .fitness:
-            selectedTab = .fitness
-            fitnessPath = []
-        case .biologia:
-            selectedTab = .biologia
-            biologiaPath = []
-        case .nutricion:
-            if let iso = req.dateIso { store.selectDate(iso: iso) } else { store.selectDayOffset(0) }
-            selectedTab = .hoy
-            hoyPath = [.nutricion]
-        case .sueno:
-            if let iso = req.dateIso { store.selectDate(iso: iso) } else { store.selectDayOffset(0) }
-            selectedTab = .hoy
-            hoyPath = [.suenoDetail]
-        case .esfuerzo:
-            if let iso = req.dateIso { store.selectDate(iso: iso) } else { store.selectDayOffset(0) }
-            selectedTab = .hoy
-            hoyPath = [.esfuerzo]
-        case .workoutDetail:
-            selectedTab = .hoy
-            if let wid = req.workoutId,
-               store.selectWorkoutById(wid, preferredDateIso: req.dateIso) {
-                hoyPath = [.esfuerzo, .workoutDetail]
-            } else {
-                if let iso = req.dateIso { store.selectDate(iso: iso) } else { store.selectDayOffset(0) }
-                hoyPath = [.esfuerzo]
-            }
-        case .liveWorkout:
-            store.openLiveWorkout()
-        case .dispositivos:
-            setActivePath([.dispositivos])
-        case .askBevel:
-            if store.isAIEnabled {
-                setActivePath([.askBevel])
-            }
-        }
-        store.pendingDeepLinkRoute = nil
-    }
-
-    private func setActivePath(_ routes: [OverlayRoute]) {
-        switch selectedTab {
-        case .hoy: hoyPath = routes
-        case .diario: diarioPath = routes
-        case .fitness: fitnessPath = routes
-        case .biologia: biologiaPath = routes
-        }
-    }
-
-    private func selectTab(_ tab: MainTab) {
-        mountedTabs.insert(tab)
-        if selectedTab == tab {
-            setActivePath([])
-        } else {
-            selectedTab = tab
-        }
-        quickMenuOpen = false
-        isBottomBarCollapsed = false
-    }
-
-    private func push(_ route: OverlayRoute) {
-        if route == .askBevel && !store.isAIEnabled { return }
-        quickMenuOpen = false
-        isBottomBarCollapsed = false
-        if activePath.last != route {
-            var next = activePath
-            next.append(route)
-            setActivePath(next)
-        }
-    }
-
-    private func pop() {
-        isBottomBarCollapsed = false
-        var next = activePath
-        if !next.isEmpty {
-            next.removeLast()
-            setActivePath(next)
         }
     }
 }

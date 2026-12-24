@@ -119,17 +119,25 @@ extension ImprovingStore {
     }
 
     var activeJournalCatalogItems: [JournalCatalogItem] {
-        JournalCatalog.allItems.filter { isJournalCatalogItemActive($0) }
+        ensureDerivedCacheFresh(observing: .journal)
+        if let hit = cachedActiveJournalCatalogItems { return hit }
+        let items = JournalCatalog.allItems.filter { isJournalCatalogItemActive($0) }
+        cachedActiveJournalCatalogItems = items
+        return items
     }
 
     var allTrackableManualHabitIds: [String] {
+        ensureDerivedCacheFresh(observing: .journal)
+        if let hit = cachedAllTrackableManualHabitIds { return hit }
         let activeCatalogIds = activeJournalCatalogItems
             .filter { !$0.isMoodSpecial && !$0.isHydrationSpecial }
             .map(\.id)
         let activeCustomIds = customJournalHabits
             .filter { !hiddenJournalHabitIds.contains($0.id) }
             .map(\.id)
-        return activeCatalogIds + activeCustomIds
+        let ids = activeCatalogIds + activeCustomIds
+        cachedAllTrackableManualHabitIds = ids
+        return ids
     }
 
     var requiredManualCountForCompletion: Int {
@@ -1464,7 +1472,7 @@ extension ImprovingStore {
 
         for (dayIdx, iso) in sortedIsos.enumerated() {
             guard var day = history[iso] else { continue }
-            let curDate = isoFormatter.date(from: iso)
+            let curDate = AppFormatters.parseIsoDay(iso, calendar: cal)
             let dayStartEp: Int64? = curDate.map { Int64(cal.startOfDay(for: $0).timeIntervalSince1970) }
             let hasRealSleep = (day.sleepSession != nil) || ((day.asleepMinutes ?? 0) > 0)
             let nextSleepStartEp: Int64? = {
@@ -1517,7 +1525,8 @@ extension ImprovingStore {
             let kcalB = watchRawByDate[iso]?.activeKcalBuckets5m ?? [:]
             var motionB: [Int: Double] = [:]
             if let wc = whoopSensorCacheByDate[iso] {
-                for b in wc.sortedBins {
+                motionB.reserveCapacity(wc.binsByMinute.count)
+                for b in wc.binsByMinute.values {
                     if let m = b.motionDeltaG { motionB[min(max(b.minuteOfDay / 5, 0), 287)] = m }
                 }
             }

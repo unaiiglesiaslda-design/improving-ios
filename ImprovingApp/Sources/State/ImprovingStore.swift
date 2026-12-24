@@ -292,6 +292,7 @@ final class ImprovingStore {
     }
 
     func dismissMetricCalendar() {
+        guard metricCalendarPresentation != nil else { return }
         metricCalendarPresentation = nil
     }
 
@@ -403,7 +404,15 @@ final class ImprovingStore {
     var userProfile: UserPhysiologyProfile = ImprovingStore.makeDefaultUserProfile() {
         didSet {
             _biometricsGen &+= 1
-            if !isRestoringPersistedState { biometricsDomainRevision &+= 1 }
+            _fitnessGen &+= 1
+            _biologyGen &+= 1
+            _nutritionGen &+= 1
+            if !isRestoringPersistedState {
+                biometricsDomainRevision &+= 1
+                fitnessDomainRevision &+= 1
+                biologyDomainRevision &+= 1
+                nutritionDomainRevision &+= 1
+            }
         }
     }
     var dayOffset: Int = 0 {
@@ -470,8 +479,24 @@ final class ImprovingStore {
             }
         }
     }
-    var hiddenJournalHabitIds: Set<String> = []
-    var customJournalHabits: [CustomJournalHabit] = []
+    var hiddenJournalHabitIds: Set<String> = [] {
+        didSet {
+            _journalGen &+= 1
+            if !isRestoringPersistedState {
+                journalRevision &+= 1
+                journalDomainRevision &+= 1
+            }
+        }
+    }
+    var customJournalHabits: [CustomJournalHabit] = [] {
+        didSet {
+            _journalGen &+= 1
+            if !isRestoringPersistedState {
+                journalRevision &+= 1
+                journalDomainRevision &+= 1
+            }
+        }
+    }
     var journalNotesByDate: [String: String] = [:] {
         didSet {
             _journalGen &+= 1
@@ -777,8 +802,29 @@ final class ImprovingStore {
     @ObservationIgnored var lastBlePacketUiSyncAt: TimeInterval = 0
     @ObservationIgnored var inboxDebounceTask: Task<Void, Never>? = nil
 
-    // Revision-keyed derived metrics memoization cache (@ObservationIgnored: zero SwiftUI invalidation loops!)
-    @ObservationIgnored var derivedCacheFingerprint: String = ""
+    struct LatestBiometricsIndex {
+        var vo2MaxRecord: (value: Double, dateIso: String)? = nil
+        var hrRecoveryRecord: (value: Double, dateIso: String)? = nil
+        var bodyWeightKg: Double? = nil
+        var bodyFatPct: Double? = nil
+        var leanMassKg: Double? = nil
+        var bloodPressure: (sys: Int, dia: Int)? = nil
+        var earliestDateIso: String? = nil
+        var earliestPastDays: Int = 120
+    }
+
+    // Domain-partitioned derived metrics memoization caches (@ObservationIgnored: ZERO SwiftUI invalidation loops
+    // and ZERO cross-domain cache wipeouts from 10 s WHOOP BLE ticks or unrelated Diario/water taps!)
+    @ObservationIgnored var cachedBiometricsFp: String = ""
+    @ObservationIgnored var cachedFitnessFp: String = ""
+    @ObservationIgnored var cachedBiologyFp: String = ""
+    @ObservationIgnored var cachedNutritionFp: String = ""
+    @ObservationIgnored var cachedJournalFp: String = ""
+    @ObservationIgnored var cachedWhoopRawFp: String = ""
+    @ObservationIgnored var cachedGlobalFp: String = ""
+
+    @ObservationIgnored private var _selectedDateCache: (dayOffset: Int, tzSec: Int, todayEndRefSec: TimeInterval, date: Date, iso: String)? = nil
+
     @ObservationIgnored var cachedTrainingLoad: [String: TrainingLoadAnalysis] = [:]
     @ObservationIgnored var cachedEffortTargets: [String: (
         range: ClosedRange<Double>,
@@ -822,6 +868,32 @@ final class ImprovingStore {
     @ObservationIgnored var cachedPersonalizedNorms: PersonalizedPhysiologyNorms? = nil
     @ObservationIgnored var cachedPersonalizedNormsProfile: UserPhysiologyProfile? = nil
 
+    // High-frequency tab/detail screen caches (eliminates O(N log N) full-history sorts & redundant recomputes inside `body`!)
+    @ObservationIgnored var cachedLatestBiometrics: LatestBiometricsIndex? = nil
+    @ObservationIgnored var cachedSleepConsistency: Int?? = nil
+    @ObservationIgnored var cachedRealSleepScheduleLabels: (windDown: String, bedtime: String, wakeTime: String)?? = nil
+    @ObservationIgnored var cachedWorkoutTimelineOverlays: [TimelineWorkoutOverlay]? = nil
+    @ObservationIgnored var cachedCircadianAndLatency: CircadianAndLatencySnapshot? = nil
+    @ObservationIgnored var cachedLongevityZoneProgress: LongevityZoneProgressSnapshot? = nil
+    @ObservationIgnored var cachedLatestBiomarkers: [LabBiomarkerItem]? = nil
+    @ObservationIgnored var cachedMuscleGroupSnapshots: [MuscleGroupSnapshot]? = nil
+    @ObservationIgnored var cachedStrengthLogsByDate: [String: [StrengthLoggedSet]]? = nil
+    @ObservationIgnored var cachedExercisePerfSnapshots: [String: ExercisePerformanceSnapshot] = [:]
+    @ObservationIgnored var cachedDailyStrainBreakdownToday: DailyStrainBreakdown?? = nil
+    @ObservationIgnored var cachedEmpiricalAdaptiveTdee: EmpiricalTdeeResult?? = nil
+    @ObservationIgnored var cachedCalibratedMetabolic: (bmrKcal: Int, maintenanceKcal: Int, usedRealBasal: Bool)? = nil
+    @ObservationIgnored var cachedEffectiveNutritionGoals: (kcal: Int, fatG: Int, carbsG: Int, proteinG: Int)? = nil
+    @ObservationIgnored var cachedDailyMicronutrients: [MicronutrientDailySnapshot]? = nil
+    @ObservationIgnored var cachedCaffeineWindow: (bucket5m: Int, snapshot: CaffeineWindowTimelineSnapshot)? = nil
+    @ObservationIgnored var cachedUnifiedCausalInsights: [UnifiedCausalInsight]? = nil
+    @ObservationIgnored var cachedEffortTrends: [EffortTrendItem]? = nil
+    @ObservationIgnored var cachedRecoveryTrends: [EffortTrendItem]? = nil
+    @ObservationIgnored var cachedSleepTrends: [EffortTrendItem]? = nil
+    @ObservationIgnored var cachedStressTrends: [EffortTrendItem]? = nil
+    @ObservationIgnored var cachedActiveJournalCatalogItems: [JournalCatalogItem]? = nil
+    @ObservationIgnored var cachedAllTrackableManualHabitIds: [String]? = nil
+    @ObservationIgnored var cachedAiContextJson: (key: String, builtAt: TimeInterval, result: (json: String, highlights: [String]))? = nil
+
     var personalizedNorms: PersonalizedPhysiologyNorms {
         let prof = userProfile
         if let cached = cachedPersonalizedNorms, cachedPersonalizedNormsProfile == prof {
@@ -843,36 +915,100 @@ final class ImprovingStore {
         if domains.contains(.biology) { _ = biologyDomainRevision }
         if domains.contains(.weather) { _ = weatherDomainRevision }
 
-        // Build freshness fingerprint strictly from @ObservationIgnored mirrors (ZERO accidental cross-domain subscriptions!)
-        let fp = "\(_dataRevMirror)#\(_dayOffsetMirror)#\(_biometricsGen)#\(_fitnessGen)#\(_nutritionGen)#\(_journalGen)#\(_biologyGen)#\(_weatherGen)#\(whoopCacheRevision)#\(lastActiveCalendarDayIso)"
-        if derivedCacheFingerprint != fp {
-            derivedCacheFingerprint = fp
-            cachedTrainingLoad.removeAll(keepingCapacity: true)
-            cachedEffortTargets.removeAll(keepingCapacity: true)
-            cachedBioAge = nil
-            cachedWeeklyReviews.removeAll(keepingCapacity: true)
-            cachedJournalImpacts.removeAll(keepingCapacity: true)
+        // Domain-partitioned fingerprints strictly from @ObservationIgnored mirrors (ZERO cross-domain cache wipeouts!)
+        let bioFp = "\(_dayOffsetMirror)#\(_biometricsGen)#\(lastActiveCalendarDayIso)"
+        if cachedBiometricsFp != bioFp {
+            cachedBiometricsFp = bioFp
+            cachedTrailingSummaries.removeAll(keepingCapacity: true)
             cachedVitalBands.removeAll(keepingCapacity: true)
             cachedHealthMonitorAlerts.removeAll(keepingCapacity: true)
-            cachedOvertrainingAssessment = nil
-            cachedMorningBriefing = nil
-            cachedPersonalSensitivityTwin = nil
-            cachedProactiveImmunityRadar = nil
             cachedTodayConfidence = nil
             cachedRecoveryDrivers = nil
             cachedDynamicLthr = nil
             cachedRunningBiomechanics = nil
             cachedTonightSleepNeed = nil
-            cachedNocturnalHrMorphology.removeAll(keepingCapacity: true)
-            cachedMentalPhysicalStress.removeAll(keepingCapacity: true)
+            cachedLatestBiometrics = nil
+            cachedSleepConsistency = nil
+            cachedRealSleepScheduleLabels = nil
+            cachedWorkoutTimelineOverlays = nil
+            cachedCircadianAndLatency = nil
+            cachedRecoveryTrends = nil
+            cachedSleepTrends = nil
+            cachedStressTrends = nil
+        }
+
+        let fitFp = "\(bioFp)#\(_fitnessGen)"
+        if cachedFitnessFp != fitFp {
+            cachedFitnessFp = fitFp
+            cachedTrainingLoad.removeAll(keepingCapacity: true)
+            cachedOvertrainingAssessment = nil
             cachedHrvStability.removeAll(keepingCapacity: true)
-            cachedCircadianTwin.removeAll(keepingCapacity: true)
-            cachedStrapFitReports.removeAll(keepingCapacity: true)
+            cachedMuscleGroupSnapshots = nil
+            cachedStrengthLogsByDate = nil
+            cachedExercisePerfSnapshots.removeAll(keepingCapacity: true)
+            cachedDailyStrainBreakdownToday = nil
+            cachedEffortTrends = nil
+        }
+
+        let biologyFp = "\(bioFp)#\(_biologyGen)#\(_fitnessGen)"
+        if cachedBiologyFp != biologyFp {
+            cachedBiologyFp = biologyFp
+            cachedBioAge = nil
+            cachedPaceOfAging = nil
+            cachedLongevityZoneProgress = nil
+            cachedLatestBiomarkers = nil
+        }
+
+        let nutFp = "\(bioFp)#\(_nutritionGen)"
+        if cachedNutritionFp != nutFp {
+            cachedNutritionFp = nutFp
+            cachedEmpiricalAdaptiveTdee = nil
+            cachedCalibratedMetabolic = nil
+            cachedEffectiveNutritionGoals = nil
+            cachedDailyMicronutrients = nil
+            cachedCaffeineWindow = nil
+            cachedMuscleGroupSnapshots = nil
+        }
+
+        let jourFp = "\(bioFp)#\(_journalGen)#\(_nutritionGen)#\(_fitnessGen)"
+        if cachedJournalFp != jourFp {
+            cachedJournalFp = jourFp
             cachedManualCompletedCounts.removeAll(keepingCapacity: true)
             cachedAutoJournalStates.removeAll(keepingCapacity: true)
-            cachedPaceOfAging = nil
-            cachedTrailingSummaries.removeAll(keepingCapacity: true)
+            cachedJournalImpacts.removeAll(keepingCapacity: true)
+            cachedActiveJournalCatalogItems = nil
+            cachedAllTrackableManualHabitIds = nil
         }
+
+        let whoopFp = "\(bioFp)#\(whoopCacheRevision)"
+        if cachedWhoopRawFp != whoopFp {
+            cachedWhoopRawFp = whoopFp
+            cachedNocturnalHrMorphology.removeAll(keepingCapacity: true)
+            cachedMentalPhysicalStress.removeAll(keepingCapacity: true)
+            cachedCircadianTwin.removeAll(keepingCapacity: true)
+            cachedStrapFitReports.removeAll(keepingCapacity: true)
+        }
+
+        let globFp = "\(bioFp)#\(_fitnessGen)#\(_nutritionGen)#\(_journalGen)#\(_biologyGen)#\(_weatherGen)#\(_dataRevMirror)"
+        if cachedGlobalFp != globFp {
+            cachedGlobalFp = globFp
+            cachedEffortTargets.removeAll(keepingCapacity: true)
+            cachedWeeklyReviews.removeAll(keepingCapacity: true)
+            cachedMorningBriefing = nil
+            cachedPersonalSensitivityTwin = nil
+            cachedProactiveImmunityRadar = nil
+            cachedUnifiedCausalInsights = nil
+            cachedAiContextJson = nil
+        }
+    }
+
+    /// Pre-warms lightweight pure-data caches for Diario, Fitness, and Biología right after cold boot
+    /// so the very first bottom-tab tap renders instantaneously at 120 FPS with zero stutter.
+    func prewarmTabDataCachesIfNeeded() {
+        _ = latestBiometricsIndex
+        _ = muscleGroupSnapshots()
+        _ = biologicalAgeSnapshot()
+        _ = activeJournalCatalogItems
     }
 
     // Automatic Apple Shortcuts / Files Folder Bridge (Zero Paid Entitlements!)
@@ -1201,13 +1337,29 @@ final class ImprovingStore {
         realHistory
     }
 
+    private func resolveSelectedDatePair() -> (date: Date, iso: String) {
+        let off = dayOffset
+        let now = Date()
+        let nowRef = now.timeIntervalSinceReferenceDate
+        let tzSec = TimeZone.current.secondsFromGMT(for: now)
+        if let hit = _selectedDateCache, hit.dayOffset == off, hit.tzSec == tzSec, nowRef < hit.todayEndRefSec {
+            return (hit.date, hit.iso)
+        }
+        let cal = Calendar.current
+        let startToday = cal.startOfDay(for: now)
+        let nextMidnight = cal.date(byAdding: .day, value: 1, to: startToday) ?? startToday.addingTimeInterval(86400)
+        let dt = cal.date(byAdding: .day, value: -off, to: startToday) ?? startToday
+        let iso = AppFormatters.isoDayString(from: dt, calendar: cal)
+        _selectedDateCache = (off, tzSec, nextMidnight.timeIntervalSinceReferenceDate, dt, iso)
+        return (dt, iso)
+    }
+
     var selectedDate: Date {
-        let startToday = Calendar.current.startOfDay(for: Date())
-        return Calendar.current.date(byAdding: .day, value: -dayOffset, to: startToday) ?? startToday
+        resolveSelectedDatePair().date
     }
 
     var selectedDateIso: String {
-        isoFormatter.string(from: selectedDate)
+        resolveSelectedDatePair().iso
     }
 
     var currentDaySummary: RealBiometricDaySummary? {
@@ -1346,16 +1498,21 @@ final class ImprovingStore {
     }
 
     var dailyStrainBreakdownToday: DailyStrainBreakdown? {
-        guard let d = currentDaySummary else { return nil }
+        ensureDerivedCacheFresh(observing: [.biometrics, .fitness])
+        if let hit = cachedDailyStrainBreakdownToday { return hit }
+        guard let d = currentDaySummary else {
+            cachedDailyStrainBreakdownToday = .some(nil)
+            return nil
+        }
         var histBest1RM: [String: Double] = [:]
         for s in strengthLogs where s.completed && s.weightKg > 0 && s.reps > 0 {
             let k = s.exercise.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let e1rm = s.weightKg * (1.0 + Double(s.reps) / 30.0)
             if e1rm > (histBest1RM[k] ?? 0) { histBest1RM[k] = e1rm }
         }
-        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile)
+        let norms = personalizedNorms
         let rhrRef = d.restingHrBpm ?? norms.restingHrExpected
-        return WhoopPhysiologyEngine.computeBevelStrainBreakdown(
+        let res = WhoopPhysiologyEngine.computeBevelStrainBreakdown(
             profile: userProfile,
             rhrBpm: rhrRef,
             hrZoneMinutes: d.hrZoneMinutes,
@@ -1364,6 +1521,8 @@ final class ImprovingStore {
             historicalBest1RMByExercise: histBest1RM,
             observedPeakHrBpm: observedMaxHeartRateBpm
         )
+        cachedDailyStrainBreakdownToday = .some(res)
+        return res
     }
 
     var wristTempRelativeHistoryOnly: Bool {
@@ -1514,22 +1673,85 @@ final class ImprovingStore {
         return (avg, low, tip)
     }
 
+    /// Single-pass O(N) cached index of latest biometric values up to `selectedDateIso` + earliest available history date.
+    /// Eliminates 9–22+ redundant O(N log N) full-history sorts per screen render across Fitness, Biología, Hoy, Nutrición & AskBevel!
+    var latestBiometricsIndex: LatestBiometricsIndex {
+        ensureDerivedCacheFresh(observing: .biometrics)
+        if let hit = cachedLatestBiometrics { return hit }
+
+        let selIso = selectedDateIso
+        var idx = LatestBiometricsIndex()
+        var bestVo2Iso = ""
+        var bestHrrIso = ""
+        var bestWeightIso = ""
+        var bestFatIso = ""
+        var bestLeanIso = ""
+        var bestBpIso = ""
+        var minIso: String? = nil
+
+        for (iso, d) in activeHistory {
+            if minIso == nil || iso < minIso! { minIso = iso }
+            guard iso <= selIso else { continue }
+            if let v = d.vo2MaxMlKgMin, iso >= bestVo2Iso {
+                bestVo2Iso = iso
+                idx.vo2MaxRecord = (v, iso)
+            }
+            if let v = d.hrRecoveryBpm, iso >= bestHrrIso {
+                bestHrrIso = iso
+                idx.hrRecoveryRecord = (v, iso)
+            }
+            if let v = d.bodyWeightKg, iso >= bestWeightIso {
+                bestWeightIso = iso
+                idx.bodyWeightKg = v
+            }
+            if let v = d.bodyFatPct, iso >= bestFatIso {
+                bestFatIso = iso
+                idx.bodyFatPct = v
+            }
+            if let v = d.leanMassKg, iso >= bestLeanIso {
+                bestLeanIso = iso
+                idx.leanMassKg = v
+            }
+            if let s = d.systolicBp, let dia = d.diastolicBp, iso >= bestBpIso {
+                bestBpIso = iso
+                idx.bloodPressure = (s, dia)
+            }
+        }
+
+        idx.earliestDateIso = minIso
+        if let firstIso = minIso, let firstDt = AppFormatters.parseIsoDay(firstIso) {
+            let cal = Calendar.current
+            let diff = cal.dateComponents([.day], from: firstDt, to: cal.startOfDay(for: Date())).day ?? 0
+            idx.earliestPastDays = max(120, diff + 30)
+        } else {
+            idx.earliestPastDays = 120
+        }
+
+        cachedLatestBiometrics = idx
+        return idx
+    }
+
+    var earliestAvailablePastDays: Int {
+        latestBiometricsIndex.earliestPastDays
+    }
+
     var latestVo2MaxRecord: (value: Double, dateIso: String)? {
         if let today = currentDaySummary?.vo2MaxMlKgMin { return (today, selectedDateIso) }
-        return activeHistory.values
-            .filter { $0.dateIso <= selectedDateIso && $0.vo2MaxMlKgMin != nil }
-            .sorted { $0.dateIso < $1.dateIso }
-            .last
-            .flatMap { d in d.vo2MaxMlKgMin.map { ($0, d.dateIso) } }
+        return latestBiometricsIndex.vo2MaxRecord
     }
 
     var latestHrRecoveryRecord: (value: Double, dateIso: String)? {
         if let today = currentDaySummary?.hrRecoveryBpm { return (today, selectedDateIso) }
-        return activeHistory.values
-            .filter { $0.dateIso <= selectedDateIso && $0.hrRecoveryBpm != nil }
-            .sorted { $0.dateIso < $1.dateIso }
-            .last
-            .flatMap { d in d.hrRecoveryBpm.map { ($0, d.dateIso) } }
+        return latestBiometricsIndex.hrRecoveryRecord
+    }
+
+    /// Cached grouping of completed strength logs by dateIso (avoids repeated O(M) dictionary builds on FitnessScreen & MuscleRecovery).
+    var completedStrengthLogsByDate: [String: [StrengthLoggedSet]] {
+        ensureDerivedCacheFresh(observing: [.fitness])
+        if let hit = cachedStrengthLogsByDate { return hit }
+        let grouped = Dictionary(grouping: strengthLogs.filter(\.completed), by: \.dateIso)
+        cachedStrengthLogsByDate = grouped
+        return grouped
     }
 
     func trainingLoadAnalysis(tab: TrainingLoadTab, spanDays: Int = 30, windowPageOffset: Int = 0) -> TrainingLoadAnalysis {
@@ -1552,24 +1774,33 @@ final class ImprovingStore {
     }
 
     func muscleGroupSnapshots(for date: Date? = nil) -> [MuscleGroupSnapshot] {
+        let useSelectedCache = (date == nil)
+        if useSelectedCache {
+            ensureDerivedCacheFresh(observing: [.biometrics, .fitness, .nutrition])
+            if let hit = cachedMuscleGroupSnapshots { return hit }
+        }
         let refDate = date ?? selectedDate
         let cal = Calendar.current
         let wKg = max(latestBodyWeightKg ?? userProfile.weightKg, 40.0)
         var recentProtGPerKg: [Double] = []
         for back in 0..<3 {
             if let dt = cal.date(byAdding: .day, value: -back, to: refDate) {
-                let iso = isoFormatter.string(from: dt)
+                let iso = AppFormatters.isoDayString(from: dt, calendar: cal)
                 let pG = (mealsByDate[iso] ?? []).reduce(0) { $0 + $1.proteinG }
                 if pG >= 25 { recentProtGPerKg.append(Double(pG) / wKg) }
             }
         }
         let avgProtGKg = recentProtGPerKg.isEmpty ? nil : (recentProtGPerKg.reduce(0, +) / Double(recentProtGPerKg.count))
-        return WhoopPhysiologyEngine.computeMuscleGroupSnapshots(
+        let computed = WhoopPhysiologyEngine.computeMuscleGroupSnapshots(
             history: activeHistory,
             strengthLogs: strengthLogs,
             anchorDate: refDate,
             recentProteinGPerKg: avgProtGKg
         )
+        if useSelectedCache {
+            cachedMuscleGroupSnapshots = computed
+        }
+        return computed
     }
 
     func toggleRoutinePin(_ id: String) {
@@ -1719,49 +1950,27 @@ final class ImprovingStore {
     var vo2Max: Double? { currentDaySummary?.vo2MaxMlKgMin }
     var latestVo2Max: Double? {
         if let today = currentDaySummary?.vo2MaxMlKgMin { return today }
-        return activeHistory.values
-            .filter { $0.dateIso <= selectedDateIso && $0.vo2MaxMlKgMin != nil }
-            .sorted { $0.dateIso < $1.dateIso }
-            .last?.vo2MaxMlKgMin
+        return latestBiometricsIndex.vo2MaxRecord?.value
     }
     var latestHrRecoveryBpm: Double? {
         if let today = currentDaySummary?.hrRecoveryBpm { return today }
-        return activeHistory.values
-            .filter { $0.dateIso <= selectedDateIso && $0.hrRecoveryBpm != nil }
-            .sorted { $0.dateIso < $1.dateIso }
-            .last?.hrRecoveryBpm
+        return latestBiometricsIndex.hrRecoveryRecord?.value
     }
     var latestBodyWeightKg: Double? {
         if let w = currentDaySummary?.bodyWeightKg { return w }
-        return activeHistory.values
-            .filter { $0.dateIso <= selectedDateIso && $0.bodyWeightKg != nil }
-            .sorted { $0.dateIso < $1.dateIso }
-            .last?.bodyWeightKg
+        return latestBiometricsIndex.bodyWeightKg
     }
     var latestBodyFatPct: Double? {
         if let v = currentDaySummary?.bodyFatPct { return v }
-        return activeHistory.values
-            .filter { $0.dateIso <= selectedDateIso && $0.bodyFatPct != nil }
-            .sorted { $0.dateIso < $1.dateIso }
-            .last?.bodyFatPct
+        return latestBiometricsIndex.bodyFatPct
     }
     var latestLeanMassKg: Double? {
         if let v = currentDaySummary?.leanMassKg { return v }
-        return activeHistory.values
-            .filter { $0.dateIso <= selectedDateIso && $0.leanMassKg != nil }
-            .sorted { $0.dateIso < $1.dateIso }
-            .last?.leanMassKg
+        return latestBiometricsIndex.leanMassKg
     }
     var latestBloodPressure: (sys: Int, dia: Int)? {
         if let s = currentDaySummary?.systolicBp, let d = currentDaySummary?.diastolicBp { return (s, d) }
-        if let rec = activeHistory.values
-            .filter({ $0.dateIso <= selectedDateIso && $0.systolicBp != nil && $0.diastolicBp != nil })
-            .sorted(by: { $0.dateIso < $1.dateIso })
-            .last,
-           let s = rec.systolicBp, let d = rec.diastolicBp {
-            return (s, d)
-        }
-        return nil
+        return latestBiometricsIndex.bloodPressure
     }
     var cgmMgDl: Int? { currentDaySummary?.glucoseMgDl }
     var workoutsToday: [EffortEventItem] { currentDaySummary?.workouts ?? [] }
@@ -1909,7 +2118,9 @@ final class ImprovingStore {
     }
 
     var empiricalAdaptiveTdee: EmpiricalTdeeResult? {
-        let todayIso = isoFormatter.string(from: Date())
+        ensureDerivedCacheFresh(observing: [.biometrics, .nutrition])
+        if let hit = cachedEmpiricalAdaptiveTdee { return hit }
+        let todayIso = AppFormatters.isoDayString(from: Date())
         let completedRecent14 = activeHistory.keys
             .filter { $0 < todayIso }
             .sorted()
@@ -1920,20 +2131,25 @@ final class ImprovingStore {
             recentHistory: completedRecent14
         ).maintenanceKcal
         var intakeByDate: [String: Int] = [:]
+        intakeByDate.reserveCapacity(mealsByDate.count)
         for (iso, meals) in mealsByDate where !meals.isEmpty {
             intakeByDate[iso] = meals.reduce(0) { $0 + $1.kcal }
         }
-        return WhoopPhysiologyEngine.computeEmpiricalAdaptiveTdee(
+        let res = WhoopPhysiologyEngine.computeEmpiricalAdaptiveTdee(
             profile: userProfile,
             history: activeHistory,
             intakeKcalByDate: intakeByDate,
             anchorDate: selectedDate,
             healthKitMaintenanceKcal: hkMaint
         )
+        cachedEmpiricalAdaptiveTdee = .some(res)
+        return res
     }
 
     var calibratedMetabolicSnapshot: (bmrKcal: Int, maintenanceKcal: Int, usedRealBasal: Bool) {
-        let todayIso = isoFormatter.string(from: Date())
+        ensureDerivedCacheFresh(observing: [.biometrics, .nutrition])
+        if let hit = cachedCalibratedMetabolic { return hit }
+        let todayIso = AppFormatters.isoDayString(from: Date())
         let completedRecent14 = activeHistory.keys
             .filter { $0 < todayIso }
             .sorted()
@@ -1943,13 +2159,19 @@ final class ImprovingStore {
             profile: userProfile,
             recentHistory: completedRecent14
         )
+        let res: (bmrKcal: Int, maintenanceKcal: Int, usedRealBasal: Bool)
         if let emp = empiricalAdaptiveTdee {
-            return (bmrKcal: base.bmrKcal, maintenanceKcal: emp.blendedMaintenanceKcal, usedRealBasal: base.usedRealBasal)
+            res = (bmrKcal: base.bmrKcal, maintenanceKcal: emp.blendedMaintenanceKcal, usedRealBasal: base.usedRealBasal)
+        } else {
+            res = base
         }
-        return base
+        cachedCalibratedMetabolic = res
+        return res
     }
 
     var effectiveNutritionGoals: (kcal: Int, fatG: Int, carbsG: Int, proteinG: Int) {
+        ensureDerivedCacheFresh(observing: [.biometrics, .nutrition])
+        if let hit = cachedEffectiveNutritionGoals { return hit }
         let met = calibratedMetabolicSnapshot
         let w = latestBodyWeightKg ?? userProfile.weightKg
         let dyn = dynamicStrainNutritionSnapshot
@@ -1959,17 +2181,19 @@ final class ImprovingStore {
         let modeProt = max(Int((w * globalGoalMode.proteinGramsPerKg).rounded()) + (applyDyn ? dyn.proteinDeltaG : 0), 60)
         let modeFat = max(Int((baseMaint * globalGoalMode.kcalMultiplier * 0.27 / 9.0).rounded()), 45)
         let modeCarbs = max((modeKcal - modeProt * 4 - modeFat * 9) / 4, 70)
-        return (
+        let res = (
             kcal: customNutritionGoals.caloriesKcal ?? modeKcal,
             fatG: customNutritionGoals.fatG ?? modeFat,
             carbsG: customNutritionGoals.carbsG ?? modeCarbs,
             proteinG: customNutritionGoals.proteinG ?? modeProt
         )
+        cachedEffectiveNutritionGoals = res
+        return res
     }
 
     /// Dynamic daily hydration goal combining personalized baseline + high-Strain losses + Open-Meteo heat/UV load!
     var effectiveHydrationGoalMl: Double {
-        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile)
+        let norms = personalizedNorms
         let baseMl = max(norms.hydrationGoalLiters * 1000.0, 1800.0)
         let strainExtra = Double(dynamicStrainNutritionSnapshot.extraHydrationMl)
         let weatherExtra = (dayOffset == 0) ? Double(weatherSnapshot?.extraHydrationMl ?? 0) : 0.0
@@ -2343,7 +2567,12 @@ final class ImprovingStore {
 
     /// Chronological workout overlays for the selected day with exact Energy Bank drain (-X%) & physiological workout stress!
     var workoutTimelineOverlaysToday: [TimelineWorkoutOverlay] {
-        guard let d = currentDaySummary, !d.workouts.isEmpty else { return [] }
+        ensureDerivedCacheFresh(observing: .biometrics)
+        if let hit = cachedWorkoutTimelineOverlays { return hit }
+        guard let d = currentDaySummary, !d.workouts.isEmpty else {
+            cachedWorkoutTimelineOverlays = []
+            return []
+        }
         let energyPts = energySamplesToday.sorted { $0.minuteOfDay < $1.minuteOfDay }
         let stressPts = stressSamplesToday.sorted { $0.minuteOfDay < $1.minuteOfDay }
 
@@ -2356,7 +2585,7 @@ final class ImprovingStore {
             return nil
         }
 
-        return d.workouts.compactMap { w -> TimelineWorkoutOverlay? in
+        let built = d.workouts.compactMap { w -> TimelineWorkoutOverlay? in
             guard let range = Self.workoutMinuteRange(for: w) else { return nil }
 
             // Measure actual Energy Bank drop strictly across this workout span [start..end]
@@ -2393,10 +2622,14 @@ final class ImprovingStore {
             )
         }
         .sorted { $0.rangeMinutes.lowerBound < $1.rangeMinutes.lowerBound }
+        cachedWorkoutTimelineOverlays = built
+        return built
     }
 
     /// Computes real average bedtime / wind-down / wake time from the user's last 30 days of actual sleep sessions (nil if no sleep data!).
     var realSleepScheduleLabels: (windDown: String, bedtime: String, wakeTime: String)? {
+        ensureDerivedCacheFresh(observing: .biometrics)
+        if let hit = cachedRealSleepScheduleLabels { return hit }
         let recent = trailingCalendarSummaries(days: 30)
         var bedMins: [Int] = []
         var wakeMins: [Int] = []
@@ -2415,14 +2648,19 @@ final class ImprovingStore {
                 wakeMins.append(e)
             }
         }
-        guard !bedMins.isEmpty, !wakeMins.isEmpty else { return nil }
+        guard !bedMins.isEmpty, !wakeMins.isEmpty else {
+            cachedRealSleepScheduleLabels = .some(nil)
+            return nil
+        }
         let avgBedRaw = Int((Double(bedMins.reduce(0, +)) / Double(bedMins.count)).rounded())
         let avgBed = ((avgBedRaw % 1440) + 1440) % 1440
         let avgWind = (((avgBedRaw - 30) % 1440) + 1440) % 1440
         let avgWake = Int((Double(wakeMins.reduce(0, +)) / Double(wakeMins.count)).rounded()) % 1440
 
         let fmt: (Int) -> String = { String(format: "%d:%02d", $0 / 60, $0 % 60) }
-        return (fmt(avgWind), fmt(avgBed), fmt(avgWake))
+        let res = (fmt(avgWind), fmt(avgBed), fmt(avgWake))
+        cachedRealSleepScheduleLabels = .some(res)
+        return res
     }
 
     var strainStatusText: String {
@@ -2630,7 +2868,11 @@ final class ImprovingStore {
     }
 
     func sleepConsistencyPercent(on endDate: Date) -> Int? {
-        let recent = trailingCalendarSummaries(days: max(hrvCalculationMethod.sleepConsistencyWindowDays + 2, 6), endingAt: endDate)
+        let winDays = max(hrvCalculationMethod.sleepConsistencyWindowDays + 2, 6)
+        let isSelected = Calendar.current.isDate(endDate, inSameDayAs: selectedDate)
+        let recent = isSelected
+            ? trailingCalendarSummaries(days: winDays)
+            : trailingCalendarSummaries(days: winDays, endingAt: endDate)
         let parseMin: (String) -> Int? = { txt in
             let parts = txt.split(separator: ":")
             guard parts.count == 2, let h = Int(parts[0]), let m = Int(parts[1]) else { return nil }
@@ -2646,7 +2888,11 @@ final class ImprovingStore {
     }
 
     var sleepConsistencyPct: Int? {
-        sleepConsistencyPercent(on: selectedDate)
+        ensureDerivedCacheFresh(observing: .biometrics)
+        if let hit = cachedSleepConsistency { return hit }
+        let val = sleepConsistencyPercent(on: selectedDate)
+        cachedSleepConsistency = .some(val)
+        return val
     }
 
     var optimalEffortRange: ClosedRange<Double> {
@@ -2736,13 +2982,18 @@ final class ImprovingStore {
     }
 
     func exercisePerformanceSnapshot(for exerciseName: String) -> ExercisePerformanceSnapshot {
+        ensureDerivedCacheFresh(observing: [.biometrics, .fitness])
+        let normKey = exerciseName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let hit = cachedExercisePerfSnapshots[normKey] { return hit }
         let rec = dataAvailability.hasRecoveryData ? recoveryPercent : 70
-        return WhoopPhysiologyEngine.computeExercisePerformanceSnapshot(
+        let computed = WhoopPhysiologyEngine.computeExercisePerformanceSnapshot(
             exerciseName: exerciseName,
             logs: strengthLogs,
             recoveryPct: rec,
             deloadActive: autoDeloadModeActive || overtrainingAssessment.riskLevel == 2
         )
+        cachedExercisePerfSnapshots[normKey] = computed
+        return computed
     }
 
     var morningBriefingSnapshot: MorningBriefingSnapshot {

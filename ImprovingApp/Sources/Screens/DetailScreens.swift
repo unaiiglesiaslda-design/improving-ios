@@ -230,7 +230,7 @@ struct EsfuerzoScreen: View {
         }()
 
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 AtmosphericHeroHeader(
                     title: "Esfuerzo",
                     subtitle: store.dateLabel,
@@ -256,8 +256,9 @@ struct EsfuerzoScreen: View {
                         showZeroBaselineArc: true
                     )
                 }
+                .padding(.bottom, 2)
 
-                VStack(alignment: .leading, spacing: 14) {
+                Group {
                     HStack(spacing: 12) {
                         HeaderedMetricCard(
                             icon: "flame.fill",
@@ -452,7 +453,7 @@ struct RecuperacionScreen: View {
         let sess = store.currentDaySummary?.sleepSession
 
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 AtmosphericHeroHeader(
                     title: "Recuperación",
                     subtitle: store.dateLabel,
@@ -475,8 +476,9 @@ struct RecuperacionScreen: View {
                         hasData: avail.hasRecoveryData
                     )
                 }
+                .padding(.bottom, 2)
 
-                VStack(alignment: .leading, spacing: 14) {
+                Group {
                     if store.proactiveImmunityRadarSnapshot.hasActiveWarning {
                         ProactiveImmunityRadarCard(store: store)
                     }

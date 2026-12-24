@@ -603,16 +603,21 @@ struct LabReportScannerSheet: View {
             .onChange(of: selectedPhotoItem) { _, item in
                 guard let item else { return }
                 Task {
-                    if let raw = try? await item.loadTransferable(type: Data.self),
-                       let img = UIImage(data: raw),
-                       let jpg = MealPhotoStorage.prepareJpegData(from: img, maxDimension: 1500, quality: 0.82) {
-                        await MainActor.run {
-                            pageImages = [img]
-                            pageJpegs = [jpg]
-                            extractedPdfText = ""
-                            selectedSourceName = "Foto cargada (1 página)"
-                            errorMsg = nil
+                    guard let raw = try? await item.loadTransferable(type: Data.self) else { return }
+                    let prepared: (UIImage, Data)? = await Task.detached(priority: .userInitiated) {
+                        guard let img = UIImage(data: raw),
+                              let jpg = MealPhotoStorage.prepareJpegData(from: img, maxDimension: 1500, quality: 0.82) else {
+                            return nil
                         }
+                        let preview = UIImage(data: jpg)?.preparingForDisplay() ?? img
+                        return (preview, jpg)
+                    }.value
+                    if let (preview, jpg) = prepared {
+                        pageImages = [preview]
+                        pageJpegs = [jpg]
+                        extractedPdfText = ""
+                        selectedSourceName = "Foto cargada (1 página)"
+                        errorMsg = nil
                     }
                 }
             }

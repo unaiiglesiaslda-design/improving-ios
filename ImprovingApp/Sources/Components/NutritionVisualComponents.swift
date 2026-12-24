@@ -256,23 +256,39 @@ struct MacroDotMatrixGrid: View {
     var body: some View {
         let totalDots = columns * rows
         let filledCount = fraction > 0.005 ? max(1, min(totalDots, Int((min(max(fraction, 0), 1) * Double(totalDots)).rounded()))) : 0
+        let totalW = CGFloat(columns) * dotSize + CGFloat(max(columns - 1, 0)) * spacing
+        let totalH = CGFloat(rows) * dotSize + CGFloat(max(rows - 1, 0)) * spacing
+        let unlitColor = color.opacity(BevelColors.isDarkMode ? 0.14 : 0.18)
 
-        VStack(spacing: spacing) {
-            ForEach(0..<rows, id: \.self) { visualRow in
+        Canvas { ctx, _ in
+            var unlitPath = Path()
+            var litPath = Path()
+            let step = dotSize + spacing
+            for visualRow in 0..<rows {
                 // Fill bottom-up! Bottom row = index 0, top row = rows - 1
                 let bottomUpRow = (rows - 1) - visualRow
-                HStack(spacing: spacing) {
-                    ForEach(0..<columns, id: \.self) { col in
-                        let idx = bottomUpRow * columns + col
-                        let isLit = idx < filledCount
-                        Circle()
-                            .fill(isLit ? color : color.opacity(BevelColors.isDarkMode ? 0.14 : 0.18))
-                            .frame(width: dotSize, height: dotSize)
-                            .shadow(color: isLit ? color.opacity(0.65) : .clear, radius: isLit ? 2.6 : 0)
+                let y = CGFloat(visualRow) * step
+                for col in 0..<columns {
+                    let idx = bottomUpRow * columns + col
+                    let rect = CGRect(x: CGFloat(col) * step, y: y, width: dotSize, height: dotSize)
+                    if idx < filledCount {
+                        litPath.addEllipse(in: rect)
+                    } else {
+                        unlitPath.addEllipse(in: rect)
                     }
                 }
             }
+            if !unlitPath.isEmpty {
+                ctx.fill(unlitPath, with: .color(unlitColor))
+            }
+            if !litPath.isEmpty {
+                ctx.drawLayer { layer in
+                    layer.addFilter(.shadow(color: color.opacity(0.65), radius: 2.6))
+                    layer.fill(litPath, with: .color(color))
+                }
+            }
         }
+        .frame(width: totalW, height: totalH)
     }
 }
 
@@ -287,7 +303,7 @@ struct NetEnergyBipolarBar: View {
         if absV == 0 { return "0" }
         if absV >= 1000 {
             let k = Double(absV) / 1000.0
-            let s = String(format: "%.1fK", locale: Locale(identifier: "es_ES"), k)
+            let s = String(format: "%.1fK", locale: AppFormatters.esLocale, k)
                 .replacingOccurrences(of: ",0K", with: "K")
             return "\(sign)\(s)"
         }
@@ -306,23 +322,22 @@ struct NetEnergyBipolarBar: View {
                 let markerX = w * CGFloat(normPos)
 
                 ZStack(alignment: .leading) {
-                    // Subtle glow under bar
+                    // Subtle soft glow under bar (no live Gaussian offscreen .blur pass!)
                     Capsule()
                         .fill(
                             LinearGradient(
                                 colors: [
-                                    Color(hex: 0xEF4444).opacity(0.35),
-                                    Color(hex: 0xF59E0B).opacity(0.28),
-                                    Color.white.opacity(0.28),
-                                    Color(hex: 0x7C93F8).opacity(0.32),
-                                    Color(hex: 0x6366F1).opacity(0.38)
+                                    Color(hex: 0xEF4444).opacity(0.24),
+                                    Color(hex: 0xF59E0B).opacity(0.18),
+                                    Color.white.opacity(0.18),
+                                    Color(hex: 0x7C93F8).opacity(0.22),
+                                    Color(hex: 0x6366F1).opacity(0.26)
                                 ],
                                 startPoint: .leading,
                                 endPoint: .trailing
                             )
                         )
-                        .frame(height: 14)
-                        .blur(radius: 5)
+                        .frame(height: 17)
 
                     // Crisp main gradient track
                     Capsule()

@@ -26,7 +26,7 @@ struct SuenoDetailScreen: View {
         let sleepEventCount = (avail.hasSleepData ? 1 : 0) + confirmedNaps.count
 
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 AtmosphericHeroHeader(
                     title: "Sueño",
                     subtitle: store.dateLabel,
@@ -51,8 +51,9 @@ struct SuenoDetailScreen: View {
                         hasData: avail.hasSleepData
                     )
                 }
+                .padding(.bottom, 2)
 
-                VStack(alignment: .leading, spacing: 14) {
+                Group {
                     if !pendingNaps.isEmpty {
                         ForEach(pendingNaps) { nap in
                             PendingNapConfirmationCard(
@@ -161,7 +162,10 @@ struct SuenoDetailScreen: View {
                                 .padding(16)
                         }
                     }
+                }
+                .padding(.horizontal, 16)
 
+                Group {
                     ForEach(confirmedNaps) { nap in
                         Button {
                             AppHaptics.selection()

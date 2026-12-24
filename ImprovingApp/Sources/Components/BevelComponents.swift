@@ -45,7 +45,7 @@ struct AnimatableNumberText: AnimatableModifier {
             if decimals == 0 {
                 return "\(Int(value.rounded()))\(suffix)"
             }
-            return String(format: "%.\(decimals)f", locale: Locale(identifier: "es_ES"), value) + suffix
+            return String(format: "%.\(decimals)f", locale: AppFormatters.esLocale, value) + suffix
         }()
         return Text(formatted)
             .font(font)
@@ -523,23 +523,40 @@ struct EnergyBankBatteryBar: View {
                         .font(.system(size: 14, weight: .bold))
                         .foregroundColor(hasData ? BevelColors.greenPrimary : BevelColors.textMuted)
 
-                    GeometryReader { geo in
+                    Canvas { ctx, sz in
                         let barCount = 34
                         let gap: CGFloat = 2.6
                         let totalGap = gap * CGFloat(barCount - 1)
-                        let barW = max((geo.size.width - totalGap) / CGFloat(barCount), 2.2)
+                        let barW = max((sz.width - totalGap) / CGFloat(barCount), 2.2)
+                        let barH: CGFloat = 18
+                        let yTop = (sz.height - barH) * 0.5
+                        let radius = barW * 0.5
                         let litBars = hasData ? Int((Double(clamped) / 100.0) * Double(barCount)) : 0
 
-                        HStack(spacing: gap) {
-                            ForEach(0..<barCount, id: \.self) { idx in
-                                let t = Double(idx) / Double(barCount - 1)
-                                let segColor = Color.lerp(BevelColors.limeStart, BevelColors.emeraldEnd, t: t)
-                                Capsule()
-                                    .fill(hasData && idx < litBars ? segColor : BevelColors.trackGroove)
-                                    .frame(width: barW, height: 18)
+                        var litPath = Path()
+                        var unlitPath = Path()
+                        for idx in 0..<barCount {
+                            let x = CGFloat(idx) * (barW + gap)
+                            let rect = CGRect(x: x, y: yTop, width: barW, height: barH)
+                            if hasData && idx < litBars {
+                                litPath.addRoundedRect(in: rect, cornerSize: CGSize(width: radius, height: radius))
+                            } else {
+                                unlitPath.addRoundedRect(in: rect, cornerSize: CGSize(width: radius, height: radius))
                             }
                         }
-                        .frame(maxHeight: .infinity, alignment: .center)
+                        if !unlitPath.isEmpty {
+                            ctx.fill(unlitPath, with: .color(BevelColors.trackGroove))
+                        }
+                        if !litPath.isEmpty {
+                            ctx.fill(
+                                litPath,
+                                with: .linearGradient(
+                                    Gradient(colors: [BevelColors.limeStart, BevelColors.emeraldEnd]),
+                                    startPoint: .zero,
+                                    endPoint: CGPoint(x: sz.width, y: 0)
+                                )
+                            )
+                        }
                     }
                     .frame(height: 22)
 
@@ -967,7 +984,7 @@ struct FloatingPillBottomBar: View {
             HStack(spacing: 10) {
                 if effectiveCollapsed {
                     Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        AppHaptics.lightImpact()
                         onExpand()
                     } label: {
                         Image(systemName: selectedTab.systemIcon)
@@ -1039,7 +1056,7 @@ struct FloatingPillBottomBar: View {
 
     private var plusCircleButton: some View {
         Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            AppHaptics.lightImpact()
             onToggleQuickMenu()
         } label: {
             Image(systemName: "plus")
@@ -1060,7 +1077,7 @@ struct FloatingPillBottomBar: View {
         let isSelected = selectedTab == tab && !isQuickMenuOpen
         return Button {
             if !isSelected {
-                UISelectionFeedbackGenerator().selectionChanged()
+                AppHaptics.selection()
             }
             onSelectTab(tab)
         } label: {
@@ -1510,13 +1527,20 @@ struct StatusDotPill: View {
 
 struct VerticalScrollDetector: ViewModifier {
     let onVerticalScroll: () -> Void
+    @State private var firedThisDrag: Bool = false
+
     func body(content: Content) -> some View {
         content.simultaneousGesture(
             DragGesture(minimumDistance: 14)
                 .onChanged { value in
+                    guard !firedThisDrag else { return }
                     if abs(value.translation.height) > abs(value.translation.width) * 1.15 && abs(value.translation.height) > 16 {
+                        firedThisDrag = true
                         onVerticalScroll()
                     }
+                }
+                .onEnded { _ in
+                    firedThisDrag = false
                 }
         )
     }
@@ -1638,7 +1662,11 @@ struct LiveAiCoachingCard: View {
             .task(id: taskKey) {
                 if let existing = store.coachingCard(for: section) {
                     lastShownCard = existing
+                    return
                 }
+                // Let tab-switch / push-navigation animation complete at 120 FPS before building AI coaching context.
+                try? await Task.sleep(nanoseconds: 180_000_000)
+                guard !Task.isCancelled else { return }
                 store.refreshCoachingIfNeeded(for: section)
             }
             .onChange(of: store.coachingCard(for: section)?.headline) { _, _ in
@@ -1693,7 +1721,7 @@ struct ScrollableDayCarousel<DayCell: View>: View {
     }
 
     var body: some View {
-        let offsets = Array((-maxPastDays)...futureDaysCount)
+        let offsetRange = (-maxPastDays)...futureDaysCount
 
         GeometryReader { geo in
             let usableWidth = max(geo.size.width - horizontalPadding * 2.0, 260.0)
@@ -1702,7 +1730,7 @@ struct ScrollableDayCarousel<DayCell: View>: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: spacing) {
-                        ForEach(offsets, id: \.self) { offset in
+                        ForEach(offsetRange, id: \.self) { offset in
                             dayCell(offset)
                                 .frame(width: cellWidth)
                                 .id(offset)
@@ -1719,6 +1747,12 @@ struct ScrollableDayCarousel<DayCell: View>: View {
                     }
                 }
                 .onAppear {
+                    // When anchored near today (selectedDayOffset <= 1), `.defaultScrollAnchor(.trailing)`
+                    // already positions the LazyHStack at the right edge with ZERO full-history cell traversal!
+                    guard selectedDayOffset > 1 else {
+                        didPerformInitialScroll = true
+                        return
+                    }
                     let target = targetScrollId(for: selectedDayOffset)
                     let anchor = targetAnchor(for: selectedDayOffset)
                     proxy.scrollTo(target, anchor: anchor)

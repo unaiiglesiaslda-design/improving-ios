@@ -1672,11 +1672,14 @@ extension ImprovingStore {
 
     func recordWatchWornSignal(at date: Date = Date()) {
         let ep = date.timeIntervalSince1970
-        lastWatchWornSignalEpoch = max(lastWatchWornSignalEpoch ?? 0, ep)
+        let prev = lastWatchWornSignalEpoch
+        let transitioned = (prev == nil) || (ep - (prev ?? 0) > 120.0) || (watchReportedIsCharging == true)
+        lastWatchWornSignalEpoch = max(prev ?? 0, ep)
         if ep >= watchReportedStatusAtEpoch {
             watchReportedIsCharging = false
         }
-        evaluateAutoSensorFusionModeIfNeeded(now: date, force: true)
+        // Only bypass the 15 s fusion throttle on genuine wear-state transition (not on steady 2 Hz Watch telemetry!).
+        evaluateAutoSensorFusionModeIfNeeded(now: date, force: transitioned)
     }
 
     func updateWatchConnectivityState(isPaired: Bool, isAppInstalled: Bool, isReachable: Bool) {
@@ -2901,9 +2904,14 @@ extension ImprovingStore {
 
         helioBleReader.onLiveHeartRate = { [weak self] bpm, rrMs, contact, ts in
             guard let self else { return }
-            self.helioTelemetry.skinContactLost = (contact == .supportedNotDetected)
+            let lostContact = (contact == .supportedNotDetected)
+            if self.helioTelemetry.skinContactLost != lostContact {
+                self.helioTelemetry.skinContactLost = lostContact
+            }
             if let bpm {
-                self.helioTelemetry.liveHrBpm = bpm
+                if self.helioTelemetry.liveHrBpm != bpm {
+                    self.helioTelemetry.liveHrBpm = bpm
+                }
                 self.helioTelemetry.packetsReceived += 1
                 self.helioTelemetry.lastLiveHrEpoch = ts.timeIntervalSince1970
 
@@ -2915,7 +2923,7 @@ extension ImprovingStore {
                         self.ingestLiveHrIntoCardioCoach(bpm, now: ts)
                     }
                 }
-            } else {
+            } else if self.helioTelemetry.liveHrBpm != nil {
                 self.helioTelemetry.liveHrBpm = nil
             }
             if !self.whoopConnected && !rrMs.isEmpty && (self.liveBiofeedback.vagalActive || self.liveBiofeedback.orthoActive) {

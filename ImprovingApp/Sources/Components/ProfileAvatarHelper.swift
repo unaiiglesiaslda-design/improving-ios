@@ -60,10 +60,11 @@ enum ProfilePhotoStorage {
         let cacheKey = (raw as NSString).lastPathComponent as NSString
         guard let url = resolveURL(for: raw) else { return nil }
         let decoded: (UIImage, Int)? = await Task.detached(priority: .utility) {
-            guard let data = try? Data(contentsOf: url), !data.isEmpty, let img = UIImage(data: data) else {
+            guard let data = try? Data(contentsOf: url), !data.isEmpty, let rawImg = UIImage(data: data) else {
                 return nil
             }
-            return (img, data.count)
+            let readyImg = rawImg.preparingForDisplay() ?? rawImg
+            return (readyImg, data.count)
         }.value
         if let (img, cost) = decoded {
             imageCache.setObject(img, forKey: cacheKey, cost: cost)

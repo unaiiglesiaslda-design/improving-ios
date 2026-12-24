@@ -702,19 +702,27 @@ struct OvernightVitalChart: View {
                                 }
 
                                 if tab == .fc {
-                                    // Screenshot 5: pink scatter dots + smooth purple moving-average curve!
+                                    // Screenshot 5: batched pink scatter dots + O(N) prefix-sum smooth purple moving-average curve!
+                                    var scatterDots = Path()
                                     for (idx, pt) in samples.enumerated() {
                                         let p = CGPoint(x: xFor(idx), y: yFor(pt.value))
-                                        ctx.fill(Path(ellipseIn: CGRect(x: p.x - 2.6, y: p.y - 2.6, width: 5.2, height: 5.2)), with: .color(accent))
+                                        scatterDots.addEllipse(in: CGRect(x: p.x - 2.6, y: p.y - 2.6, width: 5.2, height: 5.2))
+                                    }
+                                    if !scatterDots.isEmpty {
+                                        ctx.fill(scatterDots, with: .color(accent))
                                     }
                                     if samples.count >= 2 {
-                                        let window = max(3, samples.count / 12)
+                                        let n = samples.count
+                                        var prefix = [Double](repeating: 0.0, count: n + 1)
+                                        for i in 0..<n {
+                                            prefix[i + 1] = prefix[i] + samples[i].value
+                                        }
+                                        let window = max(3, n / 12)
                                         var smooth = Path()
-                                        for i in 0..<samples.count {
+                                        for i in 0..<n {
                                             let lo = max(0, i - window)
-                                            let hi = min(samples.count - 1, i + window)
-                                            let slice = samples[lo...hi].map(\.value)
-                                            let ma = slice.reduce(0, +) / Double(slice.count)
+                                            let hi = min(n - 1, i + window)
+                                            let ma = (prefix[hi + 1] - prefix[lo]) / Double(hi - lo + 1)
                                             let p = CGPoint(x: xFor(i), y: yFor(ma))
                                             if i == 0 { smooth.move(to: p) } else { smooth.addLine(to: p) }
                                         }

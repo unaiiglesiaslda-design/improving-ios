@@ -24,6 +24,12 @@ extension ImprovingStore {
     // MARK: - AI Coach Context & Multi-Turn Chat
 
     func buildBiometricContextJson() -> (json: String, highlights: [String]) {
+        ensureDerivedCacheFresh(observing: [.biometrics, .fitness, .nutrition, .journal, .biology, .weather])
+        let nowEp = Date().timeIntervalSince1970
+        let ctxKey = "\(selectedDateIso)#\(redactPIIFromAI)#\(effectiveCalendarPrivacyMode.rawValue)#\(calendarContextSnapshot?.updatedAtEpoch ?? -1)#\(coachAIEngine.rawValue)#\(coachMemories.count)#\(coachEpisodes.count)#\(savedFoodsRevision)#\(hideAiMessages)#\(biometricAppLockEnabled)#\(privacyBlurOnBackgroundEnabled)"
+        if let hit = cachedAiContextJson, hit.key == ctxKey, (nowEp - hit.builtAt) < 45.0 {
+            return hit.result
+        }
         let av = dataAvailability
         let d = currentDaySummary
         var highlights: [String] = []
@@ -1179,11 +1185,15 @@ extension ImprovingStore {
         payload["dispositivos_sensores_y_seguridad"] = devSec
 
         // Compact JSON (no .prettyPrinted) cuts Gemini input tokens by ~25-35%!
+        let builtResult: (json: String, highlights: [String])
         if let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
            let str = String(data: data, encoding: .utf8) {
-            return (str, highlights)
+            builtResult = (str, highlights)
+        } else {
+            builtResult = ("{}", highlights)
         }
-        return ("{}", highlights)
+        cachedAiContextJson = (key: ctxKey, builtAt: nowEp, result: builtResult)
+        return builtResult
     }
 
     /// Context-aware suggested questions adapted to today's actual physiological metrics!
@@ -1236,6 +1246,7 @@ extension ImprovingStore {
             ))
         }
 
+        let latestBioList = latestBiomarkersByName
         if let nutScore = foodQualityScore, nutScore < 65 {
             list.append(CoachDynamicSuggestion(
                 id: "nut_fix",
@@ -1244,12 +1255,12 @@ extension ImprovingStore {
                 subtitle: "Equilibrar macros y calidad",
                 prompt: "Mi puntuación de nutrición hoy está en \(nutScore) con \(totalCaloriesToday) kcal y \(totalProteinToday) g de proteína. ¿Cómo puedo mejorar el balance nutricional del día?"
             ))
-        } else if !latestBiomarkersByName.isEmpty {
+        } else if !latestBioList.isEmpty {
             list.append(CoachDynamicSuggestion(
                 id: "lab_review",
                 icon: "cross.case.fill",
                 title: "Revisar mi analítica",
-                subtitle: "\(latestBiomarkersByName.count) biomarcadores guardados",
+                subtitle: "\(latestBioList.count) biomarcadores guardados",
                 prompt: "Revisa los biomarcadores de mi última analítica junto con mi sueño y recuperación, y dime qué prioridades tengo."
             ))
         } else {
@@ -1270,8 +1281,9 @@ extension ImprovingStore {
             subtitle: "Según recuperación y frescura",
             prompt: "Créame la rutina de fuerza de hoy adaptada a mi recuperación actual y mis músculos más frescos, y guárdala lista para Strength Builder."
         ))
-        let remKcal = max(effectiveNutritionGoals.kcal - totalCaloriesToday, 0)
-        let remProt = max(effectiveNutritionGoals.proteinG - totalProteinToday, 0)
+        let goals = effectiveNutritionGoals
+        let remKcal = max(goals.kcal - totalCaloriesToday, 0)
+        let remProt = max(goals.proteinG - totalProteinToday, 0)
         list.append(CoachDynamicSuggestion(
             id: "plan_macro_balance",
             icon: "fork.knife.circle.fill",
@@ -3040,6 +3052,16 @@ extension ImprovingStore {
 
     static func inferCoachMemoryCategory(for text: String) -> CoachMemoryCategory {
         CoachConsciousnessEngine.inferCategory(for: text)
+    }
+
+    /// Fast O(N) non-sorting count for AskBevel top-bar badge (avoids sorting all memories on every keystroke/token).
+    var activeCoachMemoryCount: Int {
+        let nowEp = Date().timeIntervalSince1970
+        var cnt = 0
+        for m in coachMemories where !m.isArchived && !m.isExpired(at: nowEp) {
+            cnt += 1
+        }
+        return cnt
     }
 
     var activeCoachMemories: [CoachMemoryRecord] {

@@ -435,14 +435,13 @@ enum WhoopStrapFitEvaluator {
         for offset in stride(from: 0, through: -6, by: -1) {
             guard let dt = calendar.date(byAdding: .day, value: offset, to: targetDate) else { continue }
             let iso = AppFormatters.isoDayString(from: dt, calendar: calendar)
-            let dayBins = whoopCache[iso]?.sortedBins ?? []
-            let nightBins = DualSensorFusionEngine.overnightBins(forWakeDateIso: iso, cache: whoopCache, calendar: calendar)
+            let dayBins = whoopCache[iso]?.binsByMinute.values
 
-            let qualDayBins = dayBins.filter { ($0.offWristSec ?? 0) < 180 && $0.meanSignalQuality != nil }
-            if !qualDayBins.isEmpty {
-                analyzedDays += 1
-                for b in qualDayBins {
-                    let sq = b.meanSignalQuality ?? 0
+            var hasQualDayBins = false
+            if let dayBins {
+                for b in dayBins where (b.offWristSec ?? 0) < 180 {
+                    guard let sq = b.meanSignalQuality else { continue }
+                    hasQualDayBins = true
                     totalQualitySum += sq
                     totalQualityBins += 1
                     if b.avgHrBpm >= 110.0 {
@@ -451,16 +450,34 @@ enum WhoopStrapFitEvaluator {
                     }
                 }
             }
+            if hasQualDayBins {
+                analyzedDays += 1
+            }
 
             if let sess = history[iso]?.sleepSession, let sEp = sess.startEpochSec, let eEp = sess.endEpochSec, eEp > sEp {
-                let nQual = nightBins.filter {
-                    $0.epochSec >= sEp && $0.epochSec <= eEp && ($0.offWristSec ?? 0) < 180 && $0.meanSignalQuality != nil
+                let prevIso = calendar.date(byAdding: .day, value: -1, to: dt).map { AppFormatters.isoDayString(from: $0, calendar: calendar) }
+                var nQualCount = 0
+                var lowCount = 0
+                if let pIso = prevIso, let prevVals = whoopCache[pIso]?.binsByMinute.values {
+                    for b in prevVals where b.minuteOfDay >= 18 * 60 && b.epochSec >= sEp && b.epochSec <= eEp && (b.offWristSec ?? 0) < 180 {
+                        if let sq = b.meanSignalQuality {
+                            nQualCount += 1
+                            if sq <= 250 { lowCount += 1 }
+                        }
+                    }
                 }
-                if nQual.count >= 6 {
-                    let lowCount = nQual.filter { ($0.meanSignalQuality ?? 0) <= 250 }.count
-                    nightTotal += nQual.count
+                if let curVals = dayBins {
+                    for b in curVals where b.minuteOfDay < 15 * 60 && b.epochSec >= sEp && b.epochSec <= eEp && (b.offWristSec ?? 0) < 180 {
+                        if let sq = b.meanSignalQuality {
+                            nQualCount += 1
+                            if sq <= 250 { lowCount += 1 }
+                        }
+                    }
+                }
+                if nQualCount >= 6 {
+                    nightTotal += nQualCount
                     nightLow += lowCount
-                    let pct = Double(lowCount) / Double(nQual.count)
+                    let pct = Double(lowCount) / Double(nQualCount)
                     if streakOpen {
                         if pct >= 0.20 {
                             consecutiveDegradedNights += 1

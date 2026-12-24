@@ -43,7 +43,7 @@ extension ImprovingStore {
         case .fitness:
             return "\(styleSig)_fit_\(d?.workouts.count ?? 0)_\(strengthLogs.count)_\(activeGoalEventPlan?.id ?? "none")_\(autoDeloadModeActive)"
         case .diario:
-            let nHash = journalNote(for: selectedDateIso).hashValue
+            let nHash = AppFormatters.stableHash64(journalNote(for: selectedDateIso))
             return "\(styleSig)_dia_\(nHash)_\(totalCaloriesToday)_\(Int(totalHydrationTodayMl))_\(labReports.count)_\(wSig)"
         case .hoy:
             return "\(styleSig)_hoy_\(validRecoveryPct(for: d) ?? -1)_\(d?.strainPct ?? -1)_\(validSleepPct(for: d) ?? -1)_\(d?.workouts.count ?? 0)_\(totalCaloriesToday)"
@@ -585,6 +585,8 @@ extension ImprovingStore {
     }
 
     var effortTrends: [EffortTrendItem] {
+        ensureDerivedCacheFresh(observing: [.biometrics, .fitness, .nutrition])
+        if let hit = cachedEffortTrends { return hit }
         let window = trailingCalendarSummaries(days: 14)
         let bmr = Double(WhoopPhysiologyEngine.computeBmrKcalPerDay(profile: userProfile))
         let workoutMinToday: Double? = workoutsToday.isEmpty ? nil : Double(workoutsToday.reduce(0) { $0 + $1.durationMin })
@@ -594,7 +596,7 @@ extension ImprovingStore {
             ? Double(strainPercent) - (optimalEffortRange.lowerBound * 100.0 + optimalEffortRange.upperBound * 100.0) / 2.0
             : nil
 
-        return [
+        let items: [EffortTrendItem] = [
             buildTrendItem(
                 id: "t_strain", title: "Puntuación del Esfuerzo",
                 currentValue: currentDaySummary?.strainPct.map { Double($0) },
@@ -660,6 +662,8 @@ extension ImprovingStore {
                 polarity: .inBandOptimal
             )
         ]
+        cachedEffortTrends = items
+        return items
     }
 
     /// Returns Bevel-style 60-day personal normal range for a Health Monitor vital (falling back to clinical
@@ -697,13 +701,15 @@ extension ImprovingStore {
     }
 
     var recoveryTrends: [EffortTrendItem] {
+        ensureDerivedCacheFresh(observing: .biometrics)
+        if let hit = cachedRecoveryTrends { return hit }
         let window = trailingCalendarSummaries(days: 14)
         let hrvBand = personalVitalNormalBand(for: .hrv)
         let rhrBand = personalVitalNormalBand(for: .restingHeartRate)
         let respBand = personalVitalNormalBand(for: .respiratoryRate)
         let spo2Band = personalVitalNormalBand(for: .oxygenSaturation)
         let tempBand = personalVitalNormalBand(for: .wristTemperature)
-        return [
+        let items: [EffortTrendItem] = [
             buildTrendItem(
                 id: "r_rec", title: "Puntuación de Recuperación",
                 currentValue: validRecoveryPct(for: currentDaySummary).map { Double($0) },
@@ -758,17 +764,21 @@ extension ImprovingStore {
                 polarity: .lowerIsBetter
             )
         ]
+        cachedRecoveryTrends = items
+        return items
     }
 
     var sleepTrends: [EffortTrendItem] {
+        ensureDerivedCacheFresh(observing: .biometrics)
+        if let hit = cachedSleepTrends { return hit }
         let window = trailingCalendarSummaries(days: 14)
-        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile)
+        let norms = personalizedNorms
         let hmFmt: (Double) -> String = { mins in
             let m = Int(mins.rounded())
             return "\(m / 60) h \(m % 60) min"
         }
         let curSleepDay = (currentDaySummary?.hasRecordedSleep == true) ? currentDaySummary : nil
-        return [
+        let items: [EffortTrendItem] = [
             buildTrendItem(
                 id: "s_score", title: "Puntuación del Sueño",
                 currentValue: validSleepPct(for: curSleepDay).map { Double($0) },
@@ -838,9 +848,13 @@ extension ImprovingStore {
                 polarity: .lowerIsBetter
             )
         ]
+        cachedSleepTrends = items
+        return items
     }
 
     var stressTrends: [EffortTrendItem] {
+        ensureDerivedCacheFresh(observing: .biometrics)
+        if let hit = cachedStressTrends { return hit }
         let window = trailingCalendarSummaries(days: 14)
         let sleepStressToday: Double? = {
             guard let sw = sleepWindowMinutes else { return nil }
@@ -848,7 +862,7 @@ extension ImprovingStore {
             guard !vals.isEmpty else { return nil }
             return vals.reduce(0, +) / Double(vals.count)
         }()
-        return [
+        let items: [EffortTrendItem] = [
             buildTrendItem(
                 id: "st_score", title: "Puntuación del Estrés",
                 currentValue: stressAvg.map { Double($0) },
@@ -892,6 +906,8 @@ extension ImprovingStore {
                 polarity: .lowerIsBetter
             )
         ]
+        cachedStressTrends = items
+        return items
     }
 
     func trendExtractor(for trendId: String) -> (RealBiometricDaySummary) -> Double? {

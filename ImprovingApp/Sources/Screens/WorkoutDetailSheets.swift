@@ -1489,15 +1489,27 @@ struct WorkoutZoneColoredHRChart: View {
                                     )
                                 )
 
-                                // Draw per-segment zone-colored HR polyline (real chronological X positions!)
+                                // Batch zone-colored HR polyline into 6 combined Paths (6 stroke calls instead of up to 5,400!)
+                                var zonePaths = Array(repeating: Path(), count: 6)
+                                let zoneColors: [Color] = [
+                                    Color(hex: 0x93C5FD),
+                                    Color(hex: 0x5882FA),
+                                    Color(hex: 0x34D399),
+                                    Color(hex: 0xF59E0B),
+                                    Color(hex: 0xF97316),
+                                    Color(hex: 0xEF4444)
+                                ]
+                                var prevPt = CGPoint(x: xFracForIndex(0) * cw, y: yAt(ordered[0].value))
                                 for i in 1..<ordered.count {
-                                    let p0 = CGPoint(x: xFracForIndex(i - 1) * cw, y: yAt(ordered[i - 1].value))
-                                    let p1 = CGPoint(x: xFracForIndex(i) * cw, y: yAt(ordered[i].value))
-                                    var seg = Path()
-                                    seg.move(to: p0)
-                                    seg.addLine(to: p1)
-                                    let segColor = colorForBpm((ordered[i - 1].value + ordered[i].value) / 2.0)
-                                    ctx.stroke(seg, with: .color(segColor), style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+                                    let curPt = CGPoint(x: xFracForIndex(i) * cw, y: yAt(ordered[i].value))
+                                    let zIdx = zoneIndexForBpm((ordered[i - 1].value + ordered[i].value) * 0.5)
+                                    zonePaths[zIdx].move(to: prevPt)
+                                    zonePaths[zIdx].addLine(to: curPt)
+                                    prevPt = curPt
+                                }
+                                let hrStrokeStyle = StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round)
+                                for zIdx in 0..<6 where !zonePaths[zIdx].isEmpty {
+                                    ctx.stroke(zonePaths[zIdx], with: .color(zoneColors[zIdx]), style: hrStrokeStyle)
                                 }
                             }
 

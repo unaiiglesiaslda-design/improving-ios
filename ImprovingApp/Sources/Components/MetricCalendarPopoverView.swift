@@ -380,7 +380,6 @@ struct MetricCalendarDayGlyph: View {
             }
         }
         .frame(width: size, height: size)
-        .drawingGroup(opaque: false)
     }
 
     private func drawRecoveryRing(
@@ -654,6 +653,25 @@ struct AnchoredMetricCalendarOverlay: View {
     @State private var showLegendOverlay: Bool = false
     @State private var measuredCardHeight: CGFloat = 535
     @State private var dragOffsetY: CGFloat = 0
+    @State private var cachedCells: [MetricCalendarGridCell] = []
+    @State private var cachedCellsKey: String = ""
+
+    private var monthCellsCacheKey: String {
+        "\(Int(displayedMonthStart.timeIntervalSinceReferenceDate))#\(store.selectedDateIso)#\(store.biometricsDomainRevision)#\(store.nutritionDomainRevision)"
+    }
+
+    private func rebuildMonthCellsIfNeeded(for monthStart: Date? = nil) {
+        let targetMonth = monthStart ?? displayedMonthStart
+        let key = "\(Int(targetMonth.timeIntervalSinceReferenceDate))#\(store.selectedDateIso)#\(store.biometricsDomainRevision)#\(store.nutritionDomainRevision)"
+        guard key != cachedCellsKey || cachedCells.isEmpty else { return }
+        cachedCellsKey = key
+        cachedCells = MetricCalendarGridBuilder.buildMonthCells(
+            monthStart: targetMonth,
+            selectedDateIso: store.selectedDateIso,
+            store: store,
+            now: Date()
+        )
+    }
 
     private let weekdayLabels = ["LU", "MA", "MI", "JU", "VI", "SA", "DO"]
     private let shortMonthsEs = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"]
@@ -745,6 +763,7 @@ struct AnchoredMetricCalendarOverlay: View {
             displayedMonthStart = initialMonth
             pickerYear = cal.component(.year, from: initialMonth)
             selectedTab = presentation.preferredTab ?? store.lastSelectedCalendarTab
+            rebuildMonthCellsIfNeeded(for: initialMonth)
 
             DispatchQueue.main.async {
                 withAnimation(
@@ -755,6 +774,9 @@ struct AnchoredMetricCalendarOverlay: View {
                     isExpanded = true
                 }
             }
+        }
+        .onChange(of: monthCellsCacheKey) { _, _ in
+            rebuildMonthCellsIfNeeded()
         }
     }
 
@@ -767,12 +789,14 @@ struct AnchoredMetricCalendarOverlay: View {
         let earliestMonthStart = MetricCalendarGridBuilder.monthStart(for: store.earliestAvailableDate, calendar: cal)
         let canGoNext = displayedMonthStart < currentMonthStart
         let canGoPrev = displayedMonthStart > earliestMonthStart
-        let cells = MetricCalendarGridBuilder.buildMonthCells(
-            monthStart: displayedMonthStart,
-            selectedDateIso: store.selectedDateIso,
-            store: store,
-            now: now
-        )
+        let cells: [MetricCalendarGridCell] = cachedCells.isEmpty
+            ? MetricCalendarGridBuilder.buildMonthCells(
+                monthStart: displayedMonthStart,
+                selectedDateIso: store.selectedDateIso,
+                store: store,
+                now: now
+            )
+            : cachedCells
         let rowCount = max(cells.count / 7, 5)
         let cellHeight: CGFloat = rowCount >= 6 ? 56 : 64
         let monthTitle = AppFormatters.monthDeYearEs.string(from: displayedMonthStart)
@@ -956,7 +980,7 @@ struct AnchoredMetricCalendarOverlay: View {
                                     .frame(maxWidth: .infinity)
 
                             case .day(let snap):
-                                dayCellButton(snap: snap, cellHeight: cellHeight, isDark: isDark)
+                                dayCellButton(snap: snap, cellHeight: cellHeight, isDark: isDark, monthTitle: monthTitle)
                             }
                         }
                     }
@@ -1082,7 +1106,8 @@ struct AnchoredMetricCalendarOverlay: View {
     private func dayCellButton(
         snap: MetricCalendarDaySnapshot,
         cellHeight: CGFloat,
-        isDark: Bool
+        isDark: Bool,
+        monthTitle: String
     ) -> some View {
         let glyphSize: CGFloat = cellHeight >= 60 ? 30 : 27
         let capsuleFill: Color = {
@@ -1142,7 +1167,7 @@ struct AnchoredMetricCalendarOverlay: View {
         }
         .buttonStyle(.plain)
         .disabled(snap.isFuture)
-        .accessibilityLabel("\(snap.dayNumber) de \(AppFormatters.monthDeYearEs.string(from: snap.date))")
+        .accessibilityLabel("\(snap.dayNumber) de \(monthTitle)")
     }
 
     // MARK: - Inline Month / Year Quick Picker

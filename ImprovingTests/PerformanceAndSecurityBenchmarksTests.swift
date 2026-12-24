@@ -338,4 +338,108 @@ final class PerformanceAndSecurityBenchmarksTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - 7. Domain-Partitioned Cache Isolation, Zero-Drift Latest Index & Deterministic Diario Hash
+
+    @MainActor
+    func testDomainPartitionedCachesSurviveUnrelatedWhoopAndJournalTicks() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("domain_cache_iso_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("state.json"))
+        let cal = Calendar.current
+        let anchorStart = cal.startOfDay(for: Date())
+        for offset in 0..<30 {
+            guard let dt = cal.date(byAdding: .day, value: -offset, to: anchorStart) else { continue }
+            let iso = AppFormatters.isoDayString(from: dt, calendar: cal)
+            store.realHistory[iso] = RealBiometricDaySummary(
+                dateIso: iso,
+                restingHrBpm: 50.0,
+                hrvMs: 75.0,
+                asleepMinutes: 460,
+                inBedMinutes: 485,
+                sleepPct: 88,
+                strain21: 12.0,
+                strainPct: 55,
+                recoveryPct: 82,
+                stressScore: 22,
+                energyBankPercent: 72,
+                stepsCount: 9200,
+                vo2MaxMlKgMin: offset == 5 ? 54.2 : nil,
+                hrRecoveryBpm: offset == 3 ? 44.0 : nil,
+                bodyWeightKg: offset == 2 ? 73.8 : nil,
+                bodyFatPct: offset == 2 ? 12.4 : nil,
+                leanMassKg: offset == 2 ? 64.6 : nil,
+                systolicBp: offset == 4 ? 118 : nil,
+                diastolicBp: offset == 4 ? 74 : nil
+            )
+        }
+
+        // Populate cross-tab caches (Biología, Fitness, Nutrición, Hoy)
+        let bioBefore = store.biologicalAgeSnapshot()
+        let loadBefore = store.trainingLoadAnalysis(tab: .cardio, spanDays: 30, windowPageOffset: 0)
+        let goalsBefore = store.effectiveNutritionGoals
+        XCTAssertEqual(store.latestVo2MaxRecord?.value, 54.2)
+        XCTAssertEqual(store.latestHrRecoveryRecord?.value, 44.0)
+        XCTAssertEqual(store.latestBodyWeightKg, 73.8)
+        XCTAssertEqual(store.latestBodyFatPct, 12.4)
+        XCTAssertEqual(store.latestLeanMassKg, 64.6)
+        XCTAssertEqual(store.latestBloodPressure?.sys, 118)
+        XCTAssertEqual(store.latestBloodPressure?.dia, 74)
+        XCTAssertNotNil(store.cachedBioAge)
+        XCTAssertFalse(store.cachedTrainingLoad.isEmpty)
+        XCTAssertNotNil(store.cachedLatestBiometrics)
+        XCTAssertNotNil(store.cachedEffectiveNutritionGoals)
+
+        // 1. Simulated 10s WHOOP raw cache tick MUST NOT wipe BioAge, TrainingLoad, LatestBiometrics, or NutritionGoals!
+        store.whoopCacheRevision &+= 1
+        _ = store.circadianDigitalTwin()
+        XCTAssertNotNil(store.cachedBioAge, "WHOOP raw tick must NOT invalidate Biological Age cache")
+        XCTAssertFalse(store.cachedTrainingLoad.isEmpty, "WHOOP raw tick must NOT invalidate Training Load cache")
+        XCTAssertNotNil(store.cachedLatestBiometrics, "WHOOP raw tick must NOT invalidate LatestBiometricsIndex")
+        XCTAssertNotNil(store.cachedEffectiveNutritionGoals, "WHOOP raw tick must NOT invalidate Nutrition Goals cache")
+
+        // 2. Tapping a Diario habit MUST NOT wipe BioAge, TrainingLoad, or LatestBiometrics!
+        store.setJournalCheck(habitId: "caffeine", state: .yes)
+        _ = store.manualCompletedCount(for: store.selectedDateIso)
+        XCTAssertNotNil(store.cachedBioAge, "Diario habit toggle must NOT invalidate Biological Age cache")
+        XCTAssertFalse(store.cachedTrainingLoad.isEmpty, "Diario habit toggle must NOT invalidate Training Load cache")
+        XCTAssertNotNil(store.cachedLatestBiometrics, "Diario habit toggle must NOT invalidate LatestBiometricsIndex")
+
+        // 3. Zero-drift parity after unrelated mutations
+        XCTAssertEqual(store.biologicalAgeSnapshot().eval.bioAgeYears, bioBefore.eval.bioAgeYears, accuracy: 0.0001)
+        XCTAssertEqual(store.trainingLoadAnalysis(tab: .cardio, spanDays: 30, windowPageOffset: 0).currentLoad, loadBefore.currentLoad)
+        XCTAssertEqual(store.effectiveNutritionGoals.kcal, goalsBefore.kcal)
+
+        // 4. Deterministic FNV-1a Diario note hash (identical across runs — fixes cold launch coaching cache miss!)
+        XCTAssertEqual(AppFormatters.stableHash64("Entreno top"), AppFormatters.stableHash64("Entreno top"))
+        XCTAssertNotEqual(AppFormatters.stableHash64("Entreno top"), AppFormatters.stableHash64("Entreno suave"))
+
+        // 5. dismissMetricCalendar() no-op guard when already nil
+        XCTAssertNil(store.metricCalendarPresentation)
+        store.dismissMetricCalendar()
+        XCTAssertNil(store.metricCalendarPresentation)
+    }
+
+    func testZeroRegexCalendarCategoryClassificationParity() {
+        let now = Date()
+        XCTAssertEqual(
+            CalendarContextAnalyzer.classifyCategory(title: "Vuelo a Madrid", calendarName: "Personal", location: nil, notes: nil, startDate: now),
+            .travel
+        )
+        XCTAssertEqual(
+            CalendarContextAnalyzer.classifyCategory(title: "Entreno Zone 2 bici", calendarName: "Deporte", location: nil, notes: nil, startDate: now),
+            .training
+        )
+        XCTAssertEqual(
+            CalendarContextAnalyzer.classifyCategory(title: "Revisión dentista", calendarName: "Salud", location: nil, notes: nil, startDate: now),
+            .health
+        )
+        // Word boundary check: "barco" must NOT match "bar" (.social)
+        XCTAssertNotEqual(
+            CalendarContextAnalyzer.classifyCategory(title: "Proyecto barco", calendarName: "Trabajo", location: nil, notes: nil, startDate: now),
+            .social
+        )
+    }
 }

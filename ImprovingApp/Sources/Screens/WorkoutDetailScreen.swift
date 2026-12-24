@@ -19,7 +19,7 @@ struct WorkoutDetailScreen: View {
     @State private var editingExercise: WorkoutExerciseEntry? = nil
     @State private var pendingDeleteExercise: WorkoutExerciseEntry? = nil
     @State private var inspectedFinishedSet: InspectedFinishedSetContext? = nil
-    @State private var scrollOffset: CGFloat = 0
+    @State private var showStickyTitle: Bool = false
 
     private var liveWorkout: EffortEventItem {
         let iso = workout.dateIso ?? store.selectedDateIso
@@ -116,7 +116,7 @@ struct WorkoutDetailScreen: View {
         let zoneBounds = store.userKarvonenZoneBoundaries(for: iso)
         let theme = sportVisualTheme(for: w)
         let hasRoute = (w.routePoints?.count ?? 0) >= 2
-        let showStickyTitle = scrollOffset < (hasRoute ? -190 : -110)
+        let stickyThreshold: CGFloat = hasRoute ? -190 : -110
 
         let activeSec = w.activeDurationSec ?? (w.durationMin * 60)
         let totalSec = max(w.totalDurationSec ?? activeSec, activeSec)
@@ -226,7 +226,10 @@ struct WorkoutDetailScreen: View {
             }
             .coordinateSpace(name: "workoutDetailScroll")
             .onPreferenceChange(WorkoutScrollOffsetKey.self) { val in
-                scrollOffset = val
+                let nextSticky = val < stickyThreshold
+                if nextSticky != showStickyTitle {
+                    showStickyTitle = nextSticky
+                }
             }
             .background(BevelColors.canvas.ignoresSafeArea())
 

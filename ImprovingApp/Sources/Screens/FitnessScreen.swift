@@ -14,8 +14,6 @@ struct FitnessScreen: View {
     @State private var showCardioZoneCoachSheet: Bool = false
     @State private var showVagalResonanceSheet: Bool = false
     @State private var showOrthostaticTestSheet: Bool = false
-    @State private var carouselVisibleOffset: Int? = nil
-    @State private var scrollToTodayTrigger: Int = 0
     @State private var calendarDayToken: Int = 0
 
     private func formatHMS(_ totalMinutes: Int) -> String {
@@ -33,25 +31,7 @@ struct FitnessScreen: View {
 
     var body: some View {
         let _ = calendarDayToken
-        let cal = Calendar.current
-        let todayStart = cal.startOfDay(for: Date())
-        let earliestPastDays: Int = {
-            guard let minIso = store.activeHistory.keys.min(),
-                  let minDate = store.isoFormatter.date(from: minIso),
-                  let diff = cal.dateComponents([.day], from: minDate, to: todayStart).day else {
-                return 120
-            }
-            return max(120, diff + 30)
-        }()
-        let scrolledSubtitleLabel: String = {
-            if let visOff = carouselVisibleOffset, visOff < -5,
-               let visDt = cal.date(byAdding: .day, value: visOff, to: todayStart) {
-                return AppFormatters.monthYearEs.string(from: visDt).capitalized
-            }
-            return store.dateLabel
-        }()
-        let isScrolledAwayFromToday = store.dayOffset > 0 || (carouselVisibleOffset ?? 0) < -5
-        let wdFmt = AppFormatters.weekdaySingleEs
+        let earliestPastDays = store.earliestAvailablePastDays
 
         // 1. Real 30-day current & previous period cumulative series (Zero Fabricated Numbers!)
         let last60 = store.trailingCalendarSummaries(days: 62)
@@ -112,15 +92,14 @@ struct FitnessScreen: View {
         let dominantFocusPct = max(lowAeroPct, max(highAeroPct, anaeroPct))
 
         // 5. Real 30-day Strength Totals (logged sets + HealthKit strength sessions!)
-        let cur31Isos = Set(cur31.map(\.iso))
-        let setsByDay = Dictionary(grouping: store.strengthLogs.filter { $0.completed && cur31Isos.contains($0.dateIso) }, by: \.dateIso)
+        let allSetsByDay = store.completedStrengthLogsByDate
         let dailySetsCur: [Double] = cur31.map { item in
-            let logged = setsByDay[item.iso]?.count ?? 0
+            let logged = allSetsByDay[item.iso]?.count ?? 0
             let wkSets = (item.summary?.workouts ?? []).compactMap(\.totalSets).reduce(0, +)
             return Double(max(logged, wkSets))
         }
         let dailyVolCur: [Double] = cur31.map { item in
-            let logged = (setsByDay[item.iso] ?? []).reduce(0.0) { $0 + Double($1.reps) * $1.weightKg }
+            let logged = (allSetsByDay[item.iso] ?? []).reduce(0.0) { $0 + Double($1.reps) * $1.weightKg }
             let wkVol = (item.summary?.workouts ?? []).compactMap(\.totalVolumeKg).reduce(0, +)
             return max(logged, wkVol)
         }
@@ -138,159 +117,17 @@ struct FitnessScreen: View {
         let pinnedRoutines = store.workoutRoutines.filter(\.isPinned)
 
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 20) {
-                // 1. Warm Bronze Atmospheric Top Bar + Scrollable Day Workout Carousel
-                ZStack(alignment: .top) {
-                    LinearGradient(
-                        colors: BevelColors.isDarkMode ? [Color(hex: 0x38271B), Color(hex: 0x1E1B1A), BevelColors.canvas] : [BevelColors.canvas, BevelColors.canvas],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(height: 204)
-                    .ignoresSafeArea(edges: .top)
+            LazyVStack(alignment: .leading, spacing: 22) {
+                // 1. Warm Bronze Atmospheric Top Bar + Isolated Scrollable Day Workout Carousel
+                FitnessDayHeaderStrip(
+                    store: store,
+                    earliestPastDays: earliestPastDays,
+                    onShowWorkoutLogger: { showWorkoutLoggerSheet = true },
+                    onShowRoutinesLibrary: { showRoutinesLibrarySheet = true },
+                    onOpenMuscleGroups: { onOpenCardioMetric(.muscleGroups) }
+                )
 
-                    VStack(spacing: 14) {
-                        HStack {
-                            CalendarAnchorButton(store: store, preferredTab: .strain) {
-                                Image(systemName: "calendar.badge.clock")
-                                    .font(.system(size: 16, weight: .medium))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .frame(width: 40, height: 40)
-                                    .background(Circle().fill(BevelColors.glassChromeFill))
-                                    .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
-                            }
-                            Spacer()
-                            VStack(spacing: 2) {
-                                Text("Fitness")
-                                    .font(ImprovingFont.sectionTitle(18.5))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                if isScrolledAwayFromToday {
-                                    Button {
-                                        AppHaptics.selection()
-                                        store.selectDayOffset(0)
-                                        carouselVisibleOffset = 0
-                                        scrollToTodayTrigger += 1
-                                    } label: {
-                                        HStack(spacing: 4) {
-                                            Text(scrolledSubtitleLabel)
-                                                .font(ImprovingFont.caption(11))
-                                                .foregroundColor(BevelColors.textSecondary)
-                                            Text("· Hoy")
-                                                .font(ImprovingFont.caption(11))
-                                                .fontWeight(.bold)
-                                                .foregroundColor(BevelColors.skyBlue)
-                                        }
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            Spacer()
-                            Menu {
-                                Button("Ejercicio en directo (VBT)", systemImage: "waveform.path.ecg") { store.openLiveWorkout() }
-                                Button("Registrar entrenamiento", systemImage: "plus.circle") { showWorkoutLoggerSheet = true }
-                                Button("Gestionar rutinas", systemImage: "list.bullet.rectangle") { showRoutinesLibrarySheet = true }
-                                Button("Grupos musculares", systemImage: "figure.strengthtraining.traditional") { onOpenCardioMetric(.muscleGroups) }
-                                Button("Sincronizar Atajos / Salud", systemImage: "arrow.triangle.2.circlepath") {
-                                    store.scanAutoSyncInboxIfNeeded(force: true, showBanner: true)
-                                }
-                            } label: {
-                                Image(systemName: "ellipsis")
-                                    .font(.system(size: 15, weight: .bold))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .frame(width: 40, height: 40)
-                                    .background(Circle().fill(BevelColors.glassChromeFill))
-                                    .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
-                            }
-                        }
-                        .padding(.horizontal, 16)
-
-                        ScrollableDayCarousel(
-                            selectedDayOffset: store.dayOffset,
-                            futureDaysCount: 1,
-                            minPastDays: earliestPastDays,
-                            scrollToTodayTrigger: scrollToTodayTrigger,
-                            spacing: 6,
-                            horizontalPadding: 16,
-                            stripHeight: 108,
-                            onVisibleDayChanged: { vis in
-                                carouselVisibleOffset = vis
-                            }
-                        ) { offset in
-                            let dt = cal.date(byAdding: .day, value: offset, to: todayStart) ?? todayStart
-                            let pastOffset = max(0, -offset)
-                            let isFuture = offset > 0
-                            let isToday = offset == 0
-                            let isSelected = !isFuture && (pastOffset == store.dayOffset)
-                            let dayNum = cal.component(.day, from: dt)
-                            let monthTag = CarouselMonthBadge.monthLabelIfFirstDay(dt, calendar: cal)
-                            let letter = monthTag ?? wdFmt.string(from: dt).uppercased()
-                            let iso = store.isoFormatter.string(from: dt)
-                            let dayWorkouts = store.activeHistory[iso]?.workouts ?? []
-                            let primaryWorkout = dayWorkouts.max(by: { $0.durationMin < $1.durationMin })
-                            let hasWorkout = primaryWorkout != nil
-                            let sportStyle = primaryWorkout.map { WorkoutSportStyle.resolve(title: $0.title, category: $0.categoryLabel) }
-
-                            Button {
-                                if !isFuture {
-                                    AppHaptics.selection()
-                                    store.selectDayOffset(pastOffset)
-                                }
-                            } label: {
-                                VStack(spacing: 4) {
-                                    if isToday {
-                                        Image(systemName: "arrowtriangle.down.fill")
-                                            .font(.system(size: 7))
-                                            .foregroundColor(BevelColors.orangeEnd)
-                                    } else {
-                                        Spacer().frame(height: 7)
-                                    }
-
-                                    VStack(spacing: 6) {
-                                        Text(letter)
-                                            .font(ImprovingFont.caption(monthTag != nil ? 9.5 : 11))
-                                            .fontWeight(monthTag != nil ? .bold : .medium)
-                                            .foregroundColor(monthTag != nil ? BevelColors.skyBlue : BevelColors.textMuted)
-                                            .lineLimit(1)
-                                        Text("\(dayNum)")
-                                            .font(ImprovingFont.cardTitle(14.5))
-                                            .foregroundColor(isToday ? BevelColors.skyBlue : (isFuture ? BevelColors.textMuted : BevelColors.textPrimary))
-
-                                        ZStack {
-                                            Circle()
-                                                .fill(sportStyle?.bg ?? Color.white.opacity(0.05))
-                                                .frame(width: 30, height: 30)
-                                            if let st = sportStyle, hasWorkout {
-                                                Image(systemName: st.icon)
-                                                    .font(.system(size: 13, weight: .bold))
-                                                    .foregroundColor(st.fg)
-                                            } else {
-                                                Image(systemName: "zzz")
-                                                    .font(.system(size: 12, weight: .semibold))
-                                                    .foregroundColor(BevelColors.textMuted)
-                                            }
-                                        }
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(
-                                        Capsule(style: .continuous)
-                                            .fill(isSelected ? BevelColors.card : BevelColors.card.opacity(0.55))
-                                    )
-                                    .overlay(
-                                        Capsule(style: .continuous)
-                                            .strokeBorder(isSelected ? BevelColors.chartAxisStroke : BevelColors.cardBorder, lineWidth: 0.8)
-                                    )
-                                }
-                                .opacity(isFuture ? 0.42 : 1.0)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(isFuture)
-                        }
-                    }
-                    .padding(.top, 8)
-                }
-
-                LazyVStack(alignment: .leading, spacing: 22) {
+                Group {
                     LiveWorkoutFloatingBanner(store: store) {
                         store.openLiveWorkout()
                     }
@@ -2186,6 +2023,183 @@ private struct RoutinePinsEditorSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { Button("Listo", action: onClose) }
             }
+        }
+    }
+}
+
+/// Isolated top bar & horizontal workout day carousel for `FitnessScreen`.
+/// Owning `@State carouselVisibleOffset` here ensures swiping across days NEVER re-evaluates `FitnessScreen.body`!
+private struct FitnessDayHeaderStrip: View {
+    var store: ImprovingStore
+    let earliestPastDays: Int
+    let onShowWorkoutLogger: () -> Void
+    let onShowRoutinesLibrary: () -> Void
+    let onOpenMuscleGroups: () -> Void
+
+    @State private var carouselVisibleOffset: Int? = nil
+    @State private var scrollToTodayTrigger: Int = 0
+
+    var body: some View {
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: Date())
+        let scrolledSubtitleLabel: String = {
+            if let visOff = carouselVisibleOffset, visOff < -5,
+               let visDt = cal.date(byAdding: .day, value: visOff, to: todayStart) {
+                return AppFormatters.monthYearEs.string(from: visDt).capitalized
+            }
+            return store.dateLabel
+        }()
+        let isScrolledAwayFromToday = store.dayOffset > 0 || (carouselVisibleOffset ?? 0) < -5
+        let wdFmt = AppFormatters.weekdaySingleEs
+
+        ZStack(alignment: .top) {
+            LinearGradient(
+                colors: BevelColors.isDarkMode ? [Color(hex: 0x38271B), Color(hex: 0x1E1B1A), BevelColors.canvas] : [BevelColors.canvas, BevelColors.canvas],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 204)
+            .ignoresSafeArea(edges: .top)
+
+            VStack(spacing: 14) {
+                HStack {
+                    CalendarAnchorButton(store: store, preferredTab: .strain) {
+                        Image(systemName: "calendar.badge.clock")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundColor(BevelColors.textPrimary)
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(BevelColors.glassChromeFill))
+                            .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
+                    }
+                    Spacer()
+                    VStack(spacing: 2) {
+                        Text("Fitness")
+                            .font(ImprovingFont.sectionTitle(18.5))
+                            .foregroundColor(BevelColors.textPrimary)
+                        if isScrolledAwayFromToday {
+                            Button {
+                                AppHaptics.selection()
+                                store.selectDayOffset(0)
+                                carouselVisibleOffset = 0
+                                scrollToTodayTrigger += 1
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(scrolledSubtitleLabel)
+                                        .font(ImprovingFont.caption(11))
+                                        .foregroundColor(BevelColors.textSecondary)
+                                    Text("· Hoy")
+                                        .font(ImprovingFont.caption(11))
+                                        .fontWeight(.bold)
+                                        .foregroundColor(BevelColors.skyBlue)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    Spacer()
+                    Menu {
+                        Button("Ejercicio en directo (VBT)", systemImage: "waveform.path.ecg") { store.openLiveWorkout() }
+                        Button("Registrar entrenamiento", systemImage: "plus.circle") { onShowWorkoutLogger() }
+                        Button("Gestionar rutinas", systemImage: "list.bullet.rectangle") { onShowRoutinesLibrary() }
+                        Button("Grupos musculares", systemImage: "figure.strengthtraining.traditional") { onOpenMuscleGroups() }
+                        Button("Sincronizar Atajos / Salud", systemImage: "arrow.triangle.2.circlepath") {
+                            store.scanAutoSyncInboxIfNeeded(force: true, showBanner: true)
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(BevelColors.textPrimary)
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(BevelColors.glassChromeFill))
+                            .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
+                    }
+                }
+                .padding(.horizontal, 16)
+
+                ScrollableDayCarousel(
+                    selectedDayOffset: store.dayOffset,
+                    futureDaysCount: 1,
+                    minPastDays: earliestPastDays,
+                    scrollToTodayTrigger: scrollToTodayTrigger,
+                    spacing: 6,
+                    horizontalPadding: 16,
+                    stripHeight: 108,
+                    onVisibleDayChanged: { vis in
+                        carouselVisibleOffset = vis
+                    }
+                ) { offset in
+                    let dt = cal.date(byAdding: .day, value: offset, to: todayStart) ?? todayStart
+                    let pastOffset = max(0, -offset)
+                    let isFuture = offset > 0
+                    let isToday = offset == 0
+                    let isSelected = !isFuture && (pastOffset == store.dayOffset)
+                    let dayNum = cal.component(.day, from: dt)
+                    let monthTag = CarouselMonthBadge.monthLabelIfFirstDay(dt, calendar: cal)
+                    let letter = monthTag ?? wdFmt.string(from: dt).uppercased()
+                    let iso = AppFormatters.isoDayString(from: dt, calendar: cal)
+                    let dayWorkouts = store.activeHistory[iso]?.workouts ?? []
+                    let primaryWorkout = dayWorkouts.max(by: { $0.durationMin < $1.durationMin })
+                    let hasWorkout = primaryWorkout != nil
+                    let sportStyle = primaryWorkout.map { WorkoutSportStyle.resolve(title: $0.title, category: $0.categoryLabel) }
+
+                    Button {
+                        if !isFuture {
+                            AppHaptics.selection()
+                            store.selectDayOffset(pastOffset)
+                        }
+                    } label: {
+                        VStack(spacing: 4) {
+                            if isToday {
+                                Image(systemName: "arrowtriangle.down.fill")
+                                    .font(.system(size: 7))
+                                    .foregroundColor(BevelColors.orangeEnd)
+                            } else {
+                                Spacer().frame(height: 7)
+                            }
+
+                            VStack(spacing: 6) {
+                                Text(letter)
+                                    .font(ImprovingFont.caption(monthTag != nil ? 9.5 : 11))
+                                    .fontWeight(monthTag != nil ? .bold : .medium)
+                                    .foregroundColor(monthTag != nil ? BevelColors.skyBlue : BevelColors.textMuted)
+                                    .lineLimit(1)
+                                Text("\(dayNum)")
+                                    .font(ImprovingFont.cardTitle(14.5))
+                                    .foregroundColor(isToday ? BevelColors.skyBlue : (isFuture ? BevelColors.textMuted : BevelColors.textPrimary))
+
+                                ZStack {
+                                    Circle()
+                                        .fill(sportStyle?.bg ?? Color.white.opacity(0.05))
+                                        .frame(width: 30, height: 30)
+                                    if let st = sportStyle, hasWorkout {
+                                        Image(systemName: st.icon)
+                                            .font(.system(size: 13, weight: .bold))
+                                            .foregroundColor(st.fg)
+                                    } else {
+                                        Image(systemName: "zzz")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(BevelColors.textMuted)
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(isSelected ? BevelColors.card : BevelColors.card.opacity(0.55))
+                            )
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .strokeBorder(isSelected ? BevelColors.chartAxisStroke : BevelColors.cardBorder, lineWidth: 0.8)
+                            )
+                        }
+                        .opacity(isFuture ? 0.42 : 1.0)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isFuture)
+                }
+            }
+            .padding(.top, 8)
         }
     }
 }

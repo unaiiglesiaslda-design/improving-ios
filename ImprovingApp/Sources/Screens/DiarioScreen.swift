@@ -28,18 +28,18 @@ struct DiarioScreen: View {
     @State private var showMoodSheet: Bool = false
     @State private var showCustomizeSheet: Bool = false
     @State private var editingTimeTarget: DiarioTimeEditTarget? = nil
-    @State private var noteDraft: String = ""
-    @State private var noteSavedFeedback: Bool = false
-    @State private var carouselVisibleOffset: Int? = nil
-    @State private var scrollToTodayTrigger: Int = 0
     @State private var calendarDayToken: Int = 0
     @State private var collapsedSections: Set<String> = ["auto_legacy"]
     @State private var selectedHabitFilter: DiarioHabitFilter = .all
-    @FocusState private var isNoteFocused: Bool
+
+    private func dismissKeyboardIfActive() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
 
     var body: some View {
         // STRICT RULE: Every manual checkbox starts UNSET (center —) unless auto-tracked from real sensor data or actively chosen!
-        let moodOpt = store.journalMoodByDate[store.selectedDateIso]
+        let selectedIso = store.selectedDateIso
+        let moodOpt = store.journalMoodByDate[selectedIso]
         let moodLabels = ["Agotado", "Bajo", "Normal", "Bien", "Excelente"]
         let moodText = moodOpt.map { moodLabels[max(0, min(4, $0 - 1))] } ?? "Sin seleccionar"
         let waterMl = store.totalHydrationTodayMl
@@ -52,235 +52,36 @@ struct DiarioScreen: View {
         }
         let visibleCustomHabits = store.customJournalHabits.filter { !store.isHabitHidden($0.id) }
 
-        let autoRows: [AutoDiarioRow] = [
-            AutoDiarioRow(id: "a_steps", emoji: "👟", title: "10.000+ pasos", state: store.automaticHabitState(id: "a_steps", day: curSummary)),
-            AutoDiarioRow(id: "a_cardio", emoji: "🏃", title: "20+ minutos de cardio", state: store.automaticHabitState(id: "a_cardio", day: curSummary)),
-            AutoDiarioRow(id: "a_strength", emoji: "🏋️", title: "20+ minutos de fuerza", state: store.automaticHabitState(id: "a_strength", day: curSummary)),
-            AutoDiarioRow(id: "a_daylight", emoji: "☀️", title: "20+ minutos de luz natural", state: store.automaticHabitState(id: "a_daylight", day: curSummary)),
-            AutoDiarioRow(id: "a_z2", emoji: "🟠", title: "30+ minutos en la zona 2", state: store.automaticHabitState(id: "a_z2", day: curSummary)),
-            AutoDiarioRow(id: "a_stress", emoji: "💢", title: "50+ puntuación del Estrés", state: store.automaticHabitState(id: "a_stress", day: curSummary)),
-            AutoDiarioRow(id: "a_strain", emoji: "😮‍💨", title: "Objetivo de Esfuerzo superado", state: store.automaticHabitState(id: "a_strain", day: curSummary)),
-            AutoDiarioRow(id: "a_noise", emoji: "🔊", title: "Ruido al dormir de 50+ dB", state: store.automaticHabitState(id: "a_noise", day: curSummary)),
-        ]
+        // Compute effective habit states ONCE per active item (reused by filter counts, section headers, and rows!)
+        var habitStatesById: [String: (state: JournalCheckState, isAuto: Bool)] = [:]
+        habitStatesById.reserveCapacity(activeItems.count + visibleCustomHabits.count)
+        for item in activeItems where !item.isMoodSpecial && !item.isHydrationSpecial {
+            habitStatesById[item.id] = store.effectiveJournalHabitState(id: item.id, for: selectedIso)
+        }
+        for custom in visibleCustomHabits {
+            habitStatesById[custom.id] = store.effectiveJournalHabitState(id: custom.id, for: selectedIso)
+        }
 
-        // Calendar helpers for the scrollable day carousel
         let _ = calendarDayToken
         let cal = Calendar.current
-        let todayStart = cal.startOfDay(for: Date())
-        let earliestPastDays: Int = {
-            guard let minIso = store.activeHistory.keys.min(),
-                  let minDate = store.isoFormatter.date(from: minIso),
-                  let diff = cal.dateComponents([.day], from: minDate, to: todayStart).day else {
-                return 120
-            }
-            return max(120, diff + 30)
-        }()
+        let earliestPastDays = store.earliestAvailablePastDays
         let requiredCompletionCount = store.requiredManualCountForCompletion
-        let headerMonthLabel: String = {
-            if let visOff = carouselVisibleOffset,
-               let visDt = cal.date(byAdding: .day, value: visOff, to: todayStart) {
-                return AppFormatters.monthYearEs.string(from: visDt).capitalized
-            }
-            return store.monthYearLabel
-        }()
-        let isScrolledAwayFromToday = store.dayOffset > 0 || (carouselVisibleOffset ?? 0) < -5
-        let wdFmt = AppFormatters.weekdayShortEs
         let shortDayFmt = AppFormatters.dMMM
         let prevNightDate = cal.date(byAdding: .day, value: -1, to: store.selectedDate) ?? store.selectedDate
         let nightRangeLabel = "\(shortDayFmt.string(from: prevNightDate).replacingOccurrences(of: ".", with: "")) - \(shortDayFmt.string(from: store.selectedDate).replacingOccurrences(of: ".", with: ""))"
 
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    CalendarAnchorButton(store: store) {
-                        Image(systemName: "calendar")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundColor(BevelColors.textPrimary)
-                            .frame(width: 38, height: 38)
-                            .background(Circle().fill(BevelColors.glassChromeFill))
-                            .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
-                    }
-
-                    Spacer()
-
-                    HStack(spacing: 8) {
-                        Button { onNavigate(.journalInsights) } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: store.isAIEnabled ? "sparkles" : "chart.xyaxis.line")
-                                    .font(.system(size: 13))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                Text("Información")
-                                    .font(ImprovingFont.cardTitle(13.5))
-                                    .foregroundColor(BevelColors.textPrimary)
-                            }
-                            .padding(.horizontal, 14)
-                            .frame(height: 38)
-                            .background(Capsule().fill(BevelColors.glassChromeFill))
-                            .overlay(Capsule().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
-                        }
-
-                        Button { showCustomizeSheet = true } label: {
-                            Image(systemName: "slider.horizontal.3")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundColor(BevelColors.textPrimary)
-                                .frame(width: 38, height: 38)
-                                .background(Circle().fill(BevelColors.glassChromeFill))
-                                .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
-                        }
-                    }
-                }
-                .padding(.horizontal, 16)
-
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Diario")
-                            .font(ImprovingFont.displayLarge(28))
-                            .foregroundColor(BevelColors.textPrimary)
-                        Text(headerMonthLabel)
-                            .font(ImprovingFont.body(14))
-                            .foregroundColor(BevelColors.textSecondary)
-                    }
-                    Spacer()
-                    HStack(spacing: 8) {
-                        if isScrolledAwayFromToday {
-                            Button {
-                                AppHaptics.selection()
-                                store.selectDayOffset(0)
-                                carouselVisibleOffset = 0
-                                scrollToTodayTrigger += 1
-                            } label: {
-                                Text("Hoy")
-                                    .font(ImprovingFont.caption(12))
-                                    .fontWeight(.bold)
-                                    .foregroundColor(BevelColors.skyBlue)
-                                    .padding(.horizontal, 11)
-                                    .frame(height: 34)
-                                    .background(Capsule().fill(BevelColors.skySoftBg))
-                                    .overlay(Capsule().strokeBorder(BevelColors.skyBlue.opacity(0.32), lineWidth: 0.8))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        Button {
-                            AppHaptics.selection()
-                            store.shiftDay(1)
-                        } label: {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundColor(BevelColors.textPrimary)
-                                .frame(width: 40, height: 40)
-                                .background(Circle().fill(BevelColors.card))
-                                .contentShape(Circle())
-                        }
-                        Button {
-                            if store.dayOffset > 0 {
-                                AppHaptics.selection()
-                                store.shiftDay(-1)
-                            }
-                        } label: {
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundColor(store.dayOffset > 0 ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
-                                .frame(width: 40, height: 40)
-                                .background(Circle().fill(BevelColors.card.opacity(store.dayOffset > 0 ? 1 : 0.45)))
-                                .contentShape(Circle())
-                        }
-                        .disabled(store.dayOffset == 0)
-                    }
-                }
-                .padding(.horizontal, 16)
-
-                // Scrollable horizontal day carousel: freely swipeable across full history + 1-tap selection
-                ScrollableDayCarousel(
-                    selectedDayOffset: store.dayOffset,
-                    futureDaysCount: 1,
-                    minPastDays: earliestPastDays,
-                    scrollToTodayTrigger: scrollToTodayTrigger,
-                    spacing: 4,
-                    horizontalPadding: 16,
-                    stripHeight: 88,
-                    onVisibleDayChanged: { vis in
-                        carouselVisibleOffset = vis
-                    }
-                ) { offset in
-                    let dt = cal.date(byAdding: .day, value: offset, to: todayStart) ?? todayStart
-                    let pastOffset = max(0, -offset)
-                    let isFuture = offset > 0
-                    let isSelected = !isFuture && (pastOffset == store.dayOffset)
-                    let dayNum = cal.component(.day, from: dt)
-                    let monthTag = CarouselMonthBadge.monthLabelIfFirstDay(dt, calendar: cal)
-                    let dayName = monthTag ?? String(wdFmt.string(from: dt).replacingOccurrences(of: ".", with: "").prefix(3))
-                    let iso = store.isoFormatter.string(from: dt)
-                    let manualDone = store.manualCompletedCount(for: iso)
-                    let isCompleted = manualDone >= requiredCompletionCount
-                    let progressFrac = min(Double(manualDone) / Double(max(requiredCompletionCount, 1)), 1.0)
-
-                    Button {
-                        if !isFuture {
-                            AppHaptics.selection()
-                            store.selectDayOffset(pastOffset)
-                        }
-                    } label: {
-                        VStack(spacing: 6) {
-                            Text(dayName)
-                                .font(ImprovingFont.caption(monthTag != nil ? 10.5 : 11.5))
-                                .fontWeight(monthTag != nil ? .bold : .medium)
-                                .foregroundColor(monthTag != nil ? BevelColors.skyBlue : BevelColors.textMuted)
-                                .lineLimit(1)
-                            Text("\(dayNum)")
-                                .font(ImprovingFont.cardTitle(14))
-                                .foregroundColor(isSelected ? BevelColors.textPrimary : (offset == 0 ? BevelColors.skyBlue : (isFuture ? BevelColors.textMuted : BevelColors.textPrimary)))
-
-                            ZStack {
-                                if isFuture {
-                                    Circle()
-                                        .strokeBorder(BevelColors.trackGroove, lineWidth: 1.2)
-                                        .frame(width: 24, height: 24)
-                                } else if isCompleted {
-                                    Circle()
-                                        .fill(isSelected ? BevelColors.greenPrimary : Color(hex: 0xBA923A))
-                                        .frame(width: 24, height: 24)
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundColor(.white)
-                                } else if manualDone > 0 {
-                                    Circle()
-                                        .stroke(BevelColors.trackGroove, lineWidth: 2.0)
-                                        .frame(width: 24, height: 24)
-                                    Circle()
-                                        .trim(from: 0, to: CGFloat(progressFrac))
-                                        .stroke(isSelected ? BevelColors.greenPrimary : BevelColors.amberStart, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                                        .rotationEffect(.degrees(-90))
-                                        .frame(width: 24, height: 24)
-                                    Text("\(manualDone)")
-                                        .font(.system(size: 8.5, weight: .bold))
-                                        .monospacedDigit()
-                                        .foregroundColor(BevelColors.textSecondary)
-                                } else {
-                                    Circle()
-                                        .strokeBorder(isSelected ? BevelColors.greenPrimary : BevelColors.trackGroove, lineWidth: 1.5)
-                                        .frame(width: 24, height: 24)
-                                }
-                            }
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(isSelected ? BevelColors.card : .clear)
-                        )
-                        .opacity(isFuture ? 0.42 : 1.0)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isFuture)
-                }
-            }
-            .padding(.top, 6)
-            .padding(.bottom, 10)
-            .background(BevelColors.sheetHeaderBg)
+            DiarioDayHeaderStrip(
+                store: store,
+                earliestPastDays: earliestPastDays,
+                requiredCompletionCount: requiredCompletionCount,
+                onOpenInsights: { onNavigate(.journalInsights) },
+                onShowCustomize: { showCustomizeSheet = true }
+            )
 
             Divider().background(BevelColors.divider)
 
-            let todayManualDone = store.manualCompletedCount(for: store.selectedDateIso)
+            let todayManualDone = store.manualCompletedCount(for: selectedIso)
             let todayCompleted = todayManualDone >= requiredCompletionCount
 
             ScrollView {
@@ -309,58 +110,8 @@ struct DiarioScreen: View {
                     // Valoración IA del Diario con contexto total (Diario + Nutrición + Analíticas + Biometría + Clima)
                     LiveAiCoachingCard(section: .diario, store: store)
 
-                    // Nota del día (Leída por tu Coach IA para explicar VFC, sueño y recuperación!)
-                    BevelCard(cornerRadius: 18) {
-                        VStack(alignment: .leading, spacing: 9) {
-                            HStack(spacing: 7) {
-                                Text("📝").font(.system(size: 15))
-                                Text("Nota del día")
-                                    .font(ImprovingFont.cardTitle(14.5))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                if store.isAIEnabled {
-                                    Text("Coach IA")
-                                        .font(ImprovingFont.caption(10.5))
-                                        .fontWeight(.semibold)
-                                        .foregroundColor(BevelColors.greenPrimary)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(Capsule().fill(BevelColors.greenSoftBg))
-                                }
-                                Spacer()
-                                if noteSavedFeedback {
-                                    Text("✓ Guardada")
-                                        .font(ImprovingFont.caption(11))
-                                        .foregroundColor(BevelColors.greenPrimary)
-                                } else if noteDraft.trimmingCharacters(in: .whitespacesAndNewlines) != store.journalNote() {
-                                    Button("Guardar") {
-                                        isNoteFocused = false
-                                        store.setJournalNote(noteDraft)
-                                        noteSavedFeedback = true
-                                    }
-                                    .font(ImprovingFont.caption(12))
-                                    .fontWeight(.bold)
-                                    .foregroundColor(BevelColors.skyBlue)
-                                }
-                            }
-
-                            TextField(
-                                "Añade contexto para hoy (ej. exámenes, mal descanso, agujetas, viaje)…",
-                                text: $noteDraft,
-                                axis: .vertical
-                            )
-                            .focused($isNoteFocused)
-                            .lineLimit(2...4)
-                            .font(ImprovingFont.body(13.5))
-                            .foregroundColor(BevelColors.textPrimary)
-                            .padding(10)
-                            .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
-                            .onSubmit {
-                                store.setJournalNote(noteDraft)
-                                noteSavedFeedback = true
-                            }
-                        }
-                        .padding(13)
-                    }
+                    // Nota del día aislada (escribir aquí nunca redibuja la lista completa de hábitos!)
+                    DiarioDailyNoteCard(store: store)
 
                     // Ventana de cafeína (curva farmacocinética T½ 5,5 h, umbral de sueño 20 mg y registro rápido)
                     CaffeineWindowCard(store: store, onAskCoach: store.isAIEnabled ? { onNavigate(.askBevel) } : nil)
@@ -368,11 +119,11 @@ struct DiarioScreen: View {
                     let isItemCompleted: (JournalCatalogItem) -> Bool = { item in
                         if item.isMoodSpecial { return moodOpt != nil }
                         if item.isHydrationSpecial { return waterMl > 0 }
-                        return store.effectiveJournalHabitState(id: item.id, for: store.selectedDateIso).state != .unset
+                        return (habitStatesById[item.id]?.state ?? .unset) != .unset
                     }
                     let pendingCatalogCount = activeItems.filter { !isItemCompleted($0) }.count
                     let pendingCustomCount = visibleCustomHabits.filter {
-                        store.effectiveJournalHabitState(id: $0.id, for: store.selectedDateIso).state == .unset
+                        (habitStatesById[$0.id]?.state ?? .unset) == .unset
                     }.count
                     let totalPendingCount = pendingCatalogCount + pendingCustomCount
                     let autoCatalogCount = activeItems.filter { $0.supportsAutoTrack }.count
@@ -395,7 +146,7 @@ struct DiarioScreen: View {
                             return visibleCustomHabits
                         case .pending:
                             return visibleCustomHabits.filter {
-                                store.effectiveJournalHabitState(id: $0.id, for: store.selectedDateIso).state == .unset
+                                (habitStatesById[$0.id]?.state ?? .unset) == .unset
                             }
                         case .auto:
                             return []
@@ -505,7 +256,7 @@ struct DiarioScreen: View {
                         let completedInSec = group.items.reduce(0) { acc, item in
                             if item.isMoodSpecial { return acc + (moodOpt != nil ? 1 : 0) }
                             if item.isHydrationSpecial { return acc + (waterMl > 0 ? 1 : 0) }
-                            return acc + (store.effectiveJournalHabitState(id: item.id, for: store.selectedDateIso).state != .unset ? 1 : 0)
+                            return acc + ((habitStatesById[item.id]?.state ?? .unset) != .unset ? 1 : 0)
                         }
 
                         VStack(alignment: .leading, spacing: 8) {
@@ -608,7 +359,7 @@ struct DiarioScreen: View {
                                         }
                                         .buttonStyle(.plain)
                                     } else {
-                                        let eff = store.effectiveJournalHabitState(id: item.id, for: store.selectedDateIso)
+                                        let eff = habitStatesById[item.id] ?? (.unset, false)
                                         triStateRow(
                                             habitId: item.id,
                                             emoji: item.emoji,
@@ -617,7 +368,7 @@ struct DiarioScreen: View {
                                             isAutoDetected: eff.isAuto,
                                             eventTime: store.journalEventTime(habitId: item.id),
                                             onSelect: { next in
-                                                if isNoteFocused { isNoteFocused = false }
+                                                dismissKeyboardIfActive()
                                                 var tx = Transaction()
                                                 tx.disablesAnimations = true
                                                 withTransaction(tx) {
@@ -664,7 +415,7 @@ struct DiarioScreen: View {
 
                             if !isCustomCollapsed {
                                 ForEach(filteredCustomHabits) { custom in
-                                    let eff = store.effectiveJournalHabitState(id: custom.id, for: store.selectedDateIso)
+                                    let eff = habitStatesById[custom.id] ?? (.unset, false)
                                     triStateRow(
                                         habitId: custom.id,
                                         emoji: custom.emoji,
@@ -673,7 +424,7 @@ struct DiarioScreen: View {
                                         isAutoDetected: false,
                                         eventTime: store.journalEventTime(habitId: custom.id),
                                         onSelect: { next in
-                                            if isNoteFocused { isNoteFocused = false }
+                                            dismissKeyboardIfActive()
                                             var tx = Transaction()
                                             tx.disablesAnimations = true
                                             withTransaction(tx) {
@@ -691,6 +442,16 @@ struct DiarioScreen: View {
 
                     // Automático Section (collapsible summary of Health / Watch auto-metrics)
                     let autoCollapsed = collapsedSections.contains("auto_legacy")
+                    let autoRows: [AutoDiarioRow] = [
+                        AutoDiarioRow(id: "a_steps", emoji: "👟", title: "10.000+ pasos", state: store.automaticHabitState(id: "a_steps", day: curSummary)),
+                        AutoDiarioRow(id: "a_cardio", emoji: "🏃", title: "20+ minutos de cardio", state: store.automaticHabitState(id: "a_cardio", day: curSummary)),
+                        AutoDiarioRow(id: "a_strength", emoji: "🏋️", title: "20+ minutos de fuerza", state: store.automaticHabitState(id: "a_strength", day: curSummary)),
+                        AutoDiarioRow(id: "a_daylight", emoji: "☀️", title: "20+ minutos de luz natural", state: store.automaticHabitState(id: "a_daylight", day: curSummary)),
+                        AutoDiarioRow(id: "a_z2", emoji: "🟠", title: "30+ minutos en la zona 2", state: store.automaticHabitState(id: "a_z2", day: curSummary)),
+                        AutoDiarioRow(id: "a_stress", emoji: "💢", title: "50+ puntuación del Estrés", state: store.automaticHabitState(id: "a_stress", day: curSummary)),
+                        AutoDiarioRow(id: "a_strain", emoji: "😮‍💨", title: "Objetivo de Esfuerzo superado", state: store.automaticHabitState(id: "a_strain", day: curSummary)),
+                        AutoDiarioRow(id: "a_noise", emoji: "🔊", title: "Ruido al dormir de 50+ dB", state: store.automaticHabitState(id: "a_noise", day: curSummary)),
+                    ]
                     Button {
                         AppHaptics.selection()
                         withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
@@ -807,36 +568,6 @@ struct DiarioScreen: View {
                 },
                 onClose: { editingTimeTarget = nil }
             )
-        }
-        .onAppear {
-            noteDraft = store.journalNote()
-            noteSavedFeedback = false
-        }
-        .onChange(of: store.selectedDateIso) { oldIso, newIso in
-            // Flush any unsaved draft into `oldIso` before switching days so notes are never silently lost!
-            let trimmed = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed != store.journalNote(for: oldIso) {
-                store.setJournalNote(noteDraft, for: oldIso)
-            }
-            noteDraft = store.journalNote(for: newIso)
-            noteSavedFeedback = false
-        }
-        .onDisappear {
-            let trimmed = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed != store.journalNote() {
-                store.setJournalNote(noteDraft)
-            }
-        }
-        .onChange(of: isNoteFocused) { _, focused in
-            if !focused {
-                let currentSaved = store.journalNote()
-                if noteDraft.trimmingCharacters(in: .whitespacesAndNewlines) != currentSaved {
-                    store.setJournalNote(noteDraft)
-                    noteSavedFeedback = true
-                }
-            } else {
-                noteSavedFeedback = false
-            }
         }
     }
 
@@ -2175,6 +1906,313 @@ struct CaffeineHalfLifeAndAutoSyncCard: View {
                 .foregroundColor(BevelColors.textSecondary)
             }
             .padding(13)
+        }
+    }
+}
+
+/// Isolated header + scrollable day carousel for `DiarioScreen`.
+/// Owning `@State carouselVisibleOffset` here ensures swiping across days NEVER re-evaluates the habit list!
+private struct DiarioDayHeaderStrip: View {
+    var store: ImprovingStore
+    let earliestPastDays: Int
+    let requiredCompletionCount: Int
+    let onOpenInsights: () -> Void
+    let onShowCustomize: () -> Void
+
+    @State private var carouselVisibleOffset: Int? = nil
+    @State private var scrollToTodayTrigger: Int = 0
+
+    var body: some View {
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: Date())
+        let headerMonthLabel: String = {
+            if let visOff = carouselVisibleOffset,
+               let visDt = cal.date(byAdding: .day, value: visOff, to: todayStart) {
+                return AppFormatters.monthYearEs.string(from: visDt).capitalized
+            }
+            return store.monthYearLabel
+        }()
+        let isScrolledAwayFromToday = store.dayOffset > 0 || (carouselVisibleOffset ?? 0) < -5
+        let wdFmt = AppFormatters.weekdayShortEs
+
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                CalendarAnchorButton(store: store) {
+                    Image(systemName: "calendar")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundColor(BevelColors.textPrimary)
+                        .frame(width: 38, height: 38)
+                        .background(Circle().fill(BevelColors.glassChromeFill))
+                        .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
+                }
+
+                Spacer()
+
+                HStack(spacing: 8) {
+                    Button(action: onOpenInsights) {
+                        HStack(spacing: 6) {
+                            Image(systemName: store.isAIEnabled ? "sparkles" : "chart.xyaxis.line")
+                                .font(.system(size: 13))
+                                .foregroundColor(BevelColors.textPrimary)
+                            Text("Información")
+                                .font(ImprovingFont.cardTitle(13.5))
+                                .foregroundColor(BevelColors.textPrimary)
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(height: 38)
+                        .background(Capsule().fill(BevelColors.glassChromeFill))
+                        .overlay(Capsule().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
+                    }
+
+                    Button(action: onShowCustomize) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(BevelColors.textPrimary)
+                            .frame(width: 38, height: 38)
+                            .background(Circle().fill(BevelColors.glassChromeFill))
+                            .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Diario")
+                        .font(ImprovingFont.displayLarge(28))
+                        .foregroundColor(BevelColors.textPrimary)
+                    Text(headerMonthLabel)
+                        .font(ImprovingFont.body(14))
+                        .foregroundColor(BevelColors.textSecondary)
+                }
+                Spacer()
+                HStack(spacing: 8) {
+                    if isScrolledAwayFromToday {
+                        Button {
+                            AppHaptics.selection()
+                            store.selectDayOffset(0)
+                            carouselVisibleOffset = 0
+                            scrollToTodayTrigger += 1
+                        } label: {
+                            Text("Hoy")
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.bold)
+                                .foregroundColor(BevelColors.skyBlue)
+                                .padding(.horizontal, 11)
+                                .frame(height: 34)
+                                .background(Capsule().fill(BevelColors.skySoftBg))
+                                .overlay(Capsule().strokeBorder(BevelColors.skyBlue.opacity(0.32), lineWidth: 0.8))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Button {
+                        AppHaptics.selection()
+                        store.shiftDay(1)
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(BevelColors.textPrimary)
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(BevelColors.card))
+                            .contentShape(Circle())
+                    }
+                    Button {
+                        if store.dayOffset > 0 {
+                            AppHaptics.selection()
+                            store.shiftDay(-1)
+                        }
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(store.dayOffset > 0 ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(BevelColors.card.opacity(store.dayOffset > 0 ? 1 : 0.45)))
+                            .contentShape(Circle())
+                    }
+                    .disabled(store.dayOffset == 0)
+                }
+            }
+            .padding(.horizontal, 16)
+
+            ScrollableDayCarousel(
+                selectedDayOffset: store.dayOffset,
+                futureDaysCount: 1,
+                minPastDays: earliestPastDays,
+                scrollToTodayTrigger: scrollToTodayTrigger,
+                spacing: 4,
+                horizontalPadding: 16,
+                stripHeight: 88,
+                onVisibleDayChanged: { vis in
+                    carouselVisibleOffset = vis
+                }
+            ) { offset in
+                let dt = cal.date(byAdding: .day, value: offset, to: todayStart) ?? todayStart
+                let pastOffset = max(0, -offset)
+                let isFuture = offset > 0
+                let isSelected = !isFuture && (pastOffset == store.dayOffset)
+                let dayNum = cal.component(.day, from: dt)
+                let monthTag = CarouselMonthBadge.monthLabelIfFirstDay(dt, calendar: cal)
+                let dayName = monthTag ?? String(wdFmt.string(from: dt).replacingOccurrences(of: ".", with: "").prefix(3))
+                let iso = AppFormatters.isoDayString(from: dt, calendar: cal)
+                let manualDone = store.manualCompletedCount(for: iso)
+                let isCompleted = manualDone >= requiredCompletionCount
+                let progressFrac = min(Double(manualDone) / Double(max(requiredCompletionCount, 1)), 1.0)
+
+                Button {
+                    if !isFuture {
+                        AppHaptics.selection()
+                        store.selectDayOffset(pastOffset)
+                    }
+                } label: {
+                    VStack(spacing: 6) {
+                        Text(dayName)
+                            .font(ImprovingFont.caption(monthTag != nil ? 10.5 : 11.5))
+                            .fontWeight(monthTag != nil ? .bold : .medium)
+                            .foregroundColor(monthTag != nil ? BevelColors.skyBlue : BevelColors.textMuted)
+                            .lineLimit(1)
+                        Text("\(dayNum)")
+                            .font(ImprovingFont.cardTitle(14))
+                            .foregroundColor(isSelected ? BevelColors.textPrimary : (offset == 0 ? BevelColors.skyBlue : (isFuture ? BevelColors.textMuted : BevelColors.textPrimary)))
+
+                        ZStack {
+                            if isFuture {
+                                Circle()
+                                    .strokeBorder(BevelColors.trackGroove, lineWidth: 1.2)
+                                    .frame(width: 24, height: 24)
+                            } else if isCompleted {
+                                Circle()
+                                    .fill(isSelected ? BevelColors.greenPrimary : Color(hex: 0xBA923A))
+                                    .frame(width: 24, height: 24)
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(.white)
+                            } else if manualDone > 0 {
+                                Circle()
+                                    .stroke(BevelColors.trackGroove, lineWidth: 2.0)
+                                    .frame(width: 24, height: 24)
+                                Circle()
+                                    .trim(from: 0, to: CGFloat(progressFrac))
+                                    .stroke(isSelected ? BevelColors.greenPrimary : BevelColors.amberStart, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                                    .rotationEffect(.degrees(-90))
+                                    .frame(width: 24, height: 24)
+                                Text("\(manualDone)")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .monospacedDigit()
+                                    .foregroundColor(BevelColors.textSecondary)
+                            } else {
+                                Circle()
+                                    .strokeBorder(isSelected ? BevelColors.greenPrimary : BevelColors.trackGroove, lineWidth: 1.5)
+                                    .frame(width: 24, height: 24)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(isSelected ? BevelColors.card : .clear)
+                    )
+                    .opacity(isFuture ? 0.42 : 1.0)
+                }
+                .buttonStyle(.plain)
+                .disabled(isFuture)
+            }
+        }
+        .padding(.top, 6)
+        .padding(.bottom, 10)
+        .background(BevelColors.sheetHeaderBg)
+    }
+}
+
+/// Isolated daily note editor card for `DiarioScreen`.
+/// Owning `@State noteDraft` & `@FocusState isNoteFocused` here keeps typing locked at 120 FPS (zero full-screen re-renders per keystroke!).
+private struct DiarioDailyNoteCard: View {
+    var store: ImprovingStore
+
+    @State private var noteDraft: String = ""
+    @State private var noteSavedFeedback: Bool = false
+    @FocusState private var isNoteFocused: Bool
+
+    var body: some View {
+        BevelCard(cornerRadius: 18) {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 7) {
+                    Text("📝").font(.system(size: 15))
+                    Text("Nota del día")
+                        .font(ImprovingFont.cardTitle(14.5))
+                        .foregroundColor(BevelColors.textPrimary)
+                    if store.isAIEnabled {
+                        Text("Coach IA")
+                            .font(ImprovingFont.caption(10.5))
+                            .fontWeight(.semibold)
+                            .foregroundColor(BevelColors.greenPrimary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(BevelColors.greenSoftBg))
+                    }
+                    Spacer()
+                    if noteSavedFeedback {
+                        Text("✓ Guardada")
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(BevelColors.greenPrimary)
+                    } else if noteDraft.trimmingCharacters(in: .whitespacesAndNewlines) != store.journalNote() {
+                        Button("Guardar") {
+                            isNoteFocused = false
+                            store.setJournalNote(noteDraft)
+                            noteSavedFeedback = true
+                        }
+                        .font(ImprovingFont.caption(12))
+                        .fontWeight(.bold)
+                        .foregroundColor(BevelColors.skyBlue)
+                    }
+                }
+
+                TextField(
+                    "Añade contexto para hoy (ej. exámenes, mal descanso, agujetas, viaje)…",
+                    text: $noteDraft,
+                    axis: .vertical
+                )
+                .focused($isNoteFocused)
+                .lineLimit(2...4)
+                .font(ImprovingFont.body(13.5))
+                .foregroundColor(BevelColors.textPrimary)
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+                .onSubmit {
+                    store.setJournalNote(noteDraft)
+                    noteSavedFeedback = true
+                }
+            }
+            .padding(13)
+        }
+        .onAppear {
+            noteDraft = store.journalNote()
+            noteSavedFeedback = false
+        }
+        .onChange(of: store.selectedDateIso) { oldIso, newIso in
+            let trimmed = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed != store.journalNote(for: oldIso) {
+                store.setJournalNote(noteDraft, for: oldIso)
+            }
+            noteDraft = store.journalNote(for: newIso)
+            noteSavedFeedback = false
+        }
+        .onDisappear {
+            let trimmed = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed != store.journalNote() {
+                store.setJournalNote(noteDraft)
+            }
+        }
+        .onChange(of: isNoteFocused) { _, focused in
+            if !focused {
+                let currentSaved = store.journalNote()
+                if noteDraft.trimmingCharacters(in: .whitespacesAndNewlines) != currentSaved {
+                    store.setJournalNote(noteDraft)
+                    noteSavedFeedback = true
+                }
+            } else {
+                noteSavedFeedback = false
+            }
         }
     }
 }

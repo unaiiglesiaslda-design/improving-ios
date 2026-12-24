@@ -4,6 +4,21 @@ import Foundation
 /// Eliminates dozens of per-frame / per-loop `DateFormatter()` initializations on the main thread
 /// while providing 100% thread-safe pure calendar ISO `yyyy-MM-dd` formatting & parsing for background actors/tasks.
 enum AppFormatters {
+    // MARK: - Shared Thread-Safe Constants & Deterministic Hashing
+
+    /// Shared Spanish locale instance (eliminates hundreds of per-frame ICU `Locale(identifier: "es_ES")` allocations).
+    static let esLocale = Locale(identifier: "es_ES")
+
+    /// Deterministic 64-bit FNV-1a hash (unlike Swift `String.hashValue` which randomizes per app launch via SipHash).
+    static func stableHash64(_ text: String) -> UInt64 {
+        var h: UInt64 = 14695981039346656037
+        for b in text.utf8 {
+            h ^= UInt64(b)
+            h = h &* 1099511628211
+        }
+        return h
+    }
+
     // MARK: - Thread-Safe Pure Calendar ISO `yyyy-MM-dd` (Safe across @MainActor & Task.detached!)
 
     private static var gregorianUTC: Calendar {

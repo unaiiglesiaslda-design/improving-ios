@@ -39,7 +39,7 @@ struct EstresScreen: View {
         let restPct = samples.isEmpty ? 0 : max(0, 100 - highPct - modPct - lowPct)
 
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 AtmosphericHeroHeader(
                     title: "Estrés",
                     subtitle: store.fullDateLabel,
@@ -80,8 +80,9 @@ struct EstresScreen: View {
                         }
                     }
                 }
+                .padding(.bottom, 2)
 
-                VStack(alignment: .leading, spacing: 14) {
+                Group {
                     HStack(spacing: 12) {
                         HeaderedMetricCard(
                             icon: "waveform.path.ecg",

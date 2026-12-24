@@ -32,7 +32,6 @@ struct AskBevelScreen: View {
     var body: some View {
         let userName = store.userProfile.displayFirstName.isEmpty ? "tú" : store.userProfile.displayFirstName
         let hasKey = !store.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let suggestions = store.dynamicCoachSuggestions
 
         ZStack {
             RadialGradient(
@@ -69,7 +68,7 @@ struct AskBevelScreen: View {
                     }
 
                     Button {
-                        UISelectionFeedbackGenerator().selectionChanged()
+                        AppHaptics.selection()
                         store.startNewCleanChat()
                     } label: {
                         Image(systemName: "square.and.pencil")
@@ -90,7 +89,7 @@ struct AskBevelScreen: View {
                                 .frame(width: 40, height: 40)
                                 .background(Circle().fill(BevelColors.glassChromeFill))
                                 .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
-                            let activeMemCount = store.activeCoachMemories.count
+                            let activeMemCount = store.activeCoachMemoryCount
                             if activeMemCount > 0 {
                                 Text("\(min(activeMemCount, 99))")
                                     .font(.system(size: 9, weight: .bold, design: .rounded))
@@ -276,8 +275,9 @@ struct AskBevelScreen: View {
                     }
                 }
 
-                // Dynamic Data-Aware Suggestion Cards (adapted to today's actual metrics!)
+                // Dynamic Data-Aware Suggestion Cards (only evaluated when conversation is empty — NEVER per streamed token/keystroke!)
                 if !hasUserConversation {
+                    let suggestions = store.dynamicCoachSuggestions
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
                             ForEach(suggestions) { item in
@@ -1860,10 +1860,10 @@ struct CoachLongTermMemorySheet: View {
 final class SpeechDictationController: ObservableObject {
     @Published var isRecording: Bool = false
     @Published var errorMessage: String? = nil
-    private let audioEngine = AVAudioEngine()
+    private lazy var audioEngine = AVAudioEngine()
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
-    private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "es-ES"))
+    private lazy var speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "es-ES"))
 
     func toggleRecording(onTranscript: @escaping (String) -> Void) {
         if isRecording {

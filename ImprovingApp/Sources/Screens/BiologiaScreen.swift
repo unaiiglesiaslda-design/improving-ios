@@ -43,7 +43,7 @@ struct BiologiaScreen: View {
         let latestBiomarkers = store.latestBiomarkersByName
 
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 18) {
+            LazyVStack(alignment: .leading, spacing: 16) {
                 // 1. Atmospheric Biological Age Hero (P2: Real Action Menu on ···)
                 ZStack(alignment: .top) {
                     LinearGradient(
@@ -102,8 +102,9 @@ struct BiologiaScreen: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
                 }
+                .padding(.bottom, 2)
 
-                VStack(alignment: .leading, spacing: 16) {
+                Group {
                     // Quick Biology Actions: Scale + Blood Test AI (N6!)
                     if let pace = store.paceOfAgingSnapshot() {
                         paceOfAgingCard(pace)
@@ -243,8 +244,8 @@ struct BiologiaScreen: View {
                         }
                     }
 
-                    if meanSleep != nil || store.sleepConsistencyPct != nil {
-                        let consPct = store.sleepConsistencyPct
+                    let consPct = store.sleepConsistencyPct
+                    if meanSleep != nil || consPct != nil {
                         let combinedSleepDelta = (meanSleep != nil ? bioEval.sleepDelta : 0) + (consPct != nil ? bioEval.sleepConsistencyDelta : 0)
                         let sleepSub: String = {
                             if let avgS = meanSleep {
@@ -446,7 +447,10 @@ struct BiologiaScreen: View {
                             }
                         }
                     }
+                }
+                .padding(.horizontal, 16)
 
+                Group {
                     if let avgH = meanHrv, avgH > 2.0 {
                         let hrvMin = min(20.0, floor(max(min(avgH, norms.hrvLowMs) - 5.0, 5.0) / 5.0) * 5.0)
                         let hrvMax = max(130.0, ceil((max(avgH, norms.hrvHighMs) + 15.0) / 10.0) * 10.0)
@@ -609,7 +613,10 @@ struct BiologiaScreen: View {
                             }
                         }
                     }
+                }
+                .padding(.horizontal, 16)
 
+                Group {
                     // 4. Otros biomarcadores (P2: All wired to dedicated charts & VO₂ max bug FIXED!)
                     Text("Otros biomarcadores")
                         .font(ImprovingFont.sectionTitle(18.5))
@@ -774,7 +781,7 @@ struct BiologiaScreen: View {
                             .foregroundColor(BevelColors.textPrimary)
                     }
                     Spacer()
-                    Text(String(format: "%.2fx", locale: Locale(identifier: "es_ES"), pace.multiplier))
+                    Text(String(format: "%.2fx", locale: AppFormatters.esLocale, pace.multiplier))
                         .font(ImprovingFont.displayLarge(22))
                         .monospacedDigit()
                         .foregroundColor(accent)

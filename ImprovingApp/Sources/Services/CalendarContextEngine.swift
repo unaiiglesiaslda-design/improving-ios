@@ -159,9 +159,41 @@ enum CalendarContextAnalyzer {
         return f
     }()
 
+    /// Zero-regex word-boundary matcher (`(?<![a-z0-9])keyword(?![a-z0-9])`) eliminating ~80 ICU regex compilations per calendar event.
     private static func matchesWord(_ foldedText: String, _ keyword: String) -> Bool {
-        let pattern = "(?<![a-z0-9])" + NSRegularExpression.escapedPattern(for: keyword) + "(?![a-z0-9])"
-        return foldedText.range(of: pattern, options: .regularExpression) != nil
+        guard !keyword.isEmpty, foldedText.count >= keyword.count else { return false }
+        @inline(__always)
+        func isAsciiAlnum(_ b: UInt8) -> Bool {
+            (b >= 0x61 && b <= 0x7A) || (b >= 0x30 && b <= 0x39)
+        }
+        let hay = Array(foldedText.utf8)
+        let pat = Array(keyword.utf8)
+        let n = hay.count
+        let m = pat.count
+        guard n >= m else { return false }
+        let first = pat[0]
+        var i = 0
+        let limit = n - m
+        while i <= limit {
+            if hay[i] == first {
+                var matched = true
+                var j = 1
+                while j < m {
+                    if hay[i + j] != pat[j] {
+                        matched = false
+                        break
+                    }
+                    j += 1
+                }
+                if matched {
+                    let leftOk = (i == 0) || !isAsciiAlnum(hay[i - 1])
+                    let rightOk = (i + m == n) || !isAsciiAlnum(hay[i + m])
+                    if leftOk && rightOk { return true }
+                }
+            }
+            i += 1
+        }
+        return false
     }
 
     static func classifyCategory(

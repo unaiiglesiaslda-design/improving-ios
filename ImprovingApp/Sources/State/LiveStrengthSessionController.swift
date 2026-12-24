@@ -1302,12 +1302,18 @@ final class LiveStrengthSessionController {
     private func refreshTelemetryFromCoordinator(newReps: Int, shouldAutoClose: Bool, store: ImprovingStore) {
         let primary = coordinator.primaryProcessor
         let prevPhase = currentPhase
-        currentPhase = primary.currentPhase
+        let nextPhase = primary.currentPhase
+        if currentPhase != nextPhase { currentPhase = nextPhase }
         liveWavePoints = primary.liveWaveBuffer
-        currentSetReps = primary.currentSetReps
-        liveLeftVelMs = coordinator.liveLeftVelMs
-        liveRightVelMs = coordinator.liveRightVelMs
-        liveMotionSignalG = (primary.liveLinearAccelG * 100.0).rounded() / 100.0
+        if currentSetReps.count != primary.currentSetReps.count || newReps > 0 {
+            currentSetReps = primary.currentSetReps
+        }
+        let nextLeft = coordinator.liveLeftVelMs
+        if liveLeftVelMs != nextLeft { liveLeftVelMs = nextLeft }
+        let nextRight = coordinator.liveRightVelMs
+        if liveRightVelMs != nextRight { liveRightVelMs = nextRight }
+        let nextMotion = (primary.liveLinearAccelG * 100.0).rounded() / 100.0
+        if liveMotionSignalG != nextMotion { liveMotionSignalG = nextMotion }
 
         // If user just started lifting again after resting, lock in restBeforeSec & record HRR drop on previous set!
         if lastSetEndedAt != nil && (newReps > 0 || (prevPhase == .rest && (currentPhase == .concentric || currentPhase == .eccentric))) {
@@ -1379,9 +1385,12 @@ final class LiveStrengthSessionController {
     }
 
     private func refreshSensorStatusBadges() {
-        watchMotionActive = coordinator.isWatchActive
-        dualWristFusionActive = coordinator.isDualWristActive
-        activeSensorsBadge = coordinator.activeSensorsLabel
+        let nextWatch = coordinator.isWatchActive
+        if watchMotionActive != nextWatch { watchMotionActive = nextWatch }
+        let nextDual = coordinator.isDualWristActive
+        if dualWristFusionActive != nextDual { dualWristFusionActive = nextDual }
+        let nextBadge = coordinator.activeSensorsLabel
+        if activeSensorsBadge != nextBadge { activeSensorsBadge = nextBadge }
     }
 
     func updateLiveHeartRate(_ bpm: Int, zoneOverride: Int?) {

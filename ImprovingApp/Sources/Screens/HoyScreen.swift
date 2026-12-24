@@ -155,7 +155,7 @@ struct HoyScreen: View {
 
                     HStack(spacing: whoopOn ? 4 : 5) {
                         Button {
-                            UISelectionFeedbackGenerator().selectionChanged()
+                            AppHaptics.selection()
                             store.shiftDay(1)
                         } label: {
                             Image(systemName: "chevron.left")
@@ -182,7 +182,7 @@ struct HoyScreen: View {
 
                         Button {
                             if store.dayOffset > 0 {
-                                UISelectionFeedbackGenerator().selectionChanged()
+                                AppHaptics.selection()
                                 store.shiftDay(-1)
                             }
                         } label: {
@@ -199,7 +199,7 @@ struct HoyScreen: View {
                             WhoopLiveHeaderPill(
                                 telemetry: store.liveBleTelemetry,
                                 onTap: {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    AppHaptics.lightImpact()
                                     onNavigate(.dispositivos)
                                 }
                             )
@@ -208,7 +208,7 @@ struct HoyScreen: View {
                             HelioLiveHeaderPill(
                                 telemetry: store.helioTelemetry,
                                 onTap: {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    AppHaptics.lightImpact()
                                     onNavigate(.dispositivos)
                                 }
                             )
@@ -220,7 +220,7 @@ struct HoyScreen: View {
 
                     HStack(spacing: whoopOn ? 6 : 8) {
                         Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            AppHaptics.lightImpact()
                             showShareDailySheet = true
                         } label: {
                             Image(systemName: "square.and.arrow.up")
@@ -447,17 +447,23 @@ struct HoyScreen: View {
                 }
 
                 // Customizable Ordered Home Sections (including Reloj biológico & Agenda del día — reorderable & toggleable!)
-                ForEach(store.homeLayout.normalizedOrder) { section in
-                    if store.homeLayout.isSectionVisible(section) {
-                        homeSectionView(
-                            section,
-                            avail: avail,
-                            visibleHealthKinds: visibleHealthKinds,
-                            evalMap: evalMap,
-                            recordedVitals: recordedVitals,
-                            outOfRangeCount: outOfRangeCount
-                        )
-                    }
+                let visibleOrderedSections = store.homeLayout.normalizedOrder.filter { store.homeLayout.isSectionVisible($0) }
+                let stressIdx = visibleOrderedSections.firstIndex(of: .stressEnergy)
+                let mentalIdx = visibleOrderedSections.firstIndex(of: .mentalPhysicalStress)
+                let pairMentalInsideStressBlock = (stressIdx != nil && mentalIdx != nil && abs((stressIdx ?? 0) - (mentalIdx ?? 0)) == 1)
+                let mentalBeforeClassicStress = pairMentalInsideStressBlock && (mentalIdx ?? 0) < (stressIdx ?? 0)
+
+                ForEach(visibleOrderedSections) { section in
+                    homeSectionView(
+                        section,
+                        avail: avail,
+                        visibleHealthKinds: visibleHealthKinds,
+                        evalMap: evalMap,
+                        recordedVitals: recordedVitals,
+                        outOfRangeCount: outOfRangeCount,
+                        pairMentalInsideStressBlock: pairMentalInsideStressBlock,
+                        mentalBeforeClassicStress: mentalBeforeClassicStress
+                    )
                 }
 
                 // Signature Bevel Bottom Action Pills: "Editar Inicio" + "Ver todas las categorías" (Screenshot 1 & N2!)
@@ -535,14 +541,10 @@ struct HoyScreen: View {
         visibleHealthKinds: [HealthMetricKind],
         evalMap: [HealthMetricKind: VitalEvaluation],
         recordedVitals: [VitalEvaluation],
-        outOfRangeCount: Int
+        outOfRangeCount: Int,
+        pairMentalInsideStressBlock: Bool,
+        mentalBeforeClassicStress: Bool
     ) -> some View {
-        let visibleOrderedSections = store.homeLayout.normalizedOrder.filter { store.homeLayout.isSectionVisible($0) }
-        let stressIdx = visibleOrderedSections.firstIndex(of: .stressEnergy)
-        let mentalIdx = visibleOrderedSections.firstIndex(of: .mentalPhysicalStress)
-        let pairMentalInsideStressBlock = (stressIdx != nil && mentalIdx != nil && abs((stressIdx ?? 0) - (mentalIdx ?? 0)) == 1)
-        let mentalBeforeClassicStress = pairMentalInsideStressBlock && (mentalIdx ?? 0) < (stressIdx ?? 0)
-
         switch section {
         case .calendarAgenda:
             if store.dayOffset == 0,
@@ -1544,6 +1546,7 @@ private struct WhoopLiveHeaderPill: View {
     let onTap: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isTabActive) private var isTabActive
     @State private var beatExpanded: Bool = false
     @State private var chargeGlow: Bool = false
     @State private var activeBeatBucket: Int = 64
@@ -1554,8 +1557,8 @@ private struct WhoopLiveHeaderPill: View {
     }
 
     private func startHeartPulse(for bucketBpm: Int) {
-        guard !reduceMotion else {
-            beatExpanded = false
+        guard !reduceMotion && isTabActive else {
+            withAnimation(.easeOut(duration: 0.15)) { beatExpanded = false }
             return
         }
         let halfBeat = max(0.20, min(0.62, 30.0 / Double(max(bucketBpm, 40))))
@@ -1566,8 +1569,8 @@ private struct WhoopLiveHeaderPill: View {
     }
 
     private func startChargePulse() {
-        guard !reduceMotion else {
-            chargeGlow = true
+        guard !reduceMotion && isTabActive else {
+            withAnimation(.easeOut(duration: 0.15)) { chargeGlow = false }
             return
         }
         chargeGlow = false
@@ -1665,10 +1668,22 @@ private struct WhoopLiveHeaderPill: View {
             }
         }
         .onChange(of: isCharging) { _, nowCharging in
-            if nowCharging {
+            if nowCharging && isTabActive {
                 startChargePulse()
             } else {
                 chargeGlow = false
+            }
+        }
+        .onChange(of: isTabActive) { _, active in
+            if active {
+                activeBeatBucket = beatBucket
+                startHeartPulse(for: activeBeatBucket)
+                if isCharging { startChargePulse() }
+            } else {
+                withAnimation(.easeOut(duration: 0.15)) {
+                    beatExpanded = false
+                    chargeGlow = false
+                }
             }
         }
     }
@@ -1680,6 +1695,7 @@ private struct HelioLiveHeaderPill: View {
     let onTap: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isTabActive) private var isTabActive
     @State private var beatExpanded: Bool = false
     @State private var activeBeatBucket: Int = 64
 
@@ -1689,8 +1705,8 @@ private struct HelioLiveHeaderPill: View {
     }
 
     private func startHeartPulse(for bucketBpm: Int) {
-        guard !reduceMotion else {
-            beatExpanded = false
+        guard !reduceMotion && isTabActive else {
+            withAnimation(.easeOut(duration: 0.15)) { beatExpanded = false }
             return
         }
         let halfBeat = max(0.20, min(0.62, 30.0 / Double(max(bucketBpm, 40))))
@@ -1746,6 +1762,16 @@ private struct HelioLiveHeaderPill: View {
             if newBucket != activeBeatBucket {
                 activeBeatBucket = newBucket
                 startHeartPulse(for: newBucket)
+            }
+        }
+        .onChange(of: isTabActive) { _, active in
+            if active {
+                activeBeatBucket = beatBucket
+                startHeartPulse(for: activeBeatBucket)
+            } else {
+                withAnimation(.easeOut(duration: 0.15)) {
+                    beatExpanded = false
+                }
             }
         }
     }

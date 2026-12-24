@@ -290,6 +290,8 @@ extension ImprovingStore {
     }
 
     var dailyMicronutrientsSnapshot: [MicronutrientDailySnapshot] {
+        ensureDerivedCacheFresh(observing: [.biometrics, .nutrition])
+        if let hit = cachedDailyMicronutrients { return hit }
         let meals = mealsToday.filter { !$0.isZeroCalorieCaffeineOnlyDrink }
         let fiber = meals.reduce(0.0) { $0 + $1.effectiveFiberG }
         let sugar = meals.reduce(0.0) { $0 + $1.effectiveSugarG }
@@ -299,9 +301,9 @@ extension ImprovingStore {
         let iron = meals.reduce(0.0) { $0 + $1.effectiveIronMg }
         let vitD = meals.reduce(0.0) { $0 + $1.effectiveVitaminDMcg }
         let omega3 = meals.reduce(0.0) { $0 + $1.effectiveOmega3G }
-        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile)
+        let norms = personalizedNorms
 
-        return [
+        let res = [
             MicronutrientDailySnapshot(id: "micro_fiber", name: "Fibra dietética", unit: "g", currentValue: AppleHealthExportImporter.round1(fiber), targetValue: Double(norms.fiberGoalG), isUpperLimit: false, icon: "leaf.fill", accentHex: 0x34D399),
             MicronutrientDailySnapshot(id: "micro_sugar", name: "Azúcar", unit: "g", currentValue: AppleHealthExportImporter.round1(sugar), targetValue: 36.0, isUpperLimit: true, icon: "cube.fill", accentHex: 0xF97316),
             MicronutrientDailySnapshot(id: "micro_sodium", name: "Sodio", unit: "mg", currentValue: sodium.rounded(), targetValue: 2300.0, isUpperLimit: true, icon: "drop.triangle.fill", accentHex: 0xF59E0B),
@@ -311,10 +313,14 @@ extension ImprovingStore {
             MicronutrientDailySnapshot(id: "micro_vitd", name: "Vitamina D", unit: "mcg", currentValue: AppleHealthExportImporter.round1(vitD), targetValue: 15.0, isUpperLimit: false, icon: "sun.max.fill", accentHex: 0xFBBF24),
             MicronutrientDailySnapshot(id: "micro_omega3", name: "Omega-3 (EPA/DHA)", unit: "g", currentValue: AppleHealthExportImporter.round1(omega3), targetValue: 1.6, isUpperLimit: false, icon: "fish.fill", accentHex: 0x2DD4BF)
         ]
+        cachedDailyMicronutrients = res
+        return res
     }
 
     var unifiedCausalInsights: [UnifiedCausalInsight] {
-        WhoopPhysiologyEngine.computeUnifiedCausalInsights(
+        ensureDerivedCacheFresh(observing: [.biometrics, .fitness, .nutrition, .journal, .biology, .weather])
+        if let hit = cachedUnifiedCausalInsights { return hit }
+        let res = WhoopPhysiologyEngine.computeUnifiedCausalInsights(
             history: activeHistory,
             mealsByDate: mealsByDate,
             strengthLogs: strengthLogs,
@@ -322,11 +328,19 @@ extension ImprovingStore {
             profile: userProfile,
             weather: dayOffset == 0 ? weatherSnapshot : nil
         )
+        cachedUnifiedCausalInsights = res
+        return res
     }
 
     // MARK: - Pharmacokinetic Caffeine Window & Quick Beverage Logging
 
     var caffeineWindowSnapshot: CaffeineWindowTimelineSnapshot {
+        ensureDerivedCacheFresh(observing: [.biometrics, .nutrition, .journal])
+        let now = Date()
+        let bucket5m = dayOffset == 0 ? Int(now.timeIntervalSince1970 / 300.0) : -1
+        if let hit = cachedCaffeineWindow, hit.bucket5m == bucket5m {
+            return hit.snapshot
+        }
         let iso = selectedDateIso
         let meals = mealsByDate[iso] ?? []
         let plan = computedSleepPlan
@@ -341,13 +355,13 @@ extension ImprovingStore {
         }()
         let bedMin = plan.bedtimeHour * 60 + plan.bedtimeMinute
         let cal = Calendar.current
-        let nowComps = cal.dateComponents([.hour, .minute], from: Date())
+        let nowComps = cal.dateComponents([.hour, .minute], from: now)
         let nowMin = dayOffset == 0
             ? ((nowComps.hour ?? 12) * 60 + (nowComps.minute ?? 0))
             : bedMin
         let man = resolvedManualCaffeine(for: iso)
         let twinHalfLife = personalSensitivityTwinSnapshot.caffeineHalfLifeHours
-        return WhoopPhysiologyEngine.computeCaffeineWindowTimeline(
+        let snap = WhoopPhysiologyEngine.computeCaffeineWindowTimeline(
             meals: meals,
             wakeMinuteOfDay: wakeMin,
             bedtimeMinuteOfDay: bedMin,
@@ -356,6 +370,8 @@ extension ImprovingStore {
             manualCaffeineTime: man.time,
             halfLifeHours: twinHalfLife
         )
+        cachedCaffeineWindow = (bucket5m: bucket5m, snapshot: snap)
+        return snap
     }
 
     func logQuickCaffeineDrink(title: String, mg: Double, emoji: String = "☕", timeLabel: String? = nil, for dateIso: String? = nil) {
