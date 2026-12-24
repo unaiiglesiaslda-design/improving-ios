@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import PhotosUI
+import ImageIO
 
 // MARK: - Meal Photo Storage Helper (Downscaled JPEG in Application Support)
 
@@ -41,17 +42,28 @@ enum MealPhotoStorage {
             return hit
         }
         let url = folderURL.appendingPathComponent(safeName)
-        let targetSide = CGFloat(max(48, maxPixelSize))
+        let targetPixelSide = max(48, maxPixelSize)
         let img: UIImage? = await Task.detached(priority: .utility) {
+            // Downsample directly from JPEG/HEIC on disk via ImageIO without decoding full-resolution RGBA bitmaps into RAM!
+            let sourceOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+            if let source = CGImageSourceCreateWithURL(url as CFURL, sourceOpts as CFDictionary) {
+                let thumbOpts: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceShouldCacheImmediately: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: targetPixelSide
+                ]
+                if let cgThumb = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary) {
+                    return UIImage(cgImage: cgThumb)
+                }
+            }
+            // Fallback for non-standard encodings
             guard let data = try? Data(contentsOf: url), let raw = UIImage(data: data) else { return nil }
             let sz = raw.size
             guard sz.width > 0, sz.height > 0 else { return raw }
-            let scale = min(1.0, targetSide / max(sz.width, sz.height))
+            let scale = min(1.0, CGFloat(targetPixelSide) / max(sz.width, sz.height))
             let thumbSize = CGSize(width: max(1, floor(sz.width * scale)), height: max(1, floor(sz.height * scale)))
-            if let downsampled = raw.preparingThumbnail(of: thumbSize) {
-                return downsampled
-            }
-            return raw
+            return raw.preparingThumbnail(of: thumbSize) ?? raw
         }.value
         if let img {
             let approxCost = Int(img.size.width * img.size.height * img.scale * img.scale * 4)

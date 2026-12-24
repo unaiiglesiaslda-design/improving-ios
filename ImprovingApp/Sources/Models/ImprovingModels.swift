@@ -71,6 +71,8 @@ enum OverlayRoute: String, Equatable, Hashable, Identifiable {
 }
 
 enum HomeSectionKind: String, CaseIterable, Codable, Identifiable, Hashable {
+    case calendarAgenda = "Agenda del día"
+    case circadianClock = "Reloj biológico"
     case heroRings = "Anillos principales"
     case stressEnergy = "Estrés y Energía"
     case mentalPhysicalStress = "Estrés Mental y Físico"
@@ -84,6 +86,8 @@ enum HomeSectionKind: String, CaseIterable, Codable, Identifiable, Hashable {
 
     var systemIcon: String {
         switch self {
+        case .calendarAgenda: return "calendar.badge.clock"
+        case .circadianClock: return "clock.badge.checkmark.fill"
         case .heroRings: return "circle.circle.fill"
         case .stressEnergy: return "bolt.heart.fill"
         case .mentalPhysicalStress: return "brain.head.profile"
@@ -97,6 +101,8 @@ enum HomeSectionKind: String, CaseIterable, Codable, Identifiable, Hashable {
 
     var subtitle: String {
         switch self {
+        case .calendarAgenda: return "Eventos de hoy, carga cognitiva y hueco libre para entrenar"
+        case .circadianClock: return "DLMO de melatonina, pico de fuerza VBT y fase circadiana"
         case .heroRings: return "Esfuerzo, Recuperación, Sueño y Coaching IA"
         case .stressEnergy: return "Dial de estrés intradía y Batería Corporal"
         case .mentalPhysicalStress: return "Separa estrés mental en reposo de carga física por movimiento"
@@ -149,9 +155,26 @@ struct HomeLayoutPreferences: Codable, Equatable, Hashable {
     var normalizedOrder: [HomeSectionKind] {
         var result = sectionOrder.filter { HomeSectionKind.allCases.contains($0) }
         for kind in HomeSectionKind.allCases where !result.contains(kind) {
-            if kind == .mentalPhysicalStress, let idx = result.firstIndex(of: .stressEnergy) {
-                result.insert(kind, at: idx + 1)
-            } else {
+            switch kind {
+            case .calendarAgenda:
+                if let idx = result.firstIndex(of: .circadianClock) ?? result.firstIndex(of: .heroRings) {
+                    result.insert(kind, at: idx)
+                } else {
+                    result.insert(kind, at: 0)
+                }
+            case .circadianClock:
+                if let idx = result.firstIndex(of: .heroRings) {
+                    result.insert(kind, at: idx)
+                } else {
+                    result.insert(kind, at: 0)
+                }
+            case .mentalPhysicalStress:
+                if let idx = result.firstIndex(of: .stressEnergy) {
+                    result.insert(kind, at: idx + 1)
+                } else {
+                    result.append(kind)
+                }
+            default:
                 result.append(kind)
             }
         }

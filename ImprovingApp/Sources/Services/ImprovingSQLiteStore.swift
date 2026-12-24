@@ -496,6 +496,8 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
         execLocked("PRAGMA synchronous=NORMAL;")
         execLocked("PRAGMA temp_store=MEMORY;")
         execLocked("PRAGMA cache_size=-8000;")
+        execLocked("PRAGMA mmap_size=33554432;")
+        execLocked("PRAGMA secure_delete=ON;")
         execLocked("PRAGMA wal_autocheckpoint=4000;")
         execLocked("PRAGMA foreign_keys=OFF;")
 
@@ -1416,6 +1418,23 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
             totalBytesOnDisk: bytes,
             isWALModeActive: walActive
         )
+    }
+
+    /// Reads live SQLite security & performance PRAGMA states (`secure_delete`, `mmap_size`, `walActive`) for verification & telemetry.
+    func readSecurityAndPerfPragmas() -> (secureDelete: Bool, mmapSizeBytes: Int64, walMode: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        openAndMigrateLocked()
+        guard let db else { return (false, 0, false) }
+        func queryInt64(_ pragmaSql: String) -> Int64 {
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, pragmaSql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return 0 }
+            defer { sqlite3_finalize(stmt) }
+            return sqlite3_step(stmt) == SQLITE_ROW ? sqlite3_column_int64(stmt, 0) : 0
+        }
+        let secDel = queryInt64("PRAGMA secure_delete;") != 0
+        let mmapBytes = queryInt64("PRAGMA mmap_size;")
+        return (secDel, mmapBytes, walActive)
     }
 
     // MARK: - Snapshot Decomposition Helpers

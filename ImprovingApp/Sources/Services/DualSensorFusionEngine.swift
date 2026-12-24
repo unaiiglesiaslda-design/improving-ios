@@ -2013,9 +2013,6 @@ enum DualSensorFusionEngine {
         } else if useWhoopSleep, let whoopSleep = detectedWhoopSleep {
             let startDt = Date(timeIntervalSince1970: TimeInterval(whoopSleep.startEpochSec))
             let endDt = Date(timeIntervalSince1970: TimeInterval(whoopSleep.endEpochSec))
-            let fullFmt = DateFormatter()
-            fullFmt.locale = Locale(identifier: "es_ES")
-            fullFmt.dateFormat = "dd/MM/yy 'a las' H:mm"
 
             // Honor explicit «Apagar luces / Dormir» timestamp on WHOOP-owned nights (no photodiode light guessing).
             let resolvedLatency = SmartWakeEngine.resolveSleepLatency(
@@ -2050,7 +2047,7 @@ enum DualSensorFusionEngine {
                 endEpochSec: whoopSleep.endEpochSec,
                 startTimeLabel: AppFormatters.hhmmString(from: startDt, calendar: calendar),
                 endTimeLabel: AppFormatters.hhmmString(from: endDt, calendar: calendar),
-                startDateTimeLabel: fullFmt.string(from: startDt),
+                startDateTimeLabel: AppFormatters.spanishShortDateAtTime(from: startDt, calendar: calendar),
                 sourceName: "\(deviceLabel) BLE",
                 awakeSeconds: whoopSleep.awakeMinutes * 60,
                 remSeconds: whoopSleep.remMinutes.map { $0 * 60 },

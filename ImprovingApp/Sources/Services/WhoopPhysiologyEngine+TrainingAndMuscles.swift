@@ -25,12 +25,11 @@ extension WhoopPhysiologyEngine {
         let simStart = cal.date(byAdding: .day, value: -warmupDays, to: windowStart) ?? windowStart
         let totalSimDays = (cal.dateComponents([.day], from: simStart, to: windowEnd).day ?? (spanDays + warmupDays)) + 1
 
-        let shortFmt = DateFormatter()
-        shortFmt.locale = Locale(identifier: "es_ES")
-        shortFmt.dateFormat = spanDays >= 180 ? "MMM yy" : "d MMM"
+        let useMonthYearLabel = spanDays >= 180
 
         let setsByDay = Dictionary(grouping: strengthLogs.filter(\.completed), by: \.dateIso)
-        let firstHistoryIso = history.keys.sorted().first ?? AppFormatters.isoDayString(from: anchorStart, calendar: cal)
+        let firstHistoryIso = history.keys.min() ?? AppFormatters.isoDayString(from: anchorStart, calendar: cal)
+        let firstHistoryDayStart = AppFormatters.parseIsoDay(firstHistoryIso, calendar: cal).map { cal.startOfDay(for: $0) }
         let observedPeak = computeObservedPeakHrBpm(history: Array(history.values), profile: profile)
         let norms = computePersonalizedNorms(profile: profile, observedPeakHrBpm: observedPeak)
         let maxHr = Double(norms.maxHrBpm)
@@ -108,10 +107,9 @@ extension WhoopPhysiologyEngine {
             let optLow = max((chronic * 0.78).rounded(), chronic > 0.4 ? 1.0 : 0.0)
             let optHigh = max((chronic * 1.32).rounded(), optLow + (chronic > 0.4 ? 1.0 : 0.0))
 
-            let daysSinceFirst: Int = {
-                guard let fDt = AppFormatters.parseIsoDay(firstHistoryIso, calendar: cal) else { return 0 }
-                return max(cal.dateComponents([.day], from: cal.startOfDay(for: fDt), to: dt).day ?? 0, 0)
-            }()
+            let daysSinceFirst: Int = firstHistoryDayStart.map {
+                max(cal.dateComponents([.day], from: $0, to: dt).day ?? 0, 0)
+            } ?? 0
 
             let state: TrainingLoadState
             if daysSinceFirst < 21 || activeDaysSeen < 5 || chronic < 1.2 {
@@ -137,7 +135,9 @@ extension WhoopPhysiologyEngine {
                 windowPoints.append(
                     TrainingLoadDayPoint(
                         dateIso: iso,
-                        shortDateLabel: shortFmt.string(from: dt).replacingOccurrences(of: ".", with: ""),
+                        shortDateLabel: useMonthYearLabel
+                            ? AppFormatters.spanishShortMonthYear(from: dt, calendar: cal)
+                            : AppFormatters.spanishShortDayMonth(from: dt, calendar: cal),
                         load: AppleHealthExportImporter.round1(acute),
                         optLow: optLow,
                         optHigh: optHigh,

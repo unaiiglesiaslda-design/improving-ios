@@ -812,6 +812,9 @@ final class ImprovingStore {
     @ObservationIgnored var cachedTonightSleepNeed: (baseMin: Int, debtMin: Int, strainExtraMin: Int, napCreditMin: Int, goalPct: Int, totalMin: Int)? = nil
     @ObservationIgnored var cachedNocturnalHrMorphology: [String: NocturnalHrMorphologyReport?] = [:]
     @ObservationIgnored var cachedMentalPhysicalStress: [String: MentalPhysicalStressReport] = [:]
+    @ObservationIgnored var cachedHrvStability: [String: HrvStabilityAndPeakReport] = [:]
+    @ObservationIgnored var cachedCircadianTwin: [String: (bucket5m: Int, calStamp: Double, snapshot: CircadianDigitalTwinSnapshot?)] = [:]
+    @ObservationIgnored var cachedStrapFitReports: [String: WhoopStrapFitReport?] = [:]
     @ObservationIgnored var cachedManualCompletedCounts: [String: Int] = [:]
     @ObservationIgnored var cachedAutoJournalStates: [String: JournalCheckState] = [:]
     @ObservationIgnored var cachedPaceOfAging: PaceOfAgingSnapshot?? = nil
@@ -862,6 +865,9 @@ final class ImprovingStore {
             cachedTonightSleepNeed = nil
             cachedNocturnalHrMorphology.removeAll(keepingCapacity: true)
             cachedMentalPhysicalStress.removeAll(keepingCapacity: true)
+            cachedHrvStability.removeAll(keepingCapacity: true)
+            cachedCircadianTwin.removeAll(keepingCapacity: true)
+            cachedStrapFitReports.removeAll(keepingCapacity: true)
             cachedManualCompletedCounts.removeAll(keepingCapacity: true)
             cachedAutoJournalStates.removeAll(keepingCapacity: true)
             cachedPaceOfAging = nil
@@ -1097,23 +1103,38 @@ final class ImprovingStore {
                 .store(in: &cancellables)
         }
         // Ensure `En mi iPhone / Improving` folder is visible in Files app & watch live filesystem writes!
-        _ = ShortcutsHealthSyncImporter.autoSyncInboxURL
         if persistenceURL == nil {
-            startInboxDirectoryWatcher()
-        }
-        scanAutoSyncInboxIfNeeded(force: false, showBanner: false)
-        #if os(iOS)
-        syncHealthKitConfiguration()
-        if persistenceURL == nil && healthKitPreviouslyAuthorized {
-            healthKitAuthorized = true
-            Task {
-                await HealthKitReader.shared.restoreBackgroundObserversIfAuthorized()
-                await self.syncRecentAppleHealth(days: 3, showBanner: false)
+            // Defer non-critical post-boot housekeeping asynchronously right after init() returns so
+            // didFinishLaunchingWithOptions & first SwiftUI frame paint immediately with zero main-thread I/O stall!
+            #if os(iOS)
+            syncHealthKitConfiguration()
+            if healthKitPreviouslyAuthorized {
+                healthKitAuthorized = true
             }
+            #endif
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                _ = ShortcutsHealthSyncImporter.autoSyncInboxURL
+                self.startInboxDirectoryWatcher()
+                self.scanAutoSyncInboxIfNeeded(force: false, showBanner: false)
+                self.refreshSmartNotificationSchedules(promptPermission: false)
+                self.publishWidgetSnapshot(triggerReload: true, forceReload: false)
+                #if os(iOS)
+                if self.healthKitPreviouslyAuthorized {
+                    await HealthKitReader.shared.restoreBackgroundObserversIfAuthorized()
+                    await self.syncRecentAppleHealth(days: 3, showBanner: false)
+                }
+                #endif
+            }
+        } else {
+            _ = ShortcutsHealthSyncImporter.autoSyncInboxURL
+            scanAutoSyncInboxIfNeeded(force: false, showBanner: false)
+            #if os(iOS)
+            syncHealthKitConfiguration()
+            #endif
+            refreshSmartNotificationSchedules(promptPermission: false)
+            publishWidgetSnapshot(triggerReload: true, forceReload: false)
         }
-        #endif
-        refreshSmartNotificationSchedules(promptPermission: false)
-        publishWidgetSnapshot(triggerReload: true, forceReload: false)
     }
 
     deinit {

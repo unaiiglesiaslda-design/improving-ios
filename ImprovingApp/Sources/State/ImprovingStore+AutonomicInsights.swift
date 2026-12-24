@@ -142,19 +142,21 @@ extension ImprovingStore {
 
     /// 3. HRV Stability (`lnRMSSD CV%`), False-Green Parasympathetic Saturation & Peak Supercompensation Window.
     func hrvStabilityAndPeak(for dateIso: String? = nil) -> HrvStabilityAndPeakReport {
-        let _ = biometricsDomainRevision
-        let _ = fitnessDomainRevision
+        ensureDerivedCacheFresh(observing: [.biometrics, .fitness])
         let iso = dateIso ?? selectedDateIso
+        if let hit = cachedHrvStability[iso] { return hit }
         let anchorDate = isoFormatter.date(from: iso) ?? selectedDate
         let cardio = trainingLoadAnalysis(tab: .cardio, spanDays: 14, windowPageOffset: 0)
         let overtrain: OvertrainingDeloadAssessment? = (iso == selectedDateIso) ? overtrainingAssessment : nil
 
-        return AutonomicDeepInsightsEngine.computeHrvStabilityAndPeak(
+        let report = AutonomicDeepInsightsEngine.computeHrvStabilityAndPeak(
             history: activeHistory,
             anchorDate: anchorDate,
             cardioLoad: cardio,
             overtraining: overtrain
         )
+        cachedHrvStability[iso] = report
+        return report
     }
 
     // MARK: - Private Helpers

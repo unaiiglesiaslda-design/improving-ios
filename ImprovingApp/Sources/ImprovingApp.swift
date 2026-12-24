@@ -14,6 +14,9 @@ final class ImprovingAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        // Security hardening (OWASP MASVS-STORAGE-2): disable default URLCache disk persistence
+        // so API/HTTP responses are never written to an unencrypted Cache.db on disk.
+        URLCache.shared = URLCache(memoryCapacity: 4 * 1024 * 1024, diskCapacity: 0)
         // Assign UNUserNotificationCenter delegate BEFORE didFinishLaunchingWithOptions returns
         // so cold-launch notification taps are NEVER dropped by iOS!
         LocalNotificationManager.shared.registerDelegate()

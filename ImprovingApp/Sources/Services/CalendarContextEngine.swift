@@ -763,52 +763,104 @@ enum CalendarContextAnalyzer {
             .replacingOccurrences(of: "\\\\", with: "\\")
     }
 
-    private static func parseIcsDate(_ raw: String, params: String, calendar: Calendar) -> (date: Date, isAllDay: Bool)? {
+    private static func parseAsciiDigits(_ bytes: [UInt8], offset: Int, length: Int) -> Int? {
+        guard offset >= 0, length > 0, offset + length <= bytes.count else { return nil }
+        var acc = 0
+        for i in offset..<(offset + length) {
+            let b = bytes[i]
+            guard b >= 0x30 && b <= 0x39 else { return nil }
+            acc = acc * 10 + Int(b - 0x30)
+        }
+        return acc
+    }
+
+    private static func makeValidatedGregorianDate(
+        year: Int, month: Int, day: Int,
+        hour: Int = 0, minute: Int = 0, second: Int = 0,
+        timeZone: TimeZone
+    ) -> Date? {
+        guard (1900...2200).contains(year),
+              (1...12).contains(month),
+              (1...31).contains(day),
+              (0...23).contains(hour),
+              (0...59).contains(minute),
+              (0...60).contains(second) else {
+            return nil
+        }
+        var greg = Calendar(identifier: .gregorian)
+        greg.timeZone = timeZone
+        var comps = DateComponents()
+        comps.year = year
+        comps.month = month
+        comps.day = day
+        comps.hour = hour
+        comps.minute = minute
+        comps.second = min(second, 59)
+        guard let date = greg.date(from: comps) else { return nil }
+        let verify = greg.dateComponents([.year, .month, .day], from: date)
+        guard verify.year == year, verify.month == month, verify.day == day else { return nil }
+        return date
+    }
+
+    /// Zero-allocation RFC 5545 timestamp parser (replaces per-event ICU `DateFormatter` instantiation).
+    static func parseIcsDate(_ raw: String, params: String, calendar: Calendar) -> (date: Date, isAllDay: Bool)? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        let bytes = Array(trimmed.utf8)
 
         // Date-only (YYYYMMDD)
-        if trimmed.count == 8, Int(trimmed) != nil || params.uppercased().contains("VALUE=DATE") {
-            let f = DateFormatter()
-            f.calendar = Calendar(identifier: .gregorian)
-            f.locale = Locale(identifier: "en_US_POSIX")
-            f.timeZone = calendar.timeZone
-            f.dateFormat = "yyyyMMdd"
-            if let d = f.date(from: String(trimmed.prefix(8))) {
-                return (d, true)
+        if bytes.count == 8,
+           let y = parseAsciiDigits(bytes, offset: 0, length: 4),
+           let m = parseAsciiDigits(bytes, offset: 4, length: 2),
+           let d = parseAsciiDigits(bytes, offset: 6, length: 2) {
+            if let date = makeValidatedGregorianDate(year: y, month: m, day: d, timeZone: calendar.timeZone) {
+                return (date, true)
             }
+            return nil
+        }
+        if bytes.count >= 8, params.uppercased().contains("VALUE=DATE"),
+           let y = parseAsciiDigits(bytes, offset: 0, length: 4),
+           let m = parseAsciiDigits(bytes, offset: 4, length: 2),
+           let d = parseAsciiDigits(bytes, offset: 6, length: 2),
+           let date = makeValidatedGregorianDate(year: y, month: m, day: d, timeZone: calendar.timeZone) {
+            return (date, true)
         }
 
-        // UTC format (YYYYMMDDTHHMMSSZ)
-        if trimmed.hasSuffix("Z") {
-            let f = DateFormatter()
-            f.calendar = Calendar(identifier: .gregorian)
-            f.locale = Locale(identifier: "en_US_POSIX")
-            f.timeZone = TimeZone(secondsFromGMT: 0)
-            f.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
-            if let d = f.date(from: trimmed) {
-                return (d, false)
-            }
+        // UTC format (YYYYMMDDTHHMMSSZ) or Floating / TZID format (YYYYMMDDTHHMMSS)
+        let isUTC = bytes.count == 16 && bytes[15] == 0x5A // 'Z'
+        let isLocalOrTz = bytes.count == 15
+        guard (isUTC || isLocalOrTz), bytes[8] == 0x54 else { return nil } // 'T'
+
+        guard let y = parseAsciiDigits(bytes, offset: 0, length: 4),
+              let m = parseAsciiDigits(bytes, offset: 4, length: 2),
+              let d = parseAsciiDigits(bytes, offset: 6, length: 2),
+              let hh = parseAsciiDigits(bytes, offset: 9, length: 2),
+              let mm = parseAsciiDigits(bytes, offset: 11, length: 2),
+              let ss = parseAsciiDigits(bytes, offset: 13, length: 2) else {
+            return nil
         }
 
-        // Floating / TZID format (YYYYMMDDTHHMMSS)
+        if isUTC {
+            let utcTz = TimeZone(secondsFromGMT: 0) ?? .gmt
+            if let date = makeValidatedGregorianDate(year: y, month: m, day: d, hour: hh, minute: mm, second: ss, timeZone: utcTz) {
+                return (date, false)
+            }
+            return nil
+        }
+
         var tz = calendar.timeZone
-        for part in params.components(separatedBy: ";") {
-            let upper = part.uppercased()
-            if upper.hasPrefix("TZID=") {
-                let tzName = String(part.dropFirst(5))
-                if let resolved = TimeZone(identifier: tzName) {
-                    tz = resolved
+        if !params.isEmpty {
+            for part in params.split(separator: ";") {
+                if part.count > 5, part.prefix(5).uppercased() == "TZID=" {
+                    let rawTz = String(part.dropFirst(5)).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+                    if let resolved = TimeZone(identifier: rawTz) {
+                        tz = resolved
+                    }
                 }
             }
         }
-        let f = DateFormatter()
-        f.calendar = Calendar(identifier: .gregorian)
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = tz
-        f.dateFormat = "yyyyMMdd'T'HHmmss"
-        if let d = f.date(from: trimmed) {
-            return (d, false)
+        if let date = makeValidatedGregorianDate(year: y, month: m, day: d, hour: hh, minute: mm, second: ss, timeZone: tz) {
+            return (date, false)
         }
         return nil
     }

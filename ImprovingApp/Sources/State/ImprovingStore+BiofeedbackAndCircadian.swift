@@ -10,8 +10,13 @@ extension ImprovingStore {
     // MARK: - 1. Circadian Digital Twin (Forger-Jewett-Kronauer ODE + Calendar + DLMO Haptic)
 
     func circadianDigitalTwin(for dateIso: String? = nil, now: Date = Date()) -> CircadianDigitalTwinSnapshot? {
-        let _ = biometricsDomainRevision
+        ensureDerivedCacheFresh(observing: [.biometrics])
         let iso = dateIso ?? selectedDateIso
+        let bucket5m = Int(now.timeIntervalSince1970 / 300.0)
+        let calStamp: Double = (calendarSyncEnabled ? (calendarContextSnapshot?.updatedAtEpoch ?? calendarLastRefreshEpoch) : -1.0)
+        if let hit = cachedCircadianTwin[iso], hit.bucket5m == bucket5m, hit.calStamp == calStamp {
+            return hit.snapshot
+        }
         let todayIso = isoFormatter.string(from: now)
         let calBrief: CalendarDayBrief? = {
             guard calendarSyncEnabled, let snap = calendarContextSnapshot else { return nil }
@@ -26,13 +31,15 @@ extension ImprovingStore {
             }
             return now
         }()
-        return CircadianDigitalTwinEngine.evaluate(
+        let evaluated = CircadianDigitalTwinEngine.evaluate(
             dateIso: iso,
             history: realHistory,
             whoopCache: whoopSensorCacheByDate,
             calendarBrief: calBrief,
             now: targetDayDt
         )
+        cachedCircadianTwin[iso] = (bucket5m: bucket5m, calStamp: calStamp, snapshot: evaluated)
+        return evaluated
     }
 
     func setWhoopCircadianDlmoHaptic(_ enabled: Bool) {
@@ -70,19 +77,30 @@ extension ImprovingStore {
     // MARK: - 2. Passive Optical Strap Fit Guard (`signal_quality@82`)
 
     func whoopStrapFitReport(for dateIso: String? = nil) -> WhoopStrapFitReport? {
-        let _ = biometricsDomainRevision
+        ensureDerivedCacheFresh(observing: [.biometrics])
         let iso = dateIso ?? selectedDateIso
-        return WhoopStrapFitEvaluator.evaluate(
+        if let hit = cachedStrapFitReports[iso] {
+            return hit
+        }
+        let report = WhoopStrapFitEvaluator.evaluate(
             dateIso: iso,
             history: realHistory,
             whoopCache: whoopSensorCacheByDate
         )
+        cachedStrapFitReports.updateValue(report, forKey: iso)
+        return report
+    }
+
+    /// Single cached O(1) lookup returning the active poor-fit report for today (avoids double evaluation on HoyScreen).
+    var activePoorStrapFitBannerReport: WhoopStrapFitReport? {
+        let todayIso = isoFormatter.string(from: Date())
+        guard dismissedStrapFitBannerDateIso != todayIso else { return nil }
+        guard let report = whoopStrapFitReport(for: todayIso), report.severity == .poorFit else { return nil }
+        return report
     }
 
     var shouldShowPoorStrapFitBanner: Bool {
-        let todayIso = isoFormatter.string(from: Date())
-        guard dismissedStrapFitBannerDateIso != todayIso else { return false }
-        return whoopStrapFitReport(for: todayIso)?.severity == .poorFit
+        activePoorStrapFitBannerReport != nil
     }
 
     func dismissStrapFitBannerForToday() {

@@ -1069,20 +1069,18 @@ enum AutonomicDeepInsightsEngine {
     ) -> HrvStabilityAndPeakReport {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = .current
-        let isoFmt = DateFormatter()
-        isoFmt.calendar = cal
-        isoFmt.locale = Locale(identifier: "en_US_POSIX")
-        isoFmt.dateFormat = "yyyy-MM-dd"
+        let esWeekdays2 = ["Do", "Lu", "Ma", "Mi", "Ju", "Vi", "Sá"]
 
-        let shortDayFmt = DateFormatter()
-        shortDayFmt.calendar = cal
-        shortDayFmt.locale = Locale(identifier: "es_ES")
-        shortDayFmt.dateFormat = "EE"
-
-        func isoDaysAgo(_ offset: Int) -> (iso: String, shortLabel: String) {
+        func isoDaysAgo(_ offset: Int) -> String {
             let dt = cal.date(byAdding: .day, value: -offset, to: anchorDate) ?? anchorDate
-            let short = shortDayFmt.string(from: dt).replacingOccurrences(of: ".", with: "").prefix(2)
-            return (isoFmt.string(from: dt), String(short).capitalized)
+            return AppFormatters.isoDayString(from: dt, calendar: cal)
+        }
+
+        func isoAndShortDayAgo(_ offset: Int) -> (iso: String, shortLabel: String) {
+            let dt = cal.date(byAdding: .day, value: -offset, to: anchorDate) ?? anchorDate
+            let wd = cal.component(.weekday, from: dt) // 1 = Sun ... 7 = Sat
+            let lbl = esWeekdays2[max(0, min(6, wd - 1))]
+            return (AppFormatters.isoDayString(from: dt, calendar: cal), lbl)
         }
 
         // Gather real HRV values in last 7 days (chronological) and last 30..60 days
@@ -1093,7 +1091,7 @@ enum AutonomicDeepInsightsEngine {
         var lnHrv30d: [Double] = []
 
         for offset in stride(from: 6, through: 0, by: -1) {
-            let (iso, shortLbl) = isoDaysAgo(offset)
+            let (iso, shortLbl) = isoAndShortDayAgo(offset)
             guard let s = history[iso] else { continue }
             if let h = s.hrvMs, (8.0...280.0).contains(h) {
                 points7d.append(HrvDailyStabilityPoint(dateIso: iso, dayShortLabel: shortLbl, hrvMs: h, lnHrv: log(h)))
@@ -1104,7 +1102,7 @@ enum AutonomicDeepInsightsEngine {
         }
 
         for offset in 0..<45 {
-            let (iso, _) = isoDaysAgo(offset)
+            let iso = isoDaysAgo(offset)
             guard let s = history[iso] else { continue }
             if let h = s.hrvMs, (8.0...280.0).contains(h) {
                 hrv30d.append(h)
@@ -1115,7 +1113,7 @@ enum AutonomicDeepInsightsEngine {
             }
         }
 
-        let todayIso = isoDaysAgo(0).iso
+        let todayIso = isoDaysAgo(0)
         let todaySummary = history[todayIso]
         let todayHrv = todaySummary?.hrvMs.flatMap { (8.0...280.0).contains($0) ? $0 : nil }
         let todayRhr = todaySummary?.restingHrBpm.flatMap { (30.0...115.0).contains($0) ? $0 : nil }

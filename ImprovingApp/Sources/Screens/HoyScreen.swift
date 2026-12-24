@@ -59,10 +59,6 @@ struct HoyScreen: View {
         let recordedVitals = visibleHealthKinds.compactMap { evalMap[$0] }.filter { $0.severity != .noData }
         let outOfRangeCount = recordedVitals.filter { $0.severity == .borderlineWarning || $0.severity == .alertOutOfRange }.count
 
-        // P4: Exact EWMA Cardio Training Load unified 100% with FitnessScreen!
-        let cardioAnalysis = store.trainingLoadAnalysis(tab: .cardio, spanDays: 14, windowPageOffset: 0)
-        let cardioSeries: [Double?] = cardioAnalysis.points.map { $0.load }
-        let weeklySummary = store.computeWeeklyReview()
         let initials = store.userProfile.initials
 
         let compact = store.homeLayout.isCompactMode
@@ -413,87 +409,8 @@ struct HoyScreen: View {
                     .buttonStyle(.plain)
                 }
 
-                // Discreet today's agenda & free workout window pill (only when Calendar sync enabled & populated)
-                if store.dayOffset == 0,
-                   store.calendarSyncEnabled,
-                   store.effectiveCalendarPrivacyMode != .disabled,
-                   let calSnap = store.calendarContextSnapshot,
-                   (calSnap.todayBrief.eventCount > 0 || calSnap.todayBrief.bestWorkoutWindow != nil) {
-                    let effPrivacy = store.effectiveCalendarPrivacyMode
-                    VStack(alignment: .leading, spacing: 8) {
-                        Button {
-                            AppHaptics.selection()
-                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                                showAgendaSummaryExpanded.toggle()
-                            }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "calendar.badge.clock")
-                                    .font(.system(size: 11.5, weight: .bold))
-                                    .foregroundColor(BevelColors.skyBlue)
-                                Text(agendaPillSummaryText(brief: calSnap.todayBrief))
-                                    .font(ImprovingFont.caption(11.5))
-                                    .fontWeight(.semibold)
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                Image(systemName: showAgendaSummaryExpanded ? "chevron.up" : "chevron.down")
-                                    .font(.system(size: 9.5, weight: .bold))
-                                    .foregroundColor(BevelColors.skyBlue)
-                            }
-                        }
-                        .buttonStyle(.plain)
-
-                        if showAgendaSummaryExpanded {
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    Text("Carga cognitiva: \(calSnap.todayBrief.cognitiveLoadIndex)/100")
-                                        .font(ImprovingFont.caption(11))
-                                        .foregroundColor(BevelColors.textSecondary)
-                                    Spacer()
-                                    if let early = store.upcomingEarlyWakeWarning() {
-                                        Text("Mañana: \(early.label)")
-                                            .font(ImprovingFont.caption(10.5))
-                                            .foregroundColor(BevelColors.amberStart)
-                                    }
-                                }
-                                ForEach(calSnap.todayBrief.events.prefix(3)) { ev in
-                                    let st = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: ev.startEpoch))
-                                    Text("• \(ev.isAllDay ? "Todo el día" : st) — \(ev.promptTitle(privacyMode: effPrivacy))")
-                                        .font(ImprovingFont.caption(11))
-                                        .foregroundColor(BevelColors.textSecondary)
-                                        .lineLimit(1)
-                                }
-                                if store.isAIEnabled {
-                                    Button {
-                                        AppHaptics.lightImpact()
-                                        onNavigate(.askBevel)
-                                    } label: {
-                                        HStack(spacing: 5) {
-                                            Image(systemName: "sparkles")
-                                            Text("Preguntar al Coach cómo encajar mi día")
-                                        }
-                                        .font(ImprovingFont.caption(11))
-                                        .fontWeight(.semibold)
-                                        .foregroundColor(BevelColors.skyBlue)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .padding(.top, 2)
-                                }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.skySoftBg))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(BevelColors.skyBlue.opacity(0.28), lineWidth: 0.8)
-                    )
-                }
-
                 // Passive Optical Strap Fit Guard Banner (shown ONLY when WHOOP signal_quality degraded!)
-                if store.shouldShowPoorStrapFitBanner, let fitReport = store.whoopStrapFitReport() {
+                if let fitReport = store.activePoorStrapFitBannerReport {
                     HStack(alignment: .top, spacing: 9) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 13, weight: .bold))
@@ -529,70 +446,7 @@ struct HoyScreen: View {
                     )
                 }
 
-                // Forger-Kronauer Circadian Digital Twin Compact Card (DLMO, Peak Strength VBT & Light Hygiene)
-                if let circadian = store.circadianDigitalTwin() {
-                    Button {
-                        AppHaptics.lightImpact()
-                        showCircadianTwinSheet = true
-                    } label: {
-                        VStack(alignment: .leading, spacing: 7) {
-                            HStack(spacing: 6) {
-                                Image(systemName: circadian.prcZone == .delay ? "moon.stars.fill" : (circadian.prcZone == .advance ? "sun.max.fill" : "clock.badge.checkmark.fill"))
-                                    .font(.system(size: 12, weight: .bold))
-                                    .foregroundColor(BevelColors.periwinkleStart)
-                                Text("RELOJ BIOLÓGICO · DLMO \(circadian.dlmoLabel)")
-                                    .font(ImprovingFont.microLabel(10))
-                                    .monospacedDigit()
-                                    .foregroundColor(BevelColors.periwinkleStart)
-                                Spacer()
-                                if let dl = circadian.watchDaylightMinutes, dl > 0 {
-                                    Text("☀ \(dl) min")
-                                        .font(ImprovingFont.microLabel(9.5))
-                                        .monospacedDigit()
-                                        .foregroundColor(BevelColors.amberStart)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(Capsule().fill(BevelColors.cardSubtle))
-                                }
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundColor(BevelColors.textMuted)
-                            }
-
-                            HStack(spacing: 12) {
-                                Label("Pico VBT \(circadian.peakStrengthLabel)", systemImage: "bolt.fill")
-                                    .font(ImprovingFont.caption(11.5))
-                                    .fontWeight(.semibold)
-                                    .monospacedDigit()
-                                    .foregroundColor(BevelColors.emeraldEnd)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
-                                Spacer()
-                                Text(circadian.prcZone.spanishLabel)
-                                    .font(ImprovingFont.caption(10.5))
-                                    .foregroundColor(BevelColors.textSecondary)
-                                    .lineLimit(1)
-                            }
-
-                            if let calAligned = circadian.calendarAlignedSummary {
-                                Text(calAligned)
-                                    .font(ImprovingFont.caption(10.5))
-                                    .foregroundColor(BevelColors.skyBlue)
-                                    .lineLimit(1)
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.card))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                .strokeBorder(BevelColors.periwinkleStart.opacity(0.28), lineWidth: 0.8)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                // Customizable Ordered Home Sections (N2!)
+                // Customizable Ordered Home Sections (including Reloj biológico & Agenda del día — reorderable & toggleable!)
                 ForEach(store.homeLayout.normalizedOrder) { section in
                     if store.homeLayout.isSectionVisible(section) {
                         homeSectionView(
@@ -601,10 +455,7 @@ struct HoyScreen: View {
                             visibleHealthKinds: visibleHealthKinds,
                             evalMap: evalMap,
                             recordedVitals: recordedVitals,
-                            outOfRangeCount: outOfRangeCount,
-                            cardioAnalysis: cardioAnalysis,
-                            cardioSeries: cardioSeries,
-                            weeklySummary: weeklySummary
+                            outOfRangeCount: outOfRangeCount
                         )
                     }
                 }
@@ -684,10 +535,7 @@ struct HoyScreen: View {
         visibleHealthKinds: [HealthMetricKind],
         evalMap: [HealthMetricKind: VitalEvaluation],
         recordedVitals: [VitalEvaluation],
-        outOfRangeCount: Int,
-        cardioAnalysis: TrainingLoadAnalysis,
-        cardioSeries: [Double?],
-        weeklySummary: WeeklyReviewReport
+        outOfRangeCount: Int
     ) -> some View {
         let visibleOrderedSections = store.homeLayout.normalizedOrder.filter { store.homeLayout.isSectionVisible($0) }
         let stressIdx = visibleOrderedSections.firstIndex(of: .stressEnergy)
@@ -696,6 +544,148 @@ struct HoyScreen: View {
         let mentalBeforeClassicStress = pairMentalInsideStressBlock && (mentalIdx ?? 0) < (stressIdx ?? 0)
 
         switch section {
+        case .calendarAgenda:
+            if store.dayOffset == 0,
+               store.calendarSyncEnabled,
+               store.effectiveCalendarPrivacyMode != .disabled,
+               let calSnap = store.calendarContextSnapshot,
+               (calSnap.todayBrief.eventCount > 0 || calSnap.todayBrief.bestWorkoutWindow != nil) {
+                let effPrivacy = store.effectiveCalendarPrivacyMode
+                VStack(alignment: .leading, spacing: 8) {
+                    Button {
+                        AppHaptics.selection()
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                            showAgendaSummaryExpanded.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "calendar.badge.clock")
+                                .font(.system(size: 11.5, weight: .bold))
+                                .foregroundColor(BevelColors.skyBlue)
+                            Text(agendaPillSummaryText(brief: calSnap.todayBrief))
+                                .font(ImprovingFont.caption(11.5))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.textPrimary)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Image(systemName: showAgendaSummaryExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundColor(BevelColors.skyBlue)
+                        }
+                    }
+                    .buttonStyle(.plain)
+
+                    if showAgendaSummaryExpanded {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("Carga cognitiva: \(calSnap.todayBrief.cognitiveLoadIndex)/100")
+                                    .font(ImprovingFont.caption(11))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                Spacer()
+                                if let early = store.upcomingEarlyWakeWarning() {
+                                    Text("Mañana: \(early.label)")
+                                        .font(ImprovingFont.caption(10.5))
+                                        .foregroundColor(BevelColors.amberStart)
+                                }
+                            }
+                            ForEach(calSnap.todayBrief.events.prefix(3)) { ev in
+                                let st = CalendarContextAnalyzer.hhmmFormatter.string(from: Date(timeIntervalSince1970: ev.startEpoch))
+                                Text("• \(ev.isAllDay ? "Todo el día" : st) — \(ev.promptTitle(privacyMode: effPrivacy))")
+                                    .font(ImprovingFont.caption(11))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            if store.isAIEnabled {
+                                Button {
+                                    AppHaptics.lightImpact()
+                                    onNavigate(.askBevel)
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "sparkles")
+                                        Text("Preguntar al Coach cómo encajar mi día")
+                                    }
+                                    .font(ImprovingFont.caption(11))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(BevelColors.skyBlue)
+                                }
+                                .buttonStyle(.plain)
+                                .padding(.top, 2)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.skySoftBg))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(BevelColors.skyBlue.opacity(0.28), lineWidth: 0.8)
+                )
+            }
+
+        case .circadianClock:
+            if let circadian = store.circadianDigitalTwin() {
+                Button {
+                    AppHaptics.lightImpact()
+                    showCircadianTwinSheet = true
+                } label: {
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack(spacing: 6) {
+                            Image(systemName: circadian.prcZone == .delay ? "moon.stars.fill" : (circadian.prcZone == .advance ? "sun.max.fill" : "clock.badge.checkmark.fill"))
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(BevelColors.periwinkleStart)
+                            Text("RELOJ BIOLÓGICO · DLMO \(circadian.dlmoLabel)")
+                                .font(ImprovingFont.microLabel(10))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.periwinkleStart)
+                            Spacer()
+                            if let dl = circadian.watchDaylightMinutes, dl > 0 {
+                                Text("☀ \(dl) min")
+                                    .font(ImprovingFont.microLabel(9.5))
+                                    .monospacedDigit()
+                                    .foregroundColor(BevelColors.amberStart)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(BevelColors.cardSubtle))
+                            }
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(BevelColors.textMuted)
+                        }
+
+                        HStack(spacing: 12) {
+                            Label("Pico VBT \(circadian.peakStrengthLabel)", systemImage: "bolt.fill")
+                                .font(ImprovingFont.caption(11.5))
+                                .fontWeight(.semibold)
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.emeraldEnd)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                            Spacer()
+                            Text(circadian.prcZone.spanishLabel)
+                                .font(ImprovingFont.caption(10.5))
+                                .foregroundColor(BevelColors.textSecondary)
+                                .lineLimit(1)
+                        }
+
+                        if let calAligned = circadian.calendarAlignedSummary {
+                            Text(calAligned)
+                                .font(ImprovingFont.caption(10.5))
+                                .foregroundColor(BevelColors.skyBlue)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.card))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .strokeBorder(BevelColors.periwinkleStart.opacity(0.28), lineWidth: 0.8)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+
         case .heroRings:
             let compact = store.homeLayout.isCompactMode
             let ringSz: CGFloat = compact ? 82 : 92
@@ -958,6 +948,8 @@ struct HoyScreen: View {
             }
 
         case .cardioLoad:
+            let cardioAnalysis = store.trainingLoadAnalysis(tab: .cardio, spanDays: 14, windowPageOffset: 0)
+            let cardioSeries: [Double?] = cardioAnalysis.points.map { $0.load }
             VStack(alignment: .leading, spacing: 12) {
                 Text("Carga cardíaca")
                     .font(ImprovingFont.sectionTitle(18.5))
@@ -1023,6 +1015,7 @@ struct HoyScreen: View {
             }
 
         case .weeklyReview:
+            let weeklySummary = store.computeWeeklyReview()
             VStack(alignment: .leading, spacing: 12) {
                 Text("Resumen semanal")
                     .font(ImprovingFont.sectionTitle(18.5))

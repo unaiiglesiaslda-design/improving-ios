@@ -1370,6 +1370,8 @@ extension ImprovingStore {
         // 2. Home Screen Layout & Health Monitor Customization
         func matchHomeSection(_ raw: String) -> HomeSectionKind? {
             let f = foldCoachText(raw)
+            if f.contains("agenda") || f.contains("calendari") || f.contains("evento") { return .calendarAgenda }
+            if f.contains("reloj") || f.contains("biologic") || f.contains("circadian") || f.contains("dlmo") { return .circadianClock }
             if f.contains("anillo") || f.contains("hero") || f.contains("principal") { return .heroRings }
             if f.contains("mental") || f.contains("fisic") || f.contains("no metabol") { return .mentalPhysicalStress }
             if f.contains("estres") || f.contains("energ") || f.contains("bateria") { return .stressEnergy }

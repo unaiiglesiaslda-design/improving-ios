@@ -63,6 +63,38 @@ enum AppFormatters {
         )
     }
 
+    private static let esShortMonths: [String] = [
+        "ene", "feb", "mar", "abr", "may", "jun",
+        "jul", "ago", "sep", "oct", "nov", "dic"
+    ]
+
+    /// Thread-safe, zero-allocation `"d MMM"` Spanish formatter (e.g. `"24 dic"`).
+    static func spanishShortDayMonth(from date: Date, calendar: Calendar = .current) -> String {
+        let c = calendar.dateComponents([.day, .month], from: date)
+        let d = c.day ?? 1
+        let mIdx = max(0, min(11, (c.month ?? 1) - 1))
+        return "\(d) \(esShortMonths[mIdx])"
+    }
+
+    /// Thread-safe, zero-allocation `"MMM yy"` Spanish formatter (e.g. `"dic 26"`).
+    static func spanishShortMonthYear(from date: Date, calendar: Calendar = .current) -> String {
+        let c = calendar.dateComponents([.month, .year], from: date)
+        let mIdx = max(0, min(11, (c.month ?? 1) - 1))
+        let y = abs(c.year ?? 2000) % 100
+        return String(format: "%@ %02d", esShortMonths[mIdx], y)
+    }
+
+    /// Thread-safe, zero-allocation `"dd/MM/yy 'a las' H:mm"` Spanish formatter (e.g. `"24/12/26 a las 1:12"`).
+    static func spanishShortDateAtTime(from date: Date, calendar: Calendar = .current) -> String {
+        let c = calendar.dateComponents([.day, .month, .year, .hour, .minute], from: date)
+        let d = c.day ?? 1
+        let m = c.month ?? 1
+        let y = abs(c.year ?? 2000) % 100
+        let h = c.hour ?? 0
+        let min = c.minute ?? 0
+        return String(format: "%02d/%02d/%02d a las %d:%02d", d, m, y, h, min)
+    }
+
     // MARK: - MainActor Cached Spanish Display Formatters (Zero ICU table reloads during scrolling!)
 
     @MainActor static let isoDay: DateFormatter = {

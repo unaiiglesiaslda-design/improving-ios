@@ -2187,33 +2187,51 @@ extension ImprovingStore {
     // MARK: - SQLite Status & AES-256-GCM Encrypted iCloud Sync
 
     func refreshStorageAndCloudStatus() {
-        let freshStats = sqliteStore.stats()
-        if sqliteStats != freshStats {
-            sqliteStats = freshStats
+        let sqlite = sqliteStore
+        let isTestIsolated = (customPersistenceURL != nil)
+        if isTestIsolated {
+            let freshStats = sqlite.stats()
+            if sqliteStats != freshStats {
+                sqliteStats = freshStats
+            }
+            refreshDetailedStorageBreakdown()
+            return
         }
-        let mode = ImprovingCloudBackupService.currentTransportMode()
-        let lastDate = ImprovingCloudBackupService.lastSyncedDate()
-        var status = cloudSyncStatus
-        status.mode = mode
-        status.lastSyncedAt = lastDate
-        if !status.isSyncing {
-            switch mode {
-            case .nativeICloudContainer:
-                status.statusMessage = lastDate == nil
-                    ? "Contenedor iCloud cifrado listo para sincronizar."
-                    : "Copia cifrada AES-256-GCM sincronizada en iCloud."
-            case .linkedICloudDriveFolder(let name):
-                status.statusMessage = lastDate == nil
-                    ? "Carpeta «\(name)» vinculada. Pulsa sincronizar para crear tu bóveda cifrada."
-                    : "Bóveda cifrada AES-256-GCM activa en «\(name)»."
-            case .unconfigured:
-                status.statusMessage = "Vincula tu carpeta de iCloud Drive para activar la copia automática cifrada AES-256."
+        // Offload SQLite COUNT(*) stats AND FileManager.url(forUbiquityContainerIdentifier:) off the main thread
+        // (Apple docs warn ubiquity container resolution blocks the calling thread during cold launch!)
+        persistenceQueue.async { [weak self] in
+            let freshStats = sqlite.stats()
+            let mode = ImprovingCloudBackupService.currentTransportMode()
+            let lastDate = ImprovingCloudBackupService.lastSyncedDate()
+            guard let weakTarget = self else { return }
+            Task { @MainActor [weak weakTarget] in
+                guard let self = weakTarget else { return }
+                if self.sqliteStats != freshStats {
+                    self.sqliteStats = freshStats
+                }
+                var status = self.cloudSyncStatus
+                status.mode = mode
+                status.lastSyncedAt = lastDate
+                if !status.isSyncing {
+                    switch mode {
+                    case .nativeICloudContainer:
+                        status.statusMessage = lastDate == nil
+                            ? "Contenedor iCloud cifrado listo para sincronizar."
+                            : "Copia cifrada AES-256-GCM sincronizada en iCloud."
+                    case .linkedICloudDriveFolder(let name):
+                        status.statusMessage = lastDate == nil
+                            ? "Carpeta «\(name)» vinculada. Pulsa sincronizar para crear tu bóveda cifrada."
+                            : "Bóveda cifrada AES-256-GCM activa en «\(name)»."
+                    case .unconfigured:
+                        status.statusMessage = "Vincula tu carpeta de iCloud Drive para activar la copia automática cifrada AES-256."
+                    }
+                }
+                if self.cloudSyncStatus != status {
+                    self.cloudSyncStatus = status
+                }
+                self.refreshDetailedStorageBreakdown()
             }
         }
-        if cloudSyncStatus != status {
-            cloudSyncStatus = status
-        }
-        refreshDetailedStorageBreakdown()
     }
 
     // MARK: - Storage Health Breakdown, TTL Pruning, Orphan Photo Sweep & SQLite VACUUM
