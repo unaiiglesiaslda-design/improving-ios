@@ -224,12 +224,14 @@ struct Timeline24hChart: View {
     }
 }
 
-// MARK: - 4-Row Step Sleep Hypnogram Chart (Literal Match to Screenshot 4: Vigilia / REM / Central / Profundo)
+// MARK: - Interactive 4-Row Step Sleep Hypnogram Chart (Exact Bevel Match: Drag/Tap Inspect + Dimming + Tooltip)
 
 struct SleepHypnogramStepChart: View {
     let stages: [SleepStageBlock]
     let startEpoch: Int64
     let endEpoch: Int64
+
+    @State private var selectedIndex: Int? = nil
 
     private func stageColor(_ s: SleepStageKind) -> Color {
         switch s {
@@ -237,6 +239,15 @@ struct SleepHypnogramStepChart: View {
         case .rem: return Color(hex: 0xA8BCFF)
         case .core: return Color(hex: 0x6285FA)
         case .deep: return Color(hex: 0x4E5CC8)
+        }
+    }
+
+    private func stageDisplayName(_ s: SleepStageKind) -> String {
+        switch s {
+        case .awake: return "Vigilia"
+        case .rem: return "REM"
+        case .core: return "Esencial"
+        case .deep: return "Profundo"
         }
     }
 
@@ -249,54 +260,279 @@ struct SleepHypnogramStepChart: View {
         }
     }
 
+    private func formatClock(_ epoch: Int64) -> String {
+        let dt = Date(timeIntervalSince1970: TimeInterval(epoch))
+        let c = Calendar.current.dateComponents([.hour, .minute], from: dt)
+        return String(format: "%d:%02d", c.hour ?? 0, c.minute ?? 0)
+    }
+
+    private func formatBlockDuration(_ seconds: Int64) -> String {
+        let s = max(Int(seconds), 0)
+        let h = s / 3600
+        let m = (s % 3600) / 60
+        if h > 0 { return "\(h)h \(String(format: "%02d", m))m" }
+        if m > 0 { return "\(m) min" }
+        return "\(s) s"
+    }
+
     var body: some View {
+        let ordered = stages.sorted { $0.startEpochSec < $1.startEpochSec }
         let span = max(Double(endEpoch - startEpoch), 60.0)
-        Canvas { ctx, size in
-            let padTop: CGFloat = 10
-            let padBot: CGFloat = 10
-            let usableH = size.height - padTop - padBot
-            let rowH = usableH / 4.0
-            let barH = rowH * 0.56
+        let activeIdx: Int? = selectedIndex.flatMap { ordered.indices.contains($0) ? $0 : nil }
 
-            // Horizontal row dividers
-            for r in 0...4 {
-                let y = padTop + CGFloat(r) * rowH
-                var line = Path()
-                line.move(to: CGPoint(x: 0, y: y))
-                line.addLine(to: CGPoint(x: size.width, y: y))
-                ctx.stroke(line, with: .color(BevelColors.chartGridLine), lineWidth: 1)
-            }
-            // Subtle outer frame
-            ctx.stroke(Path(CGRect(origin: .zero, size: size)), with: .color(BevelColors.chartGridLine), lineWidth: 1)
+        VStack(spacing: 4) {
+            GeometryReader { geo in
+                let cw = max(geo.size.width, 1)
+                let ch = max(geo.size.height, 1)
+                let padTop: CGFloat = 10
+                let padBot: CGFloat = 10
+                let usableH = ch - padTop - padBot
+                let rowH = usableH / 4.0
+                let barH = rowH * 0.56
 
-            // Draw connecting vertical transitions first (guarded against empty/single-element stages!)
-            if stages.count >= 2 {
-                for i in 0..<(stages.count - 1) {
-                    let a = stages[i]
-                    let b = stages[i + 1]
-                    if b.startEpochSec - a.endEpochSec <= 180 {
-                        let x = CGFloat(Double(a.endEpochSec - startEpoch) / span) * size.width
-                        let yA = padTop + (CGFloat(rowIndex(a.stage)) + 0.5) * rowH
-                        let yB = padTop + (CGFloat(rowIndex(b.stage)) + 0.5) * rowH
-                        var v = Path()
-                        v.move(to: CGPoint(x: x, y: yA))
-                        v.addLine(to: CGPoint(x: x, y: yB))
-                        ctx.stroke(v, with: .color(stageColor(a.stage).opacity(0.55)), lineWidth: 1.6)
+                let xForEpoch: (Int64) -> CGFloat = { ep in
+                    min(max(CGFloat(Double(ep - startEpoch) / span) * cw, 0), cw)
+                }
+
+                ZStack(alignment: .topLeading) {
+                    Canvas { ctx, size in
+                        // Horizontal row dividers
+                        for r in 0...4 {
+                            let y = padTop + CGFloat(r) * rowH
+                            var line = Path()
+                            line.move(to: CGPoint(x: 0, y: y))
+                            line.addLine(to: CGPoint(x: size.width, y: y))
+                            ctx.stroke(line, with: .color(BevelColors.chartGridLine), style: StrokeStyle(lineWidth: 1))
+                        }
+                        // Subtle outer frame
+                        ctx.stroke(Path(CGRect(origin: .zero, size: size)), with: .color(BevelColors.chartGridLine), lineWidth: 1)
+
+                        let hasSelection = activeIdx != nil
+                        let transitionAlpha: Double = hasSelection ? 0.24 : 0.55
+
+                        // Connecting vertical transitions
+                        if ordered.count >= 2 {
+                            for i in 0..<(ordered.count - 1) {
+                                let a = ordered[i]
+                                let b = ordered[i + 1]
+                                if b.startEpochSec - a.endEpochSec <= 180 {
+                                    let x = CGFloat(Double(a.endEpochSec - startEpoch) / span) * size.width
+                                    let yA = padTop + (CGFloat(rowIndex(a.stage)) + 0.5) * rowH
+                                    let yB = padTop + (CGFloat(rowIndex(b.stage)) + 0.5) * rowH
+                                    var v = Path()
+                                    v.move(to: CGPoint(x: x, y: yA))
+                                    v.addLine(to: CGPoint(x: x, y: yB))
+                                    ctx.stroke(v, with: .color(stageColor(a.stage).opacity(transitionAlpha)), style: StrokeStyle(lineWidth: 1.5))
+                                }
+                            }
+                        }
+
+                        // Horizontal stage bars (dim non-selected blocks smoothly when scrubbing, matching Bevel!)
+                        for (idx, blk) in ordered.enumerated() {
+                            let x1 = max(0, CGFloat(Double(blk.startEpochSec - startEpoch) / span) * size.width)
+                            let x2 = min(size.width, CGFloat(Double(blk.endEpochSec - startEpoch) / span) * size.width)
+                            let w = max(x2 - x1, 2.4)
+                            let yCenter = padTop + (CGFloat(rowIndex(blk.stage)) + 0.5) * rowH
+                            let isSelected = activeIdx == idx
+                            let rect = CGRect(x: x1, y: yCenter - barH / 2, width: w, height: barH)
+                            let baseColor = stageColor(blk.stage)
+                            let fillAlpha: Double = !hasSelection ? 1.0 : (isSelected ? 1.0 : 0.34)
+                            ctx.fill(Path(roundedRect: rect, cornerRadius: 2.5), with: .color(baseColor.opacity(fillAlpha)))
+
+                            if isSelected {
+                                // Crisp vertical dashed guide line & subtle glow around the active block
+                                let midX = (x1 + x2) / 2.0
+                                var vDash = Path()
+                                vDash.move(to: CGPoint(x: midX, y: 0))
+                                vDash.addLine(to: CGPoint(x: midX, y: size.height))
+                                ctx.stroke(
+                                    vDash,
+                                    with: .color(BevelColors.textPrimary.opacity(0.62)),
+                                    style: StrokeStyle(lineWidth: 1.15, dash: [3, 3])
+                                )
+                                ctx.fill(Path(roundedRect: rect, cornerRadius: 2.5), with: .color(baseColor))
+                                ctx.stroke(
+                                    Path(roundedRect: rect.insetBy(dx: -0.5, dy: -0.5), cornerRadius: 3.0),
+                                    with: .color(Color.white.opacity(BevelColors.isDarkMode ? 0.55 : 0.75)),
+                                    lineWidth: 1.1
+                                )
+                            }
+                        }
+                    }
+
+                    // Floating Bevel-style glass tooltip card anchored cleanly above the selected stage block
+                    if let selIdx = activeIdx {
+                        let blk = ordered[selIdx]
+                        let x1 = xForEpoch(blk.startEpochSec)
+                        let x2 = xForEpoch(blk.endEpochSec)
+                        let midX = (x1 + x2) / 2.0
+                        let clampedX = min(max(midX, 74), max(cw - 74, 74))
+                        let col = stageColor(blk.stage)
+                        let rangeTxt = "\(formatClock(blk.startEpochSec)) - \(formatClock(blk.endEpochSec))"
+                        let durTxt = formatBlockDuration(blk.endEpochSec - blk.startEpochSec)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(col)
+                                    .frame(width: 7.5, height: 7.5)
+                                Text(stageDisplayName(blk.stage))
+                                    .font(ImprovingFont.cardTitle(12.5))
+                                    .foregroundColor(.white)
+                                Text("· \(durTxt)")
+                                    .font(ImprovingFont.caption(11))
+                                    .monospacedDigit()
+                                    .foregroundColor(.white.opacity(0.74))
+                            }
+                            Text(rangeTxt)
+                                .font(ImprovingFont.caption(11.5))
+                                .monospacedDigit()
+                                .foregroundColor(.white.opacity(0.84))
+                        }
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .fill(Color(hex: 0x222943, alpha: 0.96))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8)
+                        )
+                        .shadow(color: .black.opacity(0.32), radius: 8, y: 3)
+                        .position(x: clampedX, y: -26)
+                        .allowsHitTesting(false)
                     }
                 }
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            guard !ordered.isEmpty, cw > 1 else { return }
+                            let frac = min(max(Double(value.location.x / cw), 0.0), 1.0)
+                            let targetEp = Double(startEpoch) + frac * span
+                            var bestIdx = 0
+                            var bestDist = Double.greatestFiniteMagnitude
+                            for (idx, blk) in ordered.enumerated() {
+                                let s = Double(blk.startEpochSec)
+                                let e = Double(blk.endEpochSec)
+                                if targetEp >= s && targetEp <= e {
+                                    bestIdx = idx
+                                    bestDist = 0
+                                    break
+                                }
+                                let d = min(abs(targetEp - s), abs(targetEp - e))
+                                if d < bestDist {
+                                    bestDist = d
+                                    bestIdx = idx
+                                }
+                            }
+                            if selectedIndex != bestIdx {
+                                selectedIndex = bestIdx
+                                AppHaptics.selection()
+                            }
+                        }
+                        .onEnded { value in
+                            let dragDist = hypot(value.translation.width, value.translation.height)
+                            if dragDist >= 8 {
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    selectedIndex = nil
+                                }
+                            }
+                        }
+                )
+            }
+            .frame(height: 186)
+            .zIndex(activeIdx != nil ? 10 : 0)
+        }
+        .onChange(of: stages) { _, _ in selectedIndex = nil }
+    }
+}
+
+/// Small Bevel-style range bracket glyph (`|===|`) shown next to "Rango típico".
+struct SleepStageTypicalRangeLegendIcon: View {
+    var body: some View {
+        Canvas { ctx, sz in
+            let midY = sz.height / 2
+            let bandRect = CGRect(x: 2, y: midY - 2.5, width: sz.width - 4, height: 5)
+            ctx.fill(Path(bandRect), with: .color(BevelColors.textSecondary.opacity(0.35)))
+            var leftTick = Path()
+            leftTick.move(to: CGPoint(x: 1.5, y: 1))
+            leftTick.addLine(to: CGPoint(x: 1.5, y: sz.height - 1))
+            var rightTick = Path()
+            rightTick.move(to: CGPoint(x: sz.width - 1.5, y: 1))
+            rightTick.addLine(to: CGPoint(x: sz.width - 1.5, y: sz.height - 1))
+            ctx.stroke(leftTick, with: .color(BevelColors.textSecondary.opacity(0.85)), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+            ctx.stroke(rightTick, with: .color(BevelColors.textSecondary.opacity(0.85)), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+        }
+        .frame(width: 15, height: 11)
+    }
+}
+
+/// Bevel-style circular sleep-stage progress ring with the clinical "Rango típico" band & boundary ticks.
+struct SleepStageTypicalRing: View {
+    let fraction: Double // 0.0 ... 1.0 (measured stage %)
+    let typicalRange: ClosedRange<Double> // e.g. 0.20...0.25 for REM
+    let color: Color
+    var size: CGFloat = 44
+    var lineWidth: CGFloat = 4.6
+
+    var body: some View {
+        Canvas { ctx, sz in
+            let center = CGPoint(x: sz.width / 2, y: sz.height / 2)
+            let radius = min(sz.width, sz.height) / 2 - lineWidth * 0.72
+
+            // 1. Base ring groove
+            let fullRect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+            ctx.stroke(Path(ellipseIn: fullRect), with: .color(BevelColors.trackGroove), style: StrokeStyle(lineWidth: lineWidth))
+
+            // 2. Typical/recommended range translucent band arc (clockwise from 12 o'clock = -90 deg)
+            let rangeStartDeg = -90.0 + min(max(typicalRange.lowerBound, 0.0), 1.0) * 360.0
+            let rangeEndDeg = -90.0 + min(max(typicalRange.upperBound, 0.0), 1.0) * 360.0
+            if rangeEndDeg > rangeStartDeg {
+                var band = Path()
+                band.addArc(
+                    center: center,
+                    radius: radius,
+                    startAngle: .degrees(rangeStartDeg),
+                    endAngle: .degrees(rangeEndDeg),
+                    clockwise: false
+                )
+                ctx.stroke(
+                    band,
+                    with: .color(BevelColors.textPrimary.opacity(BevelColors.isDarkMode ? 0.22 : 0.16)),
+                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .butt)
+                )
             }
 
-            // Draw horizontal stage bars
-            for blk in stages {
-                let x1 = max(0, CGFloat(Double(blk.startEpochSec - startEpoch) / span) * size.width)
-                let x2 = min(size.width, CGFloat(Double(blk.endEpochSec - startEpoch) / span) * size.width)
-                let w = max(x2 - x1, 2.2)
-                let yCenter = padTop + (CGFloat(rowIndex(blk.stage)) + 0.5) * rowH
-                let rect = CGRect(x: x1, y: yCenter - barH / 2, width: w, height: barH)
-                ctx.fill(Path(roundedRect: rect, cornerRadius: 2.5), with: .color(stageColor(blk.stage)))
+            // 3. Actual stage progress arc
+            let clamped = min(max(fraction, 0.0), 1.0)
+            if clamped > 0.001 {
+                let sweepFrac = max(clamped, 0.015)
+                var prog = Path()
+                prog.addArc(
+                    center: center,
+                    radius: radius,
+                    startAngle: .degrees(-90.0),
+                    endAngle: .degrees(-90.0 + sweepFrac * 360.0),
+                    clockwise: false
+                )
+                ctx.stroke(prog, with: .color(color), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+            }
+
+            // 4. Two crisp radial tick markers framing the exact "Rango típico" bounds (matching Bevel!)
+            let tickColor = BevelColors.isDarkMode ? Color.white.opacity(0.92) : BevelColors.textPrimary.opacity(0.88)
+            for deg in [rangeStartDeg, rangeEndDeg] {
+                let rad = deg * .pi / 180.0
+                let rIn = radius - lineWidth * 0.68
+                let rOut = radius + lineWidth * 0.68
+                var tick = Path()
+                tick.move(to: CGPoint(x: center.x + cos(rad) * rIn, y: center.y + sin(rad) * rIn))
+                tick.addLine(to: CGPoint(x: center.x + cos(rad) * rOut, y: center.y + sin(rad) * rOut))
+                ctx.stroke(tick, with: .color(tickColor), style: StrokeStyle(lineWidth: 1.55, lineCap: .round))
             }
         }
-        .frame(height: 186)
+        .frame(width: size, height: size)
     }
 }
 

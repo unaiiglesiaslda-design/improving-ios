@@ -816,6 +816,15 @@ struct BioAgeCurvedDial: View {
 
 // MARK: - Segmented Biomarker Dot Slider
 
+enum BioRangeZoneMode: Equatable {
+    /// Left = Malo (Red), Middle = Normal (Green), Right = Óptimo (Blue)
+    case higherIsBetter
+    /// Left = Óptimo (Blue), Middle = Normal (Green), Right = Malo (Red) (e.g. Resting Heart Rate)
+    case lowerIsBetter
+    /// Extremes = Malo (Red), Mid-transitions = Normal (Green), Sweet spot [fillStartFrac...fillEndFrac] = Óptimo (Blue) (e.g. Sleep, Body Fat, BMI)
+    case sweetSpotMiddle
+}
+
 struct BioDotRangeSlider: View {
     let title: String
     let valueLabel: String
@@ -830,7 +839,44 @@ struct BioDotRangeSlider: View {
     var showMinMax: Bool = true
     var statusBadgeText: String? = nil
     var deltaColor: Color? = nil
+    var zoneMode: BioRangeZoneMode = .higherIsBetter
     var onTap: (() -> Void)? = nil
+
+    private var zoneSegments: [(start: Double, end: Double, color: Color)] {
+        let badRed = Color(hex: 0xEF4444)
+        let normalGreen = BevelColors.greenPrimary
+        let optimalBlue = BevelColors.skyBlue
+        let lo = min(max(fillStartFrac, 0.08), 0.85)
+        let hi = min(max(fillEndFrac, lo + 0.06), 0.96)
+
+        switch zoneMode {
+        case .higherIsBetter:
+            let normalStart = min(max(lo * 0.55, 0.14), max(lo - 0.08, 0.14))
+            return [
+                (0.0, normalStart, badRed),
+                (normalStart, lo, normalGreen),
+                (lo, 1.0, optimalBlue)
+            ]
+        case .lowerIsBetter:
+            let optimalEnd = min(max(lo, 0.28), 0.48)
+            let normalEnd = min(max(hi, optimalEnd + 0.24), 0.82)
+            return [
+                (0.0, optimalEnd, optimalBlue),
+                (optimalEnd, normalEnd, normalGreen),
+                (normalEnd, 1.0, badRed)
+            ]
+        case .sweetSpotMiddle:
+            let lowBadEnd = max(lo * 0.45, 0.08)
+            let highNormalEnd = min(hi + (1.0 - hi) * 0.50, 0.92)
+            return [
+                (0.0, lowBadEnd, badRed),
+                (lowBadEnd, lo, normalGreen),
+                (lo, hi, optimalBlue),
+                (hi, highNormalEnd, normalGreen),
+                (highNormalEnd, 1.0, badRed)
+            ]
+        }
+    }
 
     var body: some View {
         let clampedFrac = min(max(positionFrac, 0.03), 0.97)
@@ -930,12 +976,60 @@ struct BioDotRangeSlider: View {
                     .frame(height: 20)
 
                     if showMinMax {
-                        HStack {
+                        // Slim 3-zone physiological scale strip right below the untouched 34-bar chart:
+                        // Malo (Rojo), Normal (Verde), Óptimo (Azul) aligned to this biomarker's real ranges!
+                        GeometryReader { geo in
+                            let w = max(geo.size.width, 1)
+                            let segs = zoneSegments
+                            ZStack(alignment: .leading) {
+                                ForEach(Array(segs.enumerated()), id: \.offset) { idx, seg in
+                                    let x1 = CGFloat(seg.start) * w
+                                    let segW = max(CGFloat(seg.end - seg.start) * w - (idx < segs.count - 1 ? 1.8 : 0), 2)
+                                    Capsule()
+                                        .fill(seg.color.opacity(0.88))
+                                        .frame(width: segW, height: 3.5)
+                                        .offset(x: x1)
+                                }
+                            }
+                        }
+                        .frame(height: 4)
+                        .padding(.top, 2)
+
+                        HStack(spacing: 4) {
                             Text(minLabel)
                                 .font(ImprovingFont.caption(10.5))
                                 .monospacedDigit()
                                 .foregroundColor(BevelColors.textMuted)
-                            Spacer()
+
+                            Spacer(minLength: 4)
+
+                            HStack(spacing: 6) {
+                                if zoneMode == .lowerIsBetter {
+                                    Text("Óptimo")
+                                        .foregroundColor(BevelColors.skyBlue)
+                                    Text("·").foregroundColor(BevelColors.textMuted.opacity(0.6))
+                                    Text("Normal")
+                                        .foregroundColor(BevelColors.greenPrimary)
+                                    Text("·").foregroundColor(BevelColors.textMuted.opacity(0.6))
+                                    Text("Malo")
+                                        .foregroundColor(Color(hex: 0xEF4444))
+                                } else {
+                                    Text("Malo")
+                                        .foregroundColor(Color(hex: 0xEF4444))
+                                    Text("·").foregroundColor(BevelColors.textMuted.opacity(0.6))
+                                    Text("Normal")
+                                        .foregroundColor(BevelColors.greenPrimary)
+                                    Text("·").foregroundColor(BevelColors.textMuted.opacity(0.6))
+                                    Text("Óptimo")
+                                        .foregroundColor(BevelColors.skyBlue)
+                                }
+                            }
+                            .font(.system(size: 9.8, weight: .semibold, design: .rounded))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+
+                            Spacer(minLength: 4)
+
                             Text(maxLabel)
                                 .font(ImprovingFont.caption(10.5))
                                 .monospacedDigit()

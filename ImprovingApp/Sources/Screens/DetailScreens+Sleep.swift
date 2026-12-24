@@ -360,11 +360,13 @@ struct SleepSessionDetailScreen: View {
         let deepSec = sess?.deepSeconds ?? (d?.deepMinutes.flatMap { $0 > 0 ? $0 * 60 : nil })
         let totalStageSec = (awakeSec ?? 0) + (remSec ?? 0) + (coreSec ?? 0) + (deepSec ?? 0)
 
-        let stageCards: [(String, Int, Color)] = [
-            awakeSec.flatMap { $0 > 0 ? ("Vigilia", $0, Color(hex: 0xF2845C)) : nil },
-            remSec.flatMap { $0 > 0 ? ("REM", $0, Color(hex: 0xA8BCFF)) : nil },
-            coreSec.flatMap { $0 > 0 ? ("Esencial", $0, Color(hex: 0x6285FA)) : nil },
-            deepSec.flatMap { $0 > 0 ? ("Profundo", $0, Color(hex: 0x4E5CC8)) : nil },
+        let hasAsleepStages = (remSec ?? 0) > 0 || (coreSec ?? 0) > 0 || (deepSec ?? 0) > 0
+        // Bevel / AASM evidence-based typical stage ranges (0.0...1.0 clockwise on each stage ring)
+        let stageCards: [(title: String, sec: Int, color: Color, typicalRange: ClosedRange<Double>, rangeLabel: String)] = [
+            (awakeSec ?? (hasAsleepStages ? 0 : nil)).map { ("Vigilia", $0, Color(hex: 0xF2845C), 0.00...0.10, "0–10%") },
+            remSec.flatMap { $0 > 0 ? ("REM", $0, Color(hex: 0xA8BCFF), 0.20...0.25, "20–25%") : nil },
+            coreSec.flatMap { $0 > 0 ? ("Esencial", $0, Color(hex: 0x6285FA), 0.45...0.55, "45–55%") : nil },
+            deepSec.flatMap { $0 > 0 ? ("Profundo", $0, Color(hex: 0x4E5CC8), 0.13...0.23, "13–23%") : nil },
         ].compactMap { $0 }
 
         // Overnight vitals arrays (strictly real samples)
@@ -593,12 +595,25 @@ struct SleepSessionDetailScreen: View {
                         .background(RoundedRectangle(cornerRadius: 16).fill(cardNavy.opacity(0.75)))
                     }
 
-                    // 4. Fases de sueño (Hypnogram + 2x2 Stage Cards — ONLY if real stages/durations exist!)
+                    // 4. Fases de sueño (Interactive Bevel Hypnogram + 2x2 Stage Cards with Rango típico!)
                     if !(sess?.stages.isEmpty ?? true) || !stageCards.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text("Fases de sueño")
-                                .font(ImprovingFont.sectionTitle(18.5))
-                                .foregroundColor(BevelColors.textPrimary)
+                            HStack(alignment: .firstTextBaseline) {
+                                Text("Fases de sueño")
+                                    .font(ImprovingFont.sectionTitle(18.5))
+                                    .foregroundColor(BevelColors.textPrimary)
+                                Spacer()
+                                if !(sess?.stages.isEmpty ?? true) {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "hand.draw")
+                                            .font(.system(size: 10))
+                                        Text("Desliza sobre la gráfica")
+                                            .font(ImprovingFont.caption(11))
+                                    }
+                                    .foregroundColor(BevelColors.textMuted)
+                                }
+                            }
+                            .padding(.bottom, 14)
 
                             if let stages = sess?.stages, !stages.isEmpty,
                                let stEp = sess?.startEpochSec, let enEp = sess?.endEpochSec, enEp > stEp {
@@ -631,9 +646,12 @@ struct SleepSessionDetailScreen: View {
 
                             if totalStageSec > 0 {
                                 HStack {
-                                    Text("Fases registradas")
-                                        .font(ImprovingFont.caption(12.5))
-                                        .foregroundColor(BevelColors.textSecondary)
+                                    HStack(spacing: 6) {
+                                        SleepStageTypicalRangeLegendIcon()
+                                        Text("Rango típico")
+                                            .font(ImprovingFont.caption(12.5))
+                                            .foregroundColor(BevelColors.textSecondary)
+                                    }
                                     Spacer()
                                     Text("Duración: \(formatHMS(totalStageSec))")
                                         .font(ImprovingFont.caption(13))
@@ -644,32 +662,40 @@ struct SleepSessionDetailScreen: View {
 
                             if !stageCards.isEmpty {
                                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                                    ForEach(stageCards, id: \.0) { title, sec, color in
-                                        let pct = totalStageSec > 0 ? Int((Double(sec) / Double(totalStageSec) * 100.0).rounded()) : 0
+                                    ForEach(stageCards, id: \.title) { card in
+                                        let pctFrac = totalStageSec > 0 ? (Double(card.sec) / Double(totalStageSec)) : 0.0
+                                        let pct = Int((pctFrac * 100.0).rounded())
                                         HStack {
                                             VStack(alignment: .leading, spacing: 4) {
-                                                Text(title).font(ImprovingFont.caption(12.5)).foregroundColor(BevelColors.textSecondary)
-                                                Text(formatHMS(sec))
+                                                Text(card.title)
+                                                    .font(ImprovingFont.caption(12.5))
+                                                    .foregroundColor(BevelColors.textSecondary)
+                                                Text(formatHMS(card.sec))
                                                     .font(ImprovingFont.metricTile(19))
                                                     .monospacedDigit()
                                                     .foregroundColor(BevelColors.textPrimary)
-                                                Text("\(pct)%")
-                                                    .font(ImprovingFont.caption(12.5))
-                                                    .fontWeight(.semibold)
-                                                    .foregroundColor(color)
+                                                HStack(spacing: 4) {
+                                                    Text("\(pct)%")
+                                                        .font(ImprovingFont.caption(12.5))
+                                                        .fontWeight(.semibold)
+                                                        .foregroundColor(card.color)
+                                                    Text("· \(card.rangeLabel)")
+                                                        .font(ImprovingFont.caption(10.5))
+                                                        .monospacedDigit()
+                                                        .foregroundColor(BevelColors.textMuted)
+                                                }
                                             }
-                                            Spacer()
-                                            ZStack {
-                                                Circle().stroke(BevelColors.trackGroove, lineWidth: 4.5).frame(width: 44, height: 44)
-                                                Circle()
-                                                    .trim(from: 0, to: CGFloat(min(max(Double(pct) / 100.0, 0.02), 1.0)))
-                                                    .stroke(color, style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
-                                                    .rotationEffect(.degrees(-90))
-                                                    .frame(width: 44, height: 44)
-                                            }
+                                            Spacer(minLength: 4)
+                                            SleepStageTypicalRing(
+                                                fraction: pctFrac,
+                                                typicalRange: card.typicalRange,
+                                                color: card.color
+                                            )
                                         }
                                         .padding(14)
                                         .background(RoundedRectangle(cornerRadius: 16).fill(cardNavy))
+                                        .accessibilityElement(children: .combine)
+                                        .accessibilityLabel("\(card.title) \(pct) por ciento, rango típico \(card.rangeLabel)")
                                     }
                                 }
                             }

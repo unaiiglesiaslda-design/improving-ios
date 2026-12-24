@@ -282,6 +282,7 @@ struct BiologiaScreen: View {
                                     fillEndFrac: min(max((norms.sleepHighHours - 5.0) / 5.0, 0.45), 0.96),
                                     accentColor: BevelColors.bioTeal,
                                     deltaColor: impactColor(bioEval.sleepDelta),
+                                    zoneMode: .sweetSpotMiddle,
                                     onTap: { onSelectHealthMetric(.sleepDuration) }
                                 )
                             }
@@ -439,6 +440,7 @@ struct BiologiaScreen: View {
                                     fillEndFrac: min(max((norms.rhrHighBpm - 40.0) / 50.0, 0.20), 0.80),
                                     accentColor: BevelColors.bioTeal,
                                     deltaColor: impactColor(bioEval.rhrDelta),
+                                    zoneMode: .lowerIsBetter,
                                     onTap: { onSelectHealthMetric(.restingHeartRate) }
                                 )
                             }
@@ -505,6 +507,7 @@ struct BiologiaScreen: View {
                                     fillEndFrac: min(max((norms.optimalBodyFatHighPct - 6.0) / 32.0, 0.25), 0.85),
                                     accentColor: BevelColors.skyBlue,
                                     deltaColor: impactColor(bioEval.bodyDelta),
+                                    zoneMode: .sweetSpotMiddle,
                                     onTap: { onOpenBodyMetric(.bodyFat) }
                                 )
                             } else {
@@ -520,6 +523,7 @@ struct BiologiaScreen: View {
                                     fillEndFrac: min(max((norms.bmiOptimalHigh - 16.0) / 18.0, 0.30), 0.75),
                                     accentColor: BevelColors.skyBlue,
                                     deltaColor: impactColor(bioEval.bodyDelta),
+                                    zoneMode: .sweetSpotMiddle,
                                     onTap: { onOpenBodyMetric(.weight) }
                                 )
                             }
