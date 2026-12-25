@@ -2936,6 +2936,7 @@ extension ImprovingStore {
                 self.helioTelemetry.skinContactLost = false
                 self.helioTelemetry.isHrNotifying = false
                 self.helioTelemetry.hrServiceMissing = false
+                self.helioTelemetry.supportsDirectBleAlert = false
             }
         }
 
@@ -2969,11 +2970,15 @@ extension ImprovingStore {
                     }
                     self.foldLiveHelioHrIntoTodayIfNeeded(bpm: bpm, timestamp: ts)
                 }
+                self.evaluateHelioSmartAlarmIfNeeded(bpm: bpm, now: ts)
             } else if self.helioTelemetry.liveHrBpm != nil {
                 self.helioTelemetry.liveHrBpm = nil
             }
-            if !self.whoopConnected && !rrMs.isEmpty && (self.liveBiofeedback.vagalActive || self.liveBiofeedback.orthoActive) {
-                self.ingestLiveRrIntoBiofeedback(rrMs, timestamp: ts)
+            if !self.whoopConnected && !rrMs.isEmpty {
+                self.appendLiveHelioRrSamples(rrMs, timestamp: ts)
+                if self.liveBiofeedback.vagalActive || self.liveBiofeedback.orthoActive {
+                    self.ingestLiveRrIntoBiofeedback(rrMs, timestamp: ts)
+                }
             }
         }
 
@@ -3000,6 +3005,12 @@ extension ImprovingStore {
         helioBleReader.onHrNotifyingChanged = { [weak self] notifying in
             if self?.helioTelemetry.isHrNotifying != notifying {
                 self?.helioTelemetry.isHrNotifying = notifying
+            }
+        }
+
+        helioBleReader.onImmediateAlertSupportChanged = { [weak self] supported in
+            if self?.helioTelemetry.supportsDirectBleAlert != supported {
+                self?.helioTelemetry.supportsDirectBleAlert = supported
             }
         }
 
@@ -3059,6 +3070,243 @@ extension ImprovingStore {
         reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: false)
     }
 
+    /// Accumulates beat-to-beat R-R intervals from Helio Strap BLE (`0x2A37`) into 5-minute buckets and computes
+    /// Kubios/Lipponen-Tarvainen artifact-filtered RMSSD directly from hardware whenever WHOOP isn't active.
+    /// During overnight hours (`00:00–10:59`), if `>= 4` continuous nocturnal R-R bins accumulate (20+ min) and
+    /// Apple Watch isn't worn, promotes log-normal geometric-mean RMSSD as `"RMSSD · Helio BLE (R-R directo)"`.
+    private func appendLiveHelioRrSamples(_ rrMs: [Int], timestamp: Date) {
+        guard customPersistenceURL == nil else { return }
+        let valid = rrMs.filter { (300...2000).contains($0) }
+        guard !valid.isEmpty else { return }
+        let tsSec = Int(timestamp.timeIntervalSince1970)
+        let binId = tsSec / 300
+
+        if let prevBinId = helioLiveRrBinId, prevBinId != binId {
+            if helioLiveRrBinSamples.count >= 12 {
+                flushHelioLiveRrBin(forBinId: prevBinId)
+            }
+            helioLiveRrBinSamples.removeAll(keepingCapacity: true)
+            helioLiveRrLastFlushCount = 0
+        }
+        helioLiveRrBinId = binId
+
+        for rr in valid {
+            if helioLiveRrBinSamples.count < 900 {
+                helioLiveRrBinSamples.append((ts: tsSec, rrMs: rr))
+            }
+        }
+        if helioLiveRrBinSamples.count >= 16 && (helioLiveRrBinSamples.count - helioLiveRrLastFlushCount) >= 35 {
+            flushHelioLiveRrBin(forBinId: binId)
+            helioLiveRrLastFlushCount = helioLiveRrBinSamples.count
+        }
+    }
+
+    private func flushHelioLiveRrBin(forBinId binId: Int) {
+        guard customPersistenceURL == nil, helioLiveRrBinSamples.count >= 12 else { return }
+        let rrDoubles = helioLiveRrBinSamples.map { Double($0.rrMs) }
+        guard let rmssd = WhoopPhysiologyEngine.computeRmssdFromRRSegments([rrDoubles]),
+              (6.0...260.0).contains(rmssd) else {
+            return
+        }
+
+        let binEpoch = Int64(binId * 300)
+        let binDate = Date(timeIntervalSince1970: TimeInterval(binEpoch))
+        let cal = Calendar.current
+        let dayIso = isoFormatter.string(from: binDate)
+        let comps = cal.dateComponents([.hour, .minute], from: binDate)
+        let hour = comps.hour ?? 0
+        let minuteOfDay = ((hour * 60 + (comps.minute ?? 0)) / 5) * 5
+        let roundedRmssd = (rmssd * 10.0).rounded() / 10.0
+
+        var rawDay = watchRawByDate[dayIso] ?? WatchRawDaySnapshot(
+            dateIso: dayIso,
+            capturedAtEpoch: binDate.timeIntervalSince1970,
+            primaryWearableSourceLabel: "Amazfit Helio Strap"
+        )
+        var byBin = Dictionary(uniqueKeysWithValues: rawDay.daytimeHrvSamples.map { ($0.minuteOfDay / 5, $0) })
+        byBin[minuteOfDay / 5] = TimedBiometricPoint(minuteOfDay: minuteOfDay, value: roundedRmssd, epochSec: binEpoch)
+        rawDay.daytimeHrvSamples = byBin.keys.sorted().compactMap { byBin[$0] }
+        rawDay.latestHelioHealthKitEpoch = max(rawDay.latestHelioHealthKitEpoch ?? 0, binDate.timeIntervalSince1970)
+        if rawDay.latestWatchWearEpoch == nil {
+            rawDay.primaryWearableSourceLabel = rawDay.primaryWearableSourceLabel ?? "Amazfit Helio Strap"
+        }
+
+        var didUpdateNocturnalHrv = false
+        if hour < 11 && rawDay.latestWatchWearEpoch == nil {
+            var nocturnalValues: [Double] = []
+            if let prevDate = cal.date(byAdding: .day, value: -1, to: binDate) {
+                let prevIso = isoFormatter.string(from: prevDate)
+                if let prevDay = watchRawByDate[prevIso], prevDay.latestWatchWearEpoch == nil {
+                    nocturnalValues.append(contentsOf: prevDay.daytimeHrvSamples.filter { $0.minuteOfDay >= 21 * 60 }.map(\.value))
+                }
+            }
+            nocturnalValues.append(contentsOf: rawDay.daytimeHrvSamples.filter { $0.minuteOfDay < 11 * 60 }.map(\.value))
+            let existingCount = rawDay.hrvSampleCount ?? 0
+            if nocturnalValues.count >= 4,
+               existingCount <= nocturnalValues.count,
+               let aggRmssd = HealthKitReader.aggregateLogNormalGeometricMean(nocturnalValues) {
+                rawDay.hrvMs = (aggRmssd * 10.0).rounded() / 10.0
+                rawDay.hrvMethodLabel = "RMSSD · Helio BLE (R-R directo)"
+                rawDay.hrvSampleCount = nocturnalValues.count
+                didUpdateNocturnalHrv = true
+            }
+        }
+
+        watchRawByDate[dayIso] = rawDay
+        if didUpdateNocturnalHrv {
+            reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: false)
+        }
+    }
+
+    /// Evaluates the Smart Light-Sleep Alarm using live Amazfit Helio Strap BLE HR (`0x180D`).
+    /// Learns the nocturnal deep-sleep HR floor (30th percentile) during the 3 hours preceding the wake window,
+    /// detects light sleep inside the wake window via autonomic HR elevation with 2-epoch hysteresis,
+    /// triggers direct BLE Immediate Alert (`0x1802`) if exposed AND fires an immediate Time-Sensitive iPhone alert
+    /// (forwarded by iOS ANCS straight to the Helio Strap wrist motor when enabled in Zepp → Alertas de apps).
+    private func evaluateHelioSmartAlarmIfNeeded(bpm: Int, now: Date) {
+        guard customPersistenceURL == nil else { return }
+        guard smartAlarmEnabled, notificationSettings.helioSmartAlarmEnabled else { return }
+        guard !isSmartAlarmArmedOnWatch(now: now), !liveStrengthSession.isSessionActive else { return }
+
+        let cfg = currentWatchAlarmConfig
+        let nowEp = now.timeIntervalSince1970
+
+        var activeDetector: SmartSleepPhaseDetector? = nil
+        if let existing = helioSmartAlarmDetector,
+           existing.config.configSignature == cfg.configSignature,
+           now <= existing.schedule.targetWakeDate.addingTimeInterval(180) {
+            activeDetector = existing
+        } else {
+            guard let sched = SmartWakeEngine.computeNextSchedule(config: cfg, now: now) else { return }
+            let targetIso = isoFormatter.string(from: sched.targetWakeDate)
+            guard helioSmartAlarmLastFiredDateIso != targetIso else { return }
+            guard now >= sched.windowStartDate.addingTimeInterval(-3.0 * 3600.0) else { return }
+            let baselineHr = currentDaySummary?.restingHrBpm
+                ?? watchRawByDate[isoFormatter.string(from: now)]?.restingHrBpm
+                ?? 55.0
+            let fresh = SmartSleepPhaseDetector(
+                config: cfg,
+                schedule: sched,
+                baselineSleepingHrBpm: baselineHr
+            )
+            helioSmartAlarmDetector = fresh
+            helioSmartAlarmScheduleKey = "\(targetIso)|\(cfg.configSignature)"
+            helioSmartAlarmPreWindowHrs = []
+            helioSmartAlarmLastEvalEpoch = 0
+            activeDetector = fresh
+            let winStartTxt = AppFormatters.hhmmString(from: sched.windowStartDate)
+            let targetTxt = AppFormatters.hhmmString(from: sched.targetWakeDate)
+            appendHelioBleLog("⏰ Alarma inteligente Helio armada para ventana \(winStartTxt)–\(targetTxt).")
+        }
+
+        guard var detector = activeDetector else { return }
+        let targetIso = isoFormatter.string(from: detector.schedule.targetWakeDate)
+        guard helioSmartAlarmLastFiredDateIso != targetIso else { return }
+
+        if now < detector.schedule.windowStartDate {
+            if nowEp - helioSmartAlarmLastEvalEpoch >= 90.0 {
+                helioSmartAlarmLastEvalEpoch = nowEp
+                helioSmartAlarmPreWindowHrs.append(Double(bpm))
+                if helioSmartAlarmPreWindowHrs.count > 36 {
+                    helioSmartAlarmPreWindowHrs.removeFirst(helioSmartAlarmPreWindowHrs.count - 36)
+                }
+                detector.ingestPreWindowNocturnalHrSamples(helioSmartAlarmPreWindowHrs)
+                helioSmartAlarmDetector = detector
+            }
+            return
+        }
+
+        let atDeadline = now >= detector.schedule.targetWakeDate
+        guard atDeadline || (nowEp - helioSmartAlarmLastEvalEpoch >= 15.0) else { return }
+        helioSmartAlarmLastEvalEpoch = nowEp
+
+        let estAsleep: Int? = activeLightsOutDate(now: now).map {
+            max(Int((now.timeIntervalSince($0) / 60.0).rounded()) - 12, 0)
+        }
+        let eval = detector.evaluateHeartRateOnly(
+            now: now,
+            recentHrBpm: Double(bpm),
+            hrSampleAgeSeconds: 0,
+            estimatedAsleepMinutes: estAsleep
+        )
+        helioSmartAlarmDetector = detector
+
+        guard eval.shouldTrigger else { return }
+        let reason = eval.reason ?? .lightSleepMotionAndHr
+        helioSmartAlarmLastFiredDateIso = targetIso
+        helioSmartAlarmDetector = nil
+        helioSmartAlarmScheduleKey = nil
+        helioSmartAlarmPreWindowHrs = []
+
+        let sentDirectBle = helioBleReader.triggerImmediateAlertHaptic(high: true)
+        let targetTimeText = AppFormatters.hhmmString(from: detector.schedule.targetWakeDate)
+        let pulseCount: Int = {
+            switch notificationSettings.smartAlarmHapticProfile {
+            case .soft: return 1
+            case .strong: return 3
+            case .gentleRamp, .standard: return 2
+            }
+        }()
+        let minutesEarly = max(Int((detector.schedule.targetWakeDate.timeIntervalSince(now) / 60.0).rounded()), 0)
+
+        let wakeRec = WatchSmartAlarmWakeRecord(
+            dateIso: targetIso,
+            targetWakeDate: detector.schedule.targetWakeDate,
+            actualWakeDate: now,
+            windowMinutes: detector.config.effectiveWindowMinutes,
+            minutesBeforeDeadline: minutesEarly,
+            lightSleepScore: eval.lightSleepScore,
+            peakMotionG: 0.0,
+            hrElevationBpm: eval.hrElevationBpm,
+            reason: reason,
+            mode: detector.config.mode,
+            snoozeCount: 0
+        )
+        recordWatchSmartAlarmDismissed(record: wakeRec)
+
+        Task { @MainActor in
+            await LocalNotificationManager.shared.deliverHelioSmartAlarmNow(
+                reason: reason,
+                wakeHrBpm: bpm,
+                targetTimeText: targetTimeText,
+                pulseCount: pulseCount
+            )
+        }
+
+        let channelNote = sentDirectBle ? "BLE 0x1802 + ANCS" : "iPhone + ANCS Zepp"
+        let earlyNote = minutesEarly > 0 ? " (\(minutesEarly) min antes del límite)" : " (hora límite)"
+        appendHelioBleLog("⏰ Despertar Helio disparado · FC \(bpm) ppm\(earlyNote) · \(channelNote).")
+    }
+
+    func setHelioSmartAlarmEnabled(_ enabled: Bool) {
+        var cfg = notificationSettings
+        cfg.helioSmartAlarmEnabled = enabled
+        notificationSettings = cfg
+        if !enabled {
+            helioSmartAlarmDetector = nil
+            helioSmartAlarmScheduleKey = nil
+            helioSmartAlarmPreWindowHrs = []
+        }
+        persistState()
+        refreshSmartNotificationSchedules(promptPermission: enabled && smartAlarmEnabled)
+        appendHelioBleLog(enabled
+            ? "⏰ Alarma inteligente por sueño ligero activada para Helio Strap."
+            : "Alarma inteligente para Helio Strap desactivada.")
+    }
+
+    func testHelioAlarmVibration() {
+        let sentDirectBle = helioBleReader.triggerImmediateAlertHaptic(high: true)
+        Task { @MainActor [weak self] in
+            let status = await LocalNotificationManager.shared.deliverHelioVibrationTestNotification()
+            guard let self else { return }
+            if sentDirectBle {
+                self.appendHelioBleLog("📳 Prueba enviada por BLE 0x1802 directo + ANCS. \(status)")
+            } else {
+                self.appendHelioBleLog(status)
+            }
+        }
+    }
+
     func scanForHelioStrap() {
         helioBleReader.startScanning()
     }
@@ -3085,8 +3333,12 @@ extension ImprovingStore {
         helioTelemetry.liveHrBpm = nil
         helioTelemetry.hrServiceMissing = false
         helioTelemetry.isHrNotifying = false
+        helioTelemetry.supportsDirectBleAlert = false
         helioTelemetry.lastDisconnectReason = nil
         helioTelemetry.deviceName = "Amazfit Helio Strap"
+        helioSmartAlarmDetector = nil
+        helioSmartAlarmScheduleKey = nil
+        helioSmartAlarmPreWindowHrs = []
     }
 
     func appendHelioBleLog(_ text: String) {

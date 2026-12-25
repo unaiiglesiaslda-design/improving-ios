@@ -1120,6 +1120,14 @@ final class ImprovingStore {
     @ObservationIgnored var aiCachesRevision: UInt64 = 0
     @ObservationIgnored var lastLiveWhoopReconcileAt: Date = .distantPast
     @ObservationIgnored var lastLiveHelioIntradayFoldAt: Date = .distantPast
+    @ObservationIgnored var helioLiveRrBinId: Int? = nil
+    @ObservationIgnored var helioLiveRrBinSamples: [(ts: Int, rrMs: Int)] = []
+    @ObservationIgnored var helioLiveRrLastFlushCount: Int = 0
+    @ObservationIgnored var helioSmartAlarmDetector: SmartSleepPhaseDetector? = nil
+    @ObservationIgnored var helioSmartAlarmScheduleKey: String? = nil
+    @ObservationIgnored var helioSmartAlarmPreWindowHrs: [Double] = []
+    @ObservationIgnored var helioSmartAlarmLastEvalEpoch: TimeInterval = 0
+    @ObservationIgnored var helioSmartAlarmLastFiredDateIso: String? = nil
     @ObservationIgnored var persistedAiCachesRevision: UInt64 = 0
     @ObservationIgnored var previousRealHistoryKeys: Set<String> = []
     @ObservationIgnored var previousWhoopCacheKeys: Set<String> = []

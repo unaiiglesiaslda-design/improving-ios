@@ -6779,4 +6779,116 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         store.evaluateAutoSensorFusionModeIfNeeded(now: nowDate, force: true)
         XCTAssertNotEqual(store.currentSensorWearSnapshot.watchStatus, .worn, "Fresh Helio Strap HR must NEVER falsely mark Apple Watch as worn")
     }
+
+    func testHelioLogNormalRmssdBaselineIsolationAndSmartLightSleepAlarm() {
+        // 1. MAD-protected log-normal geometric mean rejects ectopic spikes while preserving single Zepp summary
+        let cleanGeo = HealthKitReader.aggregateLogNormalGeometricMean([58.0, 60.0, 61.0, 62.0, 220.0]) ?? 0.0
+        XCTAssertEqual(cleanGeo, 60.23, accuracy: 0.6, "MAD outlier filter must reject 220 ms artifact and compute log-normal geometric mean")
+        XCTAssertEqual(HealthKitReader.aggregateLogNormalGeometricMean([74.0]) ?? 0.0, 74.0, accuracy: 0.01)
+
+        // 2. Strictly isolated `priorLnHrvHelio` RMSSD pool must NEVER be skewed by prior Apple Watch SDNN (1.18x) nights
+        let cal = Calendar(identifier: .gregorian)
+        let baseDate = cal.date(from: DateComponents(year: 2026, month: 4, day: 1, hour: 12))!
+        var watchRaw: [String: WatchRawDaySnapshot] = [:]
+        for offset in 0..<10 {
+            let dt = cal.date(byAdding: .day, value: offset, to: baseDate)!
+            let iso = AppFormatters.isoDayString(from: dt, calendar: cal)
+            watchRaw[iso] = WatchRawDaySnapshot(
+                dateIso: iso,
+                capturedAtEpoch: dt.timeIntervalSince1970,
+                asleepMinutes: 450,
+                inBedMinutes: 470,
+                hrvMs: 98.0,
+                hrvMethodLabel: "SDNN (Apple Salud)",
+                hrvSampleCount: 5,
+                restingHrBpm: 54.0,
+                latestWatchWearEpoch: dt.timeIntervalSince1970,
+                primaryWearableSourceLabel: "Apple Watch"
+            )
+        }
+        var lastHelioIso = ""
+        for offset in 10..<17 {
+            let dt = cal.date(byAdding: .day, value: offset, to: baseDate)!
+            let iso = AppFormatters.isoDayString(from: dt, calendar: cal)
+            lastHelioIso = iso
+            watchRaw[iso] = WatchRawDaySnapshot(
+                dateIso: iso,
+                capturedAtEpoch: dt.timeIntervalSince1970,
+                asleepMinutes: 455,
+                inBedMinutes: 475,
+                hrvMs: 56.0,
+                hrvMethodLabel: "RMSSD · Helio Strap (Zepp)",
+                hrvSampleCount: 1,
+                restingHrBpm: 54.0,
+                latestHelioHealthKitEpoch: dt.timeIntervalSince1970,
+                primaryWearableSourceLabel: "Amazfit Helio Strap"
+            )
+        }
+        let reconciled = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: watchRaw,
+            whoopCacheByDate: [:],
+            existingHistory: [:],
+            config: DualSensorFusionEngine.ReconcileConfig(
+                profile: UserPhysiologyProfile(),
+                fusionMode: .autoBestOfBoth,
+                hrvMethod: .bevel,
+                calendar: cal,
+                nowEpoch: cal.date(byAdding: .day, value: 18, to: baseDate)!.timeIntervalSince1970
+            )
+        )
+        let helioDay = reconciled[lastHelioIso]
+        XCTAssertNotNil(helioDay)
+        XCTAssertEqual(helioDay?.hrvMethodLabel, "RMSSD · Helio Strap (Zepp)")
+        // At exact personal Helio baseline (56 ms vs 6 prior Helio nights at 56 ms), Recovery must be ~63% (NOT crushed by Watch 98 ms SDNN!)
+        XCTAssertGreaterThanOrEqual(helioDay?.recoveryPct ?? 0, 52, "Isolated Helio RMSSD baseline must keep Recovery near baseline (~63%) instead of comparing against Watch SDNN")
+        XCTAssertLessThanOrEqual(helioDay?.recoveryPct ?? 100, 78)
+
+        // 3. Helio BLE HR-only Smart Light-Sleep Alarm detector
+        let wakeTarget = cal.date(from: DateComponents(year: 2026, month: 4, day: 20, hour: 7, minute: 0))!
+        let windowStart = wakeTarget.addingTimeInterval(-30 * 60) // 06:30
+        let cfg = WatchSmartAlarmConfig(
+            enabled: true,
+            targetHour: 7,
+            targetMinute: 0,
+            windowMinutes: 30,
+            mode: .lightSleep,
+            hapticProfile: .gentleRamp,
+            weekdays: [],
+            snoozeMinutes: 9,
+            sleepNeedMinutes: 450,
+            backupSoundEnabled: true
+        )
+        let sched = SmartAlarmWindowSchedule(
+            sessionStartDate: windowStart,
+            windowStartDate: windowStart,
+            targetWakeDate: wakeTarget,
+            effectiveWindowMinutes: 30,
+            withinWatch36hHorizon: true
+        )
+        var det = SmartSleepPhaseDetector(config: cfg, schedule: sched, baselineSleepingHrBpm: 54.0)
+        det.ingestPreWindowNocturnalHrSamples([48.0, 49.0, 50.0, 50.0, 51.0, 52.0, 54.0])
+        XCTAssertLessThanOrEqual(det.baselineSleepingHrBpm, 50.5, "30th percentile deep-sleep HR floor should lock near ~49–50 bpm")
+
+        // Before wake window: never trigger even on HR bump
+        let preEval = det.evaluateHeartRateOnly(now: windowStart.addingTimeInterval(-600), recentHrBpm: 62.0, hrSampleAgeSeconds: 0)
+        XCTAssertFalse(preEval.shouldTrigger)
+
+        // Early window in deep sleep: do not trigger
+        let deepEval = det.evaluateHeartRateOnly(now: windowStart.addingTimeInterval(300), recentHrBpm: 50.0, hrSampleAgeSeconds: 0)
+        XCTAssertFalse(deepEval.shouldTrigger)
+
+        // Early-mid window (progress = 0.40 < 0.60): requires 2 consecutive elevated light-sleep HR epochs
+        let riseTime = windowStart.addingTimeInterval(12 * 60) // 06:42
+        let firstRise = det.evaluateHeartRateOnly(now: riseTime, recentHrBpm: 59.0, hrSampleAgeSeconds: 0)
+        XCTAssertFalse(firstRise.shouldTrigger, "Early window must enforce 2-epoch hysteresis against single-beat spikes")
+        let secondRise = det.evaluateHeartRateOnly(now: riseTime.addingTimeInterval(15), recentHrBpm: 59.0, hrSampleAgeSeconds: 0)
+        XCTAssertTrue(secondRise.shouldTrigger)
+        XCTAssertEqual(secondRise.reason, .lightSleepMotionAndHr)
+
+        // Guaranteed hard deadline even if HR stays at deep-sleep floor
+        var deadlineDet = SmartSleepPhaseDetector(config: cfg, schedule: sched, baselineSleepingHrBpm: 50.0)
+        let hardEval = deadlineDet.evaluateHeartRateOnly(now: wakeTarget, recentHrBpm: 49.0, hrSampleAgeSeconds: 0)
+        XCTAssertTrue(hardEval.shouldTrigger)
+        XCTAssertEqual(hardEval.reason, .hardDeadline)
+    }
 }

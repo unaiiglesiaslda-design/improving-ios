@@ -1436,7 +1436,7 @@ public final class HealthKitReader: ObservableObject {
         return samples.map { ($0.startDate.addingTimeInterval(-60), $0.endDate.addingTimeInterval(120)) }
     }
 
-    private func querySdnnSamples(from s: Date, to e: Date) async -> [TimedHealthSample] {
+    private func querySdnnSamplesTagged(from s: Date, to e: Date) async -> [(sample: TimedHealthSample, isHelio: Bool)] {
         guard let hrvType = HKQuantityType.quantityType(forIdentifier: .heartRateVariabilitySDNN) else { return [] }
         let msUnit = HKUnit.secondUnit(with: .milli)
         let sortAsc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
@@ -1447,10 +1447,11 @@ public final class HealthKitReader: ObservableObject {
             }
             healthStore.execute(q)
         }
-        return samples.compactMap { s in
-            guard !Self.isWhoopHealthKitSource(s) else { return nil }
-            let v = s.quantity.doubleValue(for: msUnit)
-            return (3.0...350.0).contains(v) ? TimedHealthSample(date: s.startDate, value: v) : nil
+        return samples.compactMap { sample in
+            guard !Self.isWhoopHealthKitSource(sample) else { return nil }
+            let v = sample.quantity.doubleValue(for: msUnit)
+            guard (3.0...350.0).contains(v) else { return nil }
+            return (TimedHealthSample(date: sample.startDate, value: v), Self.isZeppOrHelioSource(sample))
         }
     }
 
@@ -1471,7 +1472,7 @@ public final class HealthKitReader: ObservableObject {
         let fallbackNoctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart
         let combinedStart: Date = {
             if let sl = sleepSession {
-                return min(dayStart, sl.startDate.addingTimeInterval(-120))
+                return min(dayStart, sl.startDate.addingTimeInterval(-300))
             }
             return isTodayPreSleepMadrugada ? dayStart : min(dayStart, fallbackNoctStart)
         }()
@@ -1481,21 +1482,21 @@ public final class HealthKitReader: ObservableObject {
         // Fetch mindful spans and primary HRV stream ONCE concurrently!
         async let mindfulAllTask = queryMindfulIntervals(from: combinedStart.addingTimeInterval(-300), to: dayEnd)
         let unifiedRmssd: [TimedHealthSample]?
-        let unifiedSdnn: [TimedHealthSample]?
+        let unifiedSdnnTagged: [(sample: TimedHealthSample, isHelio: Bool)]?
         if selectedMethod == .appleHealth {
             unifiedRmssd = nil
-            unifiedSdnn = await querySdnnSamples(from: combinedStart, to: dayEnd)
+            unifiedSdnnTagged = await querySdnnSamplesTagged(from: combinedStart, to: dayEnd)
         } else {
             let rmssd = await extractHeartbeatSeriesRmssd(from: combinedStart, to: dayEnd)
             unifiedRmssd = rmssd
             // Only eager-fetch SDNN fallback when beat-to-beat RMSSD is completely empty; otherwise keep nil so nocturnal fallback can query lazily if needed
-            unifiedSdnn = rmssd.isEmpty ? await querySdnnSamples(from: combinedStart, to: dayEnd) : nil
+            unifiedSdnnTagged = rmssd.isEmpty ? await querySdnnSamplesTagged(from: combinedStart, to: dayEnd) : nil
         }
         let allMindfulSpans = await mindfulAllTask
 
         // 1. Daytime HRV (strictly inside [dayStart, dayEnd) and outside sleep)
         let rmssdList = unifiedRmssd ?? []
-        let sdnnList = unifiedSdnn ?? []
+        let sdnnList = (unifiedSdnnTagged ?? []).map(\.sample)
         let primaryDayPool = (!rmssdList.isEmpty ? rmssdList : sdnnList).filter { $0.date >= dayStart && $0.date < dayEnd }
         let daytimeOnly: [TimedHealthSample]
         if let sl = sleepSession {
@@ -1528,7 +1529,7 @@ public final class HealthKitReader: ObservableObject {
             targetDay: dayStart,
             morningMindfulHrv: morningMindfulHrv,
             prefetchedRmssd: unifiedRmssd,
-            prefetchedSdnn: unifiedSdnn,
+            prefetchedSdnnTagged: unifiedSdnnTagged,
             prefetchedMindfulSpans: allMindfulSpans
         )
         return (hrvData, sleepHrvSamples, daytimeOnly, morningMindfulHrv)
@@ -1618,12 +1619,10 @@ public final class HealthKitReader: ObservableObject {
         targetDay: Date,
         morningMindfulHrv: [TimedHealthSample] = [],
         prefetchedRmssd: [TimedHealthSample]? = nil,
-        prefetchedSdnn: [TimedHealthSample]? = nil,
+        prefetchedSdnnTagged: [(sample: TimedHealthSample, isHelio: Bool)]? = nil,
         prefetchedMindfulSpans: [(Date, Date)]? = nil
     ) async -> (ProcessedNightlyHRV, [TimedHealthSample]) {
         let cal = Calendar.current
-        let msUnit = HKUnit.secondUnit(with: .milli)
-        let sortDescriptor = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
         let selectedMethod = hrvCalculationMethod
 
         func getRmssd(from s: Date, to e: Date) async -> [TimedHealthSample] {
@@ -1633,44 +1632,45 @@ public final class HealthKitReader: ObservableObject {
             return await extractHeartbeatSeriesRmssd(from: s, to: e)
         }
 
-        func querySdnn(from s: Date, to e: Date) async -> [TimedHealthSample] {
-            if let pre = prefetchedSdnn {
-                return pre.filter { $0.date >= s && $0.date <= e }
+        // Tagged SDNN query distinguishing Amazfit Helio Strap / Zepp samples (which actually hold RMSSD written
+        // into Apple Health's SDNN slot!) from native Apple Watch SDNN so the two metrics NEVER mix!
+        func querySdnnTagged(from s: Date, to e: Date) async -> [(sample: TimedHealthSample, isHelio: Bool)] {
+            if let pre = prefetchedSdnnTagged {
+                return pre.filter { $0.sample.date >= s && $0.sample.date <= e }
             }
-            guard let hrvType = HKQuantityType.quantityType(forIdentifier: .heartRateVariabilitySDNN) else { return [] }
-            let pred = HKQuery.predicateForSamples(withStart: s, end: e, options: [])
-            let samples: [HKQuantitySample] = await withCheckedContinuation { continuation in
-                let q = HKSampleQuery(sampleType: hrvType, predicate: pred, limit: HKObjectQueryNoLimit, sortDescriptors: [sortDescriptor]) { _, res, _ in
-                    continuation.resume(returning: (res as? [HKQuantitySample]) ?? [])
-                }
-                healthStore.execute(q)
-            }
-            return samples.compactMap { s in
-                guard !Self.isWhoopHealthKitSource(s) else { return nil }
-                let v = s.quantity.doubleValue(for: msUnit)
-                return (3.0...350.0).contains(v) ? TimedHealthSample(date: s.startDate, value: v) : nil
+            return await querySdnnSamplesTagged(from: s, to: e)
+        }
+
+        // Zepp / Amazfit Helio Strap computes RMSSD overnight and writes discrete or wake-stamped summary values into
+        // Apple Health's SDNN slot (often stamped at wake-up or up to +20 min post-wake). Strictly scoped to Zepp/Helio!
+        func queryZeppSleepSummaryRmssd(for sl: NightlySleepSession) async -> [TimedHealthSample] {
+            let winStart = sl.startDate.addingTimeInterval(-300)
+            let winEnd = sl.endDate.addingTimeInterval(20 * 60)
+            let tagged = await querySdnnTagged(from: winStart, to: winEnd)
+            return tagged.compactMap { item in
+                guard item.isHelio, !isDuringBedMindfulness(item.sample.date) else { return nil }
+                return item.sample
             }
         }
 
-        // Zepp / Amazfit Helio Strap frequently writes a single nightly sleep HRV summary (SDNN) stamped at wake-up
-        // or up to +20 min post-wake. Strictly scoped to Zepp/Helio sources so Apple Watch daytime SDNN never leaks in!
-        func queryZeppSleepSummarySdnn(for sl: NightlySleepSession) async -> [TimedHealthSample] {
-            guard let hrvType = HKQuantityType.quantityType(forIdentifier: .heartRateVariabilitySDNN) else { return [] }
-            let winStart = sl.startDate.addingTimeInterval(-300)
-            let winEnd = sl.endDate.addingTimeInterval(20 * 60)
-            let pred = HKQuery.predicateForSamples(withStart: winStart, end: winEnd, options: [])
-            let samples: [HKQuantitySample] = await withCheckedContinuation { continuation in
-                let q = HKSampleQuery(sampleType: hrvType, predicate: pred, limit: HKObjectQueryNoLimit, sortDescriptors: [sortDescriptor]) { _, res, _ in
-                    continuation.resume(returning: (res as? [HKQuantitySample]) ?? [])
-                }
-                healthStore.execute(q)
+        /// Separates Helio/Zepp RMSSD samples from Apple Watch SDNN samples so they are NEVER averaged together.
+        /// Returns `(samples, isHelioRmssd)`.
+        func resolveSourceCleanSdnnPool(
+            _ tagged: [(sample: TimedHealthSample, isHelio: Bool)],
+            preferHelio: Bool
+        ) -> (samples: [TimedHealthSample], isHelioRmssd: Bool) {
+            let helioOnly = tagged.filter { $0.isHelio }.map(\.sample)
+            let nonHelioOnly = tagged.filter { !$0.isHelio }.map(\.sample)
+            if preferHelio && !helioOnly.isEmpty {
+                return (helioOnly, true)
             }
-            return samples.compactMap { s in
-                guard Self.isZeppOrHelioSource(s) else { return nil }
-                guard !isDuringBedMindfulness(s.startDate) else { return nil }
-                let v = s.quantity.doubleValue(for: msUnit)
-                return (3.0...350.0).contains(v) ? TimedHealthSample(date: s.startDate, value: v) : nil
+            if !nonHelioOnly.isEmpty {
+                return (nonHelioOnly, false)
             }
+            if !helioOnly.isEmpty {
+                return (helioOnly, true)
+            }
+            return ([], false)
         }
 
         // All samples across sleep (for overnight HRV chart) and active anchor pool (for the nightly headline value)
@@ -1703,24 +1703,33 @@ public final class HealthKitReader: ObservableObject {
             && cal.isDate(targetDay, inSameDayAs: nowDate)
             && cal.component(.hour, from: nowDate) < 6
 
+        let sleepIsFromHelio = (sleepSession?.sourceName == "Amazfit Helio Strap")
+
         switch selectedMethod {
         case .appleHealth:
-            // Apple Salud native SDNN: strictly sleeping -> overnight window (never daytime stress readings!)
+            // Apple Salud native SDNN (or Zepp/Helio RMSSD stored in HealthKit's SDNN slot — kept strictly separate!)
             if let sl = sleepSession {
                 let winStart = sl.startDate.addingTimeInterval(-120)
                 let winEnd = sl.endDate.addingTimeInterval(120)
-                let sdnnSleep = (await querySdnn(from: winStart, to: winEnd))
-                    .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) && !isDuringBedMindfulness($0.date) }
-                if !sdnnSleep.isEmpty {
-                    sleepChartSamples = sdnnSleep
-                    anchorSamples = sdnnSleep
-                    methodLabel = "SDNN · Apple Salud"
+                let taggedSleep = (await querySdnnTagged(from: winStart, to: winEnd))
+                    .filter { sl.isDuringAsleep($0.sample.date, toleranceSec: 90) && !isDuringBedMindfulness($0.sample.date) }
+                let resolved = resolveSourceCleanSdnnPool(taggedSleep, preferHelio: sleepIsFromHelio)
+                if !resolved.samples.isEmpty {
+                    sleepChartSamples = resolved.samples
+                    anchorSamples = resolved.samples
+                    if resolved.isHelioRmssd {
+                        weightedOverrideMs = Self.aggregateLogNormalGeometricMean(resolved.samples.map(\.value))
+                        methodLabel = "RMSSD · Helio Strap (Zepp)"
+                    } else {
+                        methodLabel = "SDNN · Apple Salud"
+                    }
                 } else {
-                    let zeppSummary = await queryZeppSleepSummarySdnn(for: sl)
+                    let zeppSummary = await queryZeppSleepSummaryRmssd(for: sl)
                     if !zeppSummary.isEmpty {
                         sleepChartSamples = zeppSummary
                         anchorSamples = zeppSummary
-                        methodLabel = "SDNN · Helio Strap"
+                        weightedOverrideMs = Self.aggregateLogNormalGeometricMean(zeppSummary.map(\.value))
+                        methodLabel = "RMSSD · Helio Strap (Zepp)"
                     }
                 }
             }
@@ -1734,13 +1743,19 @@ public final class HealthKitReader: ObservableObject {
                 } else {
                     fallbackMindful = await queryMindfulIntervals(from: noctStart, to: noctEnd)
                 }
-                let noctSdnn = (await querySdnn(from: noctStart, to: noctEnd)).filter { s in
-                    !fallbackMindful.contains { s.date >= $0.0 && s.date <= $0.1 }
+                let taggedNoct = (await querySdnnTagged(from: noctStart, to: noctEnd)).filter { item in
+                    !fallbackMindful.contains { item.sample.date >= $0.0 && item.sample.date <= $0.1 }
                 }
-                if !noctSdnn.isEmpty {
-                    anchorSamples = noctSdnn
-                    sleepChartSamples = noctSdnn
-                    methodLabel = "SDNN · Apple Salud (Nocturna)"
+                let resolved = resolveSourceCleanSdnnPool(taggedNoct, preferHelio: sleepIsFromHelio)
+                if !resolved.samples.isEmpty {
+                    anchorSamples = resolved.samples
+                    sleepChartSamples = resolved.samples
+                    if resolved.isHelioRmssd {
+                        weightedOverrideMs = Self.aggregateLogNormalGeometricMean(resolved.samples.map(\.value))
+                        methodLabel = "RMSSD · Helio Strap (Zepp)"
+                    } else {
+                        methodLabel = "SDNN · Apple Salud (Nocturna)"
+                    }
                 }
             }
 
@@ -1811,20 +1826,27 @@ public final class HealthKitReader: ObservableObject {
                         methodLabel = "RMSSD · WHOOP (Sueño)"
                     }
                 } else {
-                    // Fallback strictly to real SDNN in Deep Sleep -> Asleep only if Watch didn't store heartbeat series
-                    let allSdnn = (await querySdnn(from: winStart, to: winEnd))
-                        .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) && !isDuringBedMindfulness($0.date) }
-                    if !allSdnn.isEmpty {
-                        sleepChartSamples = allSdnn
-                        let deepSdnn = allSdnn.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 30) }
-                        anchorSamples = deepSdnn.count >= 2 ? deepSdnn : allSdnn
-                        methodLabel = deepSdnn.count >= 2 ? "SDNN · WHOOP (Sueño profundo)" : "SDNN · WHOOP (Sueño)"
+                    // Fallback strictly to real SDNN / Zepp RMSSD in Deep Sleep -> Asleep only if Watch didn't store heartbeat series
+                    let taggedSleep = (await querySdnnTagged(from: winStart, to: winEnd))
+                        .filter { sl.isDuringAsleep($0.sample.date, toleranceSec: 90) && !isDuringBedMindfulness($0.sample.date) }
+                    let resolved = resolveSourceCleanSdnnPool(taggedSleep, preferHelio: sleepIsFromHelio)
+                    if !resolved.samples.isEmpty {
+                        sleepChartSamples = resolved.samples
+                        let deepPool = resolved.samples.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 30) }
+                        anchorSamples = deepPool.count >= 2 ? deepPool : resolved.samples
+                        if resolved.isHelioRmssd {
+                            weightedOverrideMs = Self.aggregateLogNormalGeometricMean(anchorSamples.map(\.value))
+                            methodLabel = deepPool.count >= 2 ? "RMSSD · Helio Strap (SWS)" : "RMSSD · Helio Strap (Zepp)"
+                        } else {
+                            methodLabel = deepPool.count >= 2 ? "SDNN · WHOOP (Sueño profundo)" : "SDNN · WHOOP (Sueño)"
+                        }
                     } else {
-                        let zeppSummary = await queryZeppSleepSummarySdnn(for: sl)
+                        let zeppSummary = await queryZeppSleepSummaryRmssd(for: sl)
                         if !zeppSummary.isEmpty {
                             sleepChartSamples = zeppSummary
                             anchorSamples = zeppSummary
-                            methodLabel = "SDNN · Helio Strap"
+                            weightedOverrideMs = Self.aggregateLogNormalGeometricMean(zeppSummary.map(\.value))
+                            methodLabel = "RMSSD · Helio Strap (Zepp)"
                         }
                     }
                 }
@@ -1847,13 +1869,19 @@ public final class HealthKitReader: ObservableObject {
                     sleepChartSamples = noctRmssd
                     methodLabel = "RMSSD · WHOOP (Nocturna)"
                 } else {
-                    let noctSdnn = (await querySdnn(from: noctStart, to: noctEnd)).filter { s in
-                        !fallbackMindful.contains { s.date >= $0.0 && s.date <= $0.1 }
+                    let taggedNoct = (await querySdnnTagged(from: noctStart, to: noctEnd)).filter { item in
+                        !fallbackMindful.contains { item.sample.date >= $0.0 && item.sample.date <= $0.1 }
                     }
-                    if !noctSdnn.isEmpty {
-                        anchorSamples = noctSdnn
-                        sleepChartSamples = noctSdnn
-                        methodLabel = "SDNN · WHOOP (Nocturna)"
+                    let resolved = resolveSourceCleanSdnnPool(taggedNoct, preferHelio: sleepIsFromHelio)
+                    if !resolved.samples.isEmpty {
+                        anchorSamples = resolved.samples
+                        sleepChartSamples = resolved.samples
+                        if resolved.isHelioRmssd {
+                            weightedOverrideMs = Self.aggregateLogNormalGeometricMean(resolved.samples.map(\.value))
+                            methodLabel = "RMSSD · Helio Strap (Zepp)"
+                        } else {
+                            methodLabel = "SDNN · WHOOP (Nocturna)"
+                        }
                     }
                 }
             }
@@ -1891,18 +1919,25 @@ public final class HealthKitReader: ObservableObject {
                     }
                     methodLabel = "RMSSD · Bevel (Todo el sueño)"
                 } else {
-                    let sdnnSleep = (await querySdnn(from: winStart, to: winEnd))
-                        .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) && !isDuringBedMindfulness($0.date) }
-                    if !sdnnSleep.isEmpty {
-                        sleepChartSamples = sdnnSleep
-                        anchorSamples = sdnnSleep
-                        methodLabel = "SDNN · Bevel (Todo el sueño)"
+                    let taggedSleep = (await querySdnnTagged(from: winStart, to: winEnd))
+                        .filter { sl.isDuringAsleep($0.sample.date, toleranceSec: 90) && !isDuringBedMindfulness($0.sample.date) }
+                    let resolved = resolveSourceCleanSdnnPool(taggedSleep, preferHelio: sleepIsFromHelio)
+                    if !resolved.samples.isEmpty {
+                        sleepChartSamples = resolved.samples
+                        anchorSamples = resolved.samples
+                        if resolved.isHelioRmssd {
+                            weightedOverrideMs = Self.aggregateLogNormalGeometricMean(resolved.samples.map(\.value))
+                            methodLabel = "RMSSD · Helio Strap (Zepp)"
+                        } else {
+                            methodLabel = "SDNN · Bevel (Todo el sueño)"
+                        }
                     } else {
-                        let zeppSummary = await queryZeppSleepSummarySdnn(for: sl)
+                        let zeppSummary = await queryZeppSleepSummaryRmssd(for: sl)
                         if !zeppSummary.isEmpty {
                             sleepChartSamples = zeppSummary
                             anchorSamples = zeppSummary
-                            methodLabel = "SDNN · Helio Strap"
+                            weightedOverrideMs = Self.aggregateLogNormalGeometricMean(zeppSummary.map(\.value))
+                            methodLabel = "RMSSD · Helio Strap (Zepp)"
                         }
                     }
                 }
@@ -1926,13 +1961,19 @@ public final class HealthKitReader: ObservableObject {
                     sleepChartSamples = noctRmssd
                     methodLabel = "RMSSD · Bevel (Nocturna)"
                 } else {
-                    let noctSdnn = (await querySdnn(from: noctStart, to: noctEnd)).filter { s in
-                        !fallbackMindful.contains { s.date >= $0.0 && s.date <= $0.1 }
+                    let taggedNoct = (await querySdnnTagged(from: noctStart, to: noctEnd)).filter { item in
+                        !fallbackMindful.contains { item.sample.date >= $0.0 && item.sample.date <= $0.1 }
                     }
-                    if !noctSdnn.isEmpty {
-                        anchorSamples = noctSdnn
-                        sleepChartSamples = noctSdnn
-                        methodLabel = "SDNN · Bevel (Nocturna)"
+                    let resolved = resolveSourceCleanSdnnPool(taggedNoct, preferHelio: sleepIsFromHelio)
+                    if !resolved.samples.isEmpty {
+                        anchorSamples = resolved.samples
+                        sleepChartSamples = resolved.samples
+                        if resolved.isHelioRmssd {
+                            weightedOverrideMs = Self.aggregateLogNormalGeometricMean(resolved.samples.map(\.value))
+                            methodLabel = "RMSSD · Helio Strap (Zepp)"
+                        } else {
+                            methodLabel = "SDNN · Bevel (Nocturna)"
+                        }
                     }
                 }
             }
@@ -1960,6 +2001,26 @@ public final class HealthKitReader: ObservableObject {
             ProcessedNightlyHRV(medianHRV: median, weightedHRV: aggregated, sampleCount: totalNightSamples, confidence: conf, method: methodLabel),
             sleepChartSamples
         )
+    }
+
+    /// Robust log-normal geometric mean (`exp(mean(ln(v)))`) with MAD outlier protection (`>= 5` readings).
+    /// Gold-standard aggregation for right-skewed nocturnal RMSSD streams (e.g. Amazfit Helio Strap / Zepp).
+    public nonisolated static func aggregateLogNormalGeometricMean(_ values: [Double]) -> Double? {
+        let valid = values.filter { (3.0...350.0).contains($0) && $0.isFinite }
+        guard !valid.isEmpty else { return nil }
+        let logs = valid.map { log($0) }
+        let activeLogs: [Double] = {
+            guard logs.count >= 5 else { return logs }
+            let sorted = logs.sorted()
+            let med = sorted.count % 2 == 1 ? sorted[sorted.count / 2] : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) * 0.5
+            let devs = sorted.map { abs($0 - med) }.sorted()
+            let mad = devs.count % 2 == 1 ? devs[devs.count / 2] : (devs[devs.count / 2 - 1] + devs[devs.count / 2]) * 0.5
+            let sigma = max(1.4826 * mad, 0.18)
+            let cleaned = logs.filter { abs($0 - med) <= 2.8 * sigma }
+            return cleaned.count >= max(3, (logs.count * 3) / 5) ? cleaned : logs
+        }()
+        let meanLn = activeLogs.reduce(0.0, +) / Double(activeLogs.count)
+        return exp(meanLn)
     }
 
     private static func isWhoopHealthKitSource(_ sample: HKSample) -> Bool {

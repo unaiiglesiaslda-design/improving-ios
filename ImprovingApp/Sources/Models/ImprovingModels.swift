@@ -1673,6 +1673,7 @@ struct SmartNotificationSettings: Codable, Equatable, Hashable {
     var smartAlarmWeekdays: [Int] = []
     var smartAlarmSnoozeMinutes: Int = 5
     var smartAlarmBackupSoundEnabled: Bool = true
+    var helioSmartAlarmEnabled: Bool = true
     var smartAlarmWatchArmedTargetEpoch: Double? = nil
     var smartAlarmWatchArmedWindowStartEpoch: Double? = nil
     var smartAlarmWatchArmedConfigSignature: String? = nil
@@ -1697,7 +1698,7 @@ struct SmartNotificationSettings: Codable, Equatable, Hashable {
         case bedtimeReminderEnabled, bedtimeLeadMinutes
         case smartAlarmHour, smartAlarmMinute, smartAlarmWindowMinutes
         case smartAlarmMode, smartAlarmHapticProfile, smartAlarmWeekdays
-        case smartAlarmSnoozeMinutes, smartAlarmBackupSoundEnabled
+        case smartAlarmSnoozeMinutes, smartAlarmBackupSoundEnabled, helioSmartAlarmEnabled
         case smartAlarmWatchArmedTargetEpoch, smartAlarmWatchArmedWindowStartEpoch
         case smartAlarmWatchArmedConfigSignature, smartAlarmWakeHistory
         case bedtimeLightsOutEpochByWakeDate
@@ -1720,6 +1721,7 @@ struct SmartNotificationSettings: Codable, Equatable, Hashable {
         smartAlarmWeekdays: [Int] = [],
         smartAlarmSnoozeMinutes: Int = 5,
         smartAlarmBackupSoundEnabled: Bool = true,
+        helioSmartAlarmEnabled: Bool = true,
         smartAlarmWatchArmedTargetEpoch: Double? = nil,
         smartAlarmWatchArmedWindowStartEpoch: Double? = nil,
         smartAlarmWatchArmedConfigSignature: String? = nil,
@@ -1746,6 +1748,7 @@ struct SmartNotificationSettings: Codable, Equatable, Hashable {
         self.smartAlarmWeekdays = smartAlarmWeekdays
         self.smartAlarmSnoozeMinutes = smartAlarmSnoozeMinutes
         self.smartAlarmBackupSoundEnabled = smartAlarmBackupSoundEnabled
+        self.helioSmartAlarmEnabled = helioSmartAlarmEnabled
         self.smartAlarmWatchArmedTargetEpoch = smartAlarmWatchArmedTargetEpoch
         self.smartAlarmWatchArmedWindowStartEpoch = smartAlarmWatchArmedWindowStartEpoch
         self.smartAlarmWatchArmedConfigSignature = smartAlarmWatchArmedConfigSignature
@@ -1775,6 +1778,7 @@ struct SmartNotificationSettings: Codable, Equatable, Hashable {
         smartAlarmWeekdays = try c.decodeIfPresent([Int].self, forKey: .smartAlarmWeekdays) ?? []
         smartAlarmSnoozeMinutes = try c.decodeIfPresent(Int.self, forKey: .smartAlarmSnoozeMinutes) ?? 5
         smartAlarmBackupSoundEnabled = try c.decodeIfPresent(Bool.self, forKey: .smartAlarmBackupSoundEnabled) ?? true
+        helioSmartAlarmEnabled = try c.decodeIfPresent(Bool.self, forKey: .helioSmartAlarmEnabled) ?? true
         smartAlarmWatchArmedTargetEpoch = try c.decodeIfPresent(Double.self, forKey: .smartAlarmWatchArmedTargetEpoch)
         smartAlarmWatchArmedWindowStartEpoch = try c.decodeIfPresent(Double.self, forKey: .smartAlarmWatchArmedWindowStartEpoch)
         smartAlarmWatchArmedConfigSignature = try c.decodeIfPresent(String.self, forKey: .smartAlarmWatchArmedConfigSignature)

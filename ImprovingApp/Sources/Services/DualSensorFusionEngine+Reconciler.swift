@@ -139,8 +139,9 @@ extension DualSensorFusionEngine {
             if e1rm > (histBest1RM[k] ?? 0) { histBest1RM[k] = e1rm }
         }
 
-        // Strictly isolated causal rolling baselines (5 HRV pools + 2 RHR pools + 2 daytime HRV pools!)
+        // Strictly isolated causal rolling baselines (6 HRV pools incl. Helio RMSSD + 3 RHR pools + 2 daytime HRV pools!)
         var priorLnHrvWhoopBle: [Double] = []
+        var priorLnHrvHelio: [Double] = []
         var priorLnHrvWhoopWatch: [Double] = []
         var priorLnHrvWhoopHighDensity: [Double] = []
         var priorLnHrvBevel: [Double] = []
@@ -149,6 +150,7 @@ extension DualSensorFusionEngine {
         var priorLnHrvSdnn: [Double] = []
 
         var priorRhrWhoopBle: [Double] = []
+        var priorRhrHelio: [Double] = []
         var priorRhrWatch: [Double] = []
         var priorResp: [Double] = []
         var priorTempWatch: [Double] = []
@@ -823,16 +825,24 @@ extension DualSensorFusionEngine {
             prevDayNapMin = todayNapMin
             prevDayNapCredit = todayNapCredit
 
-            // 4. Isolated-Pool Causal Recovery % (5 HRV pools + 2 RHR pools!)
+            // 4. Isolated-Pool Causal Recovery % (6 HRV pools incl. Helio RMSSD + 3 RHR pools!)
             let finalIsMindful = (d.hrvMethodLabel?.uppercased().contains("MINDFULNESS") == true)
             let finalIsWhoopBle = isWhoopBleLabel(d.hrvMethodLabel) || (d.hrvSourceDeviceLabel?.uppercased().contains("WHOOP") == true)
+            let finalIsHelio = !finalIsWhoopBle && (
+                (d.hrvMethodLabel?.uppercased().contains("HELIO") == true)
+                || (d.hrvSourceDeviceLabel?.uppercased().contains("HELIO") == true)
+            )
             let finalIsAfibDense = (d.hrvSampleCount ?? 0) >= 12
-            let finalPoolMethod = HRVCalculationMethod.inferFromLabel(d.hrvMethodLabel, fallback: activeMethod)
+            let finalPoolMethod = finalIsHelio ? .bevel : HRVCalculationMethod.inferFromLabel(d.hrvMethodLabel, fallback: activeMethod)
 
             let activePriorHrv: [Double] = {
                 if finalIsMindful { return priorLnHrvMindful }
                 if finalIsWhoopBle {
                     return priorLnHrvWhoopBle.count >= 5 ? priorLnHrvWhoopBle : (!priorLnHrvWhoopBle.isEmpty ? priorLnHrvWhoopBle : priorLnHrvWhoopWatch)
+                }
+                if finalIsHelio {
+                    // Strictly isolate Amazfit Helio Strap RMSSD from Apple Watch SDNN (never mix 1.00 RMSSD with 1.18 SDNN!)
+                    return priorLnHrvHelio.count >= 5 ? priorLnHrvHelio : (!priorLnHrvHelio.isEmpty ? priorLnHrvHelio : priorLnHrvBevel)
                 }
                 switch finalPoolMethod {
                 case .appleHealth:
@@ -844,14 +854,18 @@ extension DualSensorFusionEngine {
                 }
             }()
             let rhrIsWhoopBle = (d.fusionProvenance?.rhrSource.uppercased().contains("WHOOP") == true)
+            let rhrIsHelio = !rhrIsWhoopBle && (d.fusionProvenance?.rhrSource.uppercased().contains("HELIO") == true)
             let activePriorRhr: [Double] = {
                 if rhrIsWhoopBle {
                     return priorRhrWhoopBle.count >= 5 ? priorRhrWhoopBle : (!priorRhrWhoopBle.isEmpty ? priorRhrWhoopBle : priorRhrWatch)
                 }
+                if rhrIsHelio {
+                    return priorRhrHelio.count >= 5 ? priorRhrHelio : (!priorRhrHelio.isEmpty ? priorRhrHelio : priorRhrWatch)
+                }
                 return !priorRhrWatch.isEmpty ? priorRhrWatch : priorRhrWhoopBle
             }()
 
-            let hrvScale = finalIsMindful ? 1.15 : finalPoolMethod.hrvPopulationScale
+            let hrvScale = finalIsMindful ? 1.15 : (finalIsHelio ? 1.00 : finalPoolMethod.hrvPopulationScale)
             let lnHrvBase = WhoopPhysiologyEngine.computeRollingBaseline(
                 priorValues: activePriorHrv,
                 populationMean: log(max(norms.hrvExpectedMs * hrvScale, 15.0)),
@@ -1092,6 +1106,8 @@ extension DualSensorFusionEngine {
                     priorLnHrvMindful.append(log(h))
                 } else if finalIsWhoopBle {
                     priorLnHrvWhoopBle.append(log(h))
+                } else if finalIsHelio {
+                    priorLnHrvHelio.append(log(h))
                 } else {
                     switch finalPoolMethod {
                     case .appleHealth:
@@ -1108,6 +1124,8 @@ extension DualSensorFusionEngine {
             if d.hasRecordedSleep, let r = d.restingHrBpm {
                 if rhrIsWhoopBle {
                     priorRhrWhoopBle.append(r)
+                } else if rhrIsHelio {
+                    priorRhrHelio.append(r)
                 } else {
                     priorRhrWatch.append(r)
                 }

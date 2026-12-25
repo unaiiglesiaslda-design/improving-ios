@@ -418,4 +418,103 @@ struct SmartSleepPhaseDetector: Sendable {
             hrElevationBpm: hrElevation
         )
     }
+
+    /// Heart-rate-only light-sleep detector for BLE HR-push wearables without raw accelerometer streams
+    /// (e.g. Amazfit Helio Strap over BLE `0x180D`). Uses autonomic HR elevation above the nocturnal deep-sleep
+    /// floor (`30th percentile`) with 2-epoch consecutive hysteresis in the early wake window and a guaranteed deadline.
+    mutating func evaluateHeartRateOnly(
+        now: Date,
+        recentHrBpm: Double?,
+        hrSampleAgeSeconds: Double? = nil,
+        estimatedAsleepMinutes: Int? = nil
+    ) -> SmartWakeEvaluation {
+        let totalWindowSec = max(schedule.targetWakeDate.timeIntervalSince(schedule.windowStartDate), 1.0)
+        let progress = min(max(now.timeIntervalSince(schedule.windowStartDate) / totalWindowSec, 0.0), 1.0)
+        let threshold = SmartWakeEngine.adaptiveLightSleepThreshold(progress: progress)
+
+        var hrElevation: Double? = nil
+        var hrScore: Double = 0.0
+        if let hr = recentHrBpm, (34.0...140.0).contains(hr), (hrSampleAgeSeconds ?? 0) <= 300.0 {
+            let delta = hr - baselineSleepingHrBpm
+            hrElevation = delta
+            // Smooth autonomic arousal score: +2.0 bpm starts rising, +10.0 bpm reaches 1.0
+            hrScore = min(max((delta - 2.0) / 8.0, 0.0), 1.0)
+            // Adapt deep-sleep floor downward slowly if user drops even deeper during early window
+            if delta < -1.0 && progress < 0.35 {
+                baselineSleepingHrBpm = 0.88 * baselineSleepingHrBpm + 0.12 * hr
+            }
+        }
+
+        // 1. Absolute guaranteed hard deadline (NEVER oversleep past targetWakeDate!)
+        if now >= schedule.targetWakeDate {
+            let reason: WatchSmartAlarmTriggerReason = config.mode == .exactTime ? .exactTime : .hardDeadline
+            return SmartWakeEvaluation(
+                shouldTrigger: true,
+                reason: reason,
+                lightSleepScore: hrScore,
+                adaptiveThreshold: threshold,
+                windowProgress: 1.0,
+                motionScore: 0.0,
+                hrElevationBpm: hrElevation
+            )
+        }
+
+        // 2. Never trigger before wake window opens
+        if now < schedule.windowStartDate || config.mode == .exactTime || config.effectiveWindowMinutes == 0 {
+            return SmartWakeEvaluation(
+                shouldTrigger: false,
+                reason: nil,
+                lightSleepScore: hrScore,
+                adaptiveThreshold: threshold,
+                windowProgress: progress,
+                motionScore: 0.0,
+                hrElevationBpm: hrElevation
+            )
+        }
+
+        // 3. Sleep Goal mode: wake once sleepNeedMinutes is satisfied and HR is out of deep-sleep floor
+        if config.mode == .sleepGoal, let asleep = estimatedAsleepMinutes, asleep >= config.sleepNeedMinutes {
+            if hrScore >= 0.30 || progress >= 0.50 {
+                return SmartWakeEvaluation(
+                    shouldTrigger: true,
+                    reason: .sleepGoalReached,
+                    lightSleepScore: hrScore,
+                    adaptiveThreshold: threshold,
+                    windowProgress: progress,
+                    motionScore: 0.0,
+                    hrElevationBpm: hrElevation
+                )
+            }
+        }
+
+        // 4. Autonomic Light-Sleep detection via sustained HR lift above deep-sleep nadir
+        if hrScore >= threshold {
+            consecutiveLightEpochs += 1
+        } else {
+            consecutiveLightEpochs = 0
+        }
+
+        let requiredConsecutive = progress < 0.60 ? 2 : 1
+        if consecutiveLightEpochs >= requiredConsecutive {
+            return SmartWakeEvaluation(
+                shouldTrigger: true,
+                reason: .lightSleepMotionAndHr,
+                lightSleepScore: hrScore,
+                adaptiveThreshold: threshold,
+                windowProgress: progress,
+                motionScore: 0.0,
+                hrElevationBpm: hrElevation
+            )
+        }
+
+        return SmartWakeEvaluation(
+            shouldTrigger: false,
+            reason: nil,
+            lightSleepScore: hrScore,
+            adaptiveThreshold: threshold,
+            windowProgress: progress,
+            motionScore: 0.0,
+            hrElevationBpm: hrElevation
+        )
+    }
 }

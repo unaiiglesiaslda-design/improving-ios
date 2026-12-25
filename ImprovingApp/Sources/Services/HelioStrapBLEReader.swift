@@ -131,6 +131,7 @@ final class HelioLiveTelemetryState {
     var lastDisconnectReason: String? = nil
     var hrServiceMissing: Bool = false
     var isHrNotifying: Bool = false
+    var supportsDirectBleAlert: Bool = false
     var bleLogs: [String] = [
         "Activa «Empuje de FC» (Heart Rate Push) en Zepp y pulsa Buscar para enlazar tu Amazfit Helio Strap."
     ]
@@ -156,6 +157,8 @@ final class HelioStrapBLEReader: NSObject {
     nonisolated static let huamiSecondaryServiceUUID = CBUUID(string: "FEE1")
     nonisolated static let batteryServiceUUID        = CBUUID(string: "180F")
     nonisolated static let batteryLevelUUID          = CBUUID(string: "2A19")
+    nonisolated static let immediateAlertServiceUUID = CBUUID(string: "1802")
+    nonisolated static let alertLevelCharUUID        = CBUUID(string: "2A06")
     nonisolated static let deviceInfoServiceUUID     = CBUUID(string: "180A")
     nonisolated static let disModelNumberUUID        = CBUUID(string: "2A24")
     nonisolated static let disFirmwareRevUUID        = CBUUID(string: "2A26")
@@ -175,6 +178,7 @@ final class HelioStrapBLEReader: NSObject {
     private var centralManager: CBCentralManager?
     private var activePeripheral: CBPeripheral?
     private var batteryCharacteristic: CBCharacteristic?
+    private var immediateAlertCharacteristic: CBCharacteristic?
     private var peripheralsById: [UUID: CBPeripheral] = [:]
     private var discoveredNamesById: [UUID: String] = [:]
     private var reconnectTask: Task<Void, Never>?
@@ -203,6 +207,7 @@ final class HelioStrapBLEReader: NSObject {
     var onHardwareMetadata: ((String?, String?, String?, String?) -> Void)?
     var onHrServiceMissing: ((Bool) -> Void)?
     var onHrNotifyingChanged: ((Bool) -> Void)?
+    var onImmediateAlertSupportChanged: ((Bool) -> Void)?
     var onDisconnectReason: ((String?) -> Void)?
     var onLog: ((String) -> Void)?
 
@@ -389,10 +394,12 @@ final class HelioStrapBLEReader: NSObject {
         }
         activePeripheral = nil
         batteryCharacteristic = nil
+        immediateAlertCharacteristic = nil
         lastHrReceivedAt = .distantPast
         staleHrNotified = false
         onHrServiceMissing?(false)
         onHrNotifyingChanged?(false)
+        onImmediateAlertSupportChanged?(false)
         onLiveHeartRate?(nil, [], .unsupported, Date())
         setConnectionState(.idle)
         emitLog("Helio Strap desconectada manualmente.")
@@ -446,6 +453,20 @@ final class HelioStrapBLEReader: NSObject {
     func refreshBatteryIfAvailable() {
         guard let p = activePeripheral, p.state == .connected, let ch = batteryCharacteristic else { return }
         p.readValue(for: ch)
+    }
+
+    /// Triggers standard BLE Immediate Alert Service (`0x1802` / `0x2A06`) vibration when exposed by the strap firmware.
+    /// Returns `true` if a direct BLE alert write was sent; `false` when the strap relies on iOS ANCS notifications.
+    @discardableResult
+    func triggerImmediateAlertHaptic(high: Bool = true) -> Bool {
+        guard let p = activePeripheral, p.state == .connected, let ch = immediateAlertCharacteristic else {
+            return false
+        }
+        let level: UInt8 = high ? 0x02 : 0x01
+        let writeType: CBCharacteristicWriteType = ch.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
+        p.writeValue(Data([level]), for: ch, type: writeType)
+        emitLog("📳 Vibración BLE directa enviada (0x1802 nivel \(high ? "alto" : "suave")).")
+        return true
     }
 
     // MARK: - Internal Scan & Connection Helpers
@@ -536,6 +557,7 @@ final class HelioStrapBLEReader: NSObject {
         }
         activePeripheral = peripheral
         batteryCharacteristic = nil
+        immediateAlertCharacteristic = nil
         peripheral.delegate = self
 
         let candidateName = [
@@ -652,6 +674,8 @@ final class HelioStrapBLEReader: NSObject {
                 peripheral.discoverCharacteristics([Self.heartRateMeasurementUUID], for: service)
             } else if service.uuid == Self.batteryServiceUUID {
                 peripheral.discoverCharacteristics([Self.batteryLevelUUID], for: service)
+            } else if service.uuid == Self.immediateAlertServiceUUID {
+                peripheral.discoverCharacteristics([Self.alertLevelCharUUID], for: service)
             } else if service.uuid == Self.deviceInfoServiceUUID {
                 peripheral.discoverCharacteristics([
                     Self.disModelNumberUUID,
@@ -787,6 +811,8 @@ extension HelioStrapBLEReader: CBCentralManagerDelegate {
             self.reconnectTask = nil
             self.activePeripheral = peripheral
             self.batteryCharacteristic = nil
+            self.immediateAlertCharacteristic = nil
+            self.onImmediateAlertSupportChanged?(false)
             self.connectedAt = Date()
             self.lastHrReceivedAt = .distantPast
             self.staleHrNotified = false
@@ -839,6 +865,7 @@ extension HelioStrapBLEReader: CBCentralManagerDelegate {
             guard self.activePeripheral == nil || self.activePeripheral?.identifier == disconnectedId else { return }
             self.activePeripheral = nil
             self.batteryCharacteristic = nil
+            self.immediateAlertCharacteristic = nil
             self.connectTimeoutTask?.cancel()
             self.connectTimeoutTask = nil
             self.staleHrWatchdogTask?.cancel()
@@ -849,6 +876,7 @@ extension HelioStrapBLEReader: CBCentralManagerDelegate {
             self.staleHrNotified = false
             self.onHrServiceMissing?(false)
             self.onHrNotifyingChanged?(false)
+            self.onImmediateAlertSupportChanged?(false)
             self.onLiveHeartRate?(nil, [], .unsupported, Date())
             if self.userInitiatedDisconnect {
                 self.onDisconnectReason?(nil)
@@ -908,6 +936,10 @@ extension HelioStrapBLEReader: CBPeripheralDelegate {
                     if ch.properties.contains(.notify) {
                         peripheral.setNotifyValue(true, for: ch)
                     }
+                } else if ch.uuid == Self.alertLevelCharUUID {
+                    self.immediateAlertCharacteristic = ch
+                    self.onImmediateAlertSupportChanged?(true)
+                    self.emitLog("✓ Servicio de alerta vibratoria directa (0x1802) disponible.")
                 } else if ch.uuid == Self.disModelNumberUUID
                             || ch.uuid == Self.disFirmwareRevUUID
                             || ch.uuid == Self.disHardwareRevUUID

@@ -2135,7 +2135,67 @@ struct HelioStrapHubCard: View {
                     }
                 }
 
-                // Collapsible 3-step Setup Guide + BLE Logs
+                // Smart Light-Sleep Alarm powered by Helio Strap BLE + ANCS / 0x1802 Wrist Vibration
+                VStack(alignment: .leading, spacing: 8) {
+                    let alarmCfg = store.currentWatchAlarmConfig
+                    let winStartLabel: String = {
+                        let tot = (alarmCfg.targetHour * 60 + alarmCfg.targetMinute - alarmCfg.effectiveWindowMinutes + 1440) % 1440
+                        return String(format: "%02d:%02d", tot / 60, tot % 60)
+                    }()
+                    let targetLabel = String(format: "%02d:%02d", alarmCfg.targetHour, alarmCfg.targetMinute)
+
+                    Toggle(isOn: Binding(
+                        get: { store.notificationSettings.helioSmartAlarmEnabled },
+                        set: { store.setHelioSmartAlarmEnabled($0) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "alarm.waves.left.and.right.fill")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                    .foregroundColor(BevelColors.amberStart)
+                                Text("Alarma inteligente por sueño ligero")
+                                    .font(ImprovingFont.caption(12.5))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(BevelColors.textPrimary)
+                            }
+                            Text(
+                                store.smartAlarmEnabled
+                                    ? "Ventana \(winStartLabel)–\(targetLabel) · \(alarmCfg.mode.title) (\(telemetry.supportsDirectBleAlert ? "BLE 0x1802 + ANCS" : "iPhone + ANCS Zepp"))"
+                                    : "Activa «Alarma de despertar» en Notificaciones para usarla con Helio"
+                            )
+                            .font(ImprovingFont.caption(10.5))
+                            .monospacedDigit()
+                            .foregroundColor(BevelColors.textSecondary)
+                        }
+                    }
+                    .tint(BevelColors.emeraldEnd)
+
+                    HStack(spacing: 8) {
+                        Button {
+                            AppHaptics.lightImpact()
+                            store.testHelioAlarmVibration()
+                        } label: {
+                            Label("Probar vibración en Helio", systemImage: "bell.and.waves.left.and.right.fill")
+                                .font(ImprovingFont.caption(11.5))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.skyBlue)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6.5)
+                                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.skyBlue.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+                        Spacer()
+                    }
+
+                    Text("Para que vibre en la muñeca al detectar sueño ligero, activa Improving en Zepp → Amazfit Helio Strap → Notificaciones → Alertas de apps. (La alarma fija interna de Zepp usa canal cifrado 0xFEE0.)")
+                        .font(ImprovingFont.caption(10))
+                        .foregroundColor(BevelColors.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.cardSubtle))
+
+                // Collapsible 4-step Setup Guide + BLE Logs
                 HStack(spacing: 12) {
                     Button {
                         withAnimation(.easeInOut(duration: 0.2)) { showSetupGuide.toggle() }
@@ -2164,8 +2224,9 @@ struct HelioStrapHubCard: View {
                 if showSetupGuide {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("1. En la app Zepp → Perfil → Amazfit Helio Strap → Monitorización de salud, activa «Empuje de frecuencia cardíaca» (Heart Rate Push).")
-                        Text("2. En Zepp → Perfil → Añadir cuentas → Apple Salud, activa Sueño, Frecuencia cardíaca, VFC, Energía y Entrenamientos.")
-                        Text("3. Pulsa «Buscar Helio Strap» aquí para recibir FC y R-R en directo en Hoy, Entrenos y Biofeedback.")
+                        Text("2. En Zepp → Perfil → Añadir cuentas → Apple Salud, activa Sueño, Frecuencia cardíaca, VFC, Energía y Entrenamientos. Improving interpreta la VFC de Zepp como RMSSD real en un baseline aislado.")
+                        Text("3. Para la alarma inteligente con vibración en la muñeca, activa Improving en Zepp → Amazfit Helio Strap → Notificaciones → Alertas de apps.")
+                        Text("4. Pulsa «Buscar Helio Strap» aquí para recibir FC y R-R en directo en Hoy, Entrenos, Biofeedback y Alarma inteligente.")
                     }
                     .font(ImprovingFont.caption(11))
                     .foregroundColor(BevelColors.textSecondary)

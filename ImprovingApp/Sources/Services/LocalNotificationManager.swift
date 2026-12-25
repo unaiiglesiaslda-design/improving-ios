@@ -780,4 +780,76 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
             return "Error al programar notificación: \(error.localizedDescription)"
         }
     }
+
+    /// Fires an immediate Time-Sensitive Smart Alarm alert triggered by live Amazfit Helio Strap BLE HR.
+    /// iOS forwards this notification over ANCS straight to the Helio Strap motor when Improving is enabled in Zepp → Alertas de apps!
+    func deliverHelioSmartAlarmNow(
+        reason: WatchSmartAlarmTriggerReason,
+        wakeHrBpm: Int?,
+        targetTimeText: String,
+        pulseCount: Int = 2
+    ) async {
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        let allowed = settings.authorizationStatus == .authorized
+            || settings.authorizationStatus == .provisional
+            || settings.authorizationStatus == .ephemeral
+        guard allowed else { return }
+
+        let reasonText: String = {
+            switch reason {
+            case .lightSleepMotionAndHr, .lightSleepMotion:
+                return "Fase de sueño ligero detectada por Helio Strap"
+            case .sleepGoalReached:
+                return "Objetivo de sueño completado (Helio Strap)"
+            case .hardDeadline, .exactTime:
+                return "Hora límite de despertar (\(targetTimeText))"
+            }
+        }()
+        let hrPart = wakeHrBpm.map { " · FC \($0) ppm" } ?? ""
+        let clampedPulses = min(max(pulseCount, 1), 3)
+
+        for pulseIdx in 0..<clampedPulses {
+            let content = UNMutableNotificationContent()
+            content.title = pulseIdx == 0 ? "⏰ Despertar óptimo · Helio Strap" : "⏰ Buenos días · Improving"
+            content.body = pulseIdx == 0
+                ? "\(reasonText)\(hrPart). Toca para ver tu recuperación."
+                : "Segundo pulso de despertar (\(targetTimeText))\(hrPart)."
+            content.sound = .default
+            content.interruptionLevel = .timeSensitive
+            content.userInfo = ["route": "sleep"]
+
+            let delay: TimeInterval = pulseIdx == 0 ? 1.0 : TimeInterval(pulseIdx * 15)
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
+            let req = UNNotificationRequest(
+                identifier: "com.improving.notif.helio.smartalarm.\(pulseIdx)",
+                content: content,
+                trigger: trigger
+            )
+            try? await center.add(req)
+        }
+    }
+
+    /// Sends a 2-second test alert so the user can verify wrist vibration on Amazfit Helio Strap via Zepp ANCS.
+    func deliverHelioVibrationTestNotification() async -> String {
+        let allowed = await requestAuthorizationIfNeeded()
+        guard allowed else {
+            return "Activa notificaciones en Ajustes de iOS → Improving para que vibre en la Helio."
+        }
+        let content = UNMutableNotificationContent()
+        content.title = "📳 Prueba de alarma · Helio Strap"
+        content.body = "Si tu Helio vibró en la muñeca, la alarma inteligente por sueño ligero está lista."
+        content.sound = .default
+        content.interruptionLevel = .timeSensitive
+        content.userInfo = ["route": "sleep"]
+
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 2.0, repeats: false)
+        let req = UNNotificationRequest(identifier: "com.improving.notif.helio.alarm.test", content: content, trigger: trigger)
+        do {
+            try await UNUserNotificationCenter.current().add(req)
+            return "✓ Prueba enviada · llegará en 2 s (comprueba si vibra tu Helio)"
+        } catch {
+            return "Error al enviar prueba: \(error.localizedDescription)"
+        }
+    }
 }
