@@ -1885,6 +1885,7 @@ struct HelioStrapHubCard: View {
 
     var body: some View {
         let isScanning = (telemetry.connectionState == .scanning)
+        let isConnecting = (telemetry.connectionState == .connecting || telemetry.connectionState == .reconnecting)
         let isConnected = (telemetry.connectionState == .connected)
 
         BevelCard {
@@ -1905,7 +1906,7 @@ struct HelioStrapHubCard: View {
                             .font(ImprovingFont.cardTitle(15))
                             .foregroundColor(BevelColors.textPrimary)
                             .lineLimit(1)
-                        Text("BLE estándar 0x180D + sincronización Zepp → Apple Salud")
+                        Text("BLE directo (0x180D / 0xFEE0) + sincronización Zepp → Apple Salud")
                             .font(ImprovingFont.caption(11))
                             .foregroundColor(BevelColors.textSecondary)
                             .lineLimit(2)
@@ -1927,12 +1928,39 @@ struct HelioStrapHubCard: View {
                     .background(Capsule().fill(statusBadgeColor.opacity(0.13)))
                 }
 
+                // Missing Heart Rate Push warning when connected to Helio via Huami/DIS without 0x180D enabled in Zepp
+                if isConnected && telemetry.hrServiceMissing {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(BevelColors.amberStart)
+                            .padding(.top, 1)
+                        Text("Pulsera conectada sin transmisión de FC (0x180D). Abre Zepp → Amazfit Helio Strap → Monitorización de salud y activa «Empuje de frecuencia cardíaca».")
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(BevelColors.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.amberSoftBg))
+                } else if !isConnected, let reason = telemetry.lastDisconnectReason, !reason.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(BevelColors.amberStart)
+                        Text(reason)
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(BevelColors.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
                 // Live Telemetry Strip (when connected via BLE or synced via Zepp HealthKit)
                 if isConnected || store.latestHelioHealthKitSyncDate != nil {
                     HStack(spacing: 8) {
                         helioStatPill(
                             title: "FC EN DIRECTO",
-                            value: telemetry.liveHrBpm.map { "\($0) ppm" } ?? (telemetry.skinContactLost ? "Sin contacto" : "--"),
+                            value: telemetry.liveHrBpm.map { "\($0) ppm" } ?? (telemetry.skinContactLost ? "Sin contacto" : (telemetry.hrServiceMissing ? "Sin 0x180D" : "--")),
                             icon: "heart.fill",
                             tint: telemetry.liveHrBpm != nil ? BevelColors.coralHigh : BevelColors.textMuted
                         )
@@ -1983,6 +2011,23 @@ struct HelioStrapHubCard: View {
                                 .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.cardSubtle))
                         }
                         .buttonStyle(.plain)
+                    } else if isConnecting {
+                        Button {
+                            AppHaptics.lightImpact()
+                            store.disconnectHelioStrap()
+                        } label: {
+                            HStack(spacing: 6) {
+                                ProgressView().scaleEffect(0.75)
+                                Text("\(telemetry.connectionState.spanishLabel) · Cancelar")
+                                    .font(ImprovingFont.caption(12))
+                                    .fontWeight(.semibold)
+                            }
+                            .foregroundColor(BevelColors.skyBlue)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.skyBlue.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
                     } else if isScanning {
                         Button {
                             AppHaptics.lightImpact()
@@ -2001,17 +2046,36 @@ struct HelioStrapHubCard: View {
                         }
                         .buttonStyle(.plain)
                     } else {
+                        if store.helioHasSavedStrap {
+                            Button {
+                                AppHaptics.lightImpact()
+                                store.reconnectHelioStrap()
+                            } label: {
+                                Label("Reconectar", systemImage: "arrow.triangle.2.circlepath")
+                                    .font(ImprovingFont.caption(12.5))
+                                    .fontWeight(.bold)
+                                    .foregroundColor(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.emeraldEnd))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
                         Button {
                             AppHaptics.lightImpact()
                             store.scanForHelioStrap()
                         } label: {
-                            Label("Buscar Helio Strap", systemImage: "dot.radiowaves.left.and.right")
+                            Label(store.helioHasSavedStrap ? "Buscar" : "Buscar Helio Strap", systemImage: "dot.radiowaves.left.and.right")
                                 .font(ImprovingFont.caption(12.5))
                                 .fontWeight(.bold)
-                                .foregroundColor(.white)
+                                .foregroundColor(store.helioHasSavedStrap ? BevelColors.skyBlue : .white)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 10)
-                                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.skyBlue))
+                                .background(
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .fill(store.helioHasSavedStrap ? BevelColors.skyBlue.opacity(0.14) : BevelColors.skyBlue)
+                                )
                         }
                         .buttonStyle(.plain)
                     }

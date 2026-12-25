@@ -2005,13 +2005,23 @@ enum WhoopPhysiologyEngine {
         workouts: [EffortEventItem],
         activeKcal: Double?,
         historicalBest1RMByExercise: [String: Double] = [:],
-        observedPeakHrBpm: Int = 0
+        observedPeakHrBpm: Int = 0,
+        hrZone0Minutes: Int? = nil,
+        stepsCount: Int? = nil
     ) -> DailyStrainBreakdown? {
         let activeZoneMin = hrZoneMinutes.prefix(5).reduce(0) { $0 + max($1, 0) }
+        let z0Min = max(hrZone0Minutes ?? 0, 0)
+        let stepsVal = max(stepsCount ?? 0, 0)
         let hasZones = activeZoneMin > 0
         let hasWorkouts = !workouts.isEmpty
-        let kcal = max(activeKcal ?? 0, 0)
-        guard hasZones || hasWorkouts || kcal >= 25 else { return nil }
+        let rawKcal = max(activeKcal ?? 0, 0)
+        // Step-based passive NEAT fallback ONLY when activeEnergyBurned is absent (< 10 kcal, e.g. Helio via Zepp or Watch-off days);
+        // never double-counts when Apple Watch or WHOOP already provided real active calories!
+        let stepFallbackKcal: Double = (rawKcal < 10.0 && stepsVal >= 200)
+            ? Double(stepsVal) * 0.038 * (max(profile.weightKg, 40.0) / 70.0)
+            : 0.0
+        let kcal = max(rawKcal, stepFallbackKcal)
+        guard hasZones || hasWorkouts || kcal >= 10.0 || z0Min >= 5 else { return nil }
 
         let b = profile.sex.banisterB
         let maxHr = Double(computeMaxHeartRate(profile: profile, observedPeakBpm: observedPeakHrBpm))
@@ -2058,7 +2068,10 @@ enum WhoopPhysiologyEngine {
         // Prevents rest days (~350-650 kcal household/walking NEAT) from inflating to 25-30% while remaining strictly monotonic.
         let workoutKcalSum = workouts.reduce(0.0) { $0 + Double(max($1.kcal, 0)) }
         let nonWorkoutKcal = max(kcal - workoutKcalSum, 0.0)
-        let passiveKcalLoad = nonWorkoutKcal > 0 ? (nonWorkoutKcal / max(bmr, 1100.0)) * 36.0 : 0.0
+        let kcalPassiveLoad = nonWorkoutKcal > 0 ? (nonWorkoutKcal / max(bmr, 1100.0)) * 36.0 : 0.0
+        // Light sub-Z1 (34-50% HRR) awake movement floor when activeKcal is missing or low (never stacks on top of higher activeKcal NEAT)
+        let z0PassiveFloor = z0Min >= 5 ? min(Double(z0Min) * 0.14, 14.0) : 0.0
+        let passiveKcalLoad = max(kcalPassiveLoad, z0PassiveFloor)
 
         // Separate Active Strain (workouts + non-workout HR zones) + Passive Strain (strictly non-workout NEAT)
         // Only subtract cardio TRIMP from zoneTrimp so biomechanical strength load never cancels real cardio zones!
@@ -2103,7 +2116,9 @@ enum WhoopPhysiologyEngine {
         workouts: [EffortEventItem],
         activeKcal: Double?,
         historicalBest1RMByExercise: [String: Double] = [:],
-        observedPeakHrBpm: Int = 0
+        observedPeakHrBpm: Int = 0,
+        hrZone0Minutes: Int? = nil,
+        stepsCount: Int? = nil
     ) -> (strain21: Double, strainPct: Int)? {
         guard let breakdown = computeBevelStrainBreakdown(
             profile: profile,
@@ -2112,7 +2127,9 @@ enum WhoopPhysiologyEngine {
             workouts: workouts,
             activeKcal: activeKcal,
             historicalBest1RMByExercise: historicalBest1RMByExercise,
-            observedPeakHrBpm: observedPeakHrBpm
+            observedPeakHrBpm: observedPeakHrBpm,
+            hrZone0Minutes: hrZone0Minutes,
+            stepsCount: stepsCount
         ) else {
             return nil
         }

@@ -1438,7 +1438,9 @@ extension ImprovingStore {
                     workouts: day.workouts,
                     activeKcal: day.activeKcal.map { Double($0) },
                     historicalBest1RMByExercise: histBest1RM,
-                    observedPeakHrBpm: observedPeak
+                    observedPeakHrBpm: observedPeak,
+                    hrZone0Minutes: day.hrZone0Minutes,
+                    stepsCount: day.stepsCount
                 ) {
                     day.strain21 = st.strain21
                     day.strainPct = st.strainPct

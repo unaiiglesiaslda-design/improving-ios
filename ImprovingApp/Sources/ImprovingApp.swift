@@ -75,10 +75,13 @@ struct ImprovingApp: App {
         #if os(iOS)
         let store = ImprovingStore.shared
 
-        // Give persisted WHOOP BLE strap a silent reconnect & rate-limited historical catch-up window
+        // Give persisted WHOOP / Helio BLE straps a silent reconnect & rate-limited historical catch-up window
         if store.whoopHasSavedStrap {
             _ = store.whoopBleReader.reconnectLastStrapIfKnown(model: store.preferredWhoopModel)
             store.whoopBleReader.triggerBackfillIfAllowed(manual: false)
+        }
+        if store.helioHasSavedStrap && !store.helioConnected {
+            store.helioBleReader.connectToSavedStrapIfAvailable(allowFallbackScan: false)
         }
 
         let shouldSyncHK = store.healthKitAuthorized || store.healthKitPreviouslyAuthorized || HealthKitReader.shared.isAuthorized

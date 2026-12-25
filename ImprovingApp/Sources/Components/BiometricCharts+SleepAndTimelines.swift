@@ -618,6 +618,63 @@ struct OvernightVitalChart: View {
             let compAccent = Color(hex: 0x8BA8FF)
 
             VStack(spacing: 8) {
+                if let sel = selectedIdx, sel < samples.count {
+                    let pt = samples[sel]
+                    let inHighlight = pt.epochSec.map { ep in highlightSpans.contains { $0.contains(ep) } } ?? false
+                    let deltaPart: String = {
+                        guard let refVal = referenceLineValue, refVal.isFinite else { return "" }
+                        let diff = pt.value - refVal
+                        return String(format: "%+.1f %@", locale: Locale(identifier: "es_ES"), diff, unit)
+                    }()
+                    HStack(spacing: 7) {
+                        Text(timeLabel(pt))
+                            .font(ImprovingFont.caption(11.5))
+                            .fontWeight(.bold)
+                            .monospacedDigit()
+                            .foregroundColor(BevelColors.textPrimary)
+                        Text("\(String(format: "%.1f", locale: Locale(identifier: "es_ES"), pt.value)) \(unit)")
+                            .font(ImprovingFont.cardTitle(12.5))
+                            .monospacedDigit()
+                            .foregroundColor(accent)
+                        if !deltaPart.isEmpty {
+                            Text(deltaPart)
+                                .font(ImprovingFont.microLabel(9.5))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textSecondary)
+                        }
+                        if inHighlight {
+                            Text("Profundo")
+                                .font(ImprovingFont.microLabel(8.5))
+                                .foregroundColor(Color(hex: 0xA8BCFF))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(Color(hex: 0x4E5CC8, alpha: 0.25)))
+                        }
+                        Spacer(minLength: 4)
+                        Button {
+                            selectedIdx = nil
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 13))
+                                .foregroundColor(BevelColors.textMuted)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.cardSubtle))
+                } else {
+                    HStack(spacing: 5) {
+                        Image(systemName: "hand.draw")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(accent)
+                        Text("Toca o desliza sobre el gráfico para inspeccionar cada lectura")
+                            .font(ImprovingFont.microLabel(9.5))
+                            .foregroundColor(BevelColors.textMuted)
+                        Spacer()
+                    }
+                }
+
                 HStack(spacing: 6) {
                     GeometryReader { geo in
                         let w = geo.size.width
@@ -774,24 +831,44 @@ struct OvernightVitalChart: View {
 
                             if let sel = selectedIdx, sel < samples.count {
                                 let pt = samples[sel]
-                                let px = min(max(xFor(sel), 56), w - 56)
-                                let py = max(yFor(pt.value) - 22, 16)
-                                Text("\(timeLabel(pt)) · \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), pt.value)) \(unit)")
-                                    .font(ImprovingFont.caption(11))
-                                    .fontWeight(.bold)
-                                    .monospacedDigit()
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 4)
-                                    .background(Capsule().fill(BevelColors.floatingDarkButton))
-                                    .position(x: px, y: py)
+                                let px = min(max(xFor(sel), 74), max(w - 74, 74))
+                                let py = max(yFor(pt.value) - 24, 18)
+                                let inHighlight = pt.epochSec.map { ep in highlightSpans.contains { $0.contains(ep) } } ?? false
+                                let deltaPart: String = {
+                                    guard let refVal = referenceLineValue, refVal.isFinite else { return "" }
+                                    let diff = pt.value - refVal
+                                    return String(format: " (%+.1f)", locale: Locale(identifier: "es_ES"), diff)
+                                }()
+                                HStack(spacing: 5) {
+                                    Text("\(timeLabel(pt)) · \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), pt.value)) \(unit)\(deltaPart)")
+                                        .font(ImprovingFont.caption(11))
+                                        .fontWeight(.bold)
+                                        .monospacedDigit()
+                                        .foregroundColor(.white)
+                                    if inHighlight {
+                                        Text("Profundo")
+                                            .font(ImprovingFont.microLabel(8.5))
+                                            .foregroundColor(Color(hex: 0xA8BCFF))
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4.5)
+                                .background(Capsule().fill(BevelColors.floatingDarkButton))
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7))
+                                .shadow(color: .black.opacity(0.28), radius: 5, y: 2)
+                                .position(x: px, y: py)
+                                .allowsHitTesting(false)
                             }
                         }
                         .contentShape(Rectangle())
                         .gesture(
-                            DragGesture(minimumDistance: 12)
+                            DragGesture(minimumDistance: 0)
                                 .onChanged { val in
-                                    guard abs(val.translation.width) >= abs(val.translation.height) * 0.65 else { return }
+                                    let dx = abs(val.translation.width)
+                                    let dy = abs(val.translation.height)
+                                    let isTapLike = dx < 8 && dy < 8
+                                    let isHorizontalScrub = dx >= dy * 0.65
+                                    guard isTapLike || isHorizontalScrub else { return }
                                     let tx = min(max(val.location.x, 0), w)
                                     if let nearest = samples.indices.min(by: { abs(xFor($0) - tx) < abs(xFor($1) - tx) }) {
                                         if selectedIdx != nearest {
@@ -801,7 +878,6 @@ struct OvernightVitalChart: View {
                                     }
                                 }
                         )
-                        .onTapGesture { selectedIdx = nil }
                     }
                     .frame(height: 176)
 

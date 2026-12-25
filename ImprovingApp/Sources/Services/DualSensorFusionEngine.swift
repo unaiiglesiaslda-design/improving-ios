@@ -2865,50 +2865,72 @@ enum DualSensorFusionEngine {
                 }
                 return ((b.avgHrBpm - rhrRef) / hrrDenom) >= 0.34
             }
-            // Accumulate WHOOP residual zone seconds while suppressing isolated <60s Z1..Z5 blips per 5-min bin
+            // Accumulate WHOOP residual zone seconds while suppressing isolated single-bin optical blips
+            // (allow adjacent sustained walking/stairs bins >= 25s while rejecting lone <45s single-bin spikes!)
+            let residualBinIdxSet = Set(residualWhoopBins.map { min(max($0.minuteOfDay / 5, 0), 287) })
             var residualWhoopSec6 = [0, 0, 0, 0, 0, 0]
             var acceptedWhoopZoneBins = Set<Int>()
             for b in residualWhoopBins {
                 let binSec6 = karvonenZoneSeconds6(from: [b], rhrRef: rhrRef, maxHr: maxHr)
                 let activeSec = binSec6[1] + binSec6[2] + binSec6[3] + binSec6[4] + binSec6[5]
                 let bIdx = min(max(b.minuteOfDay / 5, 0), 287)
+                let hasAdjacentActivity = residualBinIdxSet.contains(bIdx - 1) || residualBinIdxSet.contains(bIdx + 1)
+                let minActiveThreshold = hasAdjacentActivity ? 25 : 45
                 residualWhoopSec6[0] += binSec6[0]
-                if activeSec >= 60 {
+                if activeSec >= minActiveThreshold {
                     for i in 1..<6 { residualWhoopSec6[i] += binSec6[i] }
                     acceptedWhoopZoneBins.insert(bIdx)
                 } else if binSec6[0] > 0 {
                     acceptedWhoopZoneBins.insert(bIdx)
                 }
             }
-            let existingZoneTotal = d.hrZoneMinutes.reduce(0, +)
+            let existingActive5 = (0..<5).map { $0 < d.hrZoneMinutes.count ? max(d.hrZoneMinutes[$0], 0) : 0 }
+            let existingZoneTotal = existingActive5.reduce(0, +)
 
             if !healthKitIntradayHr.isEmpty {
-                // Full-fidelity mixed-day union: workouts + validated WHOOP residual + Watch residual where Watch owns the bin
-                let watchOnlyResidualSamples: [(Int64, Double)] = healthKitIntradayHr.compactMap { item -> (Int64, Double)? in
-                    let (ep, mod, bpm) = item
-                    if let sp = sleepSpanClosed, sp.contains(ep) { return nil }
-                    let binIdx = min(max(mod / 5, 0), 287)
-                    if fusionMode != .appleWatchPrimary && acceptedWhoopZoneBins.contains(binIdx) {
-                        return nil
+                // Full-fidelity mixed-day union: workouts + validated WHOOP residual + Watch residual where Watch owns the bin.
+                // Note: `healthKitIntradayHr` comes from 5-min averaged bins (`intradayHr5m`), so integrate per 5-min bin
+                // cleanly (instead of capping each 300s bin down to 45s!) and never let a Z0-only sum wipe real Watch Z1..Z5!
+                let watchOnlyResidualBins: [(binIdx: Int, bpm: Double)] = {
+                    var byBin: [Int: (sum: Double, count: Int)] = [:]
+                    for (ep, mod, bpm) in healthKitIntradayHr where (30.0...235.0).contains(bpm) {
+                        if let sp = sleepSpanClosed, sp.contains(ep) { continue }
+                        let binIdx = min(max(mod / 5, 0), 287)
+                        if fusionMode != .appleWatchPrimary && acceptedWhoopZoneBins.contains(binIdx) {
+                            continue
+                        }
+                        if coveredSpans.contains(where: { $0.contains(ep) }) { continue }
+                        var acc = byBin[binIdx] ?? (0.0, 0)
+                        acc.sum += bpm
+                        acc.count += 1
+                        byBin[binIdx] = acc
                     }
-                    guard !coveredSpans.contains(where: { $0.contains(ep) }) else { return nil }
-                    return (ep, bpm)
-                }
-                let watchOnlyMin6: [Int] = watchOnlyResidualSamples.count >= 2
-                    ? AppleHealthExportImporter.computeHrZoneMinutes6(
-                        samples: watchOnlyResidualSamples,
-                        workoutSpans: [],
-                        maxHr: maxHr,
-                        rhr: rhrRef
-                    )
-                    : [0, 0, 0, 0, 0, 0]
+                    return byBin.keys.sorted().compactMap { idx -> (Int, Double)? in
+                        guard let v = byBin[idx], v.count > 0 else { return nil }
+                        return (idx, v.sum / Double(v.count))
+                    }
+                }()
+                let watchOnlySec6 = integrateFiveMinWatchResidualZoneSeconds6(
+                    watchBins: watchOnlyResidualBins,
+                    rhrRef: rhrRef,
+                    maxHr: maxHr
+                )
                 var dailyZones6 = [0, 0, 0, 0, 0, 0]
                 for i in 0..<6 {
-                    dailyZones6[i] = Int((Double(exactSec6[i] + residualWhoopSec6[i]) / 60.0).rounded()) + watchOnlyMin6[i]
+                    dailyZones6[i] = Int((Double(exactSec6[i] + residualWhoopSec6[i] + watchOnlySec6[i]) / 60.0).rounded())
                 }
-                if dailyZones6.reduce(0, +) > 0 {
-                    d.hrZone0Minutes = dailyZones6[0] > 0 ? dailyZones6[0] : d.hrZone0Minutes
-                    d.hrZoneMinutes = Array(dailyZones6.dropFirst())
+                let mergedZ0 = max(dailyZones6[0], d.hrZone0Minutes ?? 0)
+                let mergedActive5: [Int] = (0..<5).map { idx in
+                    if fusionMode == .appleWatchPrimary {
+                        return max(existingActive5[idx], dailyZones6[idx + 1])
+                    }
+                    // When Watch already computed dense raw Z1..Z5 outside WHOOP bins, preserve whichever is higher per zone
+                    // unless every active bin was owned by WHOOP (so Watch-only raw Z1..Z5 is never erased by 5-min compression!)
+                    return max(dailyZones6[idx + 1], existingActive5[idx])
+                }
+                if mergedZ0 > (d.hrZone0Minutes ?? 0) || mergedActive5 != existingActive5 || dailyZones6.reduce(0, +) > 0 {
+                    d.hrZone0Minutes = mergedZ0 > 0 ? mergedZ0 : d.hrZone0Minutes
+                    d.hrZoneMinutes = mergedActive5
                     usedWhoopData = true
                 }
             } else {
@@ -3105,11 +3127,47 @@ enum DualSensorFusionEngine {
             }
         }
 
-        // ── F. STEPS FALLBACK (WHOOP 5 steps ONLY when Watch/HealthKit recorded 0; daylightMinutes stays Watch-only)
+        // ── F. STEPS & WATCH-OFF PASSIVE ACTIVE KCAL FALLBACK (Zero double-counting with Apple Watch!)
         let whoopStepsTotal = dayBins.compactMap(\.stepDelta).reduce(0, +)
         if whoopStepsTotal > 0 && (d.stepsCount ?? 0) == 0 {
             d.stepsCount = whoopStepsTotal
             usedWhoopData = true
+        }
+
+        // Compute honest awake non-workout active calories strictly for Watch-off WHOOP bins
+        // (whenever Watch wasn't worn or HealthKit activeEnergyBurned is missing/partial in Dual Mode)
+        // so continuous daily Effort updates throughout the day instead of sitting at 0% until a workout is logged!
+        if !dayBins.isEmpty {
+            let workoutSpansForKcal: [ClosedRange<Int64>] = excludedWorkoutSpans + d.workouts.compactMap { wk -> ClosedRange<Int64>? in
+                guard let sEp = wk.startEpochSec else { return nil }
+                let spanSec = Int64(max(wk.totalDurationSec ?? (wk.durationMin * 60), 60))
+                return sEp...(sEp + spanSec)
+            }
+            let watchHadActiveKcal = (d.activeKcal ?? 0) > 0
+            let watchCoveredHrBins: Set<Int> = watchHadActiveKcal
+                ? Set(healthKitIntradayHr.map { min(max($0.1 / 5, 0), 287) })
+                : []
+            let whoopWatchOffNeatKcal = estimateWhoopWatchOffActiveKcal(
+                dayBins: dayBins,
+                sleepSpan: sleepSpanClosed,
+                workoutSpans: workoutSpansForKcal,
+                watchActiveKcalBuckets5m: activeKcalBuckets5m,
+                watchCoveredHrBins: watchCoveredHrBins,
+                rhrRef: rhrRef,
+                maxHr: maxHr,
+                profile: profile
+            )
+            if whoopWatchOffNeatKcal > 0 {
+                if !watchHadActiveKcal {
+                    let workoutKcalSum = d.workouts.reduce(0) { $0 + max($1.kcal, 0) }
+                    d.activeKcal = workoutKcalSum + whoopWatchOffNeatKcal
+                    usedWhoopData = true
+                } else if fusionMode != .appleWatchPrimary {
+                    // Watch was worn part of the day and off-wrist for other hours: add ONLY Watch-off WHOOP NEAT!
+                    d.activeKcal = (d.activeKcal ?? 0) + whoopWatchOffNeatKcal
+                    usedWhoopData = true
+                }
+            }
         }
 
         // ── G. PROVENANCE & CROSS-DEVICE CONCORDANCE DIAGNOSTICS
@@ -3464,6 +3522,119 @@ enum DualSensorFusionEngine {
             parts.append("ΔFCR Watch/WHOOP \(diffStr) ppm (\(quality))")
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// Integrates 5-minute averaged Watch residual HR bins into Karvonen Z0..Z5 seconds without the 45s raw-sample cap
+    /// (rejecting isolated single-bin Z2+ optical spikes flanked by resting HR `< 45% HRR`).
+    static func integrateFiveMinWatchResidualZoneSeconds6(
+        watchBins: [(binIdx: Int, bpm: Double)],
+        rhrRef: Double,
+        maxHr: Double
+    ) -> [Int] {
+        guard !watchBins.isEmpty else { return [0, 0, 0, 0, 0, 0] }
+        let hrr = max(maxHr - rhrRef, 40.0)
+        var sec6 = [0, 0, 0, 0, 0, 0]
+        for i in 0..<watchBins.count {
+            let (binIdx, bpm) = watchBins[i]
+            let pctHrr = (bpm - rhrRef) / hrr
+            guard pctHrr >= 0.34 else { continue }
+            // Reject isolated single-bin Z2+ optical spikes flanked by calm resting HR
+            if pctHrr >= 0.60 {
+                let prevCalm: Bool = (i > 0 && watchBins[i - 1].binIdx >= binIdx - 2)
+                    ? ((watchBins[i - 1].bpm - rhrRef) / hrr) < 0.45
+                    : true
+                let nextCalm: Bool = (i + 1 < watchBins.count && watchBins[i + 1].binIdx <= binIdx + 2)
+                    ? ((watchBins[i + 1].bpm - rhrRef) / hrr) < 0.45
+                    : true
+                if prevCalm && nextCalm { continue }
+            }
+            let adjacentActive = (i > 0 && watchBins[i - 1].binIdx == binIdx - 1)
+                || (i + 1 < watchBins.count && watchBins[i + 1].binIdx == binIdx + 1)
+            let binSec = adjacentActive ? 300 : 180
+            let z = karvonenZoneIndex(bpm: bpm, rhrRef: rhrRef, maxHr: maxHr)
+            sec6[z] += binSec
+        }
+        return sec6
+    }
+
+    /// Estimates real awake non-workout active calories (NEAT) strictly for Watch-off WHOOP 5-min bins
+    /// using Keytel net energy above BMR + WHOOP 5.0 step energy, damped when accelerometer shows seated stillness
+    /// so rest days stay honest while daily movement smoothly builds Effort in Dual Mode.
+    static func estimateWhoopWatchOffActiveKcal(
+        dayBins: [WhoopBleFiveMinBin],
+        sleepSpan: ClosedRange<Int64>?,
+        workoutSpans: [ClosedRange<Int64>],
+        watchActiveKcalBuckets5m: [Int: Double],
+        watchCoveredHrBins: Set<Int>,
+        rhrRef: Double,
+        maxHr: Double,
+        profile: UserPhysiologyProfile
+    ) -> Int {
+        guard !dayBins.isEmpty else { return 0 }
+        let hrr = max(maxHr - rhrRef, 40.0)
+        let bmrPerMin = Double(WhoopPhysiologyEngine.computeBmrKcalPerDay(profile: profile)) / 1440.0
+        let age = profile.effectiveAgeYears
+        let wt = max(profile.weightKg, 40.0)
+        var totalKcal = 0.0
+
+        for b in dayBins {
+            guard b.avgHrBpm >= 42.0,
+                  (b.offWristSec ?? 0) < 120,
+                  (b.meanSignalQuality ?? 300) > 250 else { continue }
+            if let sp = sleepSpan, sp.contains(b.epochSec) { continue }
+            if workoutSpans.contains(where: { $0.contains(b.epochSec) }) { continue }
+            let bIdx = min(max(b.minuteOfDay / 5, 0), 287)
+            // Skip any bin already accounted for by Apple Watch active energy or concurrent Watch HR
+            if let wkCal = watchActiveKcalBuckets5m[bIdx], wkCal > 0.2 { continue }
+            if watchCoveredHrBins.contains(bIdx) { continue }
+
+            let steps = max(b.stepDelta ?? 0, 0)
+            let motionOpt = b.motionDeltaG
+            let hrFrac = max((b.avgHrBpm - rhrRef) / hrr, 0.0)
+
+            // Require genuine awake activity above supine rest
+            let hasMovement = (steps >= 5) || ((motionOpt ?? 0.0) >= 0.06)
+            guard hasMovement || hrFrac >= 0.12 else { continue }
+
+            let activeMin = Double(max(300 - (b.offWristSec ?? 0), 60)) / 60.0
+            let keytelGrossPerMin: Double = {
+                switch profile.sex {
+                case .male:
+                    return (-55.0969 + 0.6309 * b.avgHrBpm + 0.1988 * wt + 0.2017 * age) / 4.184
+                case .female:
+                    return (-20.4022 + 0.4472 * b.avgHrBpm - 0.1263 * wt + 0.074 * age) / 4.184
+                case .nonBinary:
+                    let m = (-55.0969 + 0.6309 * b.avgHrBpm + 0.1988 * wt + 0.2017 * age) / 4.184
+                    let f = (-20.4022 + 0.4472 * b.avgHrBpm - 0.1263 * wt + 0.074 * age) / 4.184
+                    return (m + f) * 0.5
+                }
+            }()
+            // Net active kcal/min above resting metabolic rate (clamped for non-workout safety)
+            let hrReserveFloorPerMin = hrFrac >= 0.12 ? (hrFrac * 3.8 * (wt / 70.0)) : 0.0
+            let keytelNetPerMin = min(max(max(keytelGrossPerMin - bmrPerMin, hrReserveFloorPerMin), 0.0), 11.0)
+
+            // Dampen seated desk stress (elevated HR with zero steps and still wrist) while crediting real locomotion!
+            let motionScale: Double
+            if steps >= 15 || (motionOpt ?? 0.0) >= 0.12 {
+                motionScale = 0.90
+            } else if hasMovement {
+                motionScale = 0.68
+            } else if let m = motionOpt, m < 0.06 {
+                // Known still wrist (e.g. seated stress/caffeine) -> conservative damping so rest days don't inflate
+                motionScale = 0.22
+            } else {
+                // Live BLE HR-only bin without accelerometer yet -> conservative everyday NEAT scale
+                motionScale = hrFrac >= 0.14 ? 0.58 : 0.0
+            }
+
+            let stepKcal = steps > 0 ? (Double(steps) * 0.040 * (wt / 70.0)) : 0.0
+            let hrKcal = keytelNetPerMin * activeMin * motionScale
+            let binKcal = min(max(stepKcal, hrKcal), 55.0)
+            if binKcal > 0.1 {
+                totalKcal += binKcal
+            }
+        }
+        return Int(totalKcal.rounded())
     }
 
     private static func estimateKeytelKcal(avgHr: Double, durationMin: Double, profile: UserPhysiologyProfile) -> Int {

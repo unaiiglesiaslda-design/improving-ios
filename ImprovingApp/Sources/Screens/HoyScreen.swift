@@ -209,7 +209,7 @@ struct HoyScreen: View {
                                 telemetry: store.helioTelemetry,
                                 onTap: {
                                     AppHaptics.lightImpact()
-                                    onNavigate(.dispositivos)
+                                    onNavigate(.settingsHelio)
                                 }
                             )
                             .transition(.scale(scale: 0.85).combined(with: .opacity))

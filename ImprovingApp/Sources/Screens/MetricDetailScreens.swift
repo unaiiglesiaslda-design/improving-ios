@@ -658,96 +658,11 @@ struct HealthMetricDetailScreen: View {
                     .background(BevelColors.sheetHeaderBg)
 
                     VStack(alignment: .leading, spacing: 18) {
-                        // Continuous Overnight HRV Curve (WHOOP 4.0 full 5-min curve + min/median/max + Morning Lock pill)
+                        // Collapsible Continuous Overnight HRV Curve (WHOOP / Watch / Helio + touch-interactive chart)
                         if kind == .hrv,
                            let sess = store.currentDaySummary?.sleepSession,
                            sess.sleepHrvSamples.count >= 2 {
-                            let pts = sess.sleepHrvSamples
-                            let vals = pts.map(\.value).sorted()
-                            let minV = vals.first ?? 0
-                            let maxV = vals.last ?? 0
-                            let medV = vals[vals.count / 2]
-                            let srcRaw = sess.sleepHrvSourceLabel ?? store.currentDaySummary?.hrvSourceDeviceLabel ?? "Apple Watch"
-                            let srcClean = srcRaw.replacingOccurrences(of: " BLE", with: "")
-                            let isWhoop = srcClean.uppercased().contains("WHOOP")
-                            let densityLabel = isWhoop
-                                ? "\(pts.count) lecturas · cada 5 min"
-                                : "\(pts.count) lecturas"
-
-                            BevelCard(cornerRadius: 20) {
-                                VStack(alignment: .leading, spacing: 10) {
-                                    HStack(alignment: .center, spacing: 8) {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text("VFC continua durante el sueño")
-                                                .font(ImprovingFont.cardTitle(15))
-                                                .foregroundColor(BevelColors.textPrimary)
-                                            Text(densityLabel)
-                                                .font(ImprovingFont.caption(11))
-                                                .foregroundColor(BevelColors.textSecondary)
-                                        }
-                                        Spacer()
-                                        HStack(spacing: 4) {
-                                            Image(systemName: isWhoop ? "waveform.path.ecg" : "applewatch")
-                                                .font(.system(size: 10, weight: .bold))
-                                            Text(srcClean)
-                                                .font(ImprovingFont.microLabel(10))
-                                        }
-                                        .foregroundColor(isWhoop ? BevelColors.emeraldEnd : BevelColors.skyBlue)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
-                                        .background(Capsule().fill(isWhoop ? BevelColors.greenSoftBg : BevelColors.cardSubtle))
-                                    }
-
-                                    if let lockStatus = store.morningLockDisplayStatus {
-                                        HStack(spacing: 5) {
-                                            Image(systemName: lockStatus.isFinal ? "lock.fill" : "clock.arrow.circlepath")
-                                                .font(.system(size: 9.5, weight: .bold))
-                                                .foregroundColor(lockStatus.isFinal ? BevelColors.emeraldEnd : BevelColors.amberStart)
-                                            Text(lockStatus.summary)
-                                                .font(ImprovingFont.microLabel(10))
-                                                .foregroundColor(lockStatus.isFinal ? BevelColors.emeraldEnd : BevelColors.amberStart)
-                                        }
-                                    }
-
-                                    let swsSpans: [ClosedRange<Int64>] = store.hrvCalculationMethod == .whoop
-                                        ? sess.stages.filter { $0.stage == .deep && $0.endEpochSec > $0.startEpochSec }.map { $0.startEpochSec...$0.endEpochSec }
-                                        : []
-                                    let refHrvVal: Double? = store.dataAvailability.hasHrvData ? store.hrvMs : nil
-                                    OvernightVitalChart(
-                                        tab: .vfc,
-                                        samples: pts,
-                                        referenceLineValue: refHrvVal,
-                                        referenceLineLabel: refHrvVal.map { String(format: "VFC %@ (%.1f ms)", locale: Locale(identifier: "es_ES"), store.hrvCalculationMethod.displayName, $0) },
-                                        highlightSpans: swsSpans,
-                                        highlightLegendLabel: swsSpans.isEmpty ? nil : "SWS (Profundo)"
-                                    )
-
-                                    HStack(spacing: 10) {
-                                        VStack(alignment: .leading, spacing: 1) {
-                                            Text("MÍNIMA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
-                                            Text(String(format: "%.0f ms", locale: Locale(identifier: "es_ES"), minV))
-                                                .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
-                                                .foregroundColor(BevelColors.textPrimary)
-                                        }
-                                        Spacer()
-                                        VStack(alignment: .center, spacing: 1) {
-                                            Text("MEDIANA CURVA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
-                                            Text(String(format: "%.1f ms", locale: Locale(identifier: "es_ES"), medV))
-                                                .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
-                                                .foregroundColor(BevelColors.emeraldEnd)
-                                        }
-                                        Spacer()
-                                        VStack(alignment: .trailing, spacing: 1) {
-                                            Text("MÁXIMA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
-                                            Text(String(format: "%.0f ms", locale: Locale(identifier: "es_ES"), maxV))
-                                                .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
-                                                .foregroundColor(BevelColors.textPrimary)
-                                        }
-                                    }
-                                    .padding(.top, 2)
-                                }
-                                .padding(14)
-                            }
+                            OvernightContinuousHrvCard(store: store, session: sess)
                         }
 
                         // Estabilidad de VFC (CV% 7d), Detector de Falso Verde y Ventana de Pico
@@ -934,6 +849,132 @@ struct HealthMetricDetailScreen: View {
             ) {
                 aiInsight = res
             }
+        }
+    }
+}
+
+/// Collapsible, touch-interactive overnight continuous HRV card inside `HealthMetricDetailScreen` (VFC).
+private struct OvernightContinuousHrvCard: View {
+    var store: ImprovingStore
+    let session: SleepSessionDetail
+
+    @State private var isExpanded: Bool = false
+
+    var body: some View {
+        let pts = session.sleepHrvSamples
+        let vals = pts.map(\.value).sorted()
+        let minV = vals.first ?? 0
+        let maxV = vals.last ?? 0
+        let medV = vals[vals.count / 2]
+        let srcRaw = session.sleepHrvSourceLabel ?? store.currentDaySummary?.hrvSourceDeviceLabel ?? "Apple Watch"
+        let srcClean = srcRaw.replacingOccurrences(of: " BLE", with: "")
+        let isWhoop = srcClean.uppercased().contains("WHOOP")
+        let isHelio = srcClean.uppercased().contains("HELIO") || srcClean.uppercased().contains("AMAZFIT")
+        let badgeColor: Color = isWhoop ? BevelColors.emeraldEnd : BevelColors.skyBlue
+        let badgeIcon: String = (isWhoop || isHelio) ? "waveform.path.ecg" : "applewatch"
+        let densityLabel = isWhoop ? "\(pts.count) lecturas · cada 5 min" : "\(pts.count) lecturas"
+
+        BevelCard(cornerRadius: 20) {
+            VStack(alignment: .leading, spacing: isExpanded ? 12 : 0) {
+                Button {
+                    AppHaptics.selection()
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                        isExpanded.toggle()
+                    }
+                } label: {
+                    HStack(alignment: .center, spacing: 9) {
+                        Image(systemName: "waveform.path.ecg")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(Color(hex: 0x5CE1E6))
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(Color(hex: 0x5CE1E6).opacity(0.16)))
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("VFC continua durante el sueño")
+                                .font(ImprovingFont.cardTitle(15))
+                                .foregroundColor(BevelColors.textPrimary)
+                            Text(String(format: "Mediana %.1f ms · %.0f–%.0f ms · %@", locale: Locale(identifier: "es_ES"), medV, minV, maxV, densityLabel))
+                                .font(ImprovingFont.caption(11))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textSecondary)
+                                .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        HStack(spacing: 4) {
+                            Image(systemName: badgeIcon)
+                                .font(.system(size: 9.5, weight: .bold))
+                            Text(srcClean)
+                                .font(ImprovingFont.microLabel(9.5))
+                                .lineLimit(1)
+                        }
+                        .foregroundColor(badgeColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(isWhoop ? BevelColors.greenSoftBg : BevelColors.cardSubtle))
+
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(BevelColors.textMuted)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if isExpanded {
+                    Divider().background(BevelColors.divider)
+
+                    if let lockStatus = store.morningLockDisplayStatus {
+                        HStack(spacing: 5) {
+                            Image(systemName: lockStatus.isFinal ? "lock.fill" : "clock.arrow.circlepath")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundColor(lockStatus.isFinal ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                            Text(lockStatus.summary)
+                                .font(ImprovingFont.microLabel(10))
+                                .foregroundColor(lockStatus.isFinal ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                        }
+                    }
+
+                    let swsSpans: [ClosedRange<Int64>] = store.hrvCalculationMethod == .whoop
+                        ? session.stages.filter { $0.stage == .deep && $0.endEpochSec > $0.startEpochSec }.map { $0.startEpochSec...$0.endEpochSec }
+                        : []
+                    let refHrvVal: Double? = store.dataAvailability.hasHrvData ? store.hrvMs : nil
+                    OvernightVitalChart(
+                        tab: .vfc,
+                        samples: pts,
+                        referenceLineValue: refHrvVal,
+                        referenceLineLabel: refHrvVal.map { String(format: "VFC %@ (%.1f ms)", locale: Locale(identifier: "es_ES"), store.hrvCalculationMethod.displayName, $0) },
+                        highlightSpans: swsSpans,
+                        highlightLegendLabel: swsSpans.isEmpty ? nil : "SWS (Profundo)"
+                    )
+
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("MÍNIMA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
+                            Text(String(format: "%.0f ms", locale: Locale(identifier: "es_ES"), minV))
+                                .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
+                                .foregroundColor(BevelColors.textPrimary)
+                        }
+                        Spacer()
+                        VStack(alignment: .center, spacing: 1) {
+                            Text("MEDIANA CURVA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
+                            Text(String(format: "%.1f ms", locale: Locale(identifier: "es_ES"), medV))
+                                .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
+                                .foregroundColor(BevelColors.emeraldEnd)
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text("MÁXIMA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
+                            Text(String(format: "%.0f ms", locale: Locale(identifier: "es_ES"), maxV))
+                                .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
+                                .foregroundColor(BevelColors.textPrimary)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+            }
+            .padding(14)
         }
     }
 }

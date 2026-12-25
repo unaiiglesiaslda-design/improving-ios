@@ -127,6 +127,11 @@ extension ImprovingStore {
         } else if whoopHasSavedStrap && !whoopConnected && !whoopScanning {
             _ = whoopBleReader.reconnectLastStrapIfKnown(model: preferredWhoopModel)
         }
+        if helioHasSavedStrap && !helioConnected && helioTelemetry.connectionState != .scanning && helioTelemetry.connectionState != .connecting {
+            helioBleReader.connectToSavedStrapIfAvailable(allowFallbackScan: true)
+        } else if helioConnected {
+            helioBleReader.refreshBatteryIfAvailable()
+        }
         #if os(iOS)
         if healthKitAuthorized && !healthKitSyncing {
             let deltaDays = Self.computeIncrementalHealthKitDays(
@@ -209,6 +214,7 @@ extension ImprovingStore {
         whoopLiveHrBpm = nil
         helioTelemetry.liveHrBpm = nil
         whoopBleReader.setAppInBackground(true)
+        helioBleReader.setAppInBackground(true)
         drainBufferedWhoopOffloadChunks()
         if !pendingWhoopFusionDates.isEmpty {
             pendingWhoopFusionTask?.cancel()
@@ -237,11 +243,16 @@ extension ImprovingStore {
         scanAutoSyncInboxIfNeeded(force: false, showBanner: false)
         liveStrengthSession.ensureLiveActivityActiveIfRunning()
         whoopBleReader.setAppInBackground(false)
+        helioBleReader.setAppInBackground(false)
         if whoopOffloadingHistory {
             updateWhoopOffloadSystemProtection(active: true)
         }
         if !whoopConnected && !whoopScanning {
             _ = whoopBleReader.reconnectLastStrapIfKnown(model: preferredWhoopModel)
+        }
+        let activeTodayIso = isoFormatter.string(from: Date())
+        if whoopSensorCacheByDate[activeTodayIso] != nil && !whoopOffloadingHistory {
+            scheduleLiveDaytimeWhoopReconcileIfNeeded(now: Date(), forceToday: true)
         }
 
         #if os(iOS)
@@ -2346,7 +2357,7 @@ extension ImprovingStore {
                         let liveStream = Streams(
                             hr: (28...235).contains(bpm) ? [HRSample(ts: tsSec, bpm: bpm)] : []
                         )
-                        _ = DualSensorFusionEngine.ingestStreamsIntoCache(
+                        let touchedLive = DualSensorFusionEngine.ingestStreamsIntoCache(
                             liveStream,
                             family: family,
                             cache: &self.whoopSensorCacheByDate,
@@ -2355,6 +2366,9 @@ extension ImprovingStore {
                         if !self.hasImportedOrPairedRealData {
                             self.hasImportedOrPairedRealData = true
                             self.clearPreviewSeededArtifactsOnRealData()
+                        }
+                        if !touchedLive.isEmpty {
+                            self.scheduleLiveDaytimeWhoopReconcileIfNeeded(now: now)
                         }
                     }
                     // Track live HR pulse in memory (`liveBleTelemetry.liveHrBpm`) without overwriting
@@ -2425,12 +2439,15 @@ extension ImprovingStore {
                             )
                         }
                         if !streams.hr.isEmpty || !streams.skinTemp.isEmpty || !streams.gravity.isEmpty || !streams.steps.isEmpty {
-                            _ = DualSensorFusionEngine.ingestStreamsIntoCache(
+                            let touchedFrame = DualSensorFusionEngine.ingestStreamsIntoCache(
                                 Streams(hr: streams.hr, skinTemp: streams.skinTemp, gravity: streams.gravity, steps: streams.steps),
                                 family: family,
                                 cache: &self.whoopSensorCacheByDate,
                                 isHistoricalOffload: false
                             )
+                            if !touchedFrame.isEmpty {
+                                self.scheduleLiveDaytimeWhoopReconcileIfNeeded(now: Date(timeIntervalSince1970: nowTs))
+                            }
                         }
                     }
                 case .rawImu(let batch, _):
@@ -2879,6 +2896,22 @@ extension ImprovingStore {
         reconcileAllHistoryFromRawLayers(triggerNapNotifications: true, persist: false)
     }
 
+    /// Throttled live daytime Dual-Mode fusion pass so continuous WHOOP BLE HR / motion / steps
+    /// update today's Effort %, Stress timeline, and Body Battery throughout the day without waiting for a historical offload or workout!
+    func scheduleLiveDaytimeWhoopReconcileIfNeeded(now: Date = Date(), forceToday: Bool = false) {
+        guard customPersistenceURL == nil else { return }
+        guard !whoopOffloadingHistory, !liveStrengthSession.isSessionActive else { return }
+        #if os(iOS)
+        guard UIApplication.shared.applicationState == .active else { return }
+        #endif
+        let todayIso = isoFormatter.string(from: now)
+        let curStrain = realHistory[todayIso]?.strainPct ?? 0
+        let minInterval: TimeInterval = forceToday ? 15.0 : (curStrain == 0 ? 25.0 : 90.0)
+        guard now.timeIntervalSince(lastLiveWhoopReconcileAt) >= minInterval else { return }
+        lastLiveWhoopReconcileAt = now
+        runOffMainWhoopFusionAndPersist(forDates: [todayIso], announceCompletion: false)
+    }
+
     // MARK: - Amazfit Helio Strap Standard BLE (0x180D / 0x180F / 0x180A)
 
     func bindHelioBle() {
@@ -2895,6 +2928,8 @@ extension ImprovingStore {
             if !isNowConnected {
                 self.helioTelemetry.liveHrBpm = nil
                 self.helioTelemetry.skinContactLost = false
+                self.helioTelemetry.isHrNotifying = false
+                self.helioTelemetry.hrServiceMissing = false
             }
         }
 
@@ -2914,14 +2949,19 @@ extension ImprovingStore {
                 }
                 self.helioTelemetry.packetsReceived += 1
                 self.helioTelemetry.lastLiveHrEpoch = ts.timeIntervalSince1970
+                if !self.hasImportedOrPairedRealData {
+                    self.hasImportedOrPairedRealData = true
+                    self.clearPreviewSeededArtifactsOnRealData()
+                }
 
                 if !self.whoopConnected {
                     if self.liveStrengthSession.isSessionActive {
-                        self.liveStrengthSession.updateLiveHeartRate(bpm, zoneOverride: nil)
+                        self.liveStrengthSession.ingestExternalLiveHr(bpm)
                     }
                     if self.liveBiofeedback.cardioActive {
                         self.ingestLiveHrIntoCardioCoach(bpm, now: ts)
                     }
+                    self.foldLiveHelioHrIntoTodayIfNeeded(bpm: bpm, timestamp: ts)
                 }
             } else if self.helioTelemetry.liveHrBpm != nil {
                 self.helioTelemetry.liveHrBpm = nil
@@ -2932,7 +2972,9 @@ extension ImprovingStore {
         }
 
         helioBleReader.onBatteryPercent = { [weak self] pct in
-            self?.helioTelemetry.batteryPercent = pct
+            if self?.helioTelemetry.batteryPercent != pct {
+                self?.helioTelemetry.batteryPercent = pct
+            }
         }
 
         helioBleReader.onHardwareMetadata = { [weak self] model, fw, hw, mfg in
@@ -2943,13 +2985,72 @@ extension ImprovingStore {
             self.helioTelemetry.manufacturerName = mfg
         }
 
+        helioBleReader.onHrServiceMissing = { [weak self] missing in
+            if self?.helioTelemetry.hrServiceMissing != missing {
+                self?.helioTelemetry.hrServiceMissing = missing
+            }
+        }
+
+        helioBleReader.onHrNotifyingChanged = { [weak self] notifying in
+            if self?.helioTelemetry.isHrNotifying != notifying {
+                self?.helioTelemetry.isHrNotifying = notifying
+            }
+        }
+
+        helioBleReader.onDisconnectReason = { [weak self] reason in
+            if self?.helioTelemetry.lastDisconnectReason != reason {
+                self?.helioTelemetry.lastDisconnectReason = reason
+            }
+        }
+
         helioBleReader.onLog = { [weak self] text in
             self?.appendHelioBleLog(text)
         }
 
+        helioBleReader.syncCurrentStateToCallbacks()
+
         if customPersistenceURL == nil && helioBleReader.hasSavedStrap {
-            helioBleReader.connectToSavedStrapIfAvailable()
+            helioBleReader.connectToSavedStrapIfAvailable(allowFallbackScan: true)
         }
+    }
+
+    /// Folds live Helio Strap BLE heart rate into today's 5-min intraday HR layer (at most once per 60s)
+    /// strictly when WHOOP isn't connected and Apple Watch hasn't already written a newer reading for that bin,
+    /// keeping live Stress, Energy, and HR Zones responsive even before Zepp syncs to Apple Health!
+    private func foldLiveHelioHrIntoTodayIfNeeded(bpm: Int, timestamp: Date) {
+        guard customPersistenceURL == nil else { return }
+        guard !liveStrengthSession.isSessionActive else { return }
+        guard timestamp.timeIntervalSince(lastLiveHelioIntradayFoldAt) >= 60.0 else { return }
+        lastLiveHelioIntradayFoldAt = timestamp
+
+        let cal = Calendar.current
+        let todayIso = isoFormatter.string(from: timestamp)
+        let comps = cal.dateComponents([.hour, .minute], from: timestamp)
+        let minuteOfDay = ((comps.hour ?? 0) * 60 + (comps.minute ?? 0)) / 5 * 5
+        let epochSec = Int64(timestamp.timeIntervalSince1970)
+
+        var rawDay = watchRawByDate[todayIso] ?? WatchRawDaySnapshot(
+            dateIso: todayIso,
+            capturedAtEpoch: timestamp.timeIntervalSince1970,
+            primaryWearableSourceLabel: "Amazfit Helio Strap"
+        )
+        // Do not overwrite an Apple Watch HR reading in the exact same 5-min bucket
+        let hasFreshWatchSignal = (rawDay.latestWatchWearEpoch ?? 0) >= timestamp.timeIntervalSince1970 - 300.0
+        if hasFreshWatchSignal, rawDay.intradayHr5m.contains(where: { $0.minuteOfDay == minuteOfDay }) {
+            return
+        }
+
+        var byMin = Dictionary(uniqueKeysWithValues: rawDay.intradayHr5m.map { ($0.minuteOfDay, $0) })
+        let pt = TimedBiometricPoint(minuteOfDay: minuteOfDay, value: Double(bpm), epochSec: epochSec)
+        byMin[minuteOfDay] = pt
+        rawDay.intradayHr5m = byMin.keys.sorted().compactMap { byMin[$0] }
+        rawDay.liveHrBpm = bpm
+        rawDay.latestHelioHealthKitEpoch = max(rawDay.latestHelioHealthKitEpoch ?? 0, timestamp.timeIntervalSince1970)
+        if rawDay.latestWatchWearEpoch == nil {
+            rawDay.primaryWearableSourceLabel = "Amazfit Helio Strap"
+        }
+        watchRawByDate[todayIso] = rawDay
+        reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: false)
     }
 
     func scanForHelioStrap() {
@@ -2958,6 +3059,10 @@ extension ImprovingStore {
 
     func stopHelioScan() {
         helioBleReader.stopScanning()
+    }
+
+    func reconnectHelioStrap() {
+        helioBleReader.manualReconnectSavedStrap()
     }
 
     func connectHelioStrap(id: UUID) {
@@ -2972,6 +3077,9 @@ extension ImprovingStore {
         helioBleReader.forgetSavedStrap()
         helioTelemetry.batteryPercent = nil
         helioTelemetry.liveHrBpm = nil
+        helioTelemetry.hrServiceMissing = false
+        helioTelemetry.isHrNotifying = false
+        helioTelemetry.lastDisconnectReason = nil
         helioTelemetry.deviceName = "Amazfit Helio Strap"
     }
 

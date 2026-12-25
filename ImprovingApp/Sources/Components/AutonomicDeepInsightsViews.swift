@@ -6,125 +6,154 @@ struct NocturnalHrMorphologyCard: View {
     var store: ImprovingStore
     var backgroundColor: Color? = nil
 
+    @State private var isExpanded: Bool = false
+
     private var mentalViolet: Color { Color(hex: 0x8B7BFF) }
 
     var body: some View {
         let report = store.nocturnalHrMorphology(for: store.selectedDateIso)
 
         BevelCard(cornerRadius: 20, backgroundColor: backgroundColor ?? BevelColors.card) {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .center, spacing: 8) {
-                    Image(systemName: "waveform.path.ecg")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundColor(BevelColors.periwinkleStart)
-                        .frame(width: 30, height: 30)
-                        .background(Circle().fill(BevelColors.periwinkleStart.opacity(0.16)))
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Curva nocturna de FC")
-                            .font(ImprovingFont.cardTitle(15.5))
-                            .foregroundColor(BevelColors.textPrimary)
-                        Text(report != nil ? "Morfología y sueño verdaderamente restaurador" : "Análisis de descenso cardíaco nocturno")
-                            .font(ImprovingFont.caption(11.5))
-                            .foregroundColor(BevelColors.textSecondary)
+            VStack(alignment: .leading, spacing: isExpanded ? 14 : 0) {
+                Button {
+                    AppHaptics.selection()
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                        isExpanded.toggle()
                     }
+                } label: {
+                    HStack(alignment: .center, spacing: 9) {
+                        Image(systemName: "waveform.path.ecg")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(BevelColors.periwinkleStart)
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(BevelColors.periwinkleStart.opacity(0.16)))
 
-                    Spacer(minLength: 4)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Curva nocturna de FC")
+                                .font(ImprovingFont.cardTitle(15.5))
+                                .foregroundColor(BevelColors.textPrimary)
+                            if let r = report {
+                                let dipPiece = r.dipPct.map { String(format: " · Dip %.1f%%", locale: Locale(identifier: "es_ES"), $0) } ?? ""
+                                Text("Restaurador \(r.restorativePct)% · Mín \(Int(r.nadirHrBpm.rounded())) ppm\(dipPiece)")
+                                    .font(ImprovingFont.caption(11.5))
+                                    .monospacedDigit()
+                                    .foregroundColor(BevelColors.textSecondary)
+                                    .lineLimit(1)
+                            } else {
+                                Text("Análisis de descenso cardíaco nocturno")
+                                    .font(ImprovingFont.caption(11.5))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                    .lineLimit(1)
+                            }
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if let r = report {
+                            HStack(spacing: 4) {
+                                Image(systemName: r.pattern.icon)
+                                    .font(.system(size: 10, weight: .bold))
+                                Text(r.pattern.title)
+                                    .font(ImprovingFont.microLabel(9.5))
+                            }
+                            .foregroundColor(Color(hex: r.pattern.accentHex))
+                            .padding(.horizontal, 8.5)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(Color(hex: r.pattern.accentHex).opacity(0.15)))
+                        }
+
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(BevelColors.textMuted)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if isExpanded {
+                    Divider().background(BevelColors.divider)
 
                     if let r = report {
-                        HStack(spacing: 4) {
-                            Image(systemName: r.pattern.icon)
-                                .font(.system(size: 10, weight: .bold))
-                            Text(r.pattern.title)
-                                .font(ImprovingFont.microLabel(9.5))
+                        // Touch-interactive nocturnal HR curve with restorative zone band, nadir pin & silent arousal markers
+                        NocturnalHrCurveCanvas(report: r)
+                            .frame(height: 158)
+
+                        // 2x2 KPI grid (100% real measured metrics)
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                            nocturnalKpiCell(
+                                label: "Sueño restaurador",
+                                value: r.restorativeFormatted,
+                                detail: "\(r.restorativePct)% del tiempo dormido",
+                                accent: r.restorativePct >= 65 ? BevelColors.greenPrimary : (r.restorativePct >= 45 ? BevelColors.amberStart : BevelColors.coralHigh)
+                            )
+
+                            nocturnalKpiCell(
+                                label: "Dip nocturno",
+                                value: r.dipPct.map { String(format: "%.1f%%", locale: Locale(identifier: "es_ES"), $0) } ?? "--",
+                                detail: r.dipClass?.shortBadge ?? "Requiere FC diurna",
+                                accent: r.dipClass.map { Color(hex: $0.accentHex) } ?? BevelColors.textMuted
+                            )
+
+                            nocturnalKpiCell(
+                                label: "Tiempo al mínimo",
+                                value: r.minutesToNadirFormatted,
+                                detail: "\(Int(r.nadirHrBpm.rounded())) ppm a las \(r.nadirTimeLabel) (\(Int((r.nadirFractionOfNight * 100).rounded()))%)",
+                                accent: BevelColors.skyBlue
+                            )
+
+                            nocturnalKpiCell(
+                                label: "Micro-despertares",
+                                value: "\(r.silentArousalsCount)",
+                                detail: r.silentArousalsCount == 0
+                                    ? "Sin picos autonómicos ocultos"
+                                    : (r.hasHighDensitySampling ? "Picos ocultos (5 min)" : "Picos detectados"),
+                                accent: r.silentArousalsCount <= 1 ? BevelColors.greenPrimary : (r.silentArousalsCount <= 3 ? BevelColors.amberStart : BevelColors.coralHigh)
+                            )
                         }
-                        .foregroundColor(Color(hex: r.pattern.accentHex))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4.5)
-                        .background(Capsule().fill(Color(hex: r.pattern.accentHex).opacity(0.15)))
-                    }
-                }
 
-                if let r = report {
-                    // Nocturnal HR curve with restorative zone band, nadir pin & silent arousal markers
-                    NocturnalHrCurveCanvas(report: r)
-                        .frame(height: 126)
+                        // Concise honest takeaway grounded in real curve morphology
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(r.pattern.shortHint)
+                                .font(ImprovingFont.caption(12))
+                                .foregroundColor(BevelColors.textPrimary.opacity(0.9))
+                                .fixedSize(horizontal: false, vertical: true)
 
-                    // 2x2 KPI grid (100% real measured metrics)
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                        nocturnalKpiCell(
-                            label: "Sueño restaurador",
-                            value: r.restorativeFormatted,
-                            detail: "\(r.restorativePct)% del tiempo dormido",
-                            accent: r.restorativePct >= 65 ? BevelColors.greenPrimary : (r.restorativePct >= 45 ? BevelColors.amberStart : BevelColors.coralHigh)
-                        )
-
-                        nocturnalKpiCell(
-                            label: "Dip nocturno",
-                            value: r.dipPct.map { String(format: "%.1f%%", locale: Locale(identifier: "es_ES"), $0) } ?? "--",
-                            detail: r.dipClass?.shortBadge ?? "Requiere FC diurna",
-                            accent: r.dipClass.map { Color(hex: $0.accentHex) } ?? BevelColors.textMuted
-                        )
-
-                        nocturnalKpiCell(
-                            label: "Tiempo al mínimo",
-                            value: r.minutesToNadirFormatted,
-                            detail: "\(Int(r.nadirHrBpm.rounded())) ppm a las \(r.nadirTimeLabel) (\(Int((r.nadirFractionOfNight * 100).rounded()))%)",
-                            accent: BevelColors.skyBlue
-                        )
-
-                        nocturnalKpiCell(
-                            label: "Micro-despertares",
-                            value: "\(r.silentArousalsCount)",
-                            detail: r.silentArousalsCount == 0
-                                ? "Sin picos autonómicos ocultos"
-                                : (r.hasHighDensitySampling ? "Picos ocultos (5 min)" : "Picos detectados"),
-                            accent: r.silentArousalsCount <= 1 ? BevelColors.greenPrimary : (r.silentArousalsCount <= 3 ? BevelColors.amberStart : BevelColors.coralHigh)
-                        )
-                    }
-
-                    // Concise honest takeaway grounded in real curve morphology
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(r.pattern.shortHint)
-                            .font(ImprovingFont.caption(12))
-                            .foregroundColor(BevelColors.textPrimary.opacity(0.9))
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        if r.delayedRecoveryMinutes >= 75 {
-                            let dh = r.delayedRecoveryMinutes / 60
-                            let dm = r.delayedRecoveryMinutes % 60
-                            let dTxt = dh > 0 ? "\(dh)h \(String(format: "%02d", dm))m" : "\(dm) min"
-                            Text("Tu pulso tardó \(dTxt) en bajar a tu zona restauradora (≤ \(Int(r.restorativeThresholdBpm.rounded())) ppm). Fuente: \(r.sourceLabel).")
-                                .font(ImprovingFont.caption(11))
+                            if r.delayedRecoveryMinutes >= 75 {
+                                let dh = r.delayedRecoveryMinutes / 60
+                                let dm = r.delayedRecoveryMinutes % 60
+                                let dTxt = dh > 0 ? "\(dh)h \(String(format: "%02d", dm))m" : "\(dm) min"
+                                Text("Tu pulso tardó \(dTxt) en bajar a tu zona restauradora (≤ \(Int(r.restorativeThresholdBpm.rounded())) ppm). Fuente: \(r.sourceLabel).")
+                                    .font(ImprovingFont.caption(11))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            } else {
+                                let riseTxt = r.preWakeRiseBpm >= 1.5
+                                    ? String(format: " · Subida pre-despertar +%.0f ppm", locale: Locale(identifier: "es_ES"), r.preWakeRiseBpm)
+                                    : ""
+                                Text("Zona restauradora ≤ \(Int(r.restorativeThresholdBpm.rounded())) ppm\(riseTxt) · Fuente: \(r.sourceLabel).")
+                                    .font(ImprovingFont.caption(11))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(11)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.cardSubtle))
+                    } else {
+                        HStack(alignment: .top, spacing: 9) {
+                            Image(systemName: "moon.zzz")
+                                .font(.system(size: 14))
+                                .foregroundColor(BevelColors.textMuted)
+                                .padding(.top, 1)
+                            Text("Se necesitan al menos 6 lecturas reales de FC durante el sueño (mín. 90 min) para calcular el Dip %, la morfología de la curva y las horas restauradoras.")
+                                .font(ImprovingFont.caption(12))
                                 .foregroundColor(BevelColors.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
-                        } else {
-                            let riseTxt = r.preWakeRiseBpm >= 1.5
-                                ? String(format: " · Subida pre-despertar +%.0f ppm", locale: Locale(identifier: "es_ES"), r.preWakeRiseBpm)
-                                : ""
-                            Text("Zona restauradora ≤ \(Int(r.restorativeThresholdBpm.rounded())) ppm\(riseTxt) · Fuente: \(r.sourceLabel).")
-                                .font(ImprovingFont.caption(11))
-                                .foregroundColor(BevelColors.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
                         }
+                        .padding(11)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.cardSubtle))
                     }
-                    .padding(11)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.cardSubtle))
-                } else {
-                    HStack(alignment: .top, spacing: 9) {
-                        Image(systemName: "moon.zzz")
-                            .font(.system(size: 14))
-                            .foregroundColor(BevelColors.textMuted)
-                            .padding(.top, 1)
-                        Text("Se necesitan al menos 6 lecturas reales de FC durante el sueño (mín. 90 min) para calcular el Dip %, la morfología de la curva y las horas restauradoras.")
-                            .font(ImprovingFont.caption(12))
-                            .foregroundColor(BevelColors.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(11)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.cardSubtle))
                 }
             }
             .padding(16)
@@ -158,6 +187,8 @@ struct NocturnalHrMorphologyCard: View {
 private struct NocturnalHrCurveCanvas: View {
     let report: NocturnalHrMorphologyReport
 
+    @State private var selectedIdx: Int? = nil
+
     var body: some View {
         let pts = report.points
         let minHrRaw = min(pts.map(\.hrBpm).min() ?? 45, report.restorativeThresholdBpm)
@@ -166,11 +197,70 @@ private struct NocturnalHrCurveCanvas: View {
         let maxHr = ceil(maxHrRaw + 4)
         let hrSpan = max(maxHr - minHr, 10)
         let maxElapsed = max(pts.last?.elapsedMinutes ?? 1, 1)
+        let activeIdx: Int? = selectedIdx.flatMap { pts.indices.contains($0) ? $0 : nil }
 
-        VStack(spacing: 4) {
+        VStack(spacing: 6) {
+            // Live scrub inspection readout (replaces static hint while touching the curve)
+            if let sel = activeIdx {
+                let p = pts[sel]
+                let timeStr = AutonomicDeepInsightsEngine.formatMinute(p.minuteOfDay)
+                let bpmInt = Int(p.hrBpm.rounded())
+                let deltaVsThresh = Int((p.hrBpm - report.restorativeThresholdBpm).rounded())
+                let statusText: String = p.isSilentArousal
+                    ? "Micro-despertar"
+                    : (p.isRestorative ? "Restauradora" : "Sobre umbral")
+                let statusColor: Color = p.isSilentArousal
+                    ? BevelColors.coralHigh
+                    : (p.isRestorative ? BevelColors.greenPrimary : BevelColors.periwinkleStart)
+
+                HStack(spacing: 8) {
+                    Text(timeStr)
+                        .font(ImprovingFont.caption(11.5))
+                        .fontWeight(.bold)
+                        .monospacedDigit()
+                        .foregroundColor(BevelColors.textPrimary)
+                    Text("\(bpmInt) ppm")
+                        .font(ImprovingFont.cardTitle(13))
+                        .monospacedDigit()
+                        .foregroundColor(statusColor)
+                    Text(deltaVsThresh == 0 ? "en umbral" : String(format: "%+d ppm", deltaVsThresh))
+                        .font(ImprovingFont.microLabel(9.5))
+                        .monospacedDigit()
+                        .foregroundColor(BevelColors.textSecondary)
+                    Spacer(minLength: 4)
+                    Text(statusText)
+                        .font(ImprovingFont.microLabel(9))
+                        .foregroundColor(statusColor)
+                        .padding(.horizontal, 7.5)
+                        .padding(.vertical, 2.5)
+                        .background(Capsule().fill(statusColor.opacity(0.16)))
+                    Button {
+                        selectedIdx = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundColor(BevelColors.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.cardSubtle))
+            } else {
+                HStack(spacing: 5) {
+                    Image(systemName: "hand.draw")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(BevelColors.periwinkleStart)
+                    Text("Toca o desliza sobre la curva para explorar cada lectura")
+                        .font(ImprovingFont.microLabel(9.5))
+                        .foregroundColor(BevelColors.textMuted)
+                    Spacer()
+                }
+            }
+
             GeometryReader { geo in
-                let w = geo.size.width
-                let h = geo.size.height
+                let w = max(geo.size.width, 1)
+                let h = max(geo.size.height, 1)
                 let padTop: CGFloat = 14
                 let padBot: CGFloat = 8
                 let plotH = max(h - padTop - padBot, 20)
@@ -184,7 +274,7 @@ private struct NocturnalHrCurveCanvas: View {
                 }
                 let threshY = yFor(report.restorativeThresholdBpm)
 
-                ZStack {
+                ZStack(alignment: .topLeading) {
                     Canvas { ctx, _ in
                         // Restorative zone shaded band below threshold
                         let restRect = CGRect(x: 0, y: threshY, width: w, height: max(0, h - padBot - threshY))
@@ -251,6 +341,30 @@ private struct NocturnalHrCurveCanvas: View {
                         ctx.fill(Path(ellipseIn: halo), with: .color(BevelColors.greenPrimary.opacity(0.28)))
                         let core = CGRect(x: nadirX - 3.8, y: nadirY - 3.8, width: 7.6, height: 7.6)
                         ctx.fill(Path(ellipseIn: core), with: .color(BevelColors.greenPrimary))
+
+                        // Active scrub crosshair & illuminated indicator dot
+                        if let sel = activeIdx {
+                            let sp = pts[sel]
+                            let sx = xFor(sp.elapsedMinutes)
+                            let sy = yFor(sp.hrBpm)
+                            let accentCol: Color = sp.isSilentArousal
+                                ? BevelColors.coralHigh
+                                : (sp.isRestorative ? BevelColors.greenPrimary : BevelColors.periwinkleStart)
+
+                            var vLine = Path()
+                            vLine.move(to: CGPoint(x: sx, y: padTop * 0.5))
+                            vLine.addLine(to: CGPoint(x: sx, y: h - padBot))
+                            ctx.stroke(
+                                vLine,
+                                with: .color(BevelColors.textPrimary.opacity(0.45)),
+                                style: StrokeStyle(lineWidth: 1.2, dash: [3.5, 3.5])
+                            )
+                            let glowRect = CGRect(x: sx - 8.5, y: sy - 8.5, width: 17, height: 17)
+                            ctx.fill(Path(ellipseIn: glowRect), with: .color(accentCol.opacity(0.28)))
+                            let dotRect = CGRect(x: sx - 4.8, y: sy - 4.8, width: 9.6, height: 9.6)
+                            ctx.fill(Path(ellipseIn: dotRect), with: .color(BevelColors.card))
+                            ctx.stroke(Path(ellipseIn: dotRect), with: .color(accentCol), lineWidth: 2.3)
+                        }
                     }
 
                     // Top-left & top-right scale annotations
@@ -260,15 +374,17 @@ private struct NocturnalHrCurveCanvas: View {
                                 .font(ImprovingFont.microLabel(9))
                                 .foregroundColor(BevelColors.textMuted)
                             Spacer()
-                            HStack(spacing: 4) {
-                                Circle().fill(BevelColors.greenPrimary).frame(width: 6, height: 6)
-                                Text("Mín \(Int(report.nadirHrBpm.rounded())) ppm · \(report.nadirTimeLabel)")
-                                    .font(ImprovingFont.microLabel(9.5))
-                                    .foregroundColor(BevelColors.greenPrimary)
+                            if activeIdx == nil {
+                                HStack(spacing: 4) {
+                                    Circle().fill(BevelColors.greenPrimary).frame(width: 6, height: 6)
+                                    Text("Mín \(Int(report.nadirHrBpm.rounded())) ppm · \(report.nadirTimeLabel)")
+                                        .font(ImprovingFont.microLabel(9.5))
+                                        .foregroundColor(BevelColors.greenPrimary)
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .background(Capsule().fill(BevelColors.greenSoftBg))
                             }
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2.5)
-                            .background(Capsule().fill(BevelColors.greenSoftBg))
                         }
                         Spacer()
                         HStack {
@@ -283,7 +399,27 @@ private struct NocturnalHrCurveCanvas: View {
                     }
                     .padding(.horizontal, 4)
                     .padding(.vertical, 2)
+                    .allowsHitTesting(false)
                 }
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            guard !pts.isEmpty else { return }
+                            let dx = abs(value.translation.width)
+                            let dy = abs(value.translation.height)
+                            let isTapLike = dx < 8 && dy < 8
+                            let isHorizontalScrub = dx >= dy * 0.65
+                            guard isTapLike || isHorizontalScrub else { return }
+                            let tx = min(max(value.location.x, 0), w)
+                            if let nearest = pts.indices.min(by: { abs(xFor(pts[$0].elapsedMinutes) - tx) < abs(xFor(pts[$1].elapsedMinutes) - tx) }) {
+                                if selectedIdx != nearest {
+                                    UISelectionFeedbackGenerator().selectionChanged()
+                                    selectedIdx = nearest
+                                }
+                            }
+                        }
+                )
             }
 
             HStack {
@@ -297,6 +433,9 @@ private struct NocturnalHrCurveCanvas: View {
             .font(ImprovingFont.microLabel(9.5))
             .monospacedDigit()
             .foregroundColor(BevelColors.textMuted)
+        }
+        .onChange(of: report.points) { _, _ in
+            selectedIdx = nil
         }
     }
 }
@@ -1313,198 +1452,196 @@ private struct MentalPhysicalTimelineChart: View {
 struct HrvStabilityAndPeakCard: View {
     var store: ImprovingStore
 
+    @State private var isExpanded: Bool = false
+
     var body: some View {
         let report = store.hrvStabilityAndPeak(for: store.selectedDateIso)
         let stateColor = Color(hex: report.readinessState.accentHex)
 
         BevelCard(cornerRadius: 20) {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .center, spacing: 8) {
-                    Image(systemName: report.isPossibleParasympatheticSaturation
-                          ? "exclamationmark.triangle.fill"
-                          : (report.isPeakSupercompensationWindow ? "bolt.circle.fill" : "waveform.path.ecg"))
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundColor(stateColor)
-                        .frame(width: 30, height: 30)
-                        .background(Circle().fill(stateColor.opacity(0.16)))
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Estabilidad de VFC (CV% 7 d)")
-                            .font(ImprovingFont.cardTitle(15.5))
-                            .foregroundColor(BevelColors.textPrimary)
-                        Text("Adaptación autonómica, falso verde y ventana de pico")
-                            .font(ImprovingFont.caption(11))
-                            .foregroundColor(BevelColors.textSecondary)
+            VStack(alignment: .leading, spacing: isExpanded ? 14 : 0) {
+                Button {
+                    AppHaptics.selection()
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                        isExpanded.toggle()
                     }
+                } label: {
+                    HStack(alignment: .center, spacing: 9) {
+                        Image(systemName: report.isPossibleParasympatheticSaturation
+                              ? "exclamationmark.triangle.fill"
+                              : (report.isPeakSupercompensationWindow ? "bolt.circle.fill" : "waveform.path.ecg"))
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(stateColor)
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(stateColor.opacity(0.16)))
 
-                    Spacer(minLength: 4)
-
-                    Text(report.readinessState.title)
-                        .font(ImprovingFont.microLabel(9.5))
-                        .foregroundColor(stateColor)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4.5)
-                        .background(Capsule().fill(stateColor.opacity(0.15)))
-                }
-
-                if report.hasEnoughDataForCv, let cv = report.lnHrvCvPct7d, let band = report.stabilityBand {
-                    // Prominent False-Green or Peak Window Callout
-                    if report.isPossibleParasympatheticSaturation || report.isPeakSupercompensationWindow {
-                        HStack(alignment: .top, spacing: 9) {
-                            Image(systemName: report.isPossibleParasympatheticSaturation ? "exclamationmark.shield.fill" : "sparkles")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundColor(stateColor)
-                                .padding(.top, 1)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(report.headline)
-                                    .font(ImprovingFont.cardTitle(13.5))
-                                    .foregroundColor(stateColor)
-                                Text(report.detailMessage)
-                                    .font(ImprovingFont.caption(12))
-                                    .foregroundColor(BevelColors.textPrimary.opacity(0.92))
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(stateColor.opacity(0.13)))
-                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(stateColor.opacity(0.35), lineWidth: 0.9))
-                    }
-
-                    // 3 Key Real Metrics Row
-                    HStack(spacing: 10) {
-                        metricChip(
-                            label: "CV% 7d (ln)",
-                            value: String(format: "%.1f%%", locale: Locale(identifier: "es_ES"), cv),
-                            sub: band.title,
-                            color: Color(hex: band.accentHex)
-                        )
-                        metricChip(
-                            label: "Z-Score 30d",
-                            value: report.todayLnZScore.map { String(format: "%+.1f σ", locale: Locale(identifier: "es_ES"), $0) } ?? "--",
-                            sub: report.todayHrvMs.map { "Hoy \(Int($0.rounded())) ms" } ?? "Sin hoy",
-                            color: BevelColors.textPrimary
-                        )
-                        metricChip(
-                            label: "Media 7d / 30d",
-                            value: {
-                                let m7 = report.rawMean7dMs.map { "\(Int($0.rounded()))" } ?? "--"
-                                let m30 = report.rawMean30dMs.map { "\(Int($0.rounded()))" } ?? "--"
-                                return "\(m7) / \(m30)"
-                            }(),
-                            sub: "\(report.validDays7d) noches reales",
-                            color: BevelColors.skyBlue
-                        )
-                    }
-
-                    // CV% Stability Spectrum Bar (0% ... 15%)
-                    VStack(alignment: .leading, spacing: 5) {
-                        GeometryReader { geo in
-                            let w = max(geo.size.width, 1)
-                            let clamped = min(max(cv / 15.0, 0.02), 0.98)
-                            ZStack(alignment: .leading) {
-                                HStack(spacing: 2) {
-                                    RoundedRectangle(cornerRadius: 3).fill(BevelColors.greenPrimary).frame(width: w * (5.0 / 15.0))
-                                    RoundedRectangle(cornerRadius: 3).fill(BevelColors.skyBlue).frame(width: w * (3.0 / 15.0))
-                                    RoundedRectangle(cornerRadius: 3).fill(BevelColors.amberStart).frame(width: w * (3.5 / 15.0))
-                                    RoundedRectangle(cornerRadius: 3).fill(BevelColors.coralHigh).frame(maxWidth: .infinity)
-                                }
-                                .frame(height: 6)
-
-                                Circle()
-                                    .fill(Color.white)
-                                    .frame(width: 12, height: 12)
-                                    .overlay(Circle().strokeBorder(Color(hex: band.accentHex), lineWidth: 2.5))
-                                    .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
-                                    .offset(x: max(0, min(w - 12, w * CGFloat(clamped) - 6)))
-                            }
-                        }
-                        .frame(height: 14)
-
-                        HStack {
-                            Text("0% Muy estable")
-                            Spacer()
-                            Text("5–8% Normal")
-                            Spacer()
-                            Text(">11% Inestable")
-                        }
-                        .font(ImprovingFont.microLabel(9))
-                        .foregroundColor(BevelColors.textMuted)
-                    }
-
-                    // 7-day Real HRV Consistency Bars
-                    if report.points7d.count >= 4 {
-                        let maxV = max(report.points7d.map(\.hrvMs).max() ?? 100, 20)
-                        let meanV = report.rawMean7dMs ?? (maxV * 0.6)
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text("Consistencia diaria (últimos 7 días)")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Estabilidad de la VFC")
+                                .font(ImprovingFont.cardTitle(15.5))
+                                .foregroundColor(BevelColors.textPrimary)
+                            if report.hasEnoughDataForCv, let cv = report.lnHrvCvPct7d, let band = report.stabilityBand {
+                                let m7 = report.rawMean7dMs.map { " · Media \(Int($0.rounded())) ms" } ?? ""
+                                Text(String(format: "CV %.1f%% · %@%@", locale: Locale(identifier: "es_ES"), cv, band.title, m7))
+                                    .font(ImprovingFont.caption(11.5))
+                                    .monospacedDigit()
+                                    .foregroundColor(BevelColors.textSecondary)
+                                    .lineLimit(1)
+                            } else {
+                                Text("\(report.validDays7d)/4 noches reales · Adaptación y falso verde")
                                     .font(ImprovingFont.caption(11))
                                     .foregroundColor(BevelColors.textSecondary)
-                                Spacer()
-                                Text("Media \(Int(meanV.rounded())) ms")
-                                    .font(ImprovingFont.microLabel(9.5))
-                                    .foregroundColor(BevelColors.textMuted)
+                                    .lineLimit(1)
                             }
-                            HStack(alignment: .bottom, spacing: 6) {
-                                ForEach(report.points7d) { pt in
-                                    let frac = min(max(pt.hrvMs / maxV, 0.18), 1.0)
-                                    let barColor = abs(pt.hrvMs - meanV) / max(meanV, 1) > 0.22
-                                        ? BevelColors.amberStart
-                                        : Color(hex: band.accentHex)
-                                    VStack(spacing: 4) {
-                                        Text("\(Int(pt.hrvMs.rounded()))")
-                                            .font(ImprovingFont.microLabel(8.5))
-                                            .monospacedDigit()
-                                            .foregroundColor(BevelColors.textMuted)
-                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            .fill(barColor.opacity(0.85))
-                                            .frame(height: max(12, CGFloat(frac) * 44))
-                                        Text(pt.dayShortLabel)
-                                            .font(ImprovingFont.microLabel(9.5))
-                                            .foregroundColor(BevelColors.textSecondary)
-                                    }
-                                    .frame(maxWidth: .infinity)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Text(report.readinessState.title)
+                            .font(ImprovingFont.microLabel(9.5))
+                            .foregroundColor(stateColor)
+                            .padding(.horizontal, 8.5)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(stateColor.opacity(0.15)))
+
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(BevelColors.textMuted)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if isExpanded {
+                    Divider().background(BevelColors.divider)
+
+                    if report.hasEnoughDataForCv, let cv = report.lnHrvCvPct7d, let band = report.stabilityBand {
+                        // Prominent False-Green or Peak Window Callout
+                        if report.isPossibleParasympatheticSaturation || report.isPeakSupercompensationWindow {
+                            HStack(alignment: .top, spacing: 9) {
+                                Image(systemName: report.isPossibleParasympatheticSaturation ? "exclamationmark.shield.fill" : "sparkles")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundColor(stateColor)
+                                    .padding(.top, 1)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(report.headline)
+                                        .font(ImprovingFont.cardTitle(13.5))
+                                        .foregroundColor(stateColor)
+                                    Text(report.detailMessage)
+                                        .font(ImprovingFont.caption(12))
+                                        .foregroundColor(BevelColors.textPrimary.opacity(0.92))
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(stateColor.opacity(0.13)))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(stateColor.opacity(0.35), lineWidth: 0.9))
+                        }
+
+                        // 3 Key Real Metrics Row
+                        HStack(spacing: 10) {
+                            metricChip(
+                                label: "CV% 7d (ln)",
+                                value: String(format: "%.1f%%", locale: Locale(identifier: "es_ES"), cv),
+                                sub: band.title,
+                                color: Color(hex: band.accentHex)
+                            )
+                            metricChip(
+                                label: "Z-Score 30d",
+                                value: report.todayLnZScore.map { String(format: "%+.1f σ", locale: Locale(identifier: "es_ES"), $0) } ?? "--",
+                                sub: report.todayHrvMs.map { "Hoy \(Int($0.rounded())) ms" } ?? "Sin hoy",
+                                color: BevelColors.textPrimary
+                            )
+                            metricChip(
+                                label: "Media 7d / 30d",
+                                value: {
+                                    let m7 = report.rawMean7dMs.map { "\(Int($0.rounded()))" } ?? "--"
+                                    let m30 = report.rawMean30dMs.map { "\(Int($0.rounded()))" } ?? "--"
+                                    return "\(m7) / \(m30)"
+                                }(),
+                                sub: "\(report.validDays7d) noches reales",
+                                color: BevelColors.skyBlue
+                            )
+                        }
+
+                        // CV% Stability Spectrum Bar (0% ... 15%)
+                        VStack(alignment: .leading, spacing: 5) {
+                            GeometryReader { geo in
+                                let w = max(geo.size.width, 1)
+                                let clamped = min(max(cv / 15.0, 0.02), 0.98)
+                                ZStack(alignment: .leading) {
+                                    HStack(spacing: 2) {
+                                        RoundedRectangle(cornerRadius: 3).fill(BevelColors.greenPrimary).frame(width: w * (5.0 / 15.0))
+                                        RoundedRectangle(cornerRadius: 3).fill(BevelColors.skyBlue).frame(width: w * (3.0 / 15.0))
+                                        RoundedRectangle(cornerRadius: 3).fill(BevelColors.amberStart).frame(width: w * (3.5 / 15.0))
+                                        RoundedRectangle(cornerRadius: 3).fill(BevelColors.coralHigh).frame(maxWidth: .infinity)
+                                    }
+                                    .frame(height: 6)
+
+                                    Circle()
+                                        .fill(Color.white)
+                                        .frame(width: 12, height: 12)
+                                        .overlay(Circle().strokeBorder(Color(hex: band.accentHex), lineWidth: 2.5))
+                                        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                                        .offset(x: max(0, min(w - 12, w * CGFloat(clamped) - 6)))
+                                }
+                            }
+                            .frame(height: 14)
+
+                            HStack {
+                                Text("0% Muy estable")
+                                Spacer()
+                                Text("5–8% Normal")
+                                Spacer()
+                                Text(">11% Inestable")
+                            }
+                            .font(ImprovingFont.microLabel(9))
+                            .foregroundColor(BevelColors.textMuted)
+                        }
+
+                        // Touch-interactive 7-day Real HRV Consistency Chart
+                        if report.points7d.count >= 4 {
+                            HrvStabilitySevenDayChart(
+                                points: report.points7d,
+                                meanMs: report.rawMean7dMs ?? (report.points7d.map(\.hrvMs).reduce(0, +) / Double(report.points7d.count)),
+                                bandAccent: Color(hex: band.accentHex)
+                            )
+                        }
+
+                        if !report.isPossibleParasympatheticSaturation && !report.isPeakSupercompensationWindow {
+                            Text(report.detailMessage)
+                                .font(ImprovingFont.caption(12))
+                                .foregroundColor(BevelColors.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        if !report.triggers.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(report.triggers, id: \.self) { trig in
+                                        Text(trig)
+                                            .font(ImprovingFont.microLabel(9.5))
+                                            .foregroundColor(stateColor)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 4)
+                                            .background(Capsule().fill(stateColor.opacity(0.14)))
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(report.detailMessage)
+                                .font(ImprovingFont.caption(12))
+                                .foregroundColor(BevelColors.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            ProgressView(value: Double(report.validDays7d), total: 4.0)
+                                .tint(BevelColors.skyBlue)
                         }
                         .padding(11)
-                        .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.cardSubtle))
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.cardSubtle))
                     }
-
-                    if !report.isPossibleParasympatheticSaturation && !report.isPeakSupercompensationWindow {
-                        Text(report.detailMessage)
-                            .font(ImprovingFont.caption(12))
-                            .foregroundColor(BevelColors.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    if !report.triggers.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(report.triggers, id: \.self) { trig in
-                                    Text(trig)
-                                        .font(ImprovingFont.microLabel(9.5))
-                                        .foregroundColor(stateColor)
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 4)
-                                        .background(Capsule().fill(stateColor.opacity(0.14)))
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(report.detailMessage)
-                            .font(ImprovingFont.caption(12))
-                            .foregroundColor(BevelColors.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        ProgressView(value: Double(report.validDays7d), total: 4.0)
-                            .tint(BevelColors.skyBlue)
-                    }
-                    .padding(11)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.cardSubtle))
                 }
             }
             .padding(16)
@@ -1532,5 +1669,153 @@ struct HrvStabilityAndPeakCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(9.5)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.cardSubtle))
+    }
+}
+
+/// Touch-interactive 7-day HRV consistency bar chart with dashed mean reference line & tap/drag inspection.
+private struct HrvStabilitySevenDayChart: View {
+    let points: [HrvDailyStabilityPoint]
+    let meanMs: Double
+    let bandAccent: Color
+
+    @State private var selectedIdx: Int? = nil
+
+    private func formattedShortDate(_ iso: String) -> String {
+        guard let dt = AppFormatters.parseIsoDay(iso) else { return iso }
+        return AppFormatters.spanishShortDayMonth(from: dt)
+    }
+
+    var body: some View {
+        let maxV = max(points.map(\.hrvMs).max() ?? 100, meanMs * 1.15, 20)
+        let activeIdx: Int? = selectedIdx.flatMap { points.indices.contains($0) ? $0 : nil }
+        let barAreaHeight: CGFloat = 68
+
+        VStack(alignment: .leading, spacing: 8) {
+            if let sel = activeIdx {
+                let pt = points[sel]
+                let diff = pt.hrvMs - meanMs
+                let pctDiff = meanMs > 0 ? (diff / meanMs) * 100.0 : 0.0
+                let isOutlier = abs(pctDiff) > 22.0
+                let accent = isOutlier ? BevelColors.amberStart : bandAccent
+
+                HStack(spacing: 6) {
+                    Text("\(pt.dayShortLabel) · \(formattedShortDate(pt.dateIso))")
+                        .font(ImprovingFont.caption(11))
+                        .fontWeight(.semibold)
+                        .foregroundColor(BevelColors.textPrimary)
+                    Text(String(format: "%.1f ms", locale: Locale(identifier: "es_ES"), pt.hrvMs))
+                        .font(ImprovingFont.cardTitle(12.5))
+                        .monospacedDigit()
+                        .foregroundColor(accent)
+                    Text(String(format: "(%+.0f%%)", locale: Locale(identifier: "es_ES"), pctDiff))
+                        .font(ImprovingFont.microLabel(9.5))
+                        .monospacedDigit()
+                        .foregroundColor(isOutlier ? BevelColors.amberStart : BevelColors.textSecondary)
+                    Spacer(minLength: 4)
+                    Button {
+                        selectedIdx = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundColor(BevelColors.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else {
+                HStack {
+                    Text("Consistencia diaria (últimos 7 días)")
+                        .font(ImprovingFont.caption(11))
+                        .foregroundColor(BevelColors.textSecondary)
+                    Spacer()
+                    Text("Media \(Int(meanMs.rounded())) ms")
+                        .font(ImprovingFont.microLabel(9.5))
+                        .monospacedDigit()
+                        .foregroundColor(BevelColors.textMuted)
+                }
+            }
+
+            GeometryReader { geo in
+                let w = max(geo.size.width, 1)
+                let count = max(points.count, 1)
+                let meanFrac = min(max(meanMs / maxV, 0.10), 0.95)
+                let meanY = barAreaHeight * CGFloat(1.0 - meanFrac)
+
+                ZStack(alignment: .topLeading) {
+                    // Dashed 7-day mean reference line behind the bars
+                    Path { p in
+                        p.move(to: CGPoint(x: 0, y: meanY))
+                        p.addLine(to: CGPoint(x: w, y: meanY))
+                    }
+                    .stroke(
+                        BevelColors.textMuted.opacity(0.45),
+                        style: StrokeStyle(lineWidth: 1, dash: [4, 3])
+                    )
+
+                    HStack(alignment: .bottom, spacing: 6) {
+                        ForEach(Array(points.enumerated()), id: \.element.id) { idx, pt in
+                            let frac = min(max(pt.hrvMs / maxV, 0.16), 1.0)
+                            let isOutlier = abs(pt.hrvMs - meanMs) / max(meanMs, 1) > 0.22
+                            let barColor = isOutlier ? BevelColors.amberStart : bandAccent
+                            let isSelected = activeIdx == idx
+                            let opacity: Double = (activeIdx == nil || isSelected) ? 0.92 : 0.34
+
+                            VStack(spacing: 4) {
+                                Spacer(minLength: 0)
+                                Text("\(Int(pt.hrvMs.rounded()))")
+                                    .font(ImprovingFont.microLabel(isSelected ? 9.5 : 8.5))
+                                    .fontWeight(isSelected ? .bold : .medium)
+                                    .monospacedDigit()
+                                    .foregroundColor(isSelected ? barColor : BevelColors.textMuted)
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(barColor.opacity(opacity))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .strokeBorder(isSelected ? Color.white.opacity(0.85) : .clear, lineWidth: 1.4)
+                                    )
+                                    .frame(height: max(12, CGFloat(frac) * (barAreaHeight - 16)))
+                                Text(pt.dayShortLabel)
+                                    .font(ImprovingFont.microLabel(9.5))
+                                    .fontWeight(isSelected ? .bold : .regular)
+                                    .foregroundColor(isSelected ? BevelColors.textPrimary : BevelColors.textSecondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                    .frame(height: barAreaHeight + 18)
+                }
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            let dx = abs(value.translation.width)
+                            let dy = abs(value.translation.height)
+                            guard (dx < 8 && dy < 8) || dx >= dy * 0.65 else { return }
+                            let frac = min(max(value.location.x / w, 0.0), 0.999)
+                            let idx = min(max(Int(frac * Double(count)), 0), count - 1)
+                            if selectedIdx != idx {
+                                UISelectionFeedbackGenerator().selectionChanged()
+                                selectedIdx = idx
+                            }
+                        }
+                )
+            }
+            .frame(height: barAreaHeight + 20)
+
+            if activeIdx == nil {
+                HStack(spacing: 4) {
+                    Image(systemName: "hand.tap")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundColor(bandAccent)
+                    Text("Toca o desliza sobre las barras para comparar cada día con tu media")
+                        .font(ImprovingFont.microLabel(9))
+                        .foregroundColor(BevelColors.textMuted)
+                }
+            }
+        }
+        .padding(11)
+        .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.cardSubtle))
+        .onChange(of: points) { _, _ in
+            selectedIdx = nil
+        }
     }
 }

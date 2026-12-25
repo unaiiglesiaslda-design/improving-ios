@@ -778,7 +778,9 @@ extension ImprovingStore {
             workouts: d.workouts,
             activeKcal: d.activeKcal.map(Double.init),
             historicalBest1RMByExercise: histBest1RM,
-            observedPeakHrBpm: obsPeak
+            observedPeakHrBpm: obsPeak,
+            hrZone0Minutes: d.hrZone0Minutes,
+            stepsCount: d.stepsCount
         ) {
             d.strain21 = st.strain21
             d.strainPct = st.strainPct
@@ -1351,7 +1353,9 @@ extension ImprovingStore {
             rhrBpm: rhrRef,
             hrZoneMinutes: d.hrZoneMinutes,
             workouts: d.workouts,
-            activeKcal: d.activeKcal.map { Double($0) }
+            activeKcal: d.activeKcal.map { Double($0) },
+            hrZone0Minutes: d.hrZone0Minutes,
+            stepsCount: d.stepsCount
         ) {
             d.strain21 = st.strain21
             d.strainPct = st.strainPct

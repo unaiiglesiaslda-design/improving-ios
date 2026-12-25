@@ -1118,6 +1118,8 @@ final class ImprovingStore {
     @ObservationIgnored var savedFoodsRevision: UInt64 = 0
     @ObservationIgnored var persistedSavedFoodsRevision: UInt64 = 0
     @ObservationIgnored var aiCachesRevision: UInt64 = 0
+    @ObservationIgnored var lastLiveWhoopReconcileAt: Date = .distantPast
+    @ObservationIgnored var lastLiveHelioIntradayFoldAt: Date = .distantPast
     @ObservationIgnored var persistedAiCachesRevision: UInt64 = 0
     @ObservationIgnored var previousRealHistoryKeys: Set<String> = []
     @ObservationIgnored var previousWhoopCacheKeys: Set<String> = []
@@ -1519,7 +1521,9 @@ final class ImprovingStore {
             workouts: d.workouts,
             activeKcal: d.activeKcal.map(Double.init),
             historicalBest1RMByExercise: histBest1RM,
-            observedPeakHrBpm: observedMaxHeartRateBpm
+            observedPeakHrBpm: observedMaxHeartRateBpm,
+            hrZone0Minutes: d.hrZone0Minutes,
+            stepsCount: d.stepsCount
         )
         cachedDailyStrainBreakdownToday = .some(res)
         return res

@@ -3,6 +3,7 @@ import Observation
 import CryptoKit
 import Combine
 import AVFoundation
+import CoreBluetooth
 import AppleWatchReader
 import WhoopProtocol
 import WhoopBLE
@@ -6590,5 +6591,112 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         if let r = report {
             XCTAssertTrue(r.nadirHrBpm.isFinite && r.nadirHrBpm < 200.0)
         }
+    }
+
+    @MainActor
+    func testDualModeContinuousDailyEffortWithoutWorkoutsAndHelioMultiServiceDiscovery() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let iso = "2026-12-25"
+        let day = try XCTUnwrap(AppFormatters.parseIsoDay(iso, calendar: cal))
+        let dayStart = Int64(cal.startOfDay(for: day).timeIntervalSince1970)
+
+        // 1. Dual Mode WHOOP-worn daytime bins (no logged workouts, Watch off/no activeKcal) MUST build real continuous Effort > 0%
+        var binsByMinute: [Int: WhoopBleFiveMinBin] = [:]
+        // 3 hours of light awake walking/errands (09:00..12:00) -> HR 88..105 bpm (below Z1), moderate motion 0.14g
+        for binIdx in 0..<36 {
+            let mod = 9 * 60 + binIdx * 5
+            let ep = dayStart + Int64(mod * 60)
+            let bpm = 92.0 + Double(binIdx % 5) * 3.0
+            binsByMinute[mod] = WhoopBleFiveMinBin(
+                minuteOfDay: mod,
+                epochSec: ep,
+                avgHrBpm: bpm,
+                minHrBpm: bpm - 4,
+                maxHrBpm: bpm + 6,
+                hrSampleCount: 300,
+                rmssdMs: nil,
+                rrBeatCount: 0,
+                motionDeltaG: 0.14,
+                stepDelta: 220,
+                skinTempRawMedian: nil,
+                hrBpm5HistogramSec: [Int(bpm / 5) * 5: 300],
+                minuteHrValues: [0: bpm, 1: bpm, 2: bpm, 3: bpm, 4: bpm],
+                offWristSec: 0,
+                meanSignalQuality: 400
+            )
+        }
+        let whoopCache: [String: WhoopBleDailySensorCache] = [
+            iso: WhoopBleDailySensorCache(
+                dateIso: iso,
+                deviceFamilyRaw: "whoop5",
+                binsByMinute: binsByMinute,
+                lastUpdatedEpoch: dayStart + 12 * 3600
+            )
+        ]
+        let cfg = DualSensorFusionEngine.ReconcileConfig(
+            profile: UserPhysiologyProfile(),
+            fusionMode: .autoBestOfBoth,
+            hrvMethod: .bevel,
+            calendar: cal,
+            nowEpoch: Double(dayStart + 13 * 3600)
+        )
+        let reconciled = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: [:],
+            whoopCacheByDate: whoopCache,
+            existingHistory: [:],
+            config: cfg
+        )
+        let fusedDay = try XCTUnwrap(reconciled[iso])
+        XCTAssertTrue(fusedDay.workouts.isEmpty)
+        XCTAssertGreaterThan(fusedDay.activeKcal ?? 0, 150, "Watch-off WHOOP daytime movement must yield real passive activeKcal")
+        XCTAssertGreaterThan(fusedDay.strainPct ?? 0, 0, "Dual Mode daily Effort must rise continuously throughout the day without workouts")
+        XCTAssertLessThan(fusedDay.strainPct ?? 100, 35, "Moderate walking NEAT must stay realistic and never over-inflate")
+
+        // 2. Zero double-counting when Apple Watch ALREADY recorded activeKcal buckets on the exact same bins
+        var watchBuckets: [Int: Double] = [:]
+        for binIdx in 0..<36 {
+            let bucket5 = (9 * 60 + binIdx * 5) / 5
+            watchBuckets[bucket5] = 8.0
+        }
+        let watchOffNeat = DualSensorFusionEngine.estimateWhoopWatchOffActiveKcal(
+            dayBins: Array(binsByMinute.values),
+            sleepSpan: nil,
+            workoutSpans: [],
+            watchActiveKcalBuckets5m: watchBuckets,
+            watchCoveredHrBins: [],
+            rhrRef: 54.0,
+            maxHr: 192.0,
+            profile: UserPhysiologyProfile()
+        )
+        XCTAssertEqual(watchOffNeat, 0, "WHOOP Watch-off NEAT must be strictly 0 on bins already covered by Apple Watch activeEnergyBurned")
+
+        // 3. Amazfit Helio Strap multi-service discovery classifier (0xFEE0/0xFEE1, SIG 0x0157, WHOOP exclusion, saved UUID match)
+        let huamiMfgData = Data([0x57, 0x01, 0x02, 0x10]) // LE 0x0157 = Anhui Huami
+        XCTAssertTrue(HelioStrapBleClassifier.isHuamiManufacturerData(huamiMfgData))
+        XCTAssertTrue(HelioStrapBleClassifier.isLikelyHelioOrAmazfit(
+            name: nil,
+            serviceUUIDs: [CBUUID(string: "FEE0")],
+            manufacturerData: nil
+        ))
+        XCTAssertTrue(HelioStrapBleClassifier.shouldIncludeDiscoveredPeripheral(
+            name: nil,
+            serviceUUIDs: [],
+            manufacturerData: huamiMfgData,
+            isSavedMatch: false
+        ))
+        XCTAssertFalse(HelioStrapBleClassifier.shouldIncludeDiscoveredPeripheral(
+            name: "WHOOP 4B12345",
+            serviceUUIDs: [CBUUID(string: "180D")],
+            manufacturerData: nil,
+            isSavedMatch: false
+        ))
+        XCTAssertTrue(HelioStrapBleClassifier.shouldIncludeDiscoveredPeripheral(
+            name: nil,
+            serviceUUIDs: [],
+            manufacturerData: nil,
+            isSavedMatch: true
+        ))
+        XCTAssertEqual(HelioStrapBleClassifier.extractValidRrIntervals(rrStandardMs: [], rrRawTicks: [812, 830]), [812, 830])
     }
 }

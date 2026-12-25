@@ -314,7 +314,7 @@ extension DualSensorFusionEngine {
                     d.coreMinutes = wr.coreMinutes
                     d.awakeMinutes = wr.awakeMinutes
                     d.sleepSession = sess
-                    d.sleepSourceLabel = "Apple Watch"
+                    d.sleepSourceLabel = sess.sourceName ?? hkDeviceLabel
                 }
 
                 // Merge Watch workouts preserving user annotations (RPE, reflection notes, Strength exercises)
@@ -367,7 +367,7 @@ extension DualSensorFusionEngine {
                     mergedWks.append(m)
                 }
                 d.workouts = mergedWks.sorted { ($0.startEpochSec ?? 0) < ($1.startEpochSec ?? 0) }
-                d.dualSensorFusionLabel = "Apple Watch"
+                d.dualSensorFusionLabel = hkDeviceLabel
             } else {
                 d.workouts = manualWorkouts
             }
@@ -530,13 +530,13 @@ extension DualSensorFusionEngine {
                             hrvMs: hVal,
                             hrvMethodLabel: d.hrvMethodLabel,
                             hrvSampleCount: d.hrvSampleCount,
-                            hrvSourceDeviceLabel: "Apple Watch",
+                            hrvSourceDeviceLabel: hkDeviceLabel,
                             hrvCascadeLevel: 5,
                             rhrBpm: d.restingHrBpm,
-                            rhrSourceLabel: d.restingHrBpm != nil ? "Apple Watch" : nil,
+                            rhrSourceLabel: d.restingHrBpm != nil ? hkDeviceLabel : nil,
                             sleepStartEpoch: d.sleepSession?.startEpochSec,
                             sleepEndEpoch: eEp,
-                            sleepSourceLabel: d.sleepSourceLabel ?? "Apple Watch",
+                            sleepSourceLabel: d.sleepSourceLabel ?? hkDeviceLabel,
                             whoopNightCoveragePct: nil,
                             whoopOvernightRrBins: 0,
                             hasAuthoritativeWhoopHistory: false,
@@ -561,7 +561,7 @@ extension DualSensorFusionEngine {
                                 timestampEpoch: config.nowEpoch,
                                 previousHrvMs: prevH,
                                 newHrvMs: hVal,
-                                sourceLabel: "Apple Watch",
+                                sourceLabel: hkDeviceLabel,
                                 reason: "Sueño extendido hasta \(hhmm)"
                             ))
                         } else if watchAuditTrail.isEmpty {
@@ -570,8 +570,8 @@ extension DualSensorFusionEngine {
                                 timestampEpoch: config.nowEpoch,
                                 previousHrvMs: nil,
                                 newHrvMs: hVal,
-                                sourceLabel: "Apple Watch",
-                                reason: wakeSettled ? "Lectura matinal Apple Watch (definitiva)" : "Lectura provisional Apple Watch"
+                                sourceLabel: hkDeviceLabel,
+                                reason: wakeSettled ? "Lectura matinal \(hkDeviceLabel) (definitiva)" : "Lectura provisional \(hkDeviceLabel)"
                             ))
                         }
                     }
@@ -580,7 +580,8 @@ extension DualSensorFusionEngine {
                 }
                 let watchLockSummary: String? = watchLock.map { lock in
                     let timeStr = AppFormatters.hhmmString(from: Date(timeIntervalSince1970: lock.lockedAtEpoch), calendar: cal)
-                    return lock.isFinal ? "Sellada \(timeStr) · Definitiva (Watch)" : "Provisional \(timeStr) · Apple Watch"
+                    let shortDev = (hkDeviceLabel == "Apple Watch") ? "Watch" : hkDeviceLabel
+                    return lock.isFinal ? "Sellada \(timeStr) · Definitiva (\(shortDev))" : "Provisional \(timeStr) · \(hkDeviceLabel)"
                 }
                 let rhrRef = d.restingHrBpm ?? preRhrBase.mean
                 let reconciledNaps = NapDetectionEngine.detectAndReconcileNaps(
@@ -641,6 +642,30 @@ extension DualSensorFusionEngine {
                             sleepStartEpoch: d.sleepSession?.startEpochSec,
                             sleepEndEpoch: d.sleepSession?.endEpochSec
                         )
+                    }
+                    // When live Helio BLE HR or sparse HealthKit intraday HR exists without pre-computed daily zones yet,
+                    // derive awake Z0..Z5 zones from the 5-min intraday bins so daily Effort stays live before Zepp/Watch sync!
+                    if d.hrZoneMinutes.reduce(0, +) == 0 && (d.hrZone0Minutes ?? 0) == 0 {
+                        let slpSpan: ClosedRange<Int64>? = {
+                            guard let s = d.sleepSession?.startEpochSec, let e = d.sleepSession?.endEpochSec, e > s else { return nil }
+                            return s...e
+                        }()
+                        let wkSpans: [ClosedRange<Int64>] = activeExcludedSpans + wkLoadSpans.map(\.span)
+                        let awakeBins: [(binIdx: Int, bpm: Double)] = watchHrTuples.compactMap { ep, mod, bpm in
+                            if let sp = slpSpan, sp.contains(ep) { return nil }
+                            if wkSpans.contains(where: { $0.contains(ep) }) { return nil }
+                            return (min(max(mod / 5, 0), 287), bpm)
+                        }
+                        let sec6 = integrateFiveMinWatchResidualZoneSeconds6(
+                            watchBins: awakeBins,
+                            rhrRef: rhrRef,
+                            maxHr: maxHr
+                        )
+                        let min6 = sec6.map { Int((Double($0) / 60.0).rounded()) }
+                        if min6.reduce(0, +) > 0 {
+                            d.hrZone0Minutes = min6[0] > 0 ? min6[0] : d.hrZone0Minutes
+                            d.hrZoneMinutes = Array(min6.dropFirst())
+                        }
                     }
                 }
                 d.fusionProvenance = DayFusionProvenance(
@@ -969,7 +994,9 @@ extension DualSensorFusionEngine {
                 workouts: d.workouts,
                 activeKcal: d.activeKcal.map(Double.init),
                 historicalBest1RMByExercise: histBest1RM,
-                observedPeakHrBpm: observedPeak
+                observedPeakHrBpm: observedPeak,
+                hrZone0Minutes: d.hrZone0Minutes,
+                stepsCount: d.stepsCount
             ) {
                 d.strain21 = strainPair.strain21
                 d.strainPct = strainPair.strainPct
