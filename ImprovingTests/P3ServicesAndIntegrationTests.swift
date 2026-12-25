@@ -6698,5 +6698,85 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
             isSavedMatch: true
         ))
         XCTAssertEqual(HelioStrapBleClassifier.extractValidRrIntervals(rrStandardMs: [], rrRawTicks: [812, 830]), [812, 830])
+
+        // 4. Simultaneous Apple Watch + Amazfit Helio Strap workout deduplication heals missing calories without doubling Effort
+        let tStart = Date(timeIntervalSince1970: Double(dayStart + 10 * 3600))
+        let tEnd = tStart.addingTimeInterval(45 * 60)
+        let watchRun = WorkoutSummary(
+            id: UUID(),
+            activityType: .running,
+            name: "Carrera al aire libre",
+            categoryLabel: "Carrera",
+            sfSymbol: "figure.run",
+            startDate: tStart,
+            endDate: tEnd,
+            durationMinutes: 45,
+            activeCalories: 0, // Suppose active calories were missing on Watch record
+            avgHeartRate: 152,
+            minHeartRate: 118,
+            maxHeartRate: 174,
+            distanceKm: 7.5,
+            sourceName: "Apple Watch",
+            hrSamples: [
+                TimedHealthSample(date: tStart, value: 120),
+                TimedHealthSample(date: tStart.addingTimeInterval(600), value: 155),
+                TimedHealthSample(date: tStart.addingTimeInterval(1800), value: 174),
+                TimedHealthSample(date: tEnd, value: 145)
+            ]
+        )
+        let helioRun = WorkoutSummary(
+            id: UUID(),
+            activityType: .running,
+            name: "Carrera al aire libre",
+            categoryLabel: "Carrera",
+            sfSymbol: "figure.run",
+            startDate: tStart.addingTimeInterval(60),
+            endDate: tEnd.addingTimeInterval(-30),
+            durationMinutes: 43,
+            activeCalories: 465,
+            avgHeartRate: 151,
+            maxHeartRate: 172,
+            sourceName: "Amazfit Helio Strap"
+        )
+        let separateHelioStrength = WorkoutSummary(
+            id: UUID(),
+            activityType: .traditionalStrengthTraining,
+            name: "Entrenamiento de fuerza tradicional",
+            categoryLabel: "Fuerza",
+            sfSymbol: "figure.strengthtraining.traditional",
+            startDate: tStart.addingTimeInterval(6 * 3600),
+            endDate: tStart.addingTimeInterval(7 * 3600),
+            durationMinutes: 60,
+            activeCalories: 310,
+            avgHeartRate: 118,
+            maxHeartRate: 148,
+            isStrength: true,
+            sourceName: "Amazfit Helio Strap"
+        )
+        let deduped = HealthKitReader.deduplicateSimultaneousWorkouts([watchRun, helioRun, separateHelioStrength])
+        XCTAssertEqual(deduped.count, 2, "Overlapping Watch + Helio run must collapse into 1 while separate afternoon workout stays intact")
+        XCTAssertEqual(deduped[0].id, watchRun.id, "Richer Apple Watch run should stay primary")
+        XCTAssertEqual(deduped[0].activeCalories, 465, "Missing activeCalories must be healed from overlapping Helio workout")
+        XCTAssertEqual(deduped[1].id, separateHelioStrength.id)
+
+        // 5. Helio-only intraday HR MUST NOT trick wear detection into reporting Apple Watch as `.worn`
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("helio_wear_check_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = ImprovingStore(persistenceURL: tmpDir.appendingPathComponent("state.json"))
+        let nowDate = Date()
+        let todayIso = store.isoFormatter.string(from: nowDate)
+        let nowEp = nowDate.timeIntervalSince1970
+        store.watchRawByDate[todayIso] = WatchRawDaySnapshot(
+            dateIso: todayIso,
+            capturedAtEpoch: nowEp,
+            intradayHr5m: [TimedBiometricPoint(minuteOfDay: 600, value: 68.0, epochSec: Int64(nowEp - 120))],
+            latestWatchWearEpoch: nil,
+            latestHelioHealthKitEpoch: nowEp - 120,
+            primaryWearableSourceLabel: "Amazfit Helio Strap"
+        )
+        store.healthKitAuthorized = true
+        store.evaluateAutoSensorFusionModeIfNeeded(now: nowDate, force: true)
+        XCTAssertNotEqual(store.currentSensorWearSnapshot.watchStatus, .worn, "Fresh Helio Strap HR must NEVER falsely mark Apple Watch as worn")
     }
 }

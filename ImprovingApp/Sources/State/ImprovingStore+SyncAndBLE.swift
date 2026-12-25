@@ -1607,8 +1607,13 @@ extension ImprovingStore {
         let todayIso = isoFormatter.string(from: Date())
         let latestTodayWatchEp: Double? = {
             guard let rawToday = updatedRaw[todayIso] else { return nil }
-            let hrEp = rawToday.intradayHr5m.compactMap(\.epochSec).map(Double.init).filter { $0 <= nowEp + 300.0 }.max()
             let wearEp = rawToday.latestWatchWearEpoch.flatMap { $0 <= nowEp + 300.0 ? $0 : nil }
+            // Never let Amazfit Helio Strap / Zepp intraday HR masquerade as an Apple Watch worn signal!
+            let isHelioDay = (rawToday.latestHelioHealthKitEpoch != nil) || (rawToday.primaryWearableSourceLabel != nil)
+            if isHelioDay {
+                return wearEp
+            }
+            let hrEp = rawToday.intradayHr5m.compactMap(\.epochSec).map(Double.init).filter { $0 <= nowEp + 300.0 }.max()
             return [wearEp, hrEp].compactMap { $0 }.max()
         }()
         if let ep = latestTodayWatchEp {
@@ -1740,11 +1745,12 @@ extension ImprovingStore {
         var bestWatchActEp: Double? = nil
         for iso in [todayIso, yesterdayIso].compactMap({ $0 }) {
             if let snap = watchRawByDate[iso] {
-                if let ep = snap.intradayHr5m.compactMap(\.epochSec).map(Double.init).filter({ $0 <= nowEp + 300.0 }).max() {
-                    bestWatchHrEp = max(bestWatchHrEp ?? 0, ep)
-                }
                 if let wearEp = snap.latestWatchWearEpoch, wearEp <= nowEp + 300.0 {
                     bestWatchActEp = max(bestWatchActEp ?? 0, wearEp)
+                    bestWatchHrEp = max(bestWatchHrEp ?? 0, wearEp)
+                } else if snap.latestHelioHealthKitEpoch == nil && snap.primaryWearableSourceLabel == nil,
+                          let ep = snap.intradayHr5m.compactMap(\.epochSec).map(Double.init).filter({ $0 <= nowEp + 300.0 }).max() {
+                    bestWatchHrEp = max(bestWatchHrEp ?? 0, ep)
                 }
             }
         }

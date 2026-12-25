@@ -928,12 +928,14 @@ public final class HealthKitReader: ObservableObject {
         let (steps, cals, workouts) = activityBundle
         let latestWatchWearEpoch = [latestWatchHrEpoch, latestWatchActiveEpoch].compactMap { $0 }.max()
         let sleepFromHelio = (sleepSession?.sourceName == "Amazfit Helio Strap")
-        let workoutFromHelio = workouts.contains { w in
+        let helioWorkouts = workouts.filter { w in
             let s = (w.sourceName ?? "").lowercased()
             return s.contains("zepp") || s.contains("helio") || s.contains("amazfit") || s.contains("huami")
         }
+        let workoutFromHelio = !helioWorkouts.isEmpty
         let helioSleepEndEpoch: Double? = sleepFromHelio ? sleepSession?.endDate.timeIntervalSince1970 : nil
-        let latestHelioHealthKitEpoch = [latestHelioHrEpoch, helioSleepEndEpoch].compactMap { $0 }.max()
+        let helioWorkoutEndEpoch: Double? = helioWorkouts.map { $0.endDate.timeIntervalSince1970 }.max()
+        let latestHelioHealthKitEpoch = [latestHelioHrEpoch, helioSleepEndEpoch, helioWorkoutEndEpoch].compactMap { $0 }.max()
         let primaryWearableSourceLabel: String? = {
             if latestWatchWearEpoch != nil { return nil }
             if latestHelioHealthKitEpoch != nil || sleepFromHelio || workoutFromHelio {
@@ -1026,13 +1028,15 @@ public final class HealthKitReader: ObservableObject {
             v == HKCategoryValueSleepAnalysis.asleepUnspecified.rawValue
         }
 
-        // Prefer Apple Watch / Apple Health sources ONLY when they contain genuine asleep samples (not iPhone inBed-only schedules!)
+        // Prefer Apple Watch / Apple Health sources ONLY when they contain a genuine primary sleep duration (>= 120 min asleep),
+        // so a short Apple Watch micro-sleep / couch doze never discards a full overnight Amazfit Helio Strap / Zepp sleep!
         let appleRealAsleep = daySamples.filter { s in
             let bundle = s.sourceRevision.source.bundleIdentifier.lowercased()
             return (bundle.contains("apple") || s.device?.name?.localizedCaseInsensitiveContains("watch") == true) && isRealAsleepValue(s.value)
         }
+        let appleAsleepTotalMin = mergeMinutes(appleRealAsleep.map { ($0.startDate, $0.endDate) })
         let sourceFiltered: [HKCategorySample]
-        if !appleRealAsleep.isEmpty {
+        if appleAsleepTotalMin >= 120.0 {
             sourceFiltered = daySamples.filter { s in
                 let bundle = s.sourceRevision.source.bundleIdentifier.lowercased()
                 return bundle.contains("apple") || s.device?.name?.localizedCaseInsensitiveContains("watch") == true
@@ -1071,7 +1075,8 @@ public final class HealthKitReader: ObservableObject {
             let pool = staged.isEmpty ? asleep : staged
             let mins = mergeMinutes(pool.map { ($0.startDate, $0.endDate) })
             guard let s = pool.map(\.startDate).min(), let e = pool.map(\.endDate).max() else { return nil }
-            return (mins, s, e, pool.first?.sourceRevision.source.name)
+            let srcLabel: String? = pool.first.map { Self.isZeppOrHelioSource($0) ? "Amazfit Helio Strap" : $0.sourceRevision.source.name }
+            return (mins, s, e, srcLabel)
         }
 
         // Keep ONLY genuine primary overnight clusters (>= 120 min asleep) whose asleep ends >= 00:00 of targetDate
@@ -1150,6 +1155,14 @@ public final class HealthKitReader: ObservableObject {
         let stagedAsleep = deepMin + remMin + coreMin
         let totalAsleep = stagedAsleep > 0 ? stagedAsleep : unspecMin
         guard totalAsleep >= 120.0 else { return (nil, detectedNaps) }
+
+        // If a wearable (e.g. older Zepp export) wrote only `asleepUnspecified` without stage splits,
+        // emit Core blocks for those asleep ranges so the sleep hypnogram still renders cleanly instead of blank.
+        if stagedAsleep == 0 && !unspecRanges.isEmpty {
+            for (uS, uE) in unspecRanges where uE > uS {
+                stageBlocks.append(SleepStageSample(startDate: uS, endDate: uE, stageCode: 2))
+            }
+        }
 
         let allAsleep = stagedAsleep > 0 ? (deepRanges + remRanges + coreRanges) : unspecRanges
         guard let asleepStart = allAsleep.map(\.0).min(),
@@ -1639,6 +1652,27 @@ public final class HealthKitReader: ObservableObject {
             }
         }
 
+        // Zepp / Amazfit Helio Strap frequently writes a single nightly sleep HRV summary (SDNN) stamped at wake-up
+        // or up to +20 min post-wake. Strictly scoped to Zepp/Helio sources so Apple Watch daytime SDNN never leaks in!
+        func queryZeppSleepSummarySdnn(for sl: NightlySleepSession) async -> [TimedHealthSample] {
+            guard let hrvType = HKQuantityType.quantityType(forIdentifier: .heartRateVariabilitySDNN) else { return [] }
+            let winStart = sl.startDate.addingTimeInterval(-300)
+            let winEnd = sl.endDate.addingTimeInterval(20 * 60)
+            let pred = HKQuery.predicateForSamples(withStart: winStart, end: winEnd, options: [])
+            let samples: [HKQuantitySample] = await withCheckedContinuation { continuation in
+                let q = HKSampleQuery(sampleType: hrvType, predicate: pred, limit: HKObjectQueryNoLimit, sortDescriptors: [sortDescriptor]) { _, res, _ in
+                    continuation.resume(returning: (res as? [HKQuantitySample]) ?? [])
+                }
+                healthStore.execute(q)
+            }
+            return samples.compactMap { s in
+                guard Self.isZeppOrHelioSource(s) else { return nil }
+                guard !isDuringBedMindfulness(s.startDate) else { return nil }
+                let v = s.quantity.doubleValue(for: msUnit)
+                return (3.0...350.0).contains(v) ? TimedHealthSample(date: s.startDate, value: v) : nil
+            }
+        }
+
         // All samples across sleep (for overnight HRV chart) and active anchor pool (for the nightly headline value)
         var sleepChartSamples: [TimedHealthSample] = []
         var anchorSamples: [TimedHealthSample] = []
@@ -1681,6 +1715,13 @@ public final class HealthKitReader: ObservableObject {
                     sleepChartSamples = sdnnSleep
                     anchorSamples = sdnnSleep
                     methodLabel = "SDNN · Apple Salud"
+                } else {
+                    let zeppSummary = await queryZeppSleepSummarySdnn(for: sl)
+                    if !zeppSummary.isEmpty {
+                        sleepChartSamples = zeppSummary
+                        anchorSamples = zeppSummary
+                        methodLabel = "SDNN · Helio Strap"
+                    }
                 }
             }
             if anchorSamples.isEmpty && !isTodayPreSleepMadrugada {
@@ -1778,6 +1819,13 @@ public final class HealthKitReader: ObservableObject {
                         let deepSdnn = allSdnn.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 30) }
                         anchorSamples = deepSdnn.count >= 2 ? deepSdnn : allSdnn
                         methodLabel = deepSdnn.count >= 2 ? "SDNN · WHOOP (Sueño profundo)" : "SDNN · WHOOP (Sueño)"
+                    } else {
+                        let zeppSummary = await queryZeppSleepSummarySdnn(for: sl)
+                        if !zeppSummary.isEmpty {
+                            sleepChartSamples = zeppSummary
+                            anchorSamples = zeppSummary
+                            methodLabel = "SDNN · Helio Strap"
+                        }
                     }
                 }
             }
@@ -1849,6 +1897,13 @@ public final class HealthKitReader: ObservableObject {
                         sleepChartSamples = sdnnSleep
                         anchorSamples = sdnnSleep
                         methodLabel = "SDNN · Bevel (Todo el sueño)"
+                    } else {
+                        let zeppSummary = await queryZeppSleepSummarySdnn(for: sl)
+                        if !zeppSummary.isEmpty {
+                            sleepChartSamples = zeppSummary
+                            anchorSamples = zeppSummary
+                            methodLabel = "SDNN · Helio Strap"
+                        }
                     }
                 }
             }
@@ -2192,7 +2247,8 @@ public final class HealthKitReader: ObservableObject {
                 guard Self.isZeppOrHelioSource(sample) else { return nil }
                 guard sample.endDate >= dayStart && sample.endDate < dayEnd else { return nil }
                 let val = sample.quantity.doubleValue(for: .degreeCelsius())
-                return (34.0...40.5).contains(val) ? val : nil
+                // Amazfit Helio Strap reports wrist skin temperature (commonly 31.0–36.5 °C) in bodyTemperature
+                return (30.0...41.0).contains(val) ? val : nil
             }
             if !zeppBodyTemps.isEmpty {
                 tempAbs = zeppBodyTemps.reduce(0, +) / Double(zeppBodyTemps.count)
@@ -2297,7 +2353,99 @@ public final class HealthKitReader: ObservableObject {
             ))
         }
 
-        return (steps, activeCals, items)
+        let deduplicatedItems = Self.deduplicateSimultaneousWorkouts(items)
+        return (steps, activeCals, deduplicatedItems)
+    }
+
+    /// Deduplicates simultaneous Apple Watch + Amazfit Helio Strap / Zepp workouts overlapping the same session
+    /// (>= 55% of the shorter workout's duration) so double-recording never duplicates workouts or inflates Effort.
+    /// Keeps the richer workout (typically GPS/power/denser HR) while healing any missing calories, HR, or distance from the other.
+    public nonisolated static func deduplicateSimultaneousWorkouts(_ workouts: [WorkoutSummary]) -> [WorkoutSummary] {
+        guard workouts.count >= 2 else { return workouts }
+        func isHelioLabel(_ s: String?) -> Bool {
+            let low = (s ?? "").lowercased()
+            return low.contains("helio") || low.contains("zepp") || low.contains("amazfit") || low.contains("huami")
+        }
+        func richnessScore(_ w: WorkoutSummary) -> Int {
+            var sc = 0
+            if !isHelioLabel(w.sourceName) { sc += 15 } // Apple Watch native sensor telemetry preferred on exact ties
+            if !w.routePoints.isEmpty { sc += 20 }
+            if w.avgPowerW != nil { sc += 10 }
+            sc += min(w.hrSamples.count, 80)
+            if w.activeCalories > 0 { sc += 12 }
+            if w.avgHeartRate > 0 { sc += 12 }
+            if (w.distanceKm ?? 0) > 0 { sc += 6 }
+            return sc
+        }
+        func mergePrimary(_ primary: WorkoutSummary, healingFrom secondary: WorkoutSummary) -> WorkoutSummary {
+            let useSecHr = primary.hrSamples.count < 3 && secondary.hrSamples.count >= 3
+            return WorkoutSummary(
+                id: primary.id,
+                activityType: primary.activityType,
+                name: primary.name,
+                categoryLabel: primary.categoryLabel,
+                sfSymbol: primary.sfSymbol,
+                startDate: primary.startDate,
+                endDate: primary.endDate,
+                durationMinutes: primary.durationMinutes,
+                activeDurationSeconds: primary.activeDurationSeconds,
+                totalDurationSeconds: primary.totalDurationSeconds,
+                activeCalories: primary.activeCalories > 0 ? primary.activeCalories : secondary.activeCalories,
+                totalCalories: primary.totalCalories ?? secondary.totalCalories,
+                avgHeartRate: primary.avgHeartRate > 0 ? primary.avgHeartRate : secondary.avgHeartRate,
+                minHeartRate: primary.minHeartRate ?? secondary.minHeartRate,
+                maxHeartRate: primary.maxHeartRate > 0 ? primary.maxHeartRate : secondary.maxHeartRate,
+                isStrength: primary.isStrength || secondary.isStrength,
+                distanceKm: primary.distanceKm ?? secondary.distanceKm,
+                elevationAscendedM: primary.elevationAscendedM ?? secondary.elevationAscendedM,
+                sourceName: primary.sourceName ?? secondary.sourceName,
+                zoneSeconds6: primary.zoneSeconds6.reduce(0, +) > 0 ? primary.zoneSeconds6 : secondary.zoneSeconds6,
+                hrSamples: useSecHr ? secondary.hrSamples : primary.hrSamples,
+                hrRecovery1MinBpm: primary.hrRecovery1MinBpm ?? secondary.hrRecovery1MinBpm,
+                hrRecovery2MinBpm: primary.hrRecovery2MinBpm ?? secondary.hrRecovery2MinBpm,
+                hrRecoveryPeakHrBpm: primary.hrRecoveryPeakHrBpm ?? secondary.hrRecoveryPeakHrBpm,
+                hrRecoveryAfter1MinBpm: primary.hrRecoveryAfter1MinBpm ?? secondary.hrRecoveryAfter1MinBpm,
+                hrRecoveryPeakEpochSec: primary.hrRecoveryPeakEpochSec ?? secondary.hrRecoveryPeakEpochSec,
+                routePoints: !primary.routePoints.isEmpty ? primary.routePoints : secondary.routePoints,
+                splits: !primary.splits.isEmpty ? primary.splits : secondary.splits,
+                avgPowerW: primary.avgPowerW ?? secondary.avgPowerW,
+                avgGroundContactTimeMs: primary.avgGroundContactTimeMs ?? secondary.avgGroundContactTimeMs,
+                avgVerticalOscillationCm: primary.avgVerticalOscillationCm ?? secondary.avgVerticalOscillationCm,
+                avgStrideLengthM: primary.avgStrideLengthM ?? secondary.avgStrideLengthM
+            )
+        }
+
+        let sorted = workouts.sorted { $0.startDate < $1.startDate }
+        var result: [WorkoutSummary] = []
+        result.reserveCapacity(sorted.count)
+
+        for cand in sorted {
+            var mergedIntoExisting = false
+            for idx in result.indices {
+                let existing = result[idx]
+                // Only collapse cross-source duplicates (e.g. Apple Watch + Amazfit Helio Strap recorded simultaneously)
+                let crossSource = isHelioLabel(existing.sourceName) != isHelioLabel(cand.sourceName)
+                guard crossSource else { continue }
+                let overlapStart = max(existing.startDate, cand.startDate)
+                let overlapEnd = min(existing.endDate, cand.endDate)
+                let overlapSec = overlapEnd.timeIntervalSince(overlapStart)
+                guard overlapSec > 0 else { continue }
+                let minDurSec = max(min(existing.endDate.timeIntervalSince(existing.startDate), cand.endDate.timeIntervalSince(cand.startDate)), 60.0)
+                if overlapSec / minDurSec >= 0.55 {
+                    if richnessScore(cand) > richnessScore(existing) {
+                        result[idx] = mergePrimary(cand, healingFrom: existing)
+                    } else {
+                        result[idx] = mergePrimary(existing, healingFrom: cand)
+                    }
+                    mergedIntoExisting = true
+                    break
+                }
+            }
+            if !mergedIntoExisting {
+                result.append(cand)
+            }
+        }
+        return result
     }
 
     /// On-demand full telemetry fetch for a specific workout (matches by UUID or exact start time window).
@@ -2400,7 +2548,7 @@ public final class HealthKitReader: ObservableObject {
         let activeSec = max(Int(w.duration.rounded()), 1)
         let totalSec = max(Int(w.endDate.timeIntervalSince(w.startDate).rounded()), activeSec)
 
-        // Active & Basal Energy via iOS 16+ HKWorkout.statistics(for:) (with real sample-window fallback)
+        // Active & Basal Energy via iOS 16+ HKWorkout.statistics(for:) -> sample-window sum -> legacy totalEnergyBurned (used by Zepp/Amazfit!)
         var activeKcalDouble: Double = 0
         if let actType = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned),
            let actSum = w.statistics(for: actType)?.sumQuantity()?.doubleValue(for: .kilocalorie()),
@@ -2409,6 +2557,9 @@ public final class HealthKitReader: ObservableObject {
         } else if let winAct = await querySumQuantity(.activeEnergyBurned, unit: .kilocalorie(), start: w.startDate, end: w.endDate),
                   winAct > 0 {
             activeKcalDouble = winAct
+        } else if let legacyEnergy = w.totalEnergyBurned?.doubleValue(for: .kilocalorie()),
+                  legacyEnergy > 0 {
+            activeKcalDouble = legacyEnergy
         }
         var basalKcalDouble: Double? = nil
         if let basType = HKQuantityType.quantityType(forIdentifier: .basalEnergyBurned),
@@ -2502,6 +2653,7 @@ public final class HealthKitReader: ObservableObject {
         // Extrema-preserving downsampling: NEVER drops the true workout peak (e.g. 174 bpm) or min sample!
         let storedHrSamples = Self.downsampleTimedSamples(hrDist.samples, maxPoints: 140)
         let srcName: String? = {
+            if Self.isZeppOrHelioSource(w) { return "Amazfit Helio Strap" }
             let s = w.sourceRevision.source.name.trimmingCharacters(in: .whitespacesAndNewlines)
             if !s.isEmpty { return s }
             return w.device?.name
@@ -3137,8 +3289,12 @@ public final class HealthKitReader: ObservableObject {
         guard !timedSamples.isEmpty else {
             let fallbackAct: Double = {
                 if let actType = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned),
-                   let v = workout.statistics(for: actType)?.sumQuantity()?.doubleValue(for: .kilocalorie()) {
+                   let v = workout.statistics(for: actType)?.sumQuantity()?.doubleValue(for: .kilocalorie()),
+                   v > 0 {
                     return v
+                }
+                if let legacy = workout.totalEnergyBurned?.doubleValue(for: .kilocalorie()), legacy > 0 {
+                    return legacy
                 }
                 return 0
             }()
@@ -3184,8 +3340,12 @@ public final class HealthKitReader: ObservableObject {
 
         let workoutActKcal: Double = {
             if let actType = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned),
-               let v = workout.statistics(for: actType)?.sumQuantity()?.doubleValue(for: .kilocalorie()) {
+               let v = workout.statistics(for: actType)?.sumQuantity()?.doubleValue(for: .kilocalorie()),
+               v > 0 {
                 return v
+            }
+            if let legacy = workout.totalEnergyBurned?.doubleValue(for: .kilocalorie()), legacy > 0 {
+                return legacy
             }
             return 0
         }()
