@@ -1472,25 +1472,39 @@ public final class HealthKitReader: ObservableObject {
         let fallbackNoctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart
         let combinedStart: Date = {
             if let sl = sleepSession {
-                return min(dayStart, sl.startDate.addingTimeInterval(-300))
+                return min(dayStart, sl.startDate.addingTimeInterval(-15 * 60))
             }
             return isTodayPreSleepMadrugada ? dayStart : min(dayStart, fallbackNoctStart)
         }()
+        let combinedEnd: Date = {
+            if let sl = sleepSession {
+                return max(dayEnd, sl.endDate.addingTimeInterval(35 * 60))
+            }
+            return dayEnd
+        }()
 
         let selectedMethod = hrvCalculationMethod
+        let sleepIsFromHelio = (sleepSession?.sourceName == "Amazfit Helio Strap")
 
         // Fetch mindful spans and primary HRV stream ONCE concurrently!
-        async let mindfulAllTask = queryMindfulIntervals(from: combinedStart.addingTimeInterval(-300), to: dayEnd)
+        async let mindfulAllTask = queryMindfulIntervals(from: combinedStart.addingTimeInterval(-300), to: combinedEnd)
         let unifiedRmssd: [TimedHealthSample]?
         let unifiedSdnnTagged: [(sample: TimedHealthSample, isHelio: Bool)]?
         if selectedMethod == .appleHealth {
             unifiedRmssd = nil
-            unifiedSdnnTagged = await querySdnnSamplesTagged(from: combinedStart, to: dayEnd)
+            unifiedSdnnTagged = await querySdnnSamplesTagged(from: combinedStart, to: combinedEnd)
+        } else if sleepIsFromHelio {
+            // Helio Strap nights: always prefetch tagged Zepp RMSSD alongside any Watch heartbeat series so zero Helio readings are missed!
+            async let rmssdTask = extractHeartbeatSeriesRmssd(from: combinedStart, to: combinedEnd)
+            async let sdnnTask = querySdnnSamplesTagged(from: combinedStart, to: combinedEnd)
+            let (rmssd, sdnn) = await (rmssdTask, sdnnTask)
+            unifiedRmssd = rmssd
+            unifiedSdnnTagged = sdnn
         } else {
-            let rmssd = await extractHeartbeatSeriesRmssd(from: combinedStart, to: dayEnd)
+            let rmssd = await extractHeartbeatSeriesRmssd(from: combinedStart, to: combinedEnd)
             unifiedRmssd = rmssd
             // Only eager-fetch SDNN fallback when beat-to-beat RMSSD is completely empty; otherwise keep nil so nocturnal fallback can query lazily if needed
-            unifiedSdnnTagged = rmssd.isEmpty ? await querySdnnSamplesTagged(from: combinedStart, to: dayEnd) : nil
+            unifiedSdnnTagged = rmssd.isEmpty ? await querySdnnSamplesTagged(from: combinedStart, to: combinedEnd) : nil
         }
         let allMindfulSpans = await mindfulAllTask
 
@@ -1641,11 +1655,12 @@ public final class HealthKitReader: ObservableObject {
             return await querySdnnSamplesTagged(from: s, to: e)
         }
 
-        // Zepp / Amazfit Helio Strap computes RMSSD overnight and writes discrete or wake-stamped summary values into
-        // Apple Health's SDNN slot (often stamped at wake-up or up to +20 min post-wake). Strictly scoped to Zepp/Helio!
+        // Zepp / Amazfit Helio Strap computes RMSSD overnight and writes discrete or wake-stamped samples into
+        // Apple Health's SDNN slot across the full sleep span (including brief awake/inBed gaps and up to +35 min post-wake).
+        // Strictly scoped to Zepp/Helio sources so Apple Watch daytime SDNN never leaks in!
         func queryZeppSleepSummaryRmssd(for sl: NightlySleepSession) async -> [TimedHealthSample] {
-            let winStart = sl.startDate.addingTimeInterval(-300)
-            let winEnd = sl.endDate.addingTimeInterval(20 * 60)
+            let winStart = sl.startDate.addingTimeInterval(-15 * 60)
+            let winEnd = sl.endDate.addingTimeInterval(35 * 60)
             let tagged = await querySdnnTagged(from: winStart, to: winEnd)
             return tagged.compactMap { item in
                 guard item.isHelio, !isDuringBedMindfulness(item.sample.date) else { return nil }
@@ -1709,27 +1724,43 @@ public final class HealthKitReader: ObservableObject {
         case .appleHealth:
             // Apple Salud native SDNN (or Zepp/Helio RMSSD stored in HealthKit's SDNN slot — kept strictly separate!)
             if let sl = sleepSession {
-                let winStart = sl.startDate.addingTimeInterval(-120)
-                let winEnd = sl.endDate.addingTimeInterval(120)
-                let taggedSleep = (await querySdnnTagged(from: winStart, to: winEnd))
-                    .filter { sl.isDuringAsleep($0.sample.date, toleranceSec: 90) && !isDuringBedMindfulness($0.sample.date) }
-                let resolved = resolveSourceCleanSdnnPool(taggedSleep, preferHelio: sleepIsFromHelio)
-                if !resolved.samples.isEmpty {
-                    sleepChartSamples = resolved.samples
-                    anchorSamples = resolved.samples
-                    if resolved.isHelioRmssd {
-                        weightedOverrideMs = Self.aggregateLogNormalGeometricMean(resolved.samples.map(\.value))
+                if sleepIsFromHelio {
+                    // Capture ALL Helio/Zepp overnight readings across [start-15m, end+35m] (never drop brief awake/gap/post-wake stamps!)
+                    let helioFull = await queryZeppSleepSummaryRmssd(for: sl)
+                    if !helioFull.isEmpty {
+                        sleepChartSamples = helioFull
+                        anchorSamples = helioFull
+                        weightedOverrideMs = Self.aggregateLogNormalGeometricMean(helioFull.map(\.value))
                         methodLabel = "RMSSD · Helio Strap (Zepp)"
-                    } else {
-                        methodLabel = "SDNN · Apple Salud"
                     }
-                } else {
-                    let zeppSummary = await queryZeppSleepSummaryRmssd(for: sl)
-                    if !zeppSummary.isEmpty {
-                        sleepChartSamples = zeppSummary
-                        anchorSamples = zeppSummary
-                        weightedOverrideMs = Self.aggregateLogNormalGeometricMean(zeppSummary.map(\.value))
-                        methodLabel = "RMSSD · Helio Strap (Zepp)"
+                }
+                if anchorSamples.isEmpty {
+                    let winStart = sl.startDate.addingTimeInterval(-120)
+                    let winEnd = sl.endDate.addingTimeInterval(120)
+                    let taggedSleep = (await querySdnnTagged(from: winStart, to: winEnd))
+                        .filter { sl.isDuringAsleep($0.sample.date, toleranceSec: 90) && !isDuringBedMindfulness($0.sample.date) }
+                    let resolved = resolveSourceCleanSdnnPool(taggedSleep, preferHelio: sleepIsFromHelio)
+                    if !resolved.samples.isEmpty {
+                        if resolved.isHelioRmssd {
+                            let helioFull = await queryZeppSleepSummaryRmssd(for: sl)
+                            let useHelio = helioFull.count >= resolved.samples.count ? helioFull : resolved.samples
+                            sleepChartSamples = useHelio
+                            anchorSamples = useHelio
+                            weightedOverrideMs = Self.aggregateLogNormalGeometricMean(useHelio.map(\.value))
+                            methodLabel = "RMSSD · Helio Strap (Zepp)"
+                        } else {
+                            sleepChartSamples = resolved.samples
+                            anchorSamples = resolved.samples
+                            methodLabel = "SDNN · Apple Salud"
+                        }
+                    } else {
+                        let zeppSummary = await queryZeppSleepSummaryRmssd(for: sl)
+                        if !zeppSummary.isEmpty {
+                            sleepChartSamples = zeppSummary
+                            anchorSamples = zeppSummary
+                            weightedOverrideMs = Self.aggregateLogNormalGeometricMean(zeppSummary.map(\.value))
+                            methodLabel = "RMSSD · Helio Strap (Zepp)"
+                        }
                     }
                 }
             }
@@ -1764,11 +1795,25 @@ public final class HealthKitReader: ObservableObject {
             // weighted toward the last Slow-Wave (Deep) Sleep block (4.0x) and earlier SWS blocks (2.5x),
             // plus final-third sleep (1.5x) and earlier asleep samples (1.0x) with MAD outlier protection.
             if let sl = sleepSession {
+                if sleepIsFromHelio {
+                    // When Helio Strap recorded the night's sleep, capture ALL its Zepp overnight RMSSD readings first
+                    // (so 1–3 pre-bed Apple Watch readings or tight awake-gap filters never discard Helio samples!).
+                    let helioFull = await queryZeppSleepSummaryRmssd(for: sl)
+                    if !helioFull.isEmpty {
+                        sleepChartSamples = helioFull
+                        let deepPool = helioFull.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 60) }
+                        anchorSamples = deepPool.count >= 2 ? deepPool : helioFull
+                        weightedOverrideMs = Self.aggregateLogNormalGeometricMean(anchorSamples.map(\.value))
+                        methodLabel = deepPool.count >= 2 ? "RMSSD · Helio Strap (SWS)" : "RMSSD · Helio Strap (Zepp)"
+                    }
+                }
                 let winStart = sl.startDate.addingTimeInterval(-120)
                 let winEnd = sl.endDate.addingTimeInterval(120)
-                let allRmssd = (await getRmssd(from: winStart, to: winEnd))
-                    .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) && !isDuringBedMindfulness($0.date) }
-                if !allRmssd.isEmpty {
+                let allRmssd = anchorSamples.isEmpty
+                    ? (await getRmssd(from: winStart, to: winEnd))
+                        .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) && !isDuringBedMindfulness($0.date) }
+                    : []
+                if anchorSamples.isEmpty && !allRmssd.isEmpty {
                     sleepChartSamples = allRmssd
                     let onsetCutoff = sl.startDate.addingTimeInterval(15 * 60)
                     let onsetTrimmed = allRmssd.filter { $0.date >= onsetCutoff }
@@ -1825,19 +1870,24 @@ public final class HealthKitReader: ObservableObject {
                         anchorSamples = pool
                         methodLabel = "RMSSD · WHOOP (Sueño)"
                     }
-                } else {
+                } else if anchorSamples.isEmpty {
                     // Fallback strictly to real SDNN / Zepp RMSSD in Deep Sleep -> Asleep only if Watch didn't store heartbeat series
                     let taggedSleep = (await querySdnnTagged(from: winStart, to: winEnd))
                         .filter { sl.isDuringAsleep($0.sample.date, toleranceSec: 90) && !isDuringBedMindfulness($0.sample.date) }
                     let resolved = resolveSourceCleanSdnnPool(taggedSleep, preferHelio: sleepIsFromHelio)
                     if !resolved.samples.isEmpty {
-                        sleepChartSamples = resolved.samples
-                        let deepPool = resolved.samples.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 30) }
-                        anchorSamples = deepPool.count >= 2 ? deepPool : resolved.samples
                         if resolved.isHelioRmssd {
+                            let helioFull = await queryZeppSleepSummaryRmssd(for: sl)
+                            let useHelio = helioFull.count >= resolved.samples.count ? helioFull : resolved.samples
+                            sleepChartSamples = useHelio
+                            let deepPool = useHelio.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 60) }
+                            anchorSamples = deepPool.count >= 2 ? deepPool : useHelio
                             weightedOverrideMs = Self.aggregateLogNormalGeometricMean(anchorSamples.map(\.value))
                             methodLabel = deepPool.count >= 2 ? "RMSSD · Helio Strap (SWS)" : "RMSSD · Helio Strap (Zepp)"
                         } else {
+                            sleepChartSamples = resolved.samples
+                            let deepPool = resolved.samples.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 30) }
+                            anchorSamples = deepPool.count >= 2 ? deepPool : resolved.samples
                             methodLabel = deepPool.count >= 2 ? "SDNN · WHOOP (Sueño profundo)" : "SDNN · WHOOP (Sueño)"
                         }
                     } else {
@@ -1903,11 +1953,23 @@ public final class HealthKitReader: ObservableObject {
             }
             // Bevel "Entire Sleep": beat-to-beat RMSSD across ALL asleep stages (Core + Deep + REM), SDNN fallback
             if anchorSamples.isEmpty, let sl = sleepSession {
+                if sleepIsFromHelio {
+                    // When Helio Strap recorded the night's sleep, keep ALL Zepp overnight RMSSD readings without dropping awake/gap/post-wake stamps!
+                    let helioFull = await queryZeppSleepSummaryRmssd(for: sl)
+                    if !helioFull.isEmpty {
+                        sleepChartSamples = helioFull
+                        anchorSamples = helioFull
+                        weightedOverrideMs = Self.aggregateLogNormalGeometricMean(helioFull.map(\.value))
+                        methodLabel = "RMSSD · Helio Strap (Zepp)"
+                    }
+                }
                 let winStart = sl.startDate.addingTimeInterval(-120)
                 let winEnd = sl.endDate.addingTimeInterval(120)
-                let rmssdSleep = (await getRmssd(from: winStart, to: winEnd))
-                    .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) && !isDuringBedMindfulness($0.date) }
-                if !rmssdSleep.isEmpty {
+                let rmssdSleep = anchorSamples.isEmpty
+                    ? (await getRmssd(from: winStart, to: winEnd))
+                        .filter { sl.isDuringAsleep($0.date, toleranceSec: 90) && !isDuringBedMindfulness($0.date) }
+                    : []
+                if anchorSamples.isEmpty && !rmssdSleep.isEmpty {
                     sleepChartSamples = rmssdSleep
                     // On high-density AFib nights (>= 10 readings), exclude the unstable first 12 min sleep-onset transition
                     if rmssdSleep.count >= 10 {
@@ -1918,17 +1980,21 @@ public final class HealthKitReader: ObservableObject {
                         anchorSamples = rmssdSleep
                     }
                     methodLabel = "RMSSD · Bevel (Todo el sueño)"
-                } else {
+                } else if anchorSamples.isEmpty {
                     let taggedSleep = (await querySdnnTagged(from: winStart, to: winEnd))
                         .filter { sl.isDuringAsleep($0.sample.date, toleranceSec: 90) && !isDuringBedMindfulness($0.sample.date) }
                     let resolved = resolveSourceCleanSdnnPool(taggedSleep, preferHelio: sleepIsFromHelio)
                     if !resolved.samples.isEmpty {
-                        sleepChartSamples = resolved.samples
-                        anchorSamples = resolved.samples
                         if resolved.isHelioRmssd {
-                            weightedOverrideMs = Self.aggregateLogNormalGeometricMean(resolved.samples.map(\.value))
+                            let helioFull = await queryZeppSleepSummaryRmssd(for: sl)
+                            let useHelio = helioFull.count >= resolved.samples.count ? helioFull : resolved.samples
+                            sleepChartSamples = useHelio
+                            anchorSamples = useHelio
+                            weightedOverrideMs = Self.aggregateLogNormalGeometricMean(useHelio.map(\.value))
                             methodLabel = "RMSSD · Helio Strap (Zepp)"
                         } else {
+                            sleepChartSamples = resolved.samples
+                            anchorSamples = resolved.samples
                             methodLabel = "SDNN · Bevel (Todo el sueño)"
                         }
                     } else {
@@ -2278,8 +2344,12 @@ public final class HealthKitReader: ObservableObject {
         let cal = Calendar.current
         let dayStart = cal.startOfDay(for: targetDay)
         let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart)!
-        let winStart = sleepSession?.startDate.addingTimeInterval(-300) ?? dayStart
-        let winEnd = sleepSession?.endDate.addingTimeInterval(300) ?? dayEnd
+        // Widen nocturnal window (-15m before bedtime .. +35m after wake-up) so Zepp / Amazfit Helio Strap
+        // wake-stamped SpO₂ and Respiratory Rate readings are captured inside the sleep timeline!
+        let winStart = sleepSession?.startDate.addingTimeInterval(-15 * 60) ?? dayStart
+        let winEnd = sleepSession?.endDate.addingTimeInterval(35 * 60) ?? dayEnd
+        let audioStart = sleepSession?.startDate.addingTimeInterval(-300) ?? dayStart
+        let audioEnd = sleepSession?.endDate.addingTimeInterval(300) ?? dayEnd
 
         // Sleeping wrist temperature often starts before midnight at bedtime and ends on wake-up morning
         let tempWinStart = cal.date(byAdding: .hour, value: -10, to: dayStart) ?? dayStart
@@ -2289,7 +2359,7 @@ public final class HealthKitReader: ObservableObject {
         async let tempTask = querySleepingWristTempSamples(from: tempWinStart, to: dayEnd, dayStart: dayStart, dayEnd: dayEnd)
         async let respSleepTask = queryTimedSamples(.respiratoryRate, unit: respUnit, from: winStart, to: winEnd)
         async let spo2SleepTask = queryTimedSamples(.oxygenSaturation, unit: .percent(), from: winStart, to: winEnd, scale: 100.0)
-        async let audioTask = queryTimedSamplesIf(sleepSession != nil, .environmentalAudioExposure, unit: dbUnit, from: winStart, to: winEnd)
+        async let audioTask = queryTimedSamplesIf(sleepSession != nil, .environmentalAudioExposure, unit: dbUnit, from: audioStart, to: audioEnd)
 
         let (rawTemp, rawRespSleep, rawSpo2Sleep, audio) = await (tempTask, respSleepTask, spo2SleepTask, audioTask)
 
@@ -2341,7 +2411,9 @@ public final class HealthKitReader: ObservableObject {
             meanSpO2: meanSpo2,
             minSpO2: minSpo2
         )
-        return (vitals, respSleep, spo2Sleep, sleepNoiseOver50)
+        // Return `respAll` / `spo2All` when the strict sleep window was empty so wake-synced Zepp/Helio SpO₂ & FR readings
+        // ALWAYS surface as timestamped measurements in Sueño principal & Oxígeno en sangre (matching `vitals.meanSpO2`!).
+        return (vitals, respAll, spo2All, sleepNoiseOver50)
     }
 
     // MARK: - 8. Daily Activity & Full Rich Workouts (Routes, Splits, HR Curves, Elevation, Basal Energy, HRR)

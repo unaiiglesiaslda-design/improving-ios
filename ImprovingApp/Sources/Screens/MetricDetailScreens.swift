@@ -661,8 +661,15 @@ struct HealthMetricDetailScreen: View {
                         // Collapsible Continuous Overnight HRV Curve (WHOOP / Watch / Helio + touch-interactive chart)
                         if kind == .hrv,
                            let sess = store.currentDaySummary?.sleepSession,
-                           sess.sleepHrvSamples.count >= 2 {
+                           !sess.sleepHrvSamples.isEmpty {
                             OvernightContinuousHrvCard(store: store, session: sess)
+                        }
+
+                        // Collapsible Overnight SpO₂ Readings Card (Helio Strap / Apple Watch + touch-interactive chart)
+                        if kind == .oxygenSaturation,
+                           let sess = store.currentDaySummary?.sleepSession,
+                           !sess.sleepSpo2Samples.isEmpty {
+                            OvernightContinuousSpo2Card(store: store, session: sess)
                         }
 
                         // Estabilidad de VFC (CV% 7d), Detector de Falso Verde y Ventana de Pico
@@ -967,6 +974,114 @@ private struct OvernightContinuousHrvCard: View {
                         VStack(alignment: .trailing, spacing: 1) {
                             Text("MÁXIMA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
                             Text(String(format: "%.0f ms", locale: Locale(identifier: "es_ES"), maxV))
+                                .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
+                                .foregroundColor(BevelColors.textPrimary)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+            }
+            .padding(14)
+        }
+    }
+}
+
+/// Collapsible, touch-interactive overnight SpO₂ measurements card inside `HealthMetricDetailScreen` (Oxígeno en sangre).
+private struct OvernightContinuousSpo2Card: View {
+    var store: ImprovingStore
+    let session: SleepSessionDetail
+
+    @State private var isExpanded: Bool = false
+
+    var body: some View {
+        let pts = session.sleepSpo2Samples
+        let vals = pts.map(\.value).sorted()
+        let minV = vals.first ?? 0
+        let maxV = vals.last ?? 0
+        let avgV = vals.isEmpty ? 0 : (vals.reduce(0, +) / Double(vals.count))
+        let srcRaw = session.sleepSpo2SourceLabel ?? session.sourceName ?? "Apple Watch"
+        let srcClean = srcRaw.replacingOccurrences(of: " BLE", with: "")
+        let isHelio = srcClean.uppercased().contains("HELIO") || srcClean.uppercased().contains("AMAZFIT")
+        let badgeIcon = isHelio ? "waveform.path.ecg" : "applewatch"
+        let densityLabel = "\(pts.count) \(pts.count == 1 ? "lectura" : "lecturas")"
+
+        BevelCard(cornerRadius: 20) {
+            VStack(alignment: .leading, spacing: isExpanded ? 12 : 0) {
+                Button {
+                    AppHaptics.selection()
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                        isExpanded.toggle()
+                    }
+                } label: {
+                    HStack(alignment: .center, spacing: 9) {
+                        Image(systemName: "drop.fill")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(Color(hex: 0x26B4F6))
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(Color(hex: 0x26B4F6).opacity(0.16)))
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Mediciones de SpO₂ durante el sueño")
+                                .font(ImprovingFont.cardTitle(15))
+                                .foregroundColor(BevelColors.textPrimary)
+                            Text(String(format: "Media %.1f%% · %.0f–%.0f%% · %@", locale: Locale(identifier: "es_ES"), avgV, minV, maxV, densityLabel))
+                                .font(ImprovingFont.caption(11))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textSecondary)
+                                .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        HStack(spacing: 4) {
+                            Image(systemName: badgeIcon)
+                                .font(.system(size: 9.5, weight: .bold))
+                            Text(isHelio ? "Helio Strap" : srcClean)
+                                .font(ImprovingFont.microLabel(9.5))
+                                .lineLimit(1)
+                        }
+                        .foregroundColor(BevelColors.skyBlue)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(BevelColors.cardSubtle))
+
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(BevelColors.textMuted)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if isExpanded {
+                    Divider().background(BevelColors.divider)
+
+                    OvernightVitalChart(
+                        tab: .spo2,
+                        samples: pts,
+                        primaryLegendLabel: isHelio ? "Amazfit Helio Strap" : srcClean,
+                        referenceLineValue: avgV,
+                        referenceLineLabel: String(format: "Media %.1f%%", locale: Locale(identifier: "es_ES"), avgV)
+                    )
+
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("MÍNIMA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
+                            Text(String(format: "%.0f%%", locale: Locale(identifier: "es_ES"), minV))
+                                .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
+                                .foregroundColor(minV < 92 ? BevelColors.coralHigh : BevelColors.textPrimary)
+                        }
+                        Spacer()
+                        VStack(alignment: .center, spacing: 1) {
+                            Text("MEDIA NOCTURNA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
+                            Text(String(format: "%.1f%%", locale: Locale(identifier: "es_ES"), avgV))
+                                .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
+                                .foregroundColor(Color(hex: 0x26B4F6))
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text("MÁXIMA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
+                            Text(String(format: "%.0f%%", locale: Locale(identifier: "es_ES"), maxV))
                                 .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
                                 .foregroundColor(BevelColors.textPrimary)
                         }

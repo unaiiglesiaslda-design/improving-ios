@@ -2384,12 +2384,18 @@ enum DualSensorFusionEngine {
                     sess.watchComparisonHrSamples = sess.sleepHrSamples
                 }
 
+                let hkNonWhoopLabel: String = {
+                    if let prim = watchRaw?.primaryWearableSourceLabel, !prim.isEmpty { return prim }
+                    if let ss = sess.sourceName, !ss.isEmpty, !ss.uppercased().contains("WHOOP") { return ss }
+                    return "Apple Watch"
+                }()
+
                 if whoopHrvPts.count >= 2 && (preferWhoopOvernight || sess.sleepHrvSamples.isEmpty) {
                     sess.sleepHrvSamples = whoopHrvPts
                     sess.sleepHrvSourceLabel = "\(deviceLabel) BLE"
                     usedWhoopData = true
                 } else if !sess.sleepHrvSamples.isEmpty {
-                    sess.sleepHrvSourceLabel = "Apple Watch"
+                    sess.sleepHrvSourceLabel = hkNonWhoopLabel
                 }
 
                 if whoopHrPts.count >= 4 && (preferWhoopRhr || sess.sleepHrSamples.isEmpty) {
@@ -2413,7 +2419,7 @@ enum DualSensorFusionEngine {
                         sess.nadirMinuteOfDay = slopeRes.nadirMinuteOfDay
                     }
                 } else if !sess.sleepHrSamples.isEmpty {
-                    sess.sleepHrSourceLabel = "Apple Watch"
+                    sess.sleepHrSourceLabel = hkNonWhoopLabel
                     if sess.recoverySlopeBpmPerHour == nil,
                        let slopeRes = WhoopPhysiologyEngine.computeNocturnalRecoverySlope(
                         hrSamples: sess.sleepHrSamples,
@@ -2426,7 +2432,7 @@ enum DualSensorFusionEngine {
                     }
                 }
 
-                // Preserve Apple Watch FR & SpO2 overnight curves unconditionally (even when WHOOP owns sleep)
+                // Preserve HealthKit (Apple Watch or Amazfit Helio Strap) FR & SpO2 overnight curves unconditionally (even when WHOOP owns sleep)
                 if sess.sleepRespSamples.isEmpty, let watchResp = watchRaw?.sleepSession?.sleepRespSamples, !watchResp.isEmpty {
                     sess.sleepRespSamples = watchResp
                 }
@@ -2434,7 +2440,7 @@ enum DualSensorFusionEngine {
                     if let curSrc = sess.sleepRespSourceLabel, curSrc.contains("WHOOP") {
                         // Keep WHOOP RSA label when samples already came from WHOOP
                     } else {
-                        sess.sleepRespSourceLabel = "Apple Watch"
+                        sess.sleepRespSourceLabel = hkNonWhoopLabel
                     }
                 } else {
                     let whoopRsaPts = inSleepWindowBins.compactMap { b -> TimedBiometricPoint? in
@@ -2451,7 +2457,7 @@ enum DualSensorFusionEngine {
                     sess.sleepSpo2Samples = watchSpo2
                 }
                 if !sess.sleepSpo2Samples.isEmpty {
-                    sess.sleepSpo2SourceLabel = "Apple Watch"
+                    sess.sleepSpo2SourceLabel = hkNonWhoopLabel
                 }
 
                 d.sleepSession = sess

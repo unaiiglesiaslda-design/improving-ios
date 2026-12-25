@@ -378,14 +378,19 @@ struct SleepSessionDetailScreen: View {
         let hrvSamples = sess?.sleepHrvSamples ?? []
         let respSamples = sess?.sleepRespSamples ?? []
         let spo2Samples = sess?.sleepSpo2Samples ?? []
-        let hasAnyOvernightVital = !hrSamples.isEmpty || !hrvSamples.isEmpty || !respSamples.isEmpty || !spo2Samples.isEmpty
+        let hasAnyOvernightVital = !hrSamples.isEmpty || !hrvSamples.isEmpty || !respSamples.isEmpty || !spo2Samples.isEmpty || d?.spo2Percent != nil || d?.respRateRpm != nil
 
+        let defaultHkSource: String = {
+            if let s = sess?.sourceName, !s.isEmpty, !s.uppercased().contains("WHOOP") { return s }
+            if let hs = d?.hrvSourceDeviceLabel, !hs.isEmpty, !hs.uppercased().contains("WHOOP") { return hs }
+            return "Apple Watch"
+        }()
         let hrSourceRaw = sess?.sleepHrSourceLabel
-            ?? ((d?.fusionProvenance?.rhrSource.uppercased().contains("WHOOP") == true) ? "WHOOP 4.0 BLE" : "Apple Watch")
+            ?? ((d?.fusionProvenance?.rhrSource.uppercased().contains("WHOOP") == true) ? "WHOOP 4.0 BLE" : defaultHkSource)
         let hrvSourceRaw = sess?.sleepHrvSourceLabel
-            ?? ((d?.hrvSourceDeviceLabel?.uppercased().contains("WHOOP") == true) ? (d?.hrvSourceDeviceLabel ?? "WHOOP 4.0 BLE") : "Apple Watch")
-        let respSourceRaw = sess?.sleepRespSourceLabel ?? "Apple Watch"
-        let spo2SourceRaw = sess?.sleepSpo2SourceLabel ?? "Apple Watch"
+            ?? ((d?.hrvSourceDeviceLabel?.uppercased().contains("WHOOP") == true) ? (d?.hrvSourceDeviceLabel ?? "WHOOP 4.0 BLE") : defaultHkSource)
+        let respSourceRaw = sess?.sleepRespSourceLabel ?? defaultHkSource
+        let spo2SourceRaw = sess?.sleepSpo2SourceLabel ?? defaultHkSource
         let cleanSourceName: (String) -> String = { raw in
             raw.replacingOccurrences(of: " BLE", with: "")
         }
@@ -403,6 +408,7 @@ struct SleepSessionDetailScreen: View {
         case .spo2: cleanSourceName(spo2SourceRaw)
         }
         let activeSourceIsWhoop = activeSourceLabel.uppercased().contains("WHOOP")
+        let activeSourceIsHelio = activeSourceLabel.uppercased().contains("HELIO") || activeSourceLabel.uppercased().contains("AMAZFIT")
         let activeCurveAvg: Double? = activeSamples.isEmpty ? nil : (activeSamples.map(\.value).reduce(0, +) / Double(activeSamples.count))
         let activeCurveMedian: Double? = WhoopPhysiologyEngine.robustMedian(activeSamples.map(\.value))
         let activePrimaryValue: Double? = switch selectedVital {
@@ -578,10 +584,13 @@ struct SleepSessionDetailScreen: View {
                         let sleepIsWatch = !source.uppercased().contains("WHOOP")
                         let whoopCardioActive = hrSourceRaw.uppercased().contains("WHOOP") || hrvSourceRaw.uppercased().contains("WHOOP")
                         let whoopTag = cleanSourceName(hrvSourceRaw.uppercased().contains("WHOOP") ? hrvSourceRaw : hrSourceRaw)
+                        let sleepIsHelio = source.uppercased().contains("HELIO") || source.uppercased().contains("AMAZFIT")
                         let deviceBannerText = (sleepIsWatch && whoopCardioActive)
-                            ? "Fases y vitales: Apple Watch · FC y VFC: \(whoopTag)"
+                            ? "Fases y vitales: \(sleepIsHelio ? "Helio Strap" : "Apple Watch") · FC y VFC: \(whoopTag)"
                             : "Registrado con \(source)"
-                        let deviceBannerIcon = (sleepIsWatch && whoopCardioActive) ? "arrow.triangle.merge" : "applewatch"
+                        let deviceBannerIcon = (sleepIsWatch && whoopCardioActive)
+                            ? "arrow.triangle.merge"
+                            : (sleepIsHelio ? "waveform.path.ecg" : "applewatch")
                         HStack(spacing: 8) {
                             Spacer()
                             Image(systemName: deviceBannerIcon)
@@ -867,7 +876,7 @@ struct SleepSessionDetailScreen: View {
                                     .foregroundColor(BevelColors.textPrimary)
                                 Spacer()
                                 HStack(spacing: 4) {
-                                    Image(systemName: activeSourceIsWhoop ? "waveform.path.ecg" : "applewatch")
+                                    Image(systemName: (activeSourceIsWhoop || activeSourceIsHelio) ? "waveform.path.ecg" : "applewatch")
                                         .font(.system(size: 10, weight: .bold))
                                     Text(activeSourceLabel)
                                         .font(ImprovingFont.microLabel(10))
@@ -963,13 +972,16 @@ struct SleepSessionDetailScreen: View {
 
                             // 4 Selector Buttons: [ FC | VFC | FR | SpO₂ ] with per-vital sensor micro-badges!
                             let shortTag: (String) -> String = { raw in
-                                raw.uppercased().contains("WHOOP") ? "WHOOP" : "Watch"
+                                let u = raw.uppercased()
+                                if u.contains("WHOOP") { return "WHOOP" }
+                                if u.contains("HELIO") || u.contains("AMAZFIT") { return "Helio" }
+                                return "Watch"
                             }
                             HStack(spacing: 8) {
                                 vitalTabCard(.fc, icon: "heart.fill", color: Color(hex: 0xF06498), hasData: !hrSamples.isEmpty, sensorTag: shortTag(hrSourceRaw), isWhoop: hrSourceRaw.uppercased().contains("WHOOP"))
                                 vitalTabCard(.vfc, icon: "waveform.path.ecg", color: Color(hex: 0x5CE1E6), hasData: !hrvSamples.isEmpty, sensorTag: shortTag(hrvSourceRaw), isWhoop: hrvSourceRaw.uppercased().contains("WHOOP"))
-                                vitalTabCard(.fr, icon: "lungs.fill", color: Color(hex: 0xA884FF), hasData: !respSamples.isEmpty, sensorTag: shortTag(respSourceRaw), isWhoop: respSourceRaw.uppercased().contains("WHOOP"))
-                                vitalTabCard(.spo2, icon: "drop.fill", color: Color(hex: 0x26B4F6), hasData: !spo2Samples.isEmpty, sensorTag: shortTag(spo2SourceRaw), isWhoop: spo2SourceRaw.uppercased().contains("WHOOP"))
+                                vitalTabCard(.fr, icon: "lungs.fill", color: Color(hex: 0xA884FF), hasData: !respSamples.isEmpty || d?.respRateRpm != nil, sensorTag: shortTag(respSourceRaw), isWhoop: respSourceRaw.uppercased().contains("WHOOP"))
+                                vitalTabCard(.spo2, icon: "drop.fill", color: Color(hex: 0x26B4F6), hasData: !spo2Samples.isEmpty || d?.spo2Percent != nil, sensorTag: shortTag(spo2SourceRaw), isWhoop: spo2SourceRaw.uppercased().contains("WHOOP"))
                             }
                             .padding(.top, 4)
                         }

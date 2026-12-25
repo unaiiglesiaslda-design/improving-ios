@@ -506,8 +506,20 @@ extension DualSensorFusionEngine {
                     let prevAsleep = existing?.morningLock?.asleepMinutesAtLock ?? 0
                     let curAsleep = d.asleepMinutes ?? 0
                     let watchExtendedSleep = prevEnd > 0 && eEp >= prevEnd + 25 * 60 && curAsleep >= prevAsleep + 20
+                    let prevLockedHrvCount = max(
+                        existing?.morningLock?.lockedSleepHrvSamples?.count ?? 0,
+                        existing?.morningLock?.hrvSampleCount ?? 0
+                    )
+                    let curOvernightHrvCount = max(
+                        d.sleepSession?.sleepHrvSamples.count ?? 0,
+                        d.hrvSampleCount ?? 0
+                    )
+                    // If Zepp / HealthKit later finishes syncing additional overnight HRV readings for this same night,
+                    // refresh the morning lock cleanly instead of staying frozen on an early partial sync!
+                    let moreOvernightHrvSynced = curOvernightHrvCount > prevLockedHrvCount && curOvernightHrvCount >= 2
                     let lockMatches = !config.bypassMorningLock
                         && !watchExtendedSleep
+                        && !moreOvernightHrvSynced
                         && existing?.morningLock?.hrvMethodAtLock == activeMethod.rawValue
                         && existing?.morningLock?.fusionModeAtLock == effectiveNocturnalMode.rawValue
                         && existing?.morningLock?.hrvCascadeLevel == 5

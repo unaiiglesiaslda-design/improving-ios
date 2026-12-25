@@ -6890,5 +6890,95 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         let hardEval = deadlineDet.evaluateHeartRateOnly(now: wakeTarget, recentHrBpm: 49.0, hrSampleAgeSeconds: 0)
         XCTAssertTrue(hardEval.shouldTrigger)
         XCTAssertEqual(hardEval.reason, .hardDeadline)
+
+        // 4. MorningBiometricLock MUST upgrade automatically when Zepp/Helio later syncs more overnight HRV readings (3 -> 10)
+        //    and preserve "Amazfit Helio Strap" attribution on sleepSpo2Samples & sleepHrvSamples!
+        let nightDate = cal.date(from: DateComponents(year: 2026, month: 4, day: 21, hour: 8, minute: 0))!
+        let nightIso = AppFormatters.isoDayString(from: nightDate, calendar: cal)
+        let sEp = Int64(nightDate.addingTimeInterval(-7.5 * 3600).timeIntervalSince1970)
+        let eEp = Int64(nightDate.timeIntervalSince1970)
+        let earlyHrvPts = (0..<3).map { i in
+            TimedBiometricPoint(minuteOfDay: 60 + i * 90, value: 52.0, epochSec: sEp + Int64(i * 5400))
+        }
+        let fullHrvPts = (0..<10).map { i in
+            TimedBiometricPoint(minuteOfDay: 30 + i * 40, value: 68.0, epochSec: sEp + Int64(i * 2400))
+        }
+        let spo2Pts = (0..<6).map { i in
+            TimedBiometricPoint(minuteOfDay: 45 + i * 60, value: 98.0, epochSec: sEp + Int64(i * 3600))
+        }
+        let earlySession = SleepSessionDetail(
+            startEpochSec: sEp,
+            endEpochSec: eEp,
+            startTimeLabel: "00:30",
+            endTimeLabel: "08:00",
+            startDateTimeLabel: "21/04/26 a las 00:30",
+            sourceName: "Amazfit Helio Strap",
+            sleepHrvSamples: earlyHrvPts,
+            sleepSpo2Samples: spo2Pts
+        )
+        let pass1 = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: [
+                nightIso: WatchRawDaySnapshot(
+                    dateIso: nightIso,
+                    capturedAtEpoch: Double(eEp) + 1200,
+                    asleepMinutes: 430,
+                    inBedMinutes: 450,
+                    sleepSession: earlySession,
+                    hrvMs: 52.0,
+                    hrvMethodLabel: "RMSSD · Helio Strap (Zepp)",
+                    hrvSampleCount: 3,
+                    restingHrBpm: 53.0,
+                    spo2Percent: 98.0,
+                    latestHelioHealthKitEpoch: Double(eEp) + 1200,
+                    primaryWearableSourceLabel: "Amazfit Helio Strap"
+                )
+            ],
+            whoopCacheByDate: [:],
+            existingHistory: [:],
+            config: DualSensorFusionEngine.ReconcileConfig(
+                profile: UserPhysiologyProfile(),
+                fusionMode: .autoBestOfBoth,
+                hrvMethod: .bevel,
+                calendar: cal,
+                nowEpoch: Double(eEp) + 1800
+            )
+        )
+        XCTAssertEqual(pass1[nightIso]?.hrvSampleCount, 3)
+        XCTAssertEqual(pass1[nightIso]?.sleepSession?.sleepSpo2SourceLabel, "Amazfit Helio Strap")
+
+        var fullSession = earlySession
+        fullSession.sleepHrvSamples = fullHrvPts
+        let pass2 = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: [
+                nightIso: WatchRawDaySnapshot(
+                    dateIso: nightIso,
+                    capturedAtEpoch: Double(eEp) + 3600,
+                    asleepMinutes: 430,
+                    inBedMinutes: 450,
+                    sleepSession: fullSession,
+                    hrvMs: 68.0,
+                    hrvMethodLabel: "RMSSD · Helio Strap (Zepp)",
+                    hrvSampleCount: 10,
+                    restingHrBpm: 53.0,
+                    spo2Percent: 98.0,
+                    latestHelioHealthKitEpoch: Double(eEp) + 3600,
+                    primaryWearableSourceLabel: "Amazfit Helio Strap"
+                )
+            ],
+            whoopCacheByDate: [:],
+            existingHistory: pass1,
+            config: DualSensorFusionEngine.ReconcileConfig(
+                profile: UserPhysiologyProfile(),
+                fusionMode: .autoBestOfBoth,
+                hrvMethod: .bevel,
+                calendar: cal,
+                nowEpoch: Double(eEp) + 3600
+            )
+        )
+        XCTAssertEqual(pass2[nightIso]?.hrvSampleCount, 10, "Morning lock must unlock cleanly when Zepp later syncs more overnight HRV readings")
+        XCTAssertEqual(pass2[nightIso]?.hrvMs ?? 0, 68.0, accuracy: 0.2)
+        XCTAssertEqual(pass2[nightIso]?.sleepSession?.sleepHrvSamples.count, 10)
+        XCTAssertEqual(pass2[nightIso]?.sleepSession?.sleepSpo2Samples.count, 6)
+        XCTAssertEqual(pass2[nightIso]?.sleepSession?.sleepSpo2SourceLabel, "Amazfit Helio Strap")
     }
 }

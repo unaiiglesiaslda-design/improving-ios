@@ -3133,14 +3133,16 @@ extension ImprovingStore {
 
         var didUpdateNocturnalHrv = false
         if hour < 11 && rawDay.latestWatchWearEpoch == nil {
-            var nocturnalValues: [Double] = []
+            var nocturnalPts: [TimedBiometricPoint] = []
             if let prevDate = cal.date(byAdding: .day, value: -1, to: binDate) {
                 let prevIso = isoFormatter.string(from: prevDate)
                 if let prevDay = watchRawByDate[prevIso], prevDay.latestWatchWearEpoch == nil {
-                    nocturnalValues.append(contentsOf: prevDay.daytimeHrvSamples.filter { $0.minuteOfDay >= 21 * 60 }.map(\.value))
+                    nocturnalPts.append(contentsOf: prevDay.daytimeHrvSamples.filter { $0.minuteOfDay >= 21 * 60 })
                 }
             }
-            nocturnalValues.append(contentsOf: rawDay.daytimeHrvSamples.filter { $0.minuteOfDay < 11 * 60 }.map(\.value))
+            nocturnalPts.append(contentsOf: rawDay.daytimeHrvSamples.filter { $0.minuteOfDay < 11 * 60 })
+            nocturnalPts.sort { ($0.epochSec ?? 0) < ($1.epochSec ?? 0) }
+            let nocturnalValues = nocturnalPts.map(\.value)
             let existingCount = rawDay.hrvSampleCount ?? 0
             if nocturnalValues.count >= 4,
                existingCount <= nocturnalValues.count,
@@ -3148,6 +3150,11 @@ extension ImprovingStore {
                 rawDay.hrvMs = (aggRmssd * 10.0).rounded() / 10.0
                 rawDay.hrvMethodLabel = "RMSSD · Helio BLE (R-R directo)"
                 rawDay.hrvSampleCount = nocturnalValues.count
+                if var sess = rawDay.sleepSession, nocturnalPts.count > sess.sleepHrvSamples.count {
+                    sess.sleepHrvSamples = nocturnalPts
+                    sess.sleepHrvSourceLabel = "Amazfit Helio Strap"
+                    rawDay.sleepSession = sess
+                }
                 didUpdateNocturnalHrv = true
             }
         }
