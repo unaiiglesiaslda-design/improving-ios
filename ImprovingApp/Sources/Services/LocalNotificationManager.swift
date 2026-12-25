@@ -802,8 +802,10 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
                 return "Fase de sueño ligero detectada por Helio Strap"
             case .sleepGoalReached:
                 return "Objetivo de sueño completado (Helio Strap)"
-            case .hardDeadline, .exactTime:
+            case .hardDeadline, .exactTime, .sessionExpiringFailSafe:
                 return "Hora límite de despertar (\(targetTimeText))"
+            case .snoozeComplete:
+                return "Fin de posponer (\(targetTimeText))"
             }
         }()
         let hrPart = wakeHrBpm.map { " · FC \($0) ppm" } ?? ""
