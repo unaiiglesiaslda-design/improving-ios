@@ -978,6 +978,21 @@ private struct OvernightContinuousHrvCard: View {
                                 .foregroundColor(BevelColors.textPrimary)
                         }
                     }
+
+                    if isHelio && pts.count <= 4 {
+                        HStack(alignment: .top, spacing: 7) {
+                            Image(systemName: "info.circle.fill")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(BevelColors.skyBlue)
+                                .padding(.top, 1)
+                            Text("La app oficial de Zepp solo exporta 2–4 muestras de VFC/noche a Apple Salud (límite propio de Zepp, no de Improving). Si sincronizas la curva completa a Apple Salud con un puente como ZeppSync o LeibFit, Improving la detecta automáticamente.")
+                                .font(ImprovingFont.caption(10.5))
+                                .foregroundColor(BevelColors.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(9)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.cardSubtle))
+                    }
                     .padding(.top, 2)
                 }
             }

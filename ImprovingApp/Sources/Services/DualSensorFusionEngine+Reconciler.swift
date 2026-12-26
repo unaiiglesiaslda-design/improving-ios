@@ -329,6 +329,37 @@ extension DualSensorFusionEngine {
                             sess.latencySourceLabel = resolvedLat.sourceLabel
                         }
                     }
+                    // If direct overnight Helio BLE R-R readings exist (captured before morning sleep sync),
+                    // splice all bins inside [sleepStart - 15m, sleepEnd + 15m] whenever denser than HealthKit!
+                    if wr.latestWatchWearEpoch == nil,
+                       let sEp = sess.startEpochSec, let eEp = sess.endEpochSec, eEp > sEp {
+                        var combinedDirect = wr.helioDirectNightHrv5m
+                        if let pIso = prevIso, let prevDirect = watchRawByDate[pIso]?.helioDirectNightHrv5m, !prevDirect.isEmpty {
+                            combinedDirect.append(contentsOf: prevDirect)
+                        }
+                        if !combinedDirect.isEmpty {
+                            var byBin: [Int: TimedBiometricPoint] = [:]
+                            for pt in combinedDirect {
+                                guard let ep = pt.epochSec, ep >= sEp - 900 && ep <= eEp + 900 else { continue }
+                                byBin[Int(ep / 300)] = pt
+                            }
+                            let sliced = byBin.keys.sorted().compactMap { byBin[$0] }
+                            if sliced.count >= 4,
+                               sliced.count > sess.sleepHrvSamples.count,
+                               let agg = HealthKitReader.aggregateLogNormalGeometricMean(sliced.map(\.value)) {
+                                sess.sleepHrvSamples = sliced
+                                sess.sleepHrvSourceLabel = "Amazfit Helio Strap"
+                                let rounded = (agg * 10.0).rounded() / 10.0
+                                d.hrvMs = rounded
+                                d.hrvMethodLabel = "RMSSD · Helio BLE (R-R directo)"
+                                d.hrvSampleCount = sliced.count
+                                d.hrvSourceDeviceLabel = "Amazfit Helio Strap"
+                                d.watchBaselineHrvMs = rounded
+                                d.watchBaselineHrvLabel = "RMSSD · Helio BLE (R-R directo)"
+                                d.watchBaselineHrvSampleCount = sliced.count
+                            }
+                        }
+                    }
                     d.asleepMinutes = wr.asleepMinutes
                     d.inBedMinutes = wr.inBedMinutes
                     d.deepMinutes = wr.deepMinutes

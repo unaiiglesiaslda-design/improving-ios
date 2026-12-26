@@ -127,6 +127,7 @@ final class HelioLiveTelemetryState {
     var manufacturerName: String? = nil
     var discoveredDevices: [HelioDiscoveredPeripheral] = []
     var packetsReceived: Int = 0
+    var rrPacketsReceived: Int = 0
     var lastLiveHrEpoch: Double? = nil
     var lastDisconnectReason: String? = nil
     var hrServiceMissing: Bool = false

@@ -413,7 +413,7 @@ struct SleepSessionDetailScreen: View {
         let activeCurveMedian: Double? = WhoopPhysiologyEngine.robustMedian(activeSamples.map(\.value))
         let activePrimaryValue: Double? = switch selectedVital {
         case .fc: (activeSourceIsWhoop ? d?.restingHrBpm : nil) ?? activeCurveAvg ?? d?.restingHrBpm
-        case .vfc: (activeSourceIsWhoop ? d?.hrvMs : nil) ?? activeCurveMedian ?? d?.hrvMs
+        case .vfc: ((activeSourceIsWhoop || activeSourceIsHelio) ? d?.hrvMs : nil) ?? activeCurveMedian ?? d?.hrvMs
         case .fr: activeCurveAvg ?? d?.respRateRpm
         case .spo2: activeCurveAvg ?? d?.spo2Percent
         }

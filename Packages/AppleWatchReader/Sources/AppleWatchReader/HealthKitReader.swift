@@ -1441,7 +1441,70 @@ public final class HealthKitReader: ObservableObject {
         return samples.map { ($0.startDate.addingTimeInterval(-60), $0.endDate.addingTimeInterval(120)) }
     }
 
-    private func querySdnnSamplesTagged(from s: Date, to e: Date) async -> [(sample: TimedHealthSample, isHelio: Bool)] {
+    /// Tagged HealthKit SDNN/HRV sample carrying source classification so Amazfit Helio Strap / Zepp
+    /// (and third-party Helio bridges like ZeppSync / LeibFit / Shortcuts) never mix with native Apple Watch SDNN.
+    public struct TaggedSdnnSample: Sendable {
+        public let sample: TimedHealthSample
+        public let isHelio: Bool
+        public let isAppleWatch: Bool
+        public let sourceKey: String
+
+        public init(sample: TimedHealthSample, isHelio: Bool, isAppleWatch: Bool, sourceKey: String) {
+            self.sample = sample
+            self.isHelio = isHelio
+            self.isAppleWatch = isAppleWatch
+            self.sourceKey = sourceKey
+        }
+    }
+
+    /// Selects the single densest non-Watch overnight HRV source (Zepp native, ZeppSync, LeibFit, Shortcuts bridge, etc.)
+    /// while deduplicating samples stamped within 45 seconds of each other so sparse 3-point Zepp summaries never corrupt
+    /// a dense 60–100+ point bridge curve (and 100% of native Zepp samples are preserved when no bridge is installed).
+    public nonisolated static func selectDensestHelioOrBridgeHrvPool(
+        from tagged: [TaggedSdnnSample],
+        allowNonWatchBridge: Bool
+    ) -> [TimedHealthSample] {
+        let eligible = tagged.filter { item in
+            if item.isHelio { return true }
+            return allowNonWatchBridge && !item.isAppleWatch
+        }
+        guard !eligible.isEmpty else { return [] }
+
+        var bySource: [String: (isHelio: Bool, samples: [TimedHealthSample])] = [:]
+        for item in eligible {
+            let key = item.sourceKey.isEmpty ? (item.isHelio ? "zepp" : "bridge") : item.sourceKey
+            var entry = bySource[key] ?? (isHelio: item.isHelio, samples: [])
+            entry.isHelio = entry.isHelio || item.isHelio
+            entry.samples.append(item.sample)
+            bySource[key] = entry
+        }
+
+        func dedupeByMinute(_ list: [TimedHealthSample]) -> [TimedHealthSample] {
+            let sorted = list.sorted { $0.date < $1.date }
+            var out: [TimedHealthSample] = []
+            out.reserveCapacity(sorted.count)
+            for s in sorted {
+                if let last = out.last, abs(s.date.timeIntervalSince(last.date)) < 45.0 {
+                    continue
+                }
+                out.append(s)
+            }
+            return out
+        }
+
+        var bestSamples: [TimedHealthSample] = []
+        var bestIsHelio = false
+        for entry in bySource.values {
+            let cleaned = dedupeByMinute(entry.samples)
+            if cleaned.count > bestSamples.count || (cleaned.count == bestSamples.count && entry.isHelio && !bestIsHelio) {
+                bestSamples = cleaned
+                bestIsHelio = entry.isHelio
+            }
+        }
+        return bestSamples
+    }
+
+    private func querySdnnSamplesTagged(from s: Date, to e: Date) async -> [TaggedSdnnSample] {
         guard let hrvType = HKQuantityType.quantityType(forIdentifier: .heartRateVariabilitySDNN) else { return [] }
         let msUnit = HKUnit.secondUnit(with: .milli)
         let sortAsc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
@@ -1456,7 +1519,13 @@ public final class HealthKitReader: ObservableObject {
             guard !Self.isWhoopHealthKitSource(sample) else { return nil }
             let v = sample.quantity.doubleValue(for: msUnit)
             guard (3.0...350.0).contains(v) else { return nil }
-            return (TimedHealthSample(date: sample.startDate, value: v), Self.isZeppOrHelioSource(sample))
+            let srcKey = sample.sourceRevision.source.bundleIdentifier.lowercased()
+            return TaggedSdnnSample(
+                sample: TimedHealthSample(date: sample.startDate, value: v),
+                isHelio: Self.isZeppOrHelioSource(sample),
+                isAppleWatch: Self.isAppleWatchSample(sample),
+                sourceKey: srcKey
+            )
         }
     }
 
@@ -1477,13 +1546,13 @@ public final class HealthKitReader: ObservableObject {
         let fallbackNoctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart
         let combinedStart: Date = {
             if let sl = sleepSession {
-                return min(dayStart, sl.startDate.addingTimeInterval(-15 * 60))
+                return min(dayStart, sl.startDate.addingTimeInterval(-30 * 60))
             }
             return isTodayPreSleepMadrugada ? dayStart : min(dayStart, fallbackNoctStart)
         }()
         let combinedEnd: Date = {
             if let sl = sleepSession {
-                return max(dayEnd, sl.endDate.addingTimeInterval(35 * 60))
+                return max(dayEnd, sl.endDate.addingTimeInterval(60 * 60))
             }
             return dayEnd
         }()
@@ -1494,7 +1563,7 @@ public final class HealthKitReader: ObservableObject {
         // Fetch mindful spans and primary HRV stream ONCE concurrently!
         async let mindfulAllTask = queryMindfulIntervals(from: combinedStart.addingTimeInterval(-300), to: combinedEnd)
         let unifiedRmssd: [TimedHealthSample]?
-        let unifiedSdnnTagged: [(sample: TimedHealthSample, isHelio: Bool)]?
+        let unifiedSdnnTagged: [TaggedSdnnSample]?
         if selectedMethod == .appleHealth {
             unifiedRmssd = nil
             unifiedSdnnTagged = await querySdnnSamplesTagged(from: combinedStart, to: combinedEnd)
@@ -1652,7 +1721,7 @@ public final class HealthKitReader: ObservableObject {
         targetDay: Date,
         morningMindfulHrv: [TimedHealthSample] = [],
         prefetchedRmssd: [TimedHealthSample]? = nil,
-        prefetchedSdnnTagged: [(sample: TimedHealthSample, isHelio: Bool)]? = nil,
+        prefetchedSdnnTagged: [TaggedSdnnSample]? = nil,
         prefetchedMindfulSpans: [(Date, Date)]? = nil
     ) async -> (ProcessedNightlyHRV, [TimedHealthSample]) {
         let cal = Calendar.current
@@ -1665,9 +1734,9 @@ public final class HealthKitReader: ObservableObject {
             return await extractHeartbeatSeriesRmssd(from: s, to: e)
         }
 
-        // Tagged SDNN query distinguishing Amazfit Helio Strap / Zepp samples (which actually hold RMSSD written
-        // into Apple Health's SDNN slot!) from native Apple Watch SDNN so the two metrics NEVER mix!
-        func querySdnnTagged(from s: Date, to e: Date) async -> [(sample: TimedHealthSample, isHelio: Bool)] {
+        // Tagged SDNN query distinguishing Amazfit Helio Strap / Zepp / bridge samples (RMSSD written
+        // into Apple Health's SDNN slot) from native Apple Watch SDNN so the two metrics NEVER mix!
+        func querySdnnTagged(from s: Date, to e: Date) async -> [TaggedSdnnSample] {
             if let pre = prefetchedSdnnTagged {
                 return pre.filter { $0.sample.date >= s && $0.sample.date <= e }
             }
@@ -1675,31 +1744,30 @@ public final class HealthKitReader: ObservableObject {
         }
 
         // Zepp / Amazfit Helio Strap computes RMSSD overnight and writes discrete or wake-stamped samples into
-        // Apple Health's SDNN slot across the full sleep span (including brief awake/inBed gaps and up to +35 min post-wake).
-        // Strictly scoped to Zepp/Helio sources so Apple Watch daytime SDNN never leaks in!
-        func queryZeppSleepSummaryRmssd(for sl: NightlySleepSession) async -> [TimedHealthSample] {
-            let winStart = sl.startDate.addingTimeInterval(-15 * 60)
-            let winEnd = sl.endDate.addingTimeInterval(35 * 60)
-            let tagged = await querySdnnTagged(from: winStart, to: winEnd)
-            return tagged.compactMap { item in
-                guard item.isHelio, !isDuringBedMindfulness(item.sample.date) else { return nil }
-                return item.sample
+        // Apple Health's SDNN slot across the sleep span (widened to -30m .. +60m to catch delayed wake syncs).
+        // Also automatically picks up denser non-Watch Helio bridges (ZeppSync, LeibFit, iOS Shortcuts) when installed!
+        func queryZeppSleepSummaryRmssd(for sl: NightlySleepSession, allowNonWatchBridge: Bool) async -> [TimedHealthSample] {
+            let winStart = sl.startDate.addingTimeInterval(-30 * 60)
+            let winEnd = sl.endDate.addingTimeInterval(60 * 60)
+            let tagged = (await querySdnnTagged(from: winStart, to: winEnd)).filter { item in
+                !isDuringBedMindfulness(item.sample.date)
             }
+            return Self.selectDensestHelioOrBridgeHrvPool(from: tagged, allowNonWatchBridge: allowNonWatchBridge)
         }
 
-        /// Separates Helio/Zepp RMSSD samples from Apple Watch SDNN samples so they are NEVER averaged together.
+        /// Separates Helio/Zepp/bridge RMSSD samples from Apple Watch SDNN samples so they are NEVER averaged together.
         /// Returns `(samples, isHelioRmssd)`.
         func resolveSourceCleanSdnnPool(
-            _ tagged: [(sample: TimedHealthSample, isHelio: Bool)],
+            _ tagged: [TaggedSdnnSample],
             preferHelio: Bool
         ) -> (samples: [TimedHealthSample], isHelioRmssd: Bool) {
-            let helioOnly = tagged.filter { $0.isHelio }.map(\.sample)
-            let nonHelioOnly = tagged.filter { !$0.isHelio }.map(\.sample)
+            let helioOnly = Self.selectDensestHelioOrBridgeHrvPool(from: tagged, allowNonWatchBridge: preferHelio)
+            let watchOrOther = tagged.filter { !$0.isHelio && ($0.isAppleWatch || !preferHelio) }.map(\.sample)
             if preferHelio && !helioOnly.isEmpty {
                 return (helioOnly, true)
             }
-            if !nonHelioOnly.isEmpty {
-                return (nonHelioOnly, false)
+            if !watchOrOther.isEmpty {
+                return (watchOrOther, false)
             }
             if !helioOnly.isEmpty {
                 return (helioOnly, true)
@@ -1745,7 +1813,7 @@ public final class HealthKitReader: ObservableObject {
             if let sl = sleepSession {
                 if sleepIsFromHelio {
                     // Capture ALL Helio/Zepp overnight readings across [start-15m, end+35m] (never drop brief awake/gap/post-wake stamps!)
-                    let helioFull = await queryZeppSleepSummaryRmssd(for: sl)
+                    let helioFull = await queryZeppSleepSummaryRmssd(for: sl, allowNonWatchBridge: sleepIsFromHelio)
                     if !helioFull.isEmpty {
                         sleepChartSamples = helioFull
                         anchorSamples = helioFull
@@ -1761,7 +1829,7 @@ public final class HealthKitReader: ObservableObject {
                     let resolved = resolveSourceCleanSdnnPool(taggedSleep, preferHelio: sleepIsFromHelio)
                     if !resolved.samples.isEmpty {
                         if resolved.isHelioRmssd {
-                            let helioFull = await queryZeppSleepSummaryRmssd(for: sl)
+                            let helioFull = await queryZeppSleepSummaryRmssd(for: sl, allowNonWatchBridge: sleepIsFromHelio)
                             let useHelio = helioFull.count >= resolved.samples.count ? helioFull : resolved.samples
                             sleepChartSamples = useHelio
                             anchorSamples = useHelio
@@ -1773,7 +1841,7 @@ public final class HealthKitReader: ObservableObject {
                             methodLabel = "SDNN · Apple Salud"
                         }
                     } else {
-                        let zeppSummary = await queryZeppSleepSummaryRmssd(for: sl)
+                        let zeppSummary = await queryZeppSleepSummaryRmssd(for: sl, allowNonWatchBridge: sleepIsFromHelio)
                         if !zeppSummary.isEmpty {
                             sleepChartSamples = zeppSummary
                             anchorSamples = zeppSummary
@@ -1817,7 +1885,7 @@ public final class HealthKitReader: ObservableObject {
                 if sleepIsFromHelio {
                     // When Helio Strap recorded the night's sleep, capture ALL its Zepp overnight RMSSD readings first
                     // (so 1–3 pre-bed Apple Watch readings or tight awake-gap filters never discard Helio samples!).
-                    let helioFull = await queryZeppSleepSummaryRmssd(for: sl)
+                    let helioFull = await queryZeppSleepSummaryRmssd(for: sl, allowNonWatchBridge: sleepIsFromHelio)
                     if !helioFull.isEmpty {
                         sleepChartSamples = helioFull
                         let deepPool = helioFull.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 60) }
@@ -1896,7 +1964,7 @@ public final class HealthKitReader: ObservableObject {
                     let resolved = resolveSourceCleanSdnnPool(taggedSleep, preferHelio: sleepIsFromHelio)
                     if !resolved.samples.isEmpty {
                         if resolved.isHelioRmssd {
-                            let helioFull = await queryZeppSleepSummaryRmssd(for: sl)
+                            let helioFull = await queryZeppSleepSummaryRmssd(for: sl, allowNonWatchBridge: sleepIsFromHelio)
                             let useHelio = helioFull.count >= resolved.samples.count ? helioFull : resolved.samples
                             sleepChartSamples = useHelio
                             let deepPool = useHelio.filter { sl.isDuringDeepSleep($0.date, toleranceSec: 60) }
@@ -1910,7 +1978,7 @@ public final class HealthKitReader: ObservableObject {
                             methodLabel = deepPool.count >= 2 ? "SDNN · WHOOP (Sueño profundo)" : "SDNN · WHOOP (Sueño)"
                         }
                     } else {
-                        let zeppSummary = await queryZeppSleepSummaryRmssd(for: sl)
+                        let zeppSummary = await queryZeppSleepSummaryRmssd(for: sl, allowNonWatchBridge: sleepIsFromHelio)
                         if !zeppSummary.isEmpty {
                             sleepChartSamples = zeppSummary
                             anchorSamples = zeppSummary
@@ -1974,7 +2042,7 @@ public final class HealthKitReader: ObservableObject {
             if anchorSamples.isEmpty, let sl = sleepSession {
                 if sleepIsFromHelio {
                     // When Helio Strap recorded the night's sleep, keep ALL Zepp overnight RMSSD readings without dropping awake/gap/post-wake stamps!
-                    let helioFull = await queryZeppSleepSummaryRmssd(for: sl)
+                    let helioFull = await queryZeppSleepSummaryRmssd(for: sl, allowNonWatchBridge: sleepIsFromHelio)
                     if !helioFull.isEmpty {
                         sleepChartSamples = helioFull
                         anchorSamples = helioFull
@@ -2005,7 +2073,7 @@ public final class HealthKitReader: ObservableObject {
                     let resolved = resolveSourceCleanSdnnPool(taggedSleep, preferHelio: sleepIsFromHelio)
                     if !resolved.samples.isEmpty {
                         if resolved.isHelioRmssd {
-                            let helioFull = await queryZeppSleepSummaryRmssd(for: sl)
+                            let helioFull = await queryZeppSleepSummaryRmssd(for: sl, allowNonWatchBridge: sleepIsFromHelio)
                             let useHelio = helioFull.count >= resolved.samples.count ? helioFull : resolved.samples
                             sleepChartSamples = useHelio
                             anchorSamples = useHelio
@@ -2017,7 +2085,7 @@ public final class HealthKitReader: ObservableObject {
                             methodLabel = "SDNN · Bevel (Todo el sueño)"
                         }
                     } else {
-                        let zeppSummary = await queryZeppSleepSummaryRmssd(for: sl)
+                        let zeppSummary = await queryZeppSleepSummaryRmssd(for: sl, allowNonWatchBridge: sleepIsFromHelio)
                         if !zeppSummary.isEmpty {
                             sleepChartSamples = zeppSummary
                             anchorSamples = zeppSummary
@@ -2122,10 +2190,12 @@ public final class HealthKitReader: ObservableObject {
         return bundle.contains("huami")
             || bundle.contains("zepp")
             || bundle.contains("amazfit")
+            || bundle.contains("leibfit")
             || srcName.contains("zepp")
             || srcName.contains("helio")
             || srcName.contains("amazfit")
             || srcName.contains("huami")
+            || srcName.contains("leibfit")
             || devName.contains("helio")
             || devName.contains("amazfit")
             || devModel.contains("a2445")

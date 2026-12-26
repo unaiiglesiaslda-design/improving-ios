@@ -2299,8 +2299,17 @@ struct HelioStrapHubCard: View {
                     .tint(BevelColors.emeraldEnd)
                     .padding(.top, 2)
 
+                    let bleRrCaption: String = {
+                        if telemetry.rrPacketsReceived > 0 {
+                            return "R-R BLE activo · \(telemetry.rrPacketsReceived) pkt"
+                        }
+                        if telemetry.packetsReceived >= 15 {
+                            return "BLE solo FC · VFC vía Salud (Zepp)"
+                        }
+                        return "VFC RMSSD aislado · BLE \(telemetry.packetsReceived > 0 ? "\(telemetry.packetsReceived) pkt" : "listo")"
+                    }()
                     HStack(spacing: 8) {
-                        Label("VFC RMSSD aislado · BLE \(telemetry.packetsReceived > 0 ? "\(telemetry.packetsReceived) pkt" : "listo")", systemImage: "waveform.path.ecg")
+                        Label(bleRrCaption, systemImage: "waveform.path.ecg")
                             .font(ImprovingFont.caption(10.5))
                             .foregroundColor(BevelColors.textSecondary)
                             .lineLimit(1)
@@ -2350,9 +2359,9 @@ struct HelioStrapHubCard: View {
                 if showSetupGuide {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("1. En la app Zepp → Perfil → Amazfit Helio Strap → Monitorización de salud, activa «Empuje de frecuencia cardíaca» (Heart Rate Push).")
-                        Text("2. En Zepp → Perfil → Añadir cuentas → Apple Salud, activa Sueño, Frecuencia cardíaca, VFC, Energía y Entrenamientos. Improving interpreta la VFC de Zepp como RMSSD real en un baseline aislado.")
+                        Text("2. En Zepp → Perfil → Añadir cuentas → Apple Salud, activa Sueño, Frecuencia cardíaca, VFC, Energía y Entrenamientos. Nota: Zepp solo exporta 2–4 muestras de VFC/noche a Apple Salud; Improving también detecta automáticamente curvas densas si usas un puente como ZeppSync o LeibFit.")
                         Text("3. Para la alarma inteligente con vibración en la muñeca, activa Improving en Zepp → Amazfit Helio Strap → Notificaciones → Alertas de apps.")
-                        Text("4. Pulsa «Buscar Helio Strap» aquí para recibir FC y R-R en directo en Hoy, Entrenos, Biofeedback y Alarma inteligente.")
+                        Text("4. Pulsa «Buscar Helio Strap» aquí para recibir FC en directo en Hoy, Entrenos, Coach Zonas y Alarma inteligente (y R-R si tu firmware/sensor lo emite en 0x2A37).")
                     }
                     .font(ImprovingFont.caption(11))
                     .foregroundColor(BevelColors.textSecondary)

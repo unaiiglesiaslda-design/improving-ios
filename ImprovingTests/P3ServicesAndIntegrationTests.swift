@@ -7126,4 +7126,83 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
             XCTAssertLessThan(abs(delta), 0.5, "Helio temperature delta must compare against Helio baseline, never Watch wrist baseline (got \(delta))")
         }
     }
+
+    @MainActor
+    func testV1131HelioDenseBridgeSelectionAndOvernightDirectBleRrPersistence() throws {
+        // 1. HealthKitReader.selectDensestHelioOrBridgeHrvPool:
+        //    - Preserves all native Zepp samples when no denser bridge exists
+        //    - Automatically selects a dense ZeppSync/LeibFit/Shortcuts bridge curve (e.g. 24 pts) over Zepp's 3 sparse points
+        //    - Never pulls Apple Watch SDNN samples into the Helio pool
+        let baseDate = Date(timeIntervalSince1970: 1_766_707_200)
+        let zepp3: [HealthKitReader.TaggedSdnnSample] = [0, 120, 240].map { minOff in
+            HealthKitReader.TaggedSdnnSample(
+                sample: TimedHealthSample(date: baseDate.addingTimeInterval(Double(minOff * 60)), value: 58.0),
+                isHelio: true,
+                isAppleWatch: false,
+                sourceKey: "com.huami.watch"
+            )
+        }
+        let watch10: [HealthKitReader.TaggedSdnnSample] = (0..<10).map { i in
+            HealthKitReader.TaggedSdnnSample(
+                sample: TimedHealthSample(date: baseDate.addingTimeInterval(Double(i * 1800)), value: 92.0),
+                isHelio: false,
+                isAppleWatch: true,
+                sourceKey: "com.apple.health.watch"
+            )
+        }
+        let onlyZepp = HealthKitReader.selectDensestHelioOrBridgeHrvPool(from: zepp3 + watch10, allowNonWatchBridge: true)
+        XCTAssertEqual(onlyZepp.count, 3, "Must keep all 3 native Zepp samples and never mix Apple Watch SDNN")
+
+        let bridge24: [HealthKitReader.TaggedSdnnSample] = (0..<24).map { i in
+            HealthKitReader.TaggedSdnnSample(
+                sample: TimedHealthSample(date: baseDate.addingTimeInterval(Double(i * 900)), value: 64.0 + Double(i % 5)),
+                isHelio: false,
+                isAppleWatch: false,
+                sourceKey: "com.apple.shortcuts"
+            )
+        }
+        let withBridge = HealthKitReader.selectDensestHelioOrBridgeHrvPool(from: zepp3 + watch10 + bridge24, allowNonWatchBridge: true)
+        XCTAssertEqual(withBridge.count, 24, "Must automatically prefer denser non-Watch bridge curve over sparse 3-point Zepp export")
+
+        // 2. Overnight direct BLE R-R persisted in `helioDirectNightHrv5m` BEFORE `sleepSession` exists
+        //    must automatically upgrade sparse 3-point Zepp sleep HRV when morning sleep syncs!
+        let nightIso = "2026-12-26"
+        let sEp: Int64 = 1_766_707_200 // 00:00 UTC
+        let eEp: Int64 = sEp + 7 * 3600
+        let directBins: [TimedBiometricPoint] = (0..<16).map { idx in
+            let ep = sEp + Int64(idx * 1500)
+            return TimedBiometricPoint(minuteOfDay: (idx * 25) % 1440, value: 66.0 + Double(idx % 4), epochSec: ep)
+        }
+        let overnightRawBeforeSleep = WatchRawDaySnapshot(
+            dateIso: nightIso,
+            capturedAtEpoch: Double(eEp) - 600,
+            helioDirectNightHrv5m: directBins,
+            primaryWearableSourceLabel: "Amazfit Helio Strap"
+        )
+        let sparseZeppPts: [TimedBiometricPoint] = [0, 2, 5].map { hr in
+            TimedBiometricPoint(minuteOfDay: hr * 60, value: 55.0, epochSec: sEp + Int64(hr * 3600))
+        }
+        let morningZeppIncoming = WatchRawDaySnapshot(
+            dateIso: nightIso,
+            capturedAtEpoch: Double(eEp) + 1800,
+            asleepMinutes: 400,
+            inBedMinutes: 420,
+            sleepSession: SleepSessionDetail(
+                startEpochSec: sEp,
+                endEpochSec: eEp,
+                sourceName: "Amazfit Helio Strap",
+                sleepHrvSamples: sparseZeppPts
+            ),
+            hrvMs: 55.0,
+            hrvMethodLabel: "RMSSD · Helio Strap (Zepp)",
+            hrvSampleCount: 3,
+            restingHrBpm: 52.0,
+            primaryWearableSourceLabel: "Amazfit Helio Strap"
+        )
+        let merged = WatchRawDaySnapshot.mergeNonRegressively(existing: overnightRawBeforeSleep, incoming: morningZeppIncoming)
+        XCTAssertEqual(merged.helioDirectNightHrv5m.count, 16)
+        XCTAssertEqual(merged.sleepSession?.sleepHrvSamples.count, 16, "Persisted overnight BLE R-R must upgrade sparse 3-point Zepp sleep HRV curve")
+        XCTAssertEqual(merged.hrvSampleCount, 16)
+        XCTAssertEqual(merged.hrvMethodLabel, "RMSSD · Helio BLE (R-R directo)")
+    }
 }

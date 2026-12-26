@@ -1124,6 +1124,7 @@ final class ImprovingStore {
     @ObservationIgnored var helioLiveRrBinId: Int? = nil
     @ObservationIgnored var helioLiveRrBinSamples: [(ts: Int, rrMs: Int)] = []
     @ObservationIgnored var helioLiveRrLastFlushCount: Int = 0
+    @ObservationIgnored var helioBleRrUnavailableLogged: Bool = false
     @ObservationIgnored var helioSmartAlarmDetector: SmartSleepPhaseDetector? = nil
     @ObservationIgnored var helioSmartAlarmScheduleKey: String? = nil
     @ObservationIgnored var helioSmartAlarmPreWindowHrs: [Double] = []
@@ -1683,15 +1684,15 @@ final class ImprovingStore {
         }
         guard !counts.isEmpty else { return (0, false, nil) }
         let avg = Double(counts.reduce(0, +)) / Double(counts.count)
-        let low = avg <= 2.2 && hrvCalculationMethod != .appleHealth
         let isHelioRecent = recent.contains {
             ($0.hrvSourceDeviceLabel?.uppercased().contains("HELIO") == true)
             || ($0.hrvMethodLabel?.uppercased().contains("HELIO") == true)
             || ($0.sleepSourceLabel?.uppercased().contains("HELIO") == true)
         }
+        let low = isHelioRecent ? (avg <= 3.5) : (avg <= 2.2 && hrvCalculationMethod != .appleHealth)
         let tip: String? = low
             ? (isHelioRecent
-                ? "Zepp exportó una media de \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), avg)) lecturas VFC/noche a Apple Salud (límite habitual de Zepp). Mantén «Empuje de FC» activo en Zepp para complementar con R-R BLE directo cuando esté disponible."
+                ? "Zepp solo exportó \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), avg)) lecturas VFC/noche a Apple Salud (límite de la app Zepp; su Empuje de FC BLE solo envía BPM sin R-R). Si sincronizas la curva nocturna completa a Apple Salud con ZeppSync o LeibFit, Improving la importará entera automáticamente."
                 : "Tu Apple Watch registró una media de \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), avg)) lecturas VFC/noche. Usa Modo Sueño cada noche o activa el ancla de Mindfulness matinal («Respirar» al despertar) para una serie latido a latido más estable.")
             : nil
         return (avg, low, tip)
@@ -3248,6 +3249,7 @@ final class ImprovingStore {
                 if let pLbl = wr.primaryWearableSourceLabel { row["wearable_healthkit"] = pLbl }
                 if let mLbl = wr.hrvMethodLabel { row["vfc_metodo"] = mLbl }
                 row["vfc_diurna_muestras"] = wr.daytimeHrvSamples.count
+                row["vfc_ble_directo_nocturna_muestras"] = wr.helioDirectNightHrv5m.count
                 row["fc_intradia_5m_muestras"] = wr.intradayHr5m.count
             }
             return row
@@ -3257,6 +3259,8 @@ final class ImprovingStore {
             "estado": helioTelemetry.connectionState.rawValue,
             "dispositivo": helioTelemetry.deviceName,
             "paquetes_fc_recibidos": helioTelemetry.packetsReceived,
+            "paquetes_rr_recibidos": helioTelemetry.rrPacketsReceived,
+            "ble_emite_rr": helioTelemetry.rrPacketsReceived > 0,
             "notificando_0x180d": helioTelemetry.isHrNotifying,
             "falta_0x180d": helioTelemetry.hrServiceMissing,
             "soporta_0x1802": helioTelemetry.supportsDirectBleAlert,

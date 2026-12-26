@@ -3022,10 +3022,17 @@ extension ImprovingStore {
                 self.helioTelemetry.liveHrBpm = nil
             }
             if !whoopActivelyWorn && !lostContact && !rrMs.isEmpty {
+                self.helioTelemetry.rrPacketsReceived += 1
                 self.appendLiveHelioRrSamples(rrMs, timestamp: ts)
                 if self.liveBiofeedback.vagalActive || self.liveBiofeedback.orthoActive {
                     self.ingestLiveRrIntoBiofeedback(rrMs, timestamp: ts)
                 }
+            } else if !lostContact,
+                      self.helioTelemetry.packetsReceived >= 15,
+                      self.helioTelemetry.rrPacketsReceived == 0,
+                      !self.helioBleRrUnavailableLogged {
+                self.helioBleRrUnavailableLogged = true
+                self.appendHelioBleLog("ℹ Esta Helio Strap emite solo FC (BPM) en 0x2A37 sin intervalos R-R latido a latido; la VFC nocturna se sincroniza vía Apple Salud (Zepp o puente compatible).")
             }
         }
 
@@ -3251,17 +3258,29 @@ extension ImprovingStore {
             ))
             let existingLocked = realHistory[wakeIso]?.morningLock?.isFinal == true
             if !existingLocked {
-                var existingPts = targetDay.sleepSession?.sleepHrvSamples ?? []
-                var byEpochBin = Dictionary(
-                    existingPts.map { (Int(($0.epochSec ?? Int64($0.minuteOfDay * 60)) / 300), $0) },
+                // Persist directly into `helioDirectNightHrv5m` (independent of `sleepSession`, which is nil
+                // overnight until morning Zepp sync!), so zero overnight BLE R-R buckets are ever dropped!
+                var directByBin = Dictionary(
+                    targetDay.helioDirectNightHrv5m.map { (Int(($0.epochSec ?? Int64($0.minuteOfDay * 60)) / 300), $0) },
                     uniquingKeysWith: { _, latest in latest }
                 )
-                byEpochBin[binId] = TimedBiometricPoint(minuteOfDay: minuteOfDay, value: roundedRmssd, epochSec: binEpoch)
-                existingPts = byEpochBin.keys.sorted().compactMap { byEpochBin[$0] }
+                directByBin[binId] = TimedBiometricPoint(minuteOfDay: minuteOfDay, value: roundedRmssd, epochSec: binEpoch)
+                let updatedDirect = directByBin.keys.sorted().compactMap { directByBin[$0] }
+                targetDay.helioDirectNightHrv5m = updatedDirect
 
-                let existingCount = targetDay.hrvSampleCount ?? 0
+                let existingPts: [TimedBiometricPoint] = {
+                    if let s = targetDay.sleepSession?.startEpochSec, let e = targetDay.sleepSession?.endEpochSec, e > s {
+                        return updatedDirect.filter { pt in
+                            guard let ep = pt.epochSec else { return false }
+                            return ep >= s - 900 && ep <= e + 900
+                        }
+                    }
+                    return updatedDirect
+                }()
+
+                let existingCount = max(targetDay.hrvSampleCount ?? 0, targetDay.sleepSession?.sleepHrvSamples.count ?? 0)
                 if existingPts.count >= 4,
-                   existingCount <= existingPts.count,
+                   existingPts.count >= existingCount,
                    let aggRmssd = HealthKitReader.aggregateLogNormalGeometricMean(existingPts.map(\.value)) {
                     targetDay.hrvMs = (aggRmssd * 10.0).rounded() / 10.0
                     targetDay.hrvMethodLabel = "RMSSD · Helio BLE (R-R directo)"
@@ -3503,6 +3522,8 @@ extension ImprovingStore {
         helioLiveRrBinId = nil
         helioLiveRrBinSamples.removeAll(keepingCapacity: false)
         helioLiveRrLastFlushCount = 0
+        helioBleRrUnavailableLogged = false
+        helioTelemetry.rrPacketsReceived = 0
         helioTelemetry.batteryPercent = nil
         helioTelemetry.liveHrBpm = nil
         helioTelemetry.hrServiceMissing = false

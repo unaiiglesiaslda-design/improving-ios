@@ -181,6 +181,9 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
     var activeKcalBuckets5m: [Int: Double] = [:]
     /// Intraday daytime HRV readings (`epochSec` + `value`) for Watch daytime autonomic coupling.
     var daytimeHrvSamples: [TimedBiometricPoint] = []
+    /// Dedicated overnight direct BLE R-R RMSSD 5-min curve (e.g. Helio Strap / BLE HR sensor with R-R support),
+    /// stored independently of `sleepSession` so overnight captures survive until morning Zepp sleep sync!
+    var helioDirectNightHrv5m: [TimedBiometricPoint] = []
     /// Preserved Apple Watch native 5-zone active minutes (`[Z1..Z5]`) and Z0 minutes.
     var hrZoneMinutes: [Int] = [0, 0, 0, 0, 0]
     var hrZone0Minutes: Int? = nil
@@ -201,7 +204,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         case stepsCount, activeKcal, basalKcal, daylightMinutes
         case vo2MaxMlKgMin, hrRecoveryBpm
         case bodyWeightKg, bodyFatPct, leanMassKg, systolicBp, diastolicBp
-        case workouts, intradayHr5m, stepBuckets5m, activeKcalBuckets5m, daytimeHrvSamples
+        case workouts, intradayHr5m, stepBuckets5m, activeKcalBuckets5m, daytimeHrvSamples, helioDirectNightHrv5m
         case hrZoneMinutes, hrZone0Minutes, latestWatchWearEpoch
         case latestHelioHealthKitEpoch, primaryWearableSourceLabel
     }
@@ -244,6 +247,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         stepBuckets5m: [Int: Int] = [:],
         activeKcalBuckets5m: [Int: Double] = [:],
         daytimeHrvSamples: [TimedBiometricPoint] = [],
+        helioDirectNightHrv5m: [TimedBiometricPoint] = [],
         hrZoneMinutes: [Int] = [0, 0, 0, 0, 0],
         hrZone0Minutes: Int? = nil,
         latestWatchWearEpoch: Double? = nil,
@@ -287,6 +291,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         self.stepBuckets5m = stepBuckets5m
         self.activeKcalBuckets5m = activeKcalBuckets5m
         self.daytimeHrvSamples = daytimeHrvSamples
+        self.helioDirectNightHrv5m = helioDirectNightHrv5m
         self.hrZoneMinutes = hrZoneMinutes
         self.hrZone0Minutes = hrZone0Minutes
         self.latestWatchWearEpoch = latestWatchWearEpoch
@@ -333,6 +338,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         stepBuckets5m = try c.decodeIfPresent([Int: Int].self, forKey: .stepBuckets5m) ?? [:]
         activeKcalBuckets5m = try c.decodeIfPresent([Int: Double].self, forKey: .activeKcalBuckets5m) ?? [:]
         daytimeHrvSamples = try c.decodeIfPresent([TimedBiometricPoint].self, forKey: .daytimeHrvSamples) ?? []
+        helioDirectNightHrv5m = try c.decodeIfPresent([TimedBiometricPoint].self, forKey: .helioDirectNightHrv5m) ?? []
         hrZoneMinutes = try c.decodeIfPresent([Int].self, forKey: .hrZoneMinutes) ?? [0, 0, 0, 0, 0]
         hrZone0Minutes = try c.decodeIfPresent(Int.self, forKey: .hrZone0Minutes)
         latestWatchWearEpoch = try c.decodeIfPresent(Double.self, forKey: .latestWatchWearEpoch)
@@ -480,6 +486,38 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
                 if let ep = p.epochSec { byEp[ep] = p }
             }
             out.daytimeHrvSamples = byEp.values.sorted { ($0.epochSec ?? 0) < ($1.epochSec ?? 0) }
+        }
+        if !incoming.helioDirectNightHrv5m.isEmpty {
+            var byBin = Dictionary(
+                out.helioDirectNightHrv5m.map { (Int(($0.epochSec ?? Int64($0.minuteOfDay * 60)) / 300), $0) },
+                uniquingKeysWith: { _, latest in latest }
+            )
+            for p in incoming.helioDirectNightHrv5m {
+                let bin = Int((p.epochSec ?? Int64(p.minuteOfDay * 60)) / 300)
+                byBin[bin] = p
+            }
+            out.helioDirectNightHrv5m = byBin.keys.sorted().compactMap { byBin[$0] }
+        }
+        // Automatically splice persisted overnight BLE R-R RMSSD readings into `sleepSession.sleepHrvSamples`
+        // once morning Zepp sleep arrives, upgrading sparse 2–4 point Zepp exports whenever BLE R-R is denser!
+        if !out.helioDirectNightHrv5m.isEmpty,
+           var sess = out.sleepSession,
+           let sEp = sess.startEpochSec, let eEp = sess.endEpochSec, eEp > sEp,
+           out.latestWatchWearEpoch == nil {
+            let sliced = out.helioDirectNightHrv5m.filter { pt in
+                guard let ep = pt.epochSec else { return false }
+                return ep >= sEp - 900 && ep <= eEp + 900
+            }
+            if sliced.count >= 4,
+               sliced.count > sess.sleepHrvSamples.count,
+               let agg = HealthKitReader.aggregateLogNormalGeometricMean(sliced.map(\.value)) {
+                sess.sleepHrvSamples = sliced
+                sess.sleepHrvSourceLabel = "Amazfit Helio Strap"
+                out.sleepSession = sess
+                out.hrvMs = (agg * 10.0).rounded() / 10.0
+                out.hrvMethodLabel = "RMSSD · Helio BLE (R-R directo)"
+                out.hrvSampleCount = sliced.count
+            }
         }
         if incoming.hrZoneMinutes.reduce(0, +) > 0 {
             out.hrZoneMinutes = incoming.hrZoneMinutes
