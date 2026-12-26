@@ -488,8 +488,16 @@ struct WorkoutDetailScreen: View {
                     }
 
                     if let src = w.sourceName, !src.isEmpty {
+                        let uSrc = src.uppercased()
+                        let srcIcon: String = {
+                            if uSrc.contains("WATCH") { return "applewatch" }
+                            if uSrc.contains("HELIO") || uSrc.contains("AMAZFIT") || uSrc.contains("WHOOP") || uSrc.contains("ZEPP") {
+                                return "waveform.path.ecg"
+                            }
+                            return "iphone"
+                        }()
                         HStack(spacing: 7) {
-                            Image(systemName: src.localizedCaseInsensitiveContains("watch") ? "applewatch" : "iphone")
+                            Image(systemName: srcIcon)
                                 .font(.system(size: 12.5))
                                 .foregroundColor(BevelColors.textMuted)
                                 .frame(width: 16)

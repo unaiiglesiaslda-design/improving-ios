@@ -339,7 +339,10 @@ struct ImprovingResumenWidgetView: View {
             VStack(spacing: 7) {
                 let hrvPillLabel: String = {
                     guard let src = s.hrvSourceShortLabel, !src.isEmpty else { return "VFC" }
-                    return src.uppercased().contains("WHOOP") ? "VFC · WHOOP" : "VFC · Watch"
+                    let u = src.uppercased()
+                    if u.contains("WHOOP") { return "VFC · WHOOP" }
+                    if u.contains("HELIO") || u.contains("AMAZFIT") { return "VFC · Helio" }
+                    return "VFC · Watch"
                 }()
                 mediumStatPill(icon: "waveform.path.ecg", label: hrvPillLabel, value: s.hrvMs.map { String(format: "%.0f ms", $0) } ?? "--", color: WidgetPalette.recovery)
                 mediumStatPill(icon: "heart.fill", label: "FCR", value: s.restingHrBpm.map { String(format: "%.0f ppm", $0) } ?? "--", color: Color(red: 0.96, green: 0.44, blue: 0.44))

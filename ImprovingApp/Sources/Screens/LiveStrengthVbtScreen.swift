@@ -306,13 +306,21 @@ struct LiveStrengthVbtScreen: View {
                     )
                 }
 
-                // Active Sensor Pills (200 Hz Bilateral: WHOOP 4.0 100 Hz + Apple Watch 100 Hz)
+                // Active Sensor Pills (WHOOP 4.0 100 Hz / Apple Watch / Amazfit Helio Strap Live HR)
                 HStack(spacing: 6) {
-                    sensorStatusPill(
-                        icon: "waveform.path.ecg",
-                        label: live.whoopImuStreaming ? "WHOOP 100 Hz (\(live.whoopPacketsReceived))" : (store.whoopConnected ? "WHOOP lista" : "WHOOP sin enlace"),
-                        active: live.whoopImuStreaming
-                    )
+                    if store.helioConnected && !store.whoopConnected {
+                        sensorStatusPill(
+                            icon: "waveform.path.ecg",
+                            label: store.helioLiveHrBpm.map { "Helio ♥ \($0) ppm" } ?? "Helio BLE activa",
+                            active: true
+                        )
+                    } else {
+                        sensorStatusPill(
+                            icon: "waveform.path.ecg",
+                            label: live.whoopImuStreaming ? "WHOOP 100 Hz (\(live.whoopPacketsReceived))" : (store.whoopConnected ? "WHOOP lista" : "WHOOP sin enlace"),
+                            active: live.whoopImuStreaming
+                        )
+                    }
                     sensorStatusPill(
                         icon: "applewatch",
                         label: live.watchMotionActive ? "Watch \(max(live.watchSampleRateHz, 50)) Hz (\(live.watchPacketsReceived))" : (live.startedFromWatch ? "Watch en vivo" : "Watch en espera"),
@@ -328,7 +336,7 @@ struct LiveStrengthVbtScreen: View {
                     }
                 }
 
-                if !store.whoopConnected {
+                if !store.whoopConnected && (!store.helioConnected || store.whoopHasSavedStrap) {
                     Button {
                         AppHaptics.selection()
                         store.toggleWhoopScan()

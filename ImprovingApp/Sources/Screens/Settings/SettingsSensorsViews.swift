@@ -44,8 +44,10 @@ struct SettingsSensorsHubScreen: View {
                         iconColor: BevelColors.skyBlue,
                         title: "Amazfit Helio Strap",
                         subtitle: helioSubtitle,
-                        badge: store.helioConnected ? "BLE ✓" : (store.latestHelioHealthKitSyncDate != nil ? "Salud ✓" : nil),
-                        badgeColor: BevelColors.skyBlue
+                        badge: store.helioConnected
+                            ? (store.helioTelemetry.hrServiceMissing ? "Sin FC" : (store.helioBatteryPct.map { "\($0)%" } ?? "BLE ✓"))
+                            : (store.latestHelioHealthKitSyncDate != nil ? "Salud ✓" : (store.helioHasSavedStrap ? "Guardada" : nil)),
+                        badgeColor: store.helioTelemetry.hrServiceMissing ? BevelColors.amberStart : BevelColors.skyBlue
                     ) {
                         onNavigate(.settingsHelio)
                     }

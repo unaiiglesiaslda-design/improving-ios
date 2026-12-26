@@ -154,6 +154,7 @@ extension DualSensorFusionEngine {
         var priorRhrWatch: [Double] = []
         var priorResp: [Double] = []
         var priorTempWatch: [Double] = []
+        var priorTempHelio: [Double] = []
         var priorWhoop4TempRaw: [Double] = []
         var priorWhoop5TempRaw: [Double] = []
         var priorDaytimeHr: [Double] = []
@@ -249,7 +250,24 @@ extension DualSensorFusionEngine {
             }
             let existingById = Dictionary(uniqueKeysWithValues: (existing?.workouts ?? []).map { ($0.id, $0) })
 
-            let hkDeviceLabel = watchRaw?.primaryWearableSourceLabel ?? "Apple Watch"
+            let hkDeviceLabel: String = {
+                if let prim = watchRaw?.primaryWearableSourceLabel, !prim.isEmpty { return prim }
+                if let slSrc = watchRaw?.sleepSession?.sourceName, slSrc.uppercased().contains("HELIO") || slSrc.uppercased().contains("AMAZFIT") {
+                    return "Amazfit Helio Strap"
+                }
+                if let hLbl = watchRaw?.hrvMethodLabel, hLbl.uppercased().contains("HELIO") {
+                    return "Amazfit Helio Strap"
+                }
+                return "Apple Watch"
+            }()
+            let hkSleepDeviceLabel: String = {
+                if let slSrc = watchRaw?.sleepSession?.sourceName, !slSrc.isEmpty, !slSrc.uppercased().contains("WHOOP") {
+                    return slSrc
+                }
+                return hkDeviceLabel
+            }()
+            let hkTempIsHelio: Bool = (hkSleepDeviceLabel.uppercased().contains("HELIO") || hkSleepDeviceLabel.uppercased().contains("AMAZFIT"))
+                || (watchRaw?.primaryWearableSourceLabel?.uppercased().contains("HELIO") == true)
 
             if let wr = watchRaw {
                 d.liveHrBpm = wr.liveHrBpm
@@ -257,7 +275,7 @@ extension DualSensorFusionEngine {
                     d.hrvMs = h
                     d.hrvMethodLabel = wr.hrvMethodLabel
                     d.hrvSampleCount = wr.hrvSampleCount
-                    d.hrvSourceDeviceLabel = hkDeviceLabel
+                    d.hrvSourceDeviceLabel = (wr.hrvMethodLabel?.uppercased().contains("HELIO") == true) ? "Amazfit Helio Strap" : hkDeviceLabel
                     d.watchBaselineHrvMs = h
                     d.watchBaselineHrvLabel = wr.hrvMethodLabel
                     d.watchBaselineHrvSampleCount = wr.hrvSampleCount
@@ -273,7 +291,9 @@ extension DualSensorFusionEngine {
                 d.spo2Percent = wr.spo2Percent
                 if let tAbs = wr.wristTempAbsoluteC {
                     d.wristTempAbsoluteC = tAbs
-                    let tBase = WhoopPhysiologyEngine.robustMedian(Array(priorTempWatch.suffix(30))) ?? tAbs
+                    // Strictly isolate Helio skin temp (~33.5 °C) from Apple Watch wrist temp (~36.2 °C) so switching wearables NEVER triggers false ±2.8 °C fever deltas!
+                    let tempPool = hkTempIsHelio ? priorTempHelio : priorTempWatch
+                    let tBase = WhoopPhysiologyEngine.robustMedian(Array(tempPool.suffix(30))) ?? tAbs
                     d.wristTempDeltaC = AppleHealthExportImporter.round1(tAbs - tBase)
                 } else if let tDelta = wr.wristTempDeltaC {
                     d.wristTempDeltaC = tDelta
@@ -394,11 +414,20 @@ extension DualSensorFusionEngine {
                 ? .autoBestOfBoth
                 : config.fusionMode
 
-            // Compute causal pre-fusion baselines for Stress/Fusion input
+            // Compute causal pre-fusion baselines for Stress/Fusion input (honoring Helio RMSSD/RHR pools too!)
             let whoopDayBins = whoopCacheByDate[iso]?.sortedBins ?? []
-            let preRhrPool = (hasWhoopTodayOrOvernight && effectiveNocturnalMode != .appleWatchPrimary && !priorRhrWhoopBle.isEmpty)
-                ? priorRhrWhoopBle
-                : (!priorRhrWatch.isEmpty ? priorRhrWatch : priorRhrWhoopBle)
+            let dayIsHelioPrimary = hkDeviceLabel.uppercased().contains("HELIO") || hkSleepDeviceLabel.uppercased().contains("HELIO")
+            let preRhrPool: [Double] = {
+                if hasWhoopTodayOrOvernight && effectiveNocturnalMode != .appleWatchPrimary && !priorRhrWhoopBle.isEmpty {
+                    return priorRhrWhoopBle
+                }
+                if dayIsHelioPrimary && !priorRhrHelio.isEmpty {
+                    return priorRhrHelio
+                }
+                if !priorRhrWatch.isEmpty { return priorRhrWatch }
+                if !priorRhrHelio.isEmpty { return priorRhrHelio }
+                return priorRhrWhoopBle
+            }()
             let preRhrBase = WhoopPhysiologyEngine.computeRollingBaseline(
                 priorValues: preRhrPool,
                 populationMean: popRhr,
@@ -408,9 +437,17 @@ extension DualSensorFusionEngine {
                 useEwmaDecay: activeMethod.usesEwmaBaselineDecay,
                 ewmaHalfLifeDays: activeMethod.ewmaHalfLifeDays
             )
-            let preHrvPool = (hasWhoopTodayOrOvernight && effectiveNocturnalMode != .appleWatchPrimary && !priorLnHrvWhoopBle.isEmpty)
-                ? priorLnHrvWhoopBle
-                : (!priorLnHrvBevel.isEmpty ? priorLnHrvBevel : priorLnHrvWhoopWatch)
+            let preHrvPool: [Double] = {
+                if hasWhoopTodayOrOvernight && effectiveNocturnalMode != .appleWatchPrimary && !priorLnHrvWhoopBle.isEmpty {
+                    return priorLnHrvWhoopBle
+                }
+                if dayIsHelioPrimary && !priorLnHrvHelio.isEmpty {
+                    return priorLnHrvHelio
+                }
+                if !priorLnHrvBevel.isEmpty { return priorLnHrvBevel }
+                if !priorLnHrvHelio.isEmpty { return priorLnHrvHelio }
+                return priorLnHrvWhoopWatch
+            }()
             let preLnHrvBase = WhoopPhysiologyEngine.computeRollingBaseline(
                 priorValues: preHrvPool,
                 populationMean: log(max(norms.hrvExpectedMs, 15.0)),
@@ -657,37 +694,45 @@ extension DualSensorFusionEngine {
                             sleepEndEpoch: d.sleepSession?.endEpochSec
                         )
                     }
-                    // When live Helio BLE HR or sparse HealthKit intraday HR exists without pre-computed daily zones yet,
-                    // derive awake Z0..Z5 zones from the 5-min intraday bins so daily Effort stays live before Zepp/Watch sync!
-                    if d.hrZoneMinutes.reduce(0, +) == 0 && (d.hrZone0Minutes ?? 0) == 0 {
-                        let slpSpan: ClosedRange<Int64>? = {
-                            guard let s = d.sleepSession?.startEpochSec, let e = d.sleepSession?.endEpochSec, e > s else { return nil }
-                            return s...e
-                        }()
-                        let wkSpans: [ClosedRange<Int64>] = activeExcludedSpans + wkLoadSpans.map(\.span)
-                        let awakeBins: [(binIdx: Int, bpm: Double)] = watchHrTuples.compactMap { ep, mod, bpm in
-                            if let sp = slpSpan, sp.contains(ep) { return nil }
-                            if wkSpans.contains(where: { $0.contains(ep) }) { return nil }
-                            return (min(max(mod / 5, 0), 287), bpm)
+                    // Derive awake Z0..Z5 zones from 5-min intraday bins and take element-wise max with pre-computed daily zones
+                    // so live afternoon Helio BLE HR keeps incrementing Effort % even after a morning sync populated 1+ zone minute!
+                    let slpSpan: ClosedRange<Int64>? = {
+                        guard let s = d.sleepSession?.startEpochSec, let e = d.sleepSession?.endEpochSec, e > s else { return nil }
+                        return s...e
+                    }()
+                    let wkSpans: [ClosedRange<Int64>] = activeExcludedSpans + wkLoadSpans.map(\.span)
+                    let awakeBins: [(binIdx: Int, bpm: Double)] = watchHrTuples.compactMap { ep, mod, bpm in
+                        if let sp = slpSpan, sp.contains(ep) { return nil }
+                        if wkSpans.contains(where: { $0.contains(ep) }) { return nil }
+                        return (min(max(mod / 5, 0), 287), bpm)
+                    }
+                    let sec6 = integrateFiveMinWatchResidualZoneSeconds6(
+                        watchBins: awakeBins,
+                        rhrRef: rhrRef,
+                        maxHr: maxHr
+                    )
+                    let min6 = sec6.map { Int((Double($0) / 60.0).rounded()) }
+                    if min6.reduce(0, +) > 0 {
+                        if min6[0] > 0 {
+                            d.hrZone0Minutes = max(d.hrZone0Minutes ?? 0, min6[0])
                         }
-                        let sec6 = integrateFiveMinWatchResidualZoneSeconds6(
-                            watchBins: awakeBins,
-                            rhrRef: rhrRef,
-                            maxHr: maxHr
-                        )
-                        let min6 = sec6.map { Int((Double($0) / 60.0).rounded()) }
-                        if min6.reduce(0, +) > 0 {
-                            d.hrZone0Minutes = min6[0] > 0 ? min6[0] : d.hrZone0Minutes
-                            d.hrZoneMinutes = Array(min6.dropFirst())
+                        var merged5 = d.hrZoneMinutes.count >= 5 ? Array(d.hrZoneMinutes.prefix(5)) : [0, 0, 0, 0, 0]
+                        for idx in 0..<5 {
+                            merged5[idx] = max(merged5[idx], min6[idx + 1])
                         }
+                        d.hrZoneMinutes = merged5
                     }
                 }
+                let effectiveHrvSrc = d.hrvSourceDeviceLabel ?? hkDeviceLabel
+                let effectiveRhrSrc = (hkSleepDeviceLabel.uppercased().contains("HELIO") || hkSleepDeviceLabel.uppercased().contains("AMAZFIT"))
+                    ? "Amazfit Helio Strap"
+                    : hkDeviceLabel
                 d.fusionProvenance = DayFusionProvenance(
                     fusionModeRaw: effectiveNocturnalMode.rawValue,
-                    sleepSource: d.hasRecordedSleep ? hkDeviceLabel : "Sin sueño",
-                    hrvSource: d.hrvMs != nil ? hkDeviceLabel : "Sin datos",
+                    sleepSource: d.hasRecordedSleep ? hkSleepDeviceLabel : "Sin sueño",
+                    hrvSource: d.hrvMs != nil ? effectiveHrvSrc : "Sin datos",
                     hrvCascadeLevel: d.hrvMs != nil ? 5 : nil,
-                    rhrSource: d.restingHrBpm != nil ? hkDeviceLabel : "Sin datos",
+                    rhrSource: d.restingHrBpm != nil ? effectiveRhrSrc : "Sin datos",
                     recoverySource: d.hasRecordedSleep ? hkDeviceLabel : "Pendiente",
                     vitalsSource: (d.spo2Percent != nil || d.wristTempAbsoluteC != nil || d.respRateRpm != nil) ? hkDeviceLabel : "Sin vitales",
                     stressSource: d.stressSourceLabel ?? hkDeviceLabel,
@@ -1143,7 +1188,13 @@ extension DualSensorFusionEngine {
                 }
             }
             if let rr = d.respRateRpm { priorResp.append(rr) }
-            if let t = d.wristTempAbsoluteC { priorTempWatch.append(t) }
+            if let t = d.wristTempAbsoluteC {
+                if hkTempIsHelio {
+                    priorTempHelio.append(t)
+                } else {
+                    priorTempWatch.append(t)
+                }
+            }
             if let l = d.liveHrBpm, l > 35 { priorDaytimeHr.append(Double(l)) }
             let overnightBins = overnightBins(forWakeDateIso: iso, cache: whoopCacheByDate, calendar: cal)
             if !overnightBins.isEmpty {
@@ -1180,9 +1231,17 @@ extension DualSensorFusionEngine {
                 }
             }
             if !watchDayHrvTuples.isEmpty {
-                let meanWatchDayHrv = watchDayHrvTuples.map(\.1).reduce(0, +) / Double(watchDayHrvTuples.count)
-                if meanWatchDayHrv > 2.0 {
-                    priorDaytimeLnHrvWatch.append(log(meanWatchDayHrv))
+                let sEp = d.sleepSession?.startEpochSec
+                let eEp = d.sleepSession?.endEpochSec
+                let awakeWatchDayHrv = watchDayHrvTuples.compactMap { ep, val -> Double? in
+                    if let s = sEp, let e = eEp, ep >= s && ep <= e { return nil }
+                    return val
+                }
+                if !awakeWatchDayHrv.isEmpty {
+                    let meanWatchDayHrv = awakeWatchDayHrv.reduce(0, +) / Double(awakeWatchDayHrv.count)
+                    if meanWatchDayHrv > 2.0 {
+                        priorDaytimeLnHrvWatch.append(log(meanWatchDayHrv))
+                    }
                 }
             }
 

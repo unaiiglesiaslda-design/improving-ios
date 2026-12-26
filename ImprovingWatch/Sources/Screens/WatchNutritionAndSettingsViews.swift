@@ -441,6 +441,17 @@ struct WatchNutritionDetailView: View {
             if n.burnedKcal <= 0, let hkKcal = liveHr.todayActiveKcal, hkKcal > 0 {
                 n.burnedKcal = hkKcal
             }
+            if let waterIdx = n.nutrientGoals.firstIndex(where: { $0.id == "water" }) {
+                n.nutrientGoals[waterIdx].consumed = max(n.nutrientGoals[waterIdx].consumed, waterMl)
+                if n.nutrientGoals[waterIdx].goal <= 0 {
+                    n.nutrientGoals[waterIdx].goal = waterGoalMl
+                }
+            } else {
+                n.nutrientGoals.insert(
+                    WatchNutrientGoalRow(id: "water", title: "Hidratación", consumed: waterMl, goal: waterGoalMl, unit: "ml"),
+                    at: 0
+                )
+            }
             return n
         }
         let goal = snap?.caloriesGoal ?? 0

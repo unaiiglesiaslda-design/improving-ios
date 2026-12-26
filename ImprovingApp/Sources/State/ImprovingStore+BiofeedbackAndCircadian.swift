@@ -47,11 +47,11 @@ extension ImprovingStore {
         persistState()
     }
 
-    /// Fires one subtle evening wrist haptic pulse (`RUN_HAPTICS_PATTERN` `.pulseSoft`) when within
-    /// `[DLMO - 15 min, DLMO + 45 min]` and WHOOP `ambient@74` detects bright room/screen light.
+    /// Fires one subtle evening wrist haptic pulse (`RUN_HAPTICS_PATTERN` `.pulseSoft` on WHOOP, or
+    /// `0x1802` + iOS ANCS wrist alert on Amazfit Helio Strap) when within the circadian DLMO window.
     func evaluateCircadianDlmoHapticIfNeeded(now: Date = Date()) {
         guard whoopCircadianDlmoHapticEnabled,
-              whoopConnected,
+              (whoopConnected || helioConnected),
               !whoopOffloadingHistory,
               !liveStrengthSession.isSessionActive,
               !liveBiofeedback.vagalActive,
@@ -70,8 +70,17 @@ extension ImprovingStore {
         }
 
         lastDlmoHapticFiredDateIso = todayIso
-        whoopBleReader.sendHapticPattern(.pulseSoft, loops: 2)
-        appendBleLog("🌙 Aviso háptico DLMO (\(twin.dlmoLabel)): baja luces para proteger tu melatonina")
+        if whoopConnected {
+            whoopBleReader.sendHapticPattern(.pulseSoft, loops: 2)
+            appendBleLog("🌙 Aviso háptico DLMO (\(twin.dlmoLabel)): baja luces para proteger tu melatonina")
+        } else if helioConnected {
+            let direct = helioBleReader.triggerImmediateAlertHaptic(high: false)
+            let dlmoText = twin.dlmoLabel
+            Task { @MainActor in
+                await LocalNotificationManager.shared.deliverHelioDlmoReminderNow(dlmoLabel: dlmoText)
+            }
+            appendHelioBleLog("🌙 Aviso circadiano DLMO (\(dlmoText)) enviado (\(direct ? "BLE 0x1802 + ANCS" : "ANCS Zepp")).")
+        }
     }
 
     // MARK: - 2. Passive Optical Strap Fit Guard (`signal_quality@82`)
@@ -332,8 +341,10 @@ extension ImprovingStore {
                 switch cue {
                 case .pushFaster:
                     AppHaptics.lightImpact()
+                    _ = helioBleReader.triggerImmediateAlertHaptic(high: false)
                 case .easeOff:
                     AppHaptics.warning()
+                    _ = helioBleReader.triggerImmediateAlertHaptic(high: true)
                 case .backInZone:
                     AppHaptics.success()
                 }
@@ -390,6 +401,8 @@ extension ImprovingStore {
             AppHaptics.success()
             if self.whoopConnected && !self.whoopOffloadingHistory {
                 self.whoopBleReader.sendHapticPattern(.longCue, loops: 2)
+            } else if self.helioConnected {
+                _ = self.helioBleReader.triggerImmediateAlertHaptic(high: true)
             }
             for sec in stride(from: 8, through: 1, by: -1) {
                 guard self.liveBiofeedback.orthoPhase == .transition else { return }
@@ -454,6 +467,8 @@ extension ImprovingStore {
             AppHaptics.success()
             if whoopConnected && !whoopOffloadingHistory {
                 whoopBleReader.sendHapticPattern(.doubleTap, loops: 1)
+            } else if helioConnected {
+                _ = helioBleReader.triggerImmediateAlertHaptic(high: false)
             }
             persistState()
         } else {

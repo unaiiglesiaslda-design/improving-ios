@@ -1649,19 +1649,42 @@ struct SleepNeedDetailScreen: View {
     }
 
     private func smartAlarmWatchStatusBanner(armedOnWatch: Bool, watchCfg: WatchSmartAlarmConfig) -> some View {
-        let tint: Color = armedOnWatch ? BevelColors.greenPrimary : BevelColors.amberStart
+        let armedOnHelio = !armedOnWatch && store.helioConnected && store.notificationSettings.helioSmartAlarmEnabled
+        let armedOnWhoop = !armedOnWatch && !armedOnHelio && store.whoopConnected && store.whoopFirmwareAlarmSyncEnabled
+        let tint: Color = (armedOnWatch || armedOnHelio || armedOnWhoop) ? BevelColors.greenPrimary : BevelColors.amberStart
+        let iconName: String = {
+            if armedOnWatch { return "checkmark.shield.fill" }
+            if armedOnHelio || armedOnWhoop { return "alarm.waves.left.and.right.fill" }
+            return "exclamationmark.applewatch"
+        }()
+        let titleText: String = {
+            if armedOnWatch { return "Armada en Apple Watch ✓" }
+            if armedOnHelio { return "Alarma inteligente lista en Helio Strap ✓" }
+            if armedOnWhoop { return "Alarma sincronizada en WHOOP ✓" }
+            return "Pendiente de armar en Apple Watch"
+        }()
+        let subtitleText: String = {
+            if armedOnWatch {
+                return "Sesión de fase ligera lista (\(watchCfg.windowRangeText)). Respaldo iPhone activo a las \(watchCfg.targetTimeText)."
+            }
+            if armedOnHelio {
+                return "Monitorizando sueño ligero por FC BLE (\(watchCfg.windowRangeText)) con vibración vía \(store.helioTelemetry.supportsDirectBleAlert ? "BLE 0x1802 + ANCS" : "ANCS Zepp")."
+            }
+            if armedOnWhoop {
+                return "Alarma háptica en muñeca programada a las \(watchCfg.targetTimeText)."
+            }
+            return "Configuración enviada al Watch (\(watchCfg.windowRangeText)). Pulsa «Apagar luces y dormir» en el reloj al acostarte."
+        }()
         return HStack(spacing: 10) {
-            Image(systemName: armedOnWatch ? "checkmark.shield.fill" : "exclamationmark.applewatch")
+            Image(systemName: iconName)
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(tint)
             VStack(alignment: .leading, spacing: 2) {
-                Text(armedOnWatch ? "Armada en Apple Watch ✓" : "Pendiente de armar en Apple Watch")
+                Text(titleText)
                     .font(ImprovingFont.caption(12.5))
                     .fontWeight(.bold)
                     .foregroundColor(tint)
-                Text(armedOnWatch
-                     ? "Sesión de fase ligera lista (\(watchCfg.windowRangeText)). Respaldo iPhone activo a las \(watchCfg.targetTimeText)."
-                     : "Configuración enviada al Watch (\(watchCfg.windowRangeText)). Pulsa «Apagar luces y dormir» en el reloj al acostarte.")
+                Text(subtitleText)
                     .font(ImprovingFont.caption(11))
                     .foregroundColor(BevelColors.textSecondary)
             }

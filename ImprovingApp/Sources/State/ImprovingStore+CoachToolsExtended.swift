@@ -1153,7 +1153,65 @@ extension ImprovingStore {
                 realHistory[sourceIso] = oldDay
                 recomputeWorkoutAndDayStrain(dateIso: sourceIso, mutatedWorkoutId: nil, persist: false)
             }
-            edited.dateIso = targetIso
+            if var rawOld = watchRawByDate[sourceIso] {
+                rawOld.workouts.removeAll { $0.id == original.id }
+                watchRawByDate[sourceIso] = rawOld
+            }
+            // Prevent HealthKit re-sync from resurrecting a duplicate on `sourceIso`, and keep `strengthLogs` dates aligned!
+            if UUID(uuidString: original.id) != nil {
+                deletedWorkoutIds.insert(original.id)
+                if let sEp = original.startEpochSec {
+                    let eEp = sEp + Int64(max(original.durationMin, 5) * 60)
+                    deletedWorkoutExclusions[original.id] = DeletedWorkoutExclusion(
+                        id: original.id,
+                        dateIso: sourceIso,
+                        startEpochSec: sEp,
+                        endEpochSec: eEp
+                    )
+                }
+                edited = EffortEventItem(
+                    id: "moved_\(UUID().uuidString)",
+                    title: edited.title,
+                    timeRange: edited.timeRange,
+                    durationMin: edited.durationMin,
+                    avgHrBpm: edited.avgHrBpm,
+                    strainScore: edited.strainScore,
+                    strainPct: edited.strainPct,
+                    categoryLabel: edited.categoryLabel,
+                    kcal: edited.kcal,
+                    distanceKm: edited.distanceKm,
+                    elevationM: edited.elevationM,
+                    dateIso: targetIso,
+                    startEpochSec: edited.startEpochSec,
+                    avgPowerW: edited.avgPowerW,
+                    avgCadenceRpm: edited.avgCadenceRpm,
+                    hrZoneMinutes6: edited.hrZoneMinutes6,
+                    hrRecovery1MinBpm: edited.hrRecovery1MinBpm,
+                    totalSets: edited.totalSets,
+                    totalVolumeKg: edited.totalVolumeKg,
+                    targetMuscles: edited.targetMuscles,
+                    rpe: edited.rpe,
+                    activeDurationSec: edited.activeDurationSec,
+                    totalDurationSec: edited.totalDurationSec,
+                    totalKcal: edited.totalKcal,
+                    minHrBpm: edited.minHrBpm,
+                    maxHrBpm: edited.maxHrBpm,
+                    sourceName: edited.sourceName,
+                    reflectionNote: edited.reflectionNote,
+                    hrZoneSeconds6: edited.hrZoneSeconds6,
+                    hrSamples: edited.hrSamples,
+                    routePoints: edited.routePoints,
+                    locationName: edited.locationName,
+                    splits: edited.splits,
+                    loggedExercises: edited.loggedExercises
+                )
+            } else {
+                edited.dateIso = targetIso
+            }
+            for idx in strengthLogs.indices where strengthLogs[idx].workoutId == original.id {
+                strengthLogs[idx].dateIso = targetIso
+                strengthLogs[idx].workoutId = edited.id
+            }
         }
 
         updateWorkout(edited, originalDateIso: targetIso)
@@ -1257,6 +1315,7 @@ extension ImprovingStore {
             smartAlarmEnabled: smartAlarmEnabled,
             notificationSettings: notificationSettings,
             hiddenJournalHabitIds: Array(hiddenJournalHabitIds).sorted(),
+            enabledExtraJournalHabitIds: Array(enabledExtraJournalHabitIds).sorted(),
             weatherCityName: weatherCityName,
             calendarSyncEnabled: calendarSyncEnabled,
             calendarPrivacyMode: calendarPrivacyMode,
@@ -1311,6 +1370,9 @@ extension ImprovingStore {
         if smartAlarmEnabled != snap.smartAlarmEnabled { setSmartAlarmEnabled(snap.smartAlarmEnabled, promptPermission: false) }
         if notificationSettings != snap.notificationSettings { updateNotificationSettings(snap.notificationSettings, promptPermission: false) }
         hiddenJournalHabitIds = Set(snap.hiddenJournalHabitIds)
+        if let prevExtra = snap.enabledExtraJournalHabitIds {
+            enabledExtraJournalHabitIds = Set(prevExtra)
+        }
         if weatherCityName != snap.weatherCityName { updateWeatherCity(snap.weatherCityName) }
         calendarSyncEnabled = snap.calendarSyncEnabled
         if calendarPrivacyMode != snap.calendarPrivacyMode { setCalendarPrivacyMode(snap.calendarPrivacyMode) }
@@ -1733,6 +1795,16 @@ extension ImprovingStore {
             notif.smartAlarmBackupSoundEnabled = bSound
             notifChanged = true
             changes.append(bSound ? "Sonido respaldo alarma ON" : "Sonido respaldo alarma OFF")
+        }
+        if let helioAlarm = parseCoachBool(args["helio_smart_alarm_enabled"]) {
+            notif.helioSmartAlarmEnabled = helioAlarm
+            if !helioAlarm {
+                helioSmartAlarmDetector = nil
+                helioSmartAlarmScheduleKey = nil
+                helioSmartAlarmPreWindowHrs = []
+            }
+            notifChanged = true
+            changes.append(helioAlarm ? "Alarma inteligente Helio ON" : "Alarma inteligente Helio OFF")
         }
         if let jrEn = parseCoachBool(args["journal_reminder_enabled"]) {
             notif.journalReminderEnabled = jrEn

@@ -502,12 +502,17 @@ extension ImprovingStore {
         if helioConnected || latestHelioHealthKitSyncDate != nil || d?.hrvSourceDeviceLabel == "Amazfit Helio Strap" || d?.sleepSourceLabel == "Amazfit Helio Strap" {
             var helioInfo: [String: Any] = [
                 "dispositivo": helioTelemetry.deviceName,
-                "conectada_ble_directo": helioConnected
+                "conectada_ble_directo": helioConnected,
+                "alarma_inteligente_helio": notificationSettings.helioSmartAlarmEnabled,
+                "falta_servicio_fc_0x180d": helioTelemetry.hrServiceMissing,
+                "contacto_piel_perdido": helioTelemetry.skinContactLost,
+                "soporta_alerta_ble_0x1802": helioTelemetry.supportsDirectBleAlert
             ]
             if let bpm = helioLiveHrBpm { helioInfo["fc_directo_ppm"] = bpm }
             if let batt = helioBatteryPct { helioInfo["bateria_pct"] = batt }
             if let model = helioTelemetry.modelNumber { helioInfo["modelo"] = model }
             if let fw = helioTelemetry.firmwareRevision { helioInfo["firmware"] = fw }
+            if let hrvMeth = d?.hrvMethodLabel { helioInfo["metodo_vfc_hoy"] = hrvMeth }
             if let hkDt = latestHelioHealthKitSyncDate {
                 helioInfo["ultimo_dato_zepp_apple_salud"] = AppFormatters.hhmm.string(from: hkDt)
             }
@@ -1073,12 +1078,14 @@ extension ImprovingStore {
             let dayMeals = mealsByDate[item.iso] ?? []
             let manNuts = manualNutrientsByDate[item.iso] ?? [:]
             let kcalSum = dayMeals.reduce(0) { $0 + $1.kcal }
-            let protSum = dayMeals.reduce(0) { $0 + $1.proteinG } + Int((manNuts["Proteína"] ?? 0).rounded())
-            let carbSum = dayMeals.reduce(0) { $0 + $1.carbsG } + Int((manNuts["Carbohidratos"] ?? 0).rounded())
-            let fatSum = dayMeals.reduce(0) { $0 + $1.fatG } + Int((manNuts["Grasas"] ?? 0).rounded())
-            let waterMl = Int((manNuts["Hidratación"] ?? 0).rounded())
-            let caffMg = Int((dayMeals.compactMap(\.caffeineMg).reduce(0, +) + (manNuts["Cafeína"] ?? 0)).rounded())
-            guard kcalSum > 0 || waterMl > 0 || caffMg > 0 else { continue }
+            let protSum = dayMeals.reduce(0) { $0 + $1.proteinG } + Int((manNuts["proteina"] ?? 0).rounded())
+            let carbSum = dayMeals.reduce(0) { $0 + $1.carbsG } + Int((manNuts["carbohidratos"] ?? 0).rounded())
+            let fatSum = dayMeals.reduce(0) { $0 + $1.fatG } + Int((manNuts["grasas"] ?? 0).rounded())
+            let glassesMl = (hydrationGlassesByDate[item.iso] ?? 0) * 250
+            let extraWaterMl = Int((manNuts["hidratacion_extra_ml"] ?? manNuts["hidratacion"] ?? 0).rounded())
+            let waterMl = glassesMl + extraWaterMl
+            let caffMg = Int((dayMeals.compactMap(\.caffeineMg).reduce(0, +) + (manNuts["cafeina"] ?? 0)).rounded())
+            guard kcalSum > 0 || waterMl > 0 || caffMg > 0 || protSum > 0 || carbSum > 0 || fatSum > 0 else { continue }
             var r: [String: Any] = [
                 "fecha": item.iso,
                 "kcal": kcalSum,
@@ -1931,8 +1938,10 @@ extension ImprovingStore {
             }
             let prevGlasses = hydrationGlassesByDate[iso]
             let prevMap = manualNutrientsByDate[iso]
+            let prevMealIds = Set((mealsByDate[iso] ?? []).map(\.id))
             addNutrientAmount(key: nutrient, amount: amount, dateIso: iso)
             let bucket = Self.normalizedNutrientBucketKey(nutrient)
+            let addedMealId = (mealsByDate[iso] ?? []).first(where: { !prevMealIds.contains($0.id) })?.id
             let labelUnit: (String, String, String) = {
                 switch bucket {
                 case "hidratacion": return ("Hidratación añadida", String(format: "+%.0f ml", amount), "drop.fill")
@@ -1941,13 +1950,19 @@ extension ImprovingStore {
                 default: return ("Nutriente añadido", String(format: "+%.0f mg", amount), "pills.fill")
                 }
             }()
+            let undoPayload: CoachUndoPayload = {
+                if bucket == "cafeina", let mid = addedMealId {
+                    return .deleteMeal(mealId: mid, dateIso: iso)
+                }
+                return .restoreNutrientDay(dateIso: iso, previousGlasses: prevGlasses, previousManualMap: prevMap)
+            }()
             let action = CoachAppliedAction(
                 id: UUID().uuidString,
                 icon: labelUnit.2,
                 badgeColorHex: 0x38BDF8,
                 title: labelUnit.0,
                 detail: "\(labelUnit.1) (\(iso))",
-                undoPayload: .restoreNutrientDay(dateIso: iso, previousGlasses: prevGlasses, previousManualMap: prevMap)
+                undoPayload: undoPayload
             )
             return (encodeToolResponse(["ok": true, "nutrient": bucket, "amount": amount, "date_iso": iso]), action)
 

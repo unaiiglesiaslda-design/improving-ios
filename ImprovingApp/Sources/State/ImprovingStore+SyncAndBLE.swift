@@ -886,8 +886,21 @@ extension ImprovingStore {
                 let workoutsTotal = self.realHistory.values.reduce(0) { $0 + $1.workouts.count }
                 let now = Date()
                 self.lastForegroundHealthKitSyncAt = now
-                // Only advance the incremental HealthKit cursor when snapshots were actually returned (never when locked/empty!)
-                if !historySnaps.isEmpty {
+                // Only advance the incremental HealthKit cursor when protected data is available AND at least one snapshot
+                // actually contained real telemetry (never when iPhone was locked and HealthKit returned empty shells!).
+                let hasRealHkData = UIApplication.shared.isProtectedDataAvailable && historySnaps.contains { snap in
+                    snap.sleep != nil
+                        || snap.hrv.sampleCount > 0
+                        || snap.heartRate.restingHR > 0
+                        || snap.steps > 0
+                        || snap.activeCalories > 0
+                        || !snap.workouts.isEmpty
+                        || !snap.intradayHrSamples.isEmpty
+                        || snap.vitals.meanSpO2 != nil
+                        || snap.vitals.meanRespiratoryRate != nil
+                        || snap.vitals.tempAbsoluteCelsius != nil
+                }
+                if hasRealHkData {
                     self.lastHealthKitPersistedSyncEpoch = now.timeIntervalSince1970
                     if self.customPersistenceURL == nil {
                         UserDefaults.standard.set(self.lastHealthKitPersistedSyncEpoch, forKey: "improving_hk_last_sync_epoch_v1")
@@ -911,7 +924,19 @@ extension ImprovingStore {
         ingestHealthKitSnapshots(snaps)
         let now = Date()
         lastForegroundHealthKitSyncAt = now
-        if !snaps.isEmpty {
+        let hasRealHkData = UIApplication.shared.isProtectedDataAvailable && snaps.contains { snap in
+            snap.sleep != nil
+                || snap.hrv.sampleCount > 0
+                || snap.heartRate.restingHR > 0
+                || snap.steps > 0
+                || snap.activeCalories > 0
+                || !snap.workouts.isEmpty
+                || !snap.intradayHrSamples.isEmpty
+                || snap.vitals.meanSpO2 != nil
+                || snap.vitals.meanRespiratoryRate != nil
+                || snap.vitals.tempAbsoluteCelsius != nil
+        }
+        if hasRealHkData {
             lastHealthKitPersistedSyncEpoch = now.timeIntervalSince1970
             if customPersistenceURL == nil {
                 UserDefaults.standard.set(lastHealthKitPersistedSyncEpoch, forKey: "improving_hk_last_sync_epoch_v1")
@@ -2932,11 +2957,23 @@ extension ImprovingStore {
                 self.helioConnected = isNowConnected
             }
             if !isNowConnected {
+                // Flush any partial live R-R bin before clearing so dropouts NEVER bridge disjoint beats!
+                if let prevBinId = self.helioLiveRrBinId, self.helioLiveRrBinSamples.count >= 12 {
+                    self.flushHelioLiveRrBin(forBinId: prevBinId)
+                }
+                self.helioLiveRrBinId = nil
+                self.helioLiveRrBinSamples.removeAll(keepingCapacity: false)
+                self.helioLiveRrLastFlushCount = 0
                 self.helioTelemetry.liveHrBpm = nil
                 self.helioTelemetry.skinContactLost = false
                 self.helioTelemetry.isHrNotifying = false
                 self.helioTelemetry.hrServiceMissing = false
                 self.helioTelemetry.supportsDirectBleAlert = false
+                if !self.whoopConnected {
+                    if self.liveBiofeedback.vagalActive { self.stopVagalResonanceSession() }
+                    if self.liveBiofeedback.orthoActive { self.cancelOrthostaticTest() }
+                    if self.liveBiofeedback.cardioActive { self.stopCardioZoneCoach() }
+                }
             }
         }
 
@@ -2950,6 +2987,15 @@ extension ImprovingStore {
             if self.helioTelemetry.skinContactLost != lostContact {
                 self.helioTelemetry.skinContactLost = lostContact
             }
+            if lostContact {
+                // Break R-R segment across off-wrist dropouts so non-adjacent beats are never diffed
+                if let prevBinId = self.helioLiveRrBinId, self.helioLiveRrBinSamples.count >= 12 {
+                    self.flushHelioLiveRrBin(forBinId: prevBinId)
+                }
+                self.helioLiveRrBinSamples.removeAll(keepingCapacity: true)
+                self.helioLiveRrLastFlushCount = 0
+            }
+            let whoopActivelyWorn = self.whoopConnected && (self.whoopSkinContactDetected != false)
             if let bpm {
                 if self.helioTelemetry.liveHrBpm != bpm {
                     self.helioTelemetry.liveHrBpm = bpm
@@ -2961,7 +3007,7 @@ extension ImprovingStore {
                     self.clearPreviewSeededArtifactsOnRealData()
                 }
 
-                if !self.whoopConnected {
+                if !whoopActivelyWorn {
                     if self.liveStrengthSession.isSessionActive {
                         self.liveStrengthSession.ingestExternalLiveHr(bpm)
                     }
@@ -2969,12 +3015,13 @@ extension ImprovingStore {
                         self.ingestLiveHrIntoCardioCoach(bpm, now: ts)
                     }
                     self.foldLiveHelioHrIntoTodayIfNeeded(bpm: bpm, timestamp: ts)
+                    self.evaluateCircadianDlmoHapticIfNeeded(now: ts)
                 }
                 self.evaluateHelioSmartAlarmIfNeeded(bpm: bpm, now: ts)
             } else if self.helioTelemetry.liveHrBpm != nil {
                 self.helioTelemetry.liveHrBpm = nil
             }
-            if !self.whoopConnected && !rrMs.isEmpty {
+            if !whoopActivelyWorn && !lostContact && !rrMs.isEmpty {
                 self.appendLiveHelioRrSamples(rrMs, timestamp: ts)
                 if self.liveBiofeedback.vagalActive || self.liveBiofeedback.orthoActive {
                     self.ingestLiveRrIntoBiofeedback(rrMs, timestamp: ts)
@@ -3057,8 +3104,17 @@ extension ImprovingStore {
             return
         }
 
-        var byMin = Dictionary(uniqueKeysWithValues: rawDay.intradayHr5m.map { ($0.minuteOfDay, $0) })
-        let pt = TimedBiometricPoint(minuteOfDay: minuteOfDay, value: Double(bpm), epochSec: epochSec)
+        var byMin = Dictionary(
+            rawDay.intradayHr5m.map { ($0.minuteOfDay, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        let smoothedVal: Double = {
+            if let prev = byMin[minuteOfDay], abs(Double(epochSec - (prev.epochSec ?? 0))) <= 300 {
+                return ((prev.value * 0.6 + Double(bpm) * 0.4) * 10.0).rounded() / 10.0
+            }
+            return Double(bpm)
+        }()
+        let pt = TimedBiometricPoint(minuteOfDay: minuteOfDay, value: smoothedVal, epochSec: epochSec)
         byMin[minuteOfDay] = pt
         rawDay.intradayHr5m = byMin.keys.sorted().compactMap { byMin[$0] }
         rawDay.liveHrBpm = bpm
@@ -3067,13 +3123,23 @@ extension ImprovingStore {
             rawDay.primaryWearableSourceLabel = "Amazfit Helio Strap"
         }
         watchRawByDate[todayIso] = rawDay
-        reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: false)
+        #if os(iOS)
+        let isForegroundActive = (UIApplication.shared.applicationState == .active)
+        #else
+        let isForegroundActive = true
+        #endif
+        if isForegroundActive {
+            reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: false)
+        } else if (comps.minute ?? 0) % 5 == 0 {
+            // In background overnight, persist raw live Helio bins every 5 min WITHOUT running a full 60d reconcile or notification rebuild!
+            persistState(immediate: false)
+        }
     }
 
     /// Accumulates beat-to-beat R-R intervals from Helio Strap BLE (`0x2A37`) into 5-minute buckets and computes
-    /// Kubios/Lipponen-Tarvainen artifact-filtered RMSSD directly from hardware whenever WHOOP isn't active.
-    /// During overnight hours (`00:00–10:59`), if `>= 4` continuous nocturnal R-R bins accumulate (20+ min) and
-    /// Apple Watch isn't worn, promotes log-normal geometric-mean RMSSD as `"RMSSD · Helio BLE (R-R directo)"`.
+    /// Kubios/Lipponen-Tarvainen artifact-filtered RMSSD directly from hardware whenever WHOOP isn't actively worn.
+    /// Splits beat segments across timestamp gaps (> 4s), keeps daytime HRV strictly outside sleep, and only promotes
+    /// overnight BLE R-R while sleep is still active/unsynced (never breaking a sealed Morning Lock after waking!).
     private func appendLiveHelioRrSamples(_ rrMs: [Int], timestamp: Date) {
         guard customPersistenceURL == nil else { return }
         let valid = rrMs.filter { (300...2000).contains($0) }
@@ -3103,8 +3169,21 @@ extension ImprovingStore {
 
     private func flushHelioLiveRrBin(forBinId binId: Int) {
         guard customPersistenceURL == nil, helioLiveRrBinSamples.count >= 12 else { return }
-        let rrDoubles = helioLiveRrBinSamples.map { Double($0.rrMs) }
-        guard let rmssd = WhoopPhysiologyEngine.computeRmssdFromRRSegments([rrDoubles]),
+        // Split into contiguous beat segments whenever packet timestamps jump by > 4 s so dropouts never corrupt RMSSD!
+        var segments: [[Double]] = []
+        var curSeg: [Double] = []
+        var prevTs: Int? = nil
+        for item in helioLiveRrBinSamples {
+            if let p = prevTs, item.ts - p > 4 {
+                if curSeg.count >= 4 { segments.append(curSeg) }
+                curSeg.removeAll(keepingCapacity: true)
+            }
+            curSeg.append(Double(item.rrMs))
+            prevTs = item.ts
+        }
+        if curSeg.count >= 4 { segments.append(curSeg) }
+        guard !segments.isEmpty,
+              let rmssd = WhoopPhysiologyEngine.computeRmssdFromRRSegments(segments),
               (6.0...260.0).contains(rmssd) else {
             return
         }
@@ -3123,45 +3202,95 @@ extension ImprovingStore {
             capturedAtEpoch: binDate.timeIntervalSince1970,
             primaryWearableSourceLabel: "Amazfit Helio Strap"
         )
-        var byBin = Dictionary(uniqueKeysWithValues: rawDay.daytimeHrvSamples.map { ($0.minuteOfDay / 5, $0) })
-        byBin[minuteOfDay / 5] = TimedBiometricPoint(minuteOfDay: minuteOfDay, value: roundedRmssd, epochSec: binEpoch)
-        rawDay.daytimeHrvSamples = byBin.keys.sorted().compactMap { byBin[$0] }
         rawDay.latestHelioHealthKitEpoch = max(rawDay.latestHelioHealthKitEpoch ?? 0, binDate.timeIntervalSince1970)
         if rawDay.latestWatchWearEpoch == nil {
             rawDay.primaryWearableSourceLabel = rawDay.primaryWearableSourceLabel ?? "Amazfit Helio Strap"
         }
 
-        var didUpdateNocturnalHrv = false
-        if hour < 11 && rawDay.latestWatchWearEpoch == nil {
-            var nocturnalPts: [TimedBiometricPoint] = []
-            if let prevDate = cal.date(byAdding: .day, value: -1, to: binDate) {
-                let prevIso = isoFormatter.string(from: prevDate)
-                if let prevDay = watchRawByDate[prevIso], prevDay.latestWatchWearEpoch == nil {
-                    nocturnalPts.append(contentsOf: prevDay.daytimeHrvSamples.filter { $0.minuteOfDay >= 21 * 60 })
-                }
+        let sleepStartEp = rawDay.sleepSession?.startEpochSec
+        let sleepEndEp = rawDay.sleepSession?.endEpochSec
+        let isInsideRecordedSleep: Bool = {
+            if let s = sleepStartEp, let e = sleepEndEp, e > s {
+                return binEpoch >= s - 600 && binEpoch <= e + 600
             }
-            nocturnalPts.append(contentsOf: rawDay.daytimeHrvSamples.filter { $0.minuteOfDay < 11 * 60 })
-            nocturnalPts.sort { ($0.epochSec ?? 0) < ($1.epochSec ?? 0) }
-            let nocturnalValues = nocturnalPts.map(\.value)
-            let existingCount = rawDay.hrvSampleCount ?? 0
-            if nocturnalValues.count >= 4,
-               existingCount <= nocturnalValues.count,
-               let aggRmssd = HealthKitReader.aggregateLogNormalGeometricMean(nocturnalValues) {
-                rawDay.hrvMs = (aggRmssd * 10.0).rounded() / 10.0
-                rawDay.hrvMethodLabel = "RMSSD · Helio BLE (R-R directo)"
-                rawDay.hrvSampleCount = nocturnalValues.count
-                if var sess = rawDay.sleepSession, nocturnalPts.count > sess.sleepHrvSamples.count {
-                    sess.sleepHrvSamples = nocturnalPts
-                    sess.sleepHrvSourceLabel = "Amazfit Helio Strap"
-                    rawDay.sleepSession = sess
+            return false
+        }()
+        let isPostWakeDaytime: Bool = {
+            if let e = sleepEndEp, e > 0 {
+                return binEpoch > e + 900
+            }
+            return hour >= 8 && hour < 22
+        }()
+
+        // Keep `daytimeHrvSamples` strictly AWAKE so overnight sleeping RMSSD never inflates daytime Stress v3 baseline!
+        // Use `uniquingKeysWith:` (never `uniqueKeysWithValues:`) because HealthKit daytime samples have 1s resolution.
+        if isPostWakeDaytime && !isInsideRecordedSleep {
+            var byBin = Dictionary(
+                rawDay.daytimeHrvSamples.map { ($0.minuteOfDay / 5, $0) },
+                uniquingKeysWith: { _, latest in latest }
+            )
+            byBin[minuteOfDay / 5] = TimedBiometricPoint(minuteOfDay: minuteOfDay, value: roundedRmssd, epochSec: binEpoch)
+            rawDay.daytimeHrvSamples = byBin.keys.sorted().compactMap { byBin[$0] }
+        }
+
+        // Overnight direct BLE R-R promotion: ONLY while inside recorded sleep OR during pre-wake nocturnal window
+        // (never overwriting sealed post-wake Morning Lock with awake commuting RMSSD at 08:30–10:59 AM!).
+        var didUpdateNocturnalHrv = false
+        let inNocturnalWindow = isInsideRecordedSleep || (sleepEndEp == nil && (hour < 9 || hour >= 22))
+        if inNocturnalWindow && rawDay.latestWatchWearEpoch == nil {
+            let wakeIso: String = {
+                if hour >= 21, let nextDay = cal.date(byAdding: .day, value: 1, to: binDate) {
+                    return isoFormatter.string(from: nextDay)
                 }
-                didUpdateNocturnalHrv = true
+                return dayIso
+            }()
+            var targetDay = (wakeIso == dayIso) ? rawDay : (watchRawByDate[wakeIso] ?? WatchRawDaySnapshot(
+                dateIso: wakeIso,
+                capturedAtEpoch: binDate.timeIntervalSince1970,
+                primaryWearableSourceLabel: "Amazfit Helio Strap"
+            ))
+            let existingLocked = realHistory[wakeIso]?.morningLock?.isFinal == true
+            if !existingLocked {
+                var existingPts = targetDay.sleepSession?.sleepHrvSamples ?? []
+                var byEpochBin = Dictionary(
+                    existingPts.map { (Int(($0.epochSec ?? Int64($0.minuteOfDay * 60)) / 300), $0) },
+                    uniquingKeysWith: { _, latest in latest }
+                )
+                byEpochBin[binId] = TimedBiometricPoint(minuteOfDay: minuteOfDay, value: roundedRmssd, epochSec: binEpoch)
+                existingPts = byEpochBin.keys.sorted().compactMap { byEpochBin[$0] }
+
+                let existingCount = targetDay.hrvSampleCount ?? 0
+                if existingPts.count >= 4,
+                   existingCount <= existingPts.count,
+                   let aggRmssd = HealthKitReader.aggregateLogNormalGeometricMean(existingPts.map(\.value)) {
+                    targetDay.hrvMs = (aggRmssd * 10.0).rounded() / 10.0
+                    targetDay.hrvMethodLabel = "RMSSD · Helio BLE (R-R directo)"
+                    targetDay.hrvSampleCount = existingPts.count
+                    if var sess = targetDay.sleepSession {
+                        sess.sleepHrvSamples = existingPts
+                        sess.sleepHrvSourceLabel = "Amazfit Helio Strap"
+                        targetDay.sleepSession = sess
+                    }
+                    didUpdateNocturnalHrv = true
+                }
+                if wakeIso == dayIso {
+                    rawDay = targetDay
+                } else {
+                    watchRawByDate[wakeIso] = targetDay
+                }
             }
         }
 
         watchRawByDate[dayIso] = rawDay
-        if didUpdateNocturnalHrv {
-            reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: false)
+        #if os(iOS)
+        let isForegroundActive = (UIApplication.shared.applicationState == .active)
+        #else
+        let isForegroundActive = true
+        #endif
+        if didUpdateNocturnalHrv && isForegroundActive {
+            reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: true)
+        } else {
+            persistState(immediate: false)
         }
     }
 
@@ -3184,13 +3313,19 @@ extension ImprovingStore {
            now <= existing.schedule.targetWakeDate.addingTimeInterval(180) {
             activeDetector = existing
         } else {
-            guard let sched = SmartWakeEngine.computeNextSchedule(config: cfg, now: now) else { return }
+            // Look back 35s so a BLE background relaunch right inside the final 30s before `targetWakeDate`
+            // still catches today's deadline instead of skipping to tomorrow!
+            guard let sched = SmartWakeEngine.computeNextSchedule(config: cfg, now: now.addingTimeInterval(-35)) else { return }
             let targetIso = isoFormatter.string(from: sched.targetWakeDate)
-            guard helioSmartAlarmLastFiredDateIso != targetIso else { return }
+            let alreadyFiredPersisted = notificationSettings.smartAlarmWakeHistory.contains { $0.dateIso == targetIso }
+            guard helioSmartAlarmLastFiredDateIso != targetIso, !alreadyFiredPersisted else { return }
             guard now >= sched.windowStartDate.addingTimeInterval(-3.0 * 3600.0) else { return }
+            let recentRhrs = realHistory.values.sorted { $0.dateIso > $1.dateIso }.prefix(14).compactMap(\.restingHrBpm)
+            let learnedRhr = recentRhrs.isEmpty ? nil : (recentRhrs.reduce(0, +) / Double(recentRhrs.count))
             let baselineHr = currentDaySummary?.restingHrBpm
                 ?? watchRawByDate[isoFormatter.string(from: now)]?.restingHrBpm
-                ?? 55.0
+                ?? learnedRhr
+                ?? WhoopPhysiologyEngine.computePersonalizedNorms(profile: userProfile).restingHrExpected
             let fresh = SmartSleepPhaseDetector(
                 config: cfg,
                 schedule: sched,
@@ -3208,7 +3343,8 @@ extension ImprovingStore {
 
         guard var detector = activeDetector else { return }
         let targetIso = isoFormatter.string(from: detector.schedule.targetWakeDate)
-        guard helioSmartAlarmLastFiredDateIso != targetIso else { return }
+        let alreadyFiredPersisted = notificationSettings.smartAlarmWakeHistory.contains { $0.dateIso == targetIso }
+        guard helioSmartAlarmLastFiredDateIso != targetIso, !alreadyFiredPersisted else { return }
 
         if now < detector.schedule.windowStartDate {
             if nowEp - helioSmartAlarmLastEvalEpoch >= 90.0 {
@@ -3255,6 +3391,7 @@ extension ImprovingStore {
             }
         }()
         let minutesEarly = max(Int((detector.schedule.targetWakeDate.timeIntervalSince(now) / 60.0).rounded()), 0)
+        let backupSoundOn = notificationSettings.smartAlarmBackupSoundEnabled
 
         let wakeRec = WatchSmartAlarmWakeRecord(
             dateIso: targetIso,
@@ -3269,15 +3406,42 @@ extension ImprovingStore {
             mode: detector.config.mode,
             snoozeCount: 0
         )
-        recordWatchSmartAlarmDismissed(record: wakeRec)
 
-        Task { @MainActor in
+        // Wrap background notification scheduling in a thread-safe UIBackgroundTask and cancel today's fixed backup
+        // ONLY AFTER the immediate ANCS alert has been handed to iOS!
+        #if os(iOS)
+        final class BgTaskHolder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var id: UIBackgroundTaskIdentifier = .invalid
+            func set(_ newId: UIBackgroundTaskIdentifier) {
+                lock.lock(); id = newId; lock.unlock()
+            }
+            func endIfNeeded() {
+                lock.lock(); let cur = id; id = .invalid; lock.unlock()
+                if cur != .invalid {
+                    DispatchQueue.main.async {
+                        UIApplication.shared.endBackgroundTask(cur)
+                    }
+                }
+            }
+        }
+        let bgHolder = BgTaskHolder()
+        bgHolder.set(UIApplication.shared.beginBackgroundTask(withName: "HelioSmartAlarmDispatch") {
+            bgHolder.endIfNeeded()
+        })
+        #endif
+        Task { @MainActor [weak self] in
             await LocalNotificationManager.shared.deliverHelioSmartAlarmNow(
                 reason: reason,
                 wakeHrBpm: bpm,
                 targetTimeText: targetTimeText,
-                pulseCount: pulseCount
+                pulseCount: pulseCount,
+                useCustomChime: backupSoundOn
             )
+            self?.recordWatchSmartAlarmDismissed(record: wakeRec)
+            #if os(iOS)
+            bgHolder.endIfNeeded()
+            #endif
         }
 
         let channelNote = sentDirectBle ? "BLE 0x1802 + ANCS" : "iPhone + ANCS Zepp"
@@ -3336,6 +3500,9 @@ extension ImprovingStore {
 
     func forgetHelioStrap() {
         helioBleReader.forgetSavedStrap()
+        helioLiveRrBinId = nil
+        helioLiveRrBinSamples.removeAll(keepingCapacity: false)
+        helioLiveRrLastFlushCount = 0
         helioTelemetry.batteryPercent = nil
         helioTelemetry.liveHrBpm = nil
         helioTelemetry.hrServiceMissing = false

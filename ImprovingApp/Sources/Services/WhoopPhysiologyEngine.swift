@@ -2015,12 +2015,15 @@ enum WhoopPhysiologyEngine {
         let hasZones = activeZoneMin > 0
         let hasWorkouts = !workouts.isEmpty
         let rawKcal = max(activeKcal ?? 0, 0)
-        // Step-based passive NEAT fallback ONLY when activeEnergyBurned is absent (< 10 kcal, e.g. Helio via Zepp or Watch-off days);
-        // never double-counts when Apple Watch or WHOOP already provided real active calories!
-        let stepFallbackKcal: Double = (rawKcal < 10.0 && stepsVal >= 200)
+        // Step-based passive NEAT fallback when non-workout activeEnergyBurned is absent (< 10 kcal,
+        // e.g. Helio via Zepp syncing workout kcal without all-day passive NEAT, or Watch-off days);
+        // smoothly capped so it never double-counts real Watch/WHOOP all-day active calories!
+        let workoutKcalPreSum = workouts.reduce(0.0) { $0 + Double(max($1.kcal, 0)) }
+        let rawNonWorkoutKcal = max(rawKcal - workoutKcalPreSum, 0.0)
+        let stepFallbackKcal: Double = (rawNonWorkoutKcal < 10.0 && stepsVal >= 200)
             ? Double(stepsVal) * 0.038 * (max(profile.weightKg, 40.0) / 70.0)
             : 0.0
-        let kcal = max(rawKcal, stepFallbackKcal)
+        let kcal = max(rawKcal, workoutKcalPreSum + stepFallbackKcal)
         guard hasZones || hasWorkouts || kcal >= 10.0 || z0Min >= 5 else { return nil }
 
         let b = profile.sex.banisterB

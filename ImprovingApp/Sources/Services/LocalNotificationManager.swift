@@ -562,10 +562,14 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         usesLiveHealthKit: Bool = false,
         earlyTomorrowCalendarNote: String? = nil
     ) async -> String {
-        // Serialize overlapping schedule updates so rapid Diario habit taps never cancel each other!
+        // Serialize overlapping schedule updates so rapid Diario habit taps never cancel each other,
+        // while preserving any pending iOS notification permission prompt!
         if isSyncingSchedules {
+            let shouldPromptNext = promptPermissionIfNeeded
+            let prevPending = pendingScheduleArgs
             pendingScheduleArgs = { [weak self] in
                 guard let self else { return "" }
+                _ = prevPending
                 return await self.syncAllSchedules(
                     settings: settings,
                     smartAlarmEnabled: smartAlarmEnabled,
@@ -575,7 +579,7 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
                     strainPercent: strainPercent,
                     hasStrainData: hasStrainData,
                     userName: userName,
-                    promptPermissionIfNeeded: false,
+                    promptPermissionIfNeeded: shouldPromptNext,
                     usesLiveHealthKit: usesLiveHealthKit,
                     earlyTomorrowCalendarNote: earlyTomorrowCalendarNote
                 )
@@ -787,7 +791,8 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         reason: WatchSmartAlarmTriggerReason,
         wakeHrBpm: Int?,
         targetTimeText: String,
-        pulseCount: Int = 2
+        pulseCount: Int = 2,
+        useCustomChime: Bool = true
     ) async {
         let center = UNUserNotificationCenter.current()
         let settings = await center.notificationSettings()
@@ -810,6 +815,9 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         }()
         let hrPart = wakeHrBpm.map { " · FC \($0) ppm" } ?? ""
         let clampedPulses = min(max(pulseCount, 1), 3)
+        let alertSound: UNNotificationSound = useCustomChime
+            ? UNNotificationSound(named: UNNotificationSoundName("smart_wake_chime.wav"))
+            : .default
 
         for pulseIdx in 0..<clampedPulses {
             let content = UNMutableNotificationContent()
@@ -817,7 +825,7 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
             content.body = pulseIdx == 0
                 ? "\(reasonText)\(hrPart). Toca para ver tu recuperación."
                 : "Segundo pulso de despertar (\(targetTimeText))\(hrPart)."
-            content.sound = .default
+            content.sound = alertSound
             content.interruptionLevel = .timeSensitive
             content.userInfo = ["route": "sleep"]
 
@@ -830,6 +838,28 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
             )
             try? await center.add(req)
         }
+    }
+
+    /// Delivers a gentle evening circadian DLMO reminder over iOS ANCS to Amazfit Helio Strap.
+    func deliverHelioDlmoReminderNow(dlmoLabel: String) async {
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        let allowed = settings.authorizationStatus == .authorized
+            || settings.authorizationStatus == .provisional
+            || settings.authorizationStatus == .ephemeral
+        guard allowed else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "🌙 Ventana de melatonina (\(dlmoLabel))"
+        content.body = "Empieza a bajar luces y pantallas para proteger tu sueño profundo de esta noche."
+        content.sound = .default
+        content.userInfo = ["route": "sleep"]
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1.0, repeats: false)
+        let req = UNNotificationRequest(
+            identifier: "com.improving.notif.helio.dlmo",
+            content: content,
+            trigger: trigger
+        )
+        try? await center.add(req)
     }
 
     /// Sends a 2-second test alert so the user can verify wrist vibration on Amazfit Helio Strap via Zepp ANCS.

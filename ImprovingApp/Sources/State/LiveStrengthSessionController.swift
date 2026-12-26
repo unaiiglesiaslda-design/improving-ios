@@ -121,6 +121,10 @@ final class LiveStrengthSessionController {
     @ObservationIgnored private var lastCapturedRestBeforeSec: Int? = nil
     @ObservationIgnored private var hrSumBpm: Double = 0
     @ObservationIgnored private var hrSampleCount: Int = 0
+    @ObservationIgnored private var sessionHrSamples: [TimedBiometricPoint] = []
+    @ObservationIgnored private var lastRecordedHrSampleEpoch: TimeInterval = 0
+    @ObservationIgnored private var sessionZoneSec6: [Int] = [0, 0, 0, 0, 0, 0]
+    @ObservationIgnored private var lastZoneAccumEpoch: TimeInterval = 0
     @ObservationIgnored private var restingHrRef: Double = 54.0
     @ObservationIgnored private var maxHrRef: Double = 190.0
 
@@ -1155,8 +1159,21 @@ final class LiveStrengthSessionController {
             return store.realHistory[iso]?.workouts.first(where: { $0.id == matching.id })
         }
 
-        // Case C: Create a brand-new Strength workout entry in today's realHistory with full VBT exercises!
+        // Case C: Create a brand-new Strength workout entry in today's realHistory with full VBT exercises + real HR telemetry!
         let rangeStr = "\(AppFormatters.hhmmString(from: startDateCopy)) - \(AppFormatters.hhmmString(from: endDate))"
+        let resolvedSourceName: String = {
+            if store.whoopConnected || whoopPacketsReceived > 0 {
+                return startedFromWatch ? "Apple Watch + WHOOP VBT" : "WHOOP VBT"
+            }
+            if store.helioConnected {
+                return startedFromWatch ? "Apple Watch + Amazfit Helio Strap" : "Amazfit Helio Strap"
+            }
+            return startedFromWatch ? "Apple Watch" : "Improving Fuerza"
+        }()
+        let capturedHrSamples: [TimedBiometricPoint]? = sessionHrSamples.count >= 2 ? sessionHrSamples : nil
+        let capturedZones: [Int]? = sessionZoneSec6.reduce(0, +) > 0 ? sessionZoneSec6 : nil
+        let capturedPeakHr: Int? = sessionPeakHrBpm > 30 ? sessionPeakHrBpm : nil
+        let capturedMinHr: Int? = sessionHrSamples.map(\.value).min().map { Int($0.rounded()) }
         let newWk = EffortEventItem(
             id: "vbt_\(savedSessionId)",
             title: finalTitle,
@@ -1172,8 +1189,16 @@ final class LiveStrengthSessionController {
             rpe: derivedRpe,
             activeDurationSec: activeSec,
             totalDurationSec: wallSec,
-            sourceName: startedFromWatch ? "Apple Watch + WHOOP VBT" : "WHOOP VBT"
+            minHrBpm: capturedMinHr,
+            maxHrBpm: capturedPeakHr,
+            sourceName: resolvedSourceName,
+            hrZoneSeconds6: capturedZones,
+            hrSamples: capturedHrSamples
         )
+        sessionHrSamples.removeAll(keepingCapacity: false)
+        lastRecordedHrSampleEpoch = 0
+        sessionZoneSec6 = [0, 0, 0, 0, 0, 0]
+        lastZoneAccumEpoch = 0
         store.updateWorkout(newWk, originalDateIso: iso)
         store.saveWorkoutExercises(workoutId: newWk.id, dateIso: iso, exercises: exercisesToSave)
         if let saved = store.realHistory[iso]?.workouts.first(where: { $0.id == newWk.id }) {
@@ -1415,8 +1440,23 @@ final class LiveStrengthSessionController {
             default: liveZoneIndex = 5
             }
         }
+        let now = Date()
+        let nowEp = now.timeIntervalSince1970
+        if lastZoneAccumEpoch > 0 && !isPaused {
+            let dt = min(max(Int((nowEp - lastZoneAccumEpoch).rounded()), 0), 15)
+            if dt > 0 && (0..<6).contains(liveZoneIndex) {
+                sessionZoneSec6[liveZoneIndex] += dt
+            }
+        }
+        lastZoneAccumEpoch = nowEp
+        if nowEp - lastRecordedHrSampleEpoch >= 10.0 && sessionHrSamples.count < 720 {
+            lastRecordedHrSampleEpoch = nowEp
+            let c = Calendar.current.dateComponents([.hour, .minute], from: now)
+            let mod = (c.hour ?? 0) * 60 + (c.minute ?? 0)
+            sessionHrSamples.append(TimedBiometricPoint(minuteOfDay: mod, value: Double(bpm), epochSec: Int64(nowEp)))
+        }
         if lastSetEndedAt != nil {
-            updateSmartRestState(now: Date())
+            updateSmartRestState(now: now)
         }
     }
 
@@ -1467,6 +1507,9 @@ final class LiveStrengthSessionController {
             didNotifyRestReadyForCurrentRest = true
             AppHaptics.success()
             activeStoreRef?.triggerWhoopWorkoutHapticIfEnabled(.restReady)
+            if let st = activeStoreRef, !st.whoopConnected && st.helioConnected {
+                _ = st.helioBleReader.triggerImmediateAlertHaptic(high: false)
+            }
             pushLiveActivityUpdate(force: true)
         }
     }

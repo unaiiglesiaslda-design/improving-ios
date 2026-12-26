@@ -1810,8 +1810,12 @@ extension ImprovingStore {
         let deletedHadSugar = !explicitCaffeineClearOnly && (deletedMeals.isEmpty || deletedMeals.contains { $0.effectiveSugarG > 0 || abs($0.qualityFactors?.excessSugar ?? 0) > 0 })
         let deletedWasLate = !explicitCaffeineClearOnly && (deletedMeals.isEmpty || deletedMeals.contains { m in
             guard let mins = WhoopPhysiologyEngine.parseTimeLabelToMinutes(m.timeLabel) else { return false }
-            let bedMin = computedSleepPlan.bedtimeHour * 60 + computedSleepPlan.bedtimeMinute
-            return mins >= (20 * 60 + 45) || (bedMin - mins) < 168
+            let rawBed = computedSleepPlan.bedtimeHour * 60 + computedSleepPlan.bedtimeMinute
+            // Unwrap post-midnight bedtimes (e.g. 00:30 -> 1470) so deleting a 08:00 breakfast never triggers false `bed - mins < 168`!
+            let unwrappedBed = rawBed < 720 ? (rawBed + 1440) : rawBed
+            let unwrappedMeal = mins < 360 ? (mins + 1440) : mins
+            let delta = unwrappedBed - unwrappedMeal
+            return mins >= (20 * 60 + 45) || (delta >= 0 && delta < 168)
         })
 
         // 1. Caffeine auto-sync

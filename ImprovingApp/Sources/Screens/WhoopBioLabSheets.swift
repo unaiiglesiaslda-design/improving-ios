@@ -566,7 +566,8 @@ struct CardioZoneHapticCoachSheet: View {
                             .font(ImprovingFont.microLabel(10))
                             .foregroundColor(bio.cardioActive ? currentStatusColor : BevelColors.textMuted)
 
-                        Text(telemetry.liveHrBpm.map { "\($0)" } ?? "--")
+                        let liveBandBpm = store.activeLiveBandHrBpm ?? telemetry.liveHrBpm
+                        Text(liveBandBpm.map { "\($0)" } ?? "--")
                             .font(.system(size: 52, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .foregroundColor(bio.cardioActive ? currentStatusColor : BevelColors.textPrimary)

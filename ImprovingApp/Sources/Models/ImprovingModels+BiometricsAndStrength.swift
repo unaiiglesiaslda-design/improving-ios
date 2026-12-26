@@ -885,7 +885,7 @@ enum StrengthSetKind: String, Codable, CaseIterable, Identifiable, Hashable {
 
 struct StrengthLoggedSet: Identifiable, Codable, Equatable, Hashable {
     let id: String
-    let dateIso: String
+    var dateIso: String
     var exercise: String
     var reps: Int
     var weightKg: Double

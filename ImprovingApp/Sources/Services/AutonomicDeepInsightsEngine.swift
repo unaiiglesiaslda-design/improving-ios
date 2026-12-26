@@ -1005,10 +1005,18 @@ enum AutonomicDeepInsightsEngine {
         }()
 
         let lastMod = outBins.last?.minuteOfDay
+        let hkSrcName: String = {
+            if let prim = watchRaw?.primaryWearableSourceLabel, !prim.isEmpty { return prim }
+            if let slSrc = daySummary?.sleepSourceLabel, slSrc.uppercased().contains("HELIO") || slSrc.uppercased().contains("AMAZFIT") {
+                return "Amazfit Helio Strap"
+            }
+            return "Apple Watch"
+        }()
+        let hkShort = hkSrcName.uppercased().contains("HELIO") ? "Helio" : "Watch"
         let src: String = {
-            if !whoopBins.isEmpty && !watchHrByBin.isEmpty { return "WHOOP + Watch" }
+            if !whoopBins.isEmpty && !watchHrByBin.isEmpty { return "WHOOP + \(hkShort)" }
             if !whoopBins.isEmpty { return "WHOOP BLE" }
-            if !watchHrByBin.isEmpty { return "Apple Watch" }
+            if !watchHrByBin.isEmpty { return hkSrcName }
             return "Sensor diario"
         }()
 

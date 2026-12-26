@@ -410,7 +410,10 @@ private struct HoyTabHost: View, Equatable {
         NavigationStack(path: pathBinding) {
             HoyScreen(
                 store: store,
-                onNavigate: { router.push($0, chrome: chrome, store: store) },
+                onNavigate: { route in
+                    if route == .trainingLoad { router.trainingLoadTab = .cardio }
+                    router.push(route, chrome: chrome, store: store)
+                },
                 onSelectHealthMetric: { kind in
                     store.selectedHealthMetric = kind
                     router.push(.healthMetricDetail, chrome: chrome, store: store)
@@ -473,7 +476,10 @@ private struct FitnessTabHost: View, Equatable {
         NavigationStack(path: pathBinding) {
             FitnessScreen(
                 store: store,
-                onNavigate: { router.push($0, chrome: chrome, store: store) },
+                onNavigate: { route in
+                    if route == .trainingLoad { router.trainingLoadTab = .cardio }
+                    router.push(route, chrome: chrome, store: store)
+                },
                 onOpenTrainingLoad: { t in
                     router.trainingLoadTab = t
                     router.push(.trainingLoad, chrome: chrome, store: store)
@@ -815,7 +821,10 @@ private struct RootOverlayDestinationView: View {
             AllCategoriesDirectoryScreen(
                 store: store,
                 onBack: { pop() },
-                onNavigate: { push($0) },
+                onNavigate: { route in
+                    if route == .trainingLoad { router.trainingLoadTab = .cardio }
+                    push(route)
+                },
                 onSelectHealthMetric: { kind in
                     store.selectedHealthMetric = kind
                     push(.healthMetricDetail)

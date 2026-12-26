@@ -176,6 +176,7 @@ final class WatchConnectivityBridge: NSObject {
                     completed: true
                 )
             }
+            let watchAvgHr = event.avgHrBpm.map { min(max($0, 0), 235) } ?? 0
             activeStore.logCompletedStrengthSession(
                 title: title.isEmpty ? "Fuerza · Apple Watch" : title,
                 durationMin: dur,
@@ -186,7 +187,8 @@ final class WatchConnectivityBridge: NSObject {
                 dateIso: iso,
                 endedAt: event.createdAt,
                 customWorkoutId: "watch_strength_\(event.eventId)",
-                sourceName: "Apple Watch"
+                sourceName: "Apple Watch",
+                avgHrBpm: watchAvgHr
             )
             activeStore.pushWatchSnapshotNow(force: true)
             #if os(iOS)

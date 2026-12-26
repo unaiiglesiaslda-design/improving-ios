@@ -900,12 +900,18 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
 
         // Read decoupled heavy collections from their dedicated kv_state rows, seamlessly falling back
         // to legacy embedded `core_v4` arrays when upgrading from older databases!
+        var missingStrengthRow = false
+        var missingLabsRow = false
+        var missingFoodsRow = false
+        var missingAiRow = false
+
         let strengthLogs: [StrengthLoggedSet] = {
             if let data = readKeyBlobLocked(db: db, table: "kv_state", keyCol: "key", key: "strength_logs_v1"),
                let decoded = try? dec.decode([StrengthLoggedSet].self, from: data) {
                 rowFingerprints["kv_state", default: [:]]["strength_logs_v1"] = Self.blobFingerprint(data)
                 return decoded
             }
+            missingStrengthRow = true
             return core.strengthLogs
         }()
         let labReports: [LabReportRecord] = {
@@ -914,6 +920,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
                 rowFingerprints["kv_state", default: [:]]["lab_reports_v1"] = Self.blobFingerprint(data)
                 return decoded
             }
+            missingLabsRow = true
             return core.labReports
         }()
         let savedFoodsLibrary: [SavedFoodLibraryItem] = {
@@ -922,6 +929,7 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
                 rowFingerprints["kv_state", default: [:]]["saved_foods_v1"] = Self.blobFingerprint(data)
                 return decoded
             }
+            missingFoodsRow = true
             return core.savedFoodsLibrary
         }()
         let aiCaches: SQLiteAICachesPayload? = {
@@ -930,8 +938,39 @@ final class ImprovingSQLiteStore: @unchecked Sendable {
                 rowFingerprints["kv_state", default: [:]]["ai_caches_v1"] = Self.blobFingerprint(data)
                 return decoded
             }
+            missingAiRow = true
             return nil
         }()
+
+        // One-time atomic backfill for databases upgrading from pre-decoupling schemas:
+        // persist the 4 dedicated KV rows BEFORE any future `persistState()` slims `core_v4`!
+        if missingStrengthRow || missingLabsRow || missingFoodsRow || missingAiRow {
+            let enc = JSONEncoder()
+            let now = Date().timeIntervalSince1970
+            let migratedAi = SQLiteAICachesPayload(
+                sectionCoachingCache: core.sectionCoachingCache,
+                weeklyAiInsightsCache: core.weeklyAiInsightsCache,
+                archivedAiInsights: core.archivedAiInsights,
+                coachMemories: core.coachMemories ?? [],
+                coachEpisodes: core.coachEpisodes ?? []
+            )
+            if execLocked("BEGIN IMMEDIATE;") {
+                var ok = true
+                if missingStrengthRow {
+                    ok = ok && upsertKVEncodableLocked(db: db, key: "strength_logs_v1", value: strengthLogs, updatedAt: now, encoder: enc)
+                }
+                if missingLabsRow {
+                    ok = ok && upsertKVEncodableLocked(db: db, key: "lab_reports_v1", value: labReports, updatedAt: now, encoder: enc)
+                }
+                if missingFoodsRow {
+                    ok = ok && upsertKVEncodableLocked(db: db, key: "saved_foods_v1", value: savedFoodsLibrary, updatedAt: now, encoder: enc)
+                }
+                if missingAiRow {
+                    ok = ok && upsertKVEncodableLocked(db: db, key: "ai_caches_v1", value: migratedAi, updatedAt: now, encoder: enc)
+                }
+                _ = execLocked(ok ? "COMMIT;" : "ROLLBACK;")
+            }
+        }
 
         var readCorrupted = false
         let bioDays: [String: RealBiometricDaySummary] = loadRowsFilteredLocked(

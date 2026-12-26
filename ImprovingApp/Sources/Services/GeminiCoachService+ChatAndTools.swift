@@ -771,6 +771,7 @@ extension GeminiCoachService {
                     "smart_alarm_weekdays": ["type": "ARRAY", "items": ["type": "STRING"], "description": "Días de la semana (lunes..domingo) o vacío para todos los días"],
                     "smart_alarm_snooze_min": ["type": "INTEGER", "description": "Minutos de posponer (1-20)"],
                     "smart_alarm_backup_sound": ["type": "BOOLEAN", "description": "Sonido de respaldo de la alarma"],
+                    "helio_smart_alarm_enabled": ["type": "BOOLEAN", "description": "Activar/desactivar la alarma inteligente por sueño ligero para Amazfit Helio Strap (BLE + ANCS)"],
                     "journal_reminder_enabled": ["type": "BOOLEAN", "description": "Recordatorio diario del Diario"],
                     "journal_reminder_time_hhmm": ["type": "STRING", "description": "Hora recordatorio Diario HH:mm"],
                     "bedtime_reminder_enabled": ["type": "BOOLEAN", "description": "Aviso de hora de acostarse"],

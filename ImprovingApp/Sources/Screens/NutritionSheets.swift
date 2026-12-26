@@ -1924,7 +1924,16 @@ struct MealComposerSheet: View {
                 qualityFactors: finalFactors
             ))
         } else if existingMeal?.isFavorite == true {
-            store.removeFoodFromLibrary(id: "fav_\(item.id)")
+            let normTitle = item.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let matchingIds = store.savedFoodsLibrary.filter { lib in
+                lib.id == "fav_\(item.id)"
+                    || (lib.kind == .favorite
+                        && lib.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normTitle
+                        && lib.kcal == item.kcal)
+            }.map(\.id)
+            for mid in matchingIds {
+                store.removeFoodFromLibrary(id: mid)
+            }
         }
         onClose()
     }

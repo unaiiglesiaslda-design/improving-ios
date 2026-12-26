@@ -1445,8 +1445,14 @@ extension ImprovingStore {
             journalHabits: watchHabits,
             rhrAboveNormal: rhrElevated,
             hrvDeltaDirection: hrvDirectionToday,
-            syncSourceLabel: targetDay?.dualSensorFusionLabel ?? (whoopConnected ? "Apple Watch + WHOOP" : "Apple Watch"),
-            hrvSourceShortLabel: (targetDay?.morningLock?.hrvSourceDeviceLabel ?? targetDay?.hrvSourceDeviceLabel)?.replacingOccurrences(of: " BLE", with: ""),
+            syncSourceLabel: targetDay?.dualSensorFusionLabel
+                ?? (whoopConnected ? "Apple Watch + WHOOP" : (helioConnected ? "Watch + Helio" : (watchRawByDate[todayIso]?.primaryWearableSourceLabel ?? "Apple Watch"))),
+            hrvSourceShortLabel: {
+                let raw = (targetDay?.morningLock?.hrvSourceDeviceLabel ?? targetDay?.hrvSourceDeviceLabel)?.replacingOccurrences(of: " BLE", with: "")
+                guard let raw else { return nil }
+                if raw.uppercased().contains("HELIO") || raw.uppercased().contains("AMAZFIT") { return "Helio" }
+                return raw
+            }(),
             isMorningLockFinal: targetDay?.morningLock?.isFinal,
             schemaVersion: ImprovingWatchSnapshot.currentSchemaVersion
         )
@@ -1917,6 +1923,30 @@ extension ImprovingStore {
     }
 
     func persistState(immediate: Bool = false) {
+        publishWidgetSnapshot(triggerReload: true)
+
+        pendingPersistWorkItem?.cancel()
+        pendingPersistWorkItem = nil
+
+        if immediate {
+            commitPersistBatchNow(synchronous: true)
+            return
+        }
+
+        // Debounce on MainActor BEFORE diffing against `lastPersisted*` snapshots so rapid edits (< 280 ms)
+        // or immediate background flushes NEVER cancel an unexecuted batch after advancing `lastPersisted*`!
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.pendingPersistWorkItem = nil
+                self.commitPersistBatchNow(synchronous: false)
+            }
+        }
+        pendingPersistWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: work)
+    }
+
+    private func commitPersistBatchNow(synchronous: Bool) {
         let sqlite = sqliteStore
         let bioRev = biometricsRevision
         let coachRev = coachRevision
@@ -1952,37 +1982,73 @@ extension ImprovingStore {
             includeSavedFoods: includeSavedFoods,
             includeAiCaches: includeAiCaches
         )
-        // Record any newly added keys and CoW snapshots synchronously BEFORE dispatching async writes
-        // so rapid add -> delete or edit -> revert sequences ALWAYS emit exact SQLite deltas!
-        if let k = built.bioKeys {
-            previousRealHistoryKeys.formUnion(k)
-            lastPersistedRealHistory = realHistory
-        }
-        if let k = built.whoopKeys {
-            previousWhoopCacheKeys.formUnion(k)
-            lastPersistedWhoopCache = whoopSensorCacheByDate
-        }
-        if let k = built.watchRawKeys {
-            previousWatchRawKeys.formUnion(k)
-            lastPersistedWatchRaw = watchRawByDate
-        }
-        if let k = built.mealKeys {
-            previousMealKeys.formUnion(k)
-            lastPersistedMealsByDate = mealsByDate
-        }
-        if let k = built.journalKeys {
-            previousJournalKeys.formUnion(k)
-            if let jr = built.journalRecordsSnapshot {
-                lastPersistedJournalRecords = jr
-            }
-        }
-
+        // Capture CoW snapshots of the exact state included in `batch`, but ONLY advance `lastPersisted*`
+        // after SQLite actually commits — guaranteeing 0% dropped writes on rapid saves or backgrounding!
+        let bioSnap = includeBio ? realHistory : nil
+        let whoopSnap = includeWhoop ? whoopSensorCacheByDate : nil
+        let watchRawSnap = includeWatchRaw ? watchRawByDate : nil
+        let mealsSnap = includeMeals ? mealsByDate : nil
+        let journalSnap = built.journalRecordsSnapshot
         let batch = built.batch
-        publishWidgetSnapshot(triggerReload: true)
 
-        pendingPersistWorkItem?.cancel()
-        if immediate {
-            pendingPersistWorkItem = nil
+        let applyCommitResult: @MainActor (Bool, SQLiteDatabaseStats) -> Void = { [weak self] committed, freshStats in
+            guard let self else { return }
+            if committed {
+                if includeBio && self.persistedBiometricsRevision <= bioRev {
+                    self.persistedBiometricsRevision = bioRev
+                    if let k = built.bioKeys { self.previousRealHistoryKeys = k }
+                    if let s = bioSnap { self.lastPersistedRealHistory = s }
+                }
+                if includeCoach && self.persistedCoachRevision <= coachRev {
+                    self.persistedCoachRevision = coachRev
+                }
+                if includeWhoop && self.persistedWhoopCacheRevision <= whoopRev {
+                    self.persistedWhoopCacheRevision = whoopRev
+                    if let k = built.whoopKeys { self.previousWhoopCacheKeys = k }
+                    if let s = whoopSnap { self.lastPersistedWhoopCache = s }
+                }
+                if includeWatchRaw && self.persistedWatchRawRevision <= watchRawRev {
+                    self.persistedWatchRawRevision = watchRawRev
+                    if let k = built.watchRawKeys { self.previousWatchRawKeys = k }
+                    if let s = watchRawSnap { self.lastPersistedWatchRaw = s }
+                }
+                if includeMeals && self.persistedMealsRevision <= mealRev {
+                    self.persistedMealsRevision = mealRev
+                    if let k = built.mealKeys { self.previousMealKeys = k }
+                    if let s = mealsSnap { self.lastPersistedMealsByDate = s }
+                }
+                if includeJournal && self.persistedJournalRevision <= jRev {
+                    self.persistedJournalRevision = jRev
+                    if let k = built.journalKeys { self.previousJournalKeys = k }
+                    if let s = journalSnap { self.lastPersistedJournalRecords = s }
+                }
+                if includeStrengthLogs && self.persistedStrengthLogsRevision <= strengthRev {
+                    self.persistedStrengthLogsRevision = strengthRev
+                }
+                if includeLabReports && self.persistedLabReportsRevision <= labsRev {
+                    self.persistedLabReportsRevision = labsRev
+                }
+                if includeSavedFoods && self.persistedSavedFoodsRevision <= foodsRev {
+                    self.persistedSavedFoodsRevision = foodsRev
+                }
+                if includeAiCaches && self.persistedAiCachesRevision <= aiCachesRev {
+                    self.persistedAiCachesRevision = aiCachesRev
+                }
+            } else {
+                // Force lossless full rescan on next save if transaction rolled back
+                if includeBio { self.lastPersistedRealHistory.removeAll() }
+                if includeWhoop { self.lastPersistedWhoopCache.removeAll() }
+                if includeWatchRaw { self.lastPersistedWatchRaw.removeAll() }
+                if includeMeals { self.lastPersistedMealsByDate.removeAll() }
+                if includeJournal { self.lastPersistedJournalRecords.removeAll() }
+            }
+            if self.sqliteStats != freshStats {
+                self.sqliteStats = freshStats
+            }
+            self.scheduleAutoCloudBackupIfNeeded(force: false)
+        }
+
+        if synchronous {
             var freshStats: SQLiteDatabaseStats = sqliteStats
             var committed = false
             persistenceQueue.sync {
@@ -1992,104 +2058,17 @@ extension ImprovingStore {
                 }
                 freshStats = sqlite.stats()
             }
-            if committed {
-                if includeBio {
-                    persistedBiometricsRevision = bioRev
-                    if let k = built.bioKeys { previousRealHistoryKeys = k }
-                }
-                if includeCoach { persistedCoachRevision = coachRev }
-                if includeWhoop {
-                    persistedWhoopCacheRevision = whoopRev
-                    if let k = built.whoopKeys { previousWhoopCacheKeys = k }
-                }
-                if includeWatchRaw {
-                    persistedWatchRawRevision = watchRawRev
-                    if let k = built.watchRawKeys { previousWatchRawKeys = k }
-                }
-                if includeMeals {
-                    persistedMealsRevision = mealRev
-                    if let k = built.mealKeys { previousMealKeys = k }
-                }
-                if includeJournal {
-                    persistedJournalRevision = jRev
-                    if let k = built.journalKeys { previousJournalKeys = k }
-                }
-                if includeStrengthLogs { persistedStrengthLogsRevision = strengthRev }
-                if includeLabReports { persistedLabReportsRevision = labsRev }
-                if includeSavedFoods { persistedSavedFoodsRevision = foodsRev }
-                if includeAiCaches { persistedAiCachesRevision = aiCachesRev }
-            } else {
-                // Force lossless full rescan on next save if transaction rolled back
-                if includeBio { lastPersistedRealHistory.removeAll() }
-                if includeWhoop { lastPersistedWhoopCache.removeAll() }
-                if includeWatchRaw { lastPersistedWatchRaw.removeAll() }
-                if includeMeals { lastPersistedMealsByDate.removeAll() }
-                if includeJournal { lastPersistedJournalRecords.removeAll() }
-            }
-            if sqliteStats != freshStats {
-                sqliteStats = freshStats
-            }
-            scheduleAutoCloudBackupIfNeeded(force: false)
+            applyCommitResult(committed, freshStats)
             return
         }
 
-        let work = DispatchWorkItem { [weak self] in
+        persistenceQueue.async {
             let committed = sqlite.applyBatch(batch)
             let freshStats = sqlite.stats()
-            guard let weakTarget = self else { return }
-            Task { @MainActor [weak weakTarget] in
-                guard let self = weakTarget else { return }
-                if committed {
-                    if includeBio && self.persistedBiometricsRevision < bioRev {
-                        self.persistedBiometricsRevision = bioRev
-                        if let k = built.bioKeys { self.previousRealHistoryKeys = k }
-                    }
-                    if includeCoach && self.persistedCoachRevision < coachRev {
-                        self.persistedCoachRevision = coachRev
-                    }
-                    if includeWhoop && self.persistedWhoopCacheRevision < whoopRev {
-                        self.persistedWhoopCacheRevision = whoopRev
-                        if let k = built.whoopKeys { self.previousWhoopCacheKeys = k }
-                    }
-                    if includeWatchRaw && self.persistedWatchRawRevision < watchRawRev {
-                        self.persistedWatchRawRevision = watchRawRev
-                        if let k = built.watchRawKeys { self.previousWatchRawKeys = k }
-                    }
-                    if includeMeals && self.persistedMealsRevision < mealRev {
-                        self.persistedMealsRevision = mealRev
-                        if let k = built.mealKeys { self.previousMealKeys = k }
-                    }
-                    if includeJournal && self.persistedJournalRevision < jRev {
-                        self.persistedJournalRevision = jRev
-                        if let k = built.journalKeys { self.previousJournalKeys = k }
-                    }
-                    if includeStrengthLogs && self.persistedStrengthLogsRevision < strengthRev {
-                        self.persistedStrengthLogsRevision = strengthRev
-                    }
-                    if includeLabReports && self.persistedLabReportsRevision < labsRev {
-                        self.persistedLabReportsRevision = labsRev
-                    }
-                    if includeSavedFoods && self.persistedSavedFoodsRevision < foodsRev {
-                        self.persistedSavedFoodsRevision = foodsRev
-                    }
-                    if includeAiCaches && self.persistedAiCachesRevision < aiCachesRev {
-                        self.persistedAiCachesRevision = aiCachesRev
-                    }
-                } else {
-                    if includeBio { self.lastPersistedRealHistory.removeAll() }
-                    if includeWhoop { self.lastPersistedWhoopCache.removeAll() }
-                    if includeWatchRaw { self.lastPersistedWatchRaw.removeAll() }
-                    if includeMeals { self.lastPersistedMealsByDate.removeAll() }
-                    if includeJournal { self.lastPersistedJournalRecords.removeAll() }
-                }
-                if self.sqliteStats != freshStats {
-                    self.sqliteStats = freshStats
-                }
-                self.scheduleAutoCloudBackupIfNeeded(force: false)
+            Task { @MainActor in
+                applyCommitResult(committed, freshStats)
             }
         }
-        pendingPersistWorkItem = work
-        persistenceQueue.asyncAfter(deadline: .now() + 0.28, execute: work)
     }
 
     /// Ultra-fast single-table SQLite WAL commit for ONLY the touched `whoop_sensor_days` rows during multi-chunk WHOOP offloads (< 0.5 ms!).

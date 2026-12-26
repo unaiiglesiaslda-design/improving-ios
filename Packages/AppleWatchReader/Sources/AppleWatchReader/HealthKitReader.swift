@@ -1028,13 +1028,15 @@ public final class HealthKitReader: ObservableObject {
             v == HKCategoryValueSleepAnalysis.asleepUnspecified.rawValue
         }
 
-        // Prefer Apple Watch / Apple Health sources ONLY when they contain a genuine primary sleep duration (>= 120 min asleep),
-        // so a short Apple Watch micro-sleep / couch doze never discards a full overnight Amazfit Helio Strap / Zepp sleep!
-        let appleRealAsleep = daySamples.filter { s in
+        // Prefer Apple Watch / Apple Health sources ONLY when they contain a genuine OVERNIGHT primary sleep duration (>= 120 min asleep,
+        // ending >= midnight and starting before 19:30), so a long afternoon Apple Watch nap NEVER erases an overnight Amazfit Helio Strap sleep!
+        let appleOvernightAsleep = daySamples.filter { s in
             let bundle = s.sourceRevision.source.bundleIdentifier.lowercased()
-            return (bundle.contains("apple") || s.device?.name?.localizedCaseInsensitiveContains("watch") == true) && isRealAsleepValue(s.value)
+            let isApple = bundle.contains("apple") || s.device?.name?.localizedCaseInsensitiveContains("watch") == true
+            guard isApple && isRealAsleepValue(s.value) else { return false }
+            return s.startDate < napMinStart && s.endDate >= targetDate
         }
-        let appleAsleepTotalMin = mergeMinutes(appleRealAsleep.map { ($0.startDate, $0.endDate) })
+        let appleAsleepTotalMin = mergeMinutes(appleOvernightAsleep.map { ($0.startDate, $0.endDate) })
         let sourceFiltered: [HKCategorySample]
         if appleAsleepTotalMin >= 120.0 {
             sourceFiltered = daySamples.filter { s in
@@ -1118,7 +1120,10 @@ public final class HealthKitReader: ObservableObject {
         var awakeRanges: [(Date, Date)] = []
         var inBedRanges: [(Date, Date)] = []
         var stageBlocks: [SleepStageSample] = []
-        var sourceName: String? = nil
+        // Determine primary sleep device attribution from real ASLEEP stage samples first (NOT an earlier iPhone Sleep Schedule `inBed` block!)
+        var sourceName: String? = cleanSamples.first(where: { $0.endDate > $0.startDate && isRealAsleepValue($0.value) }).map {
+            Self.isZeppOrHelioSource($0) ? "Amazfit Helio Strap" : $0.sourceRevision.source.name
+        }
 
         for s in cleanSamples where s.endDate > s.startDate {
             if sourceName == nil {
@@ -1508,16 +1513,30 @@ public final class HealthKitReader: ObservableObject {
         }
         let allMindfulSpans = await mindfulAllTask
 
-        // 1. Daytime HRV (strictly inside [dayStart, dayEnd) and outside sleep)
+        // 1. Daytime HRV (strictly inside [dayStart, dayEnd) and outside sleep).
+        //    Check awake Watch RMSSD first; if empty (e.g., hybrid Watch-night / Helio-day user), fall back to daytime SDNN/Zepp!
         let rmssdList = unifiedRmssd ?? []
         let sdnnList = (unifiedSdnnTagged ?? []).map(\.sample)
-        let primaryDayPool = (!rmssdList.isEmpty ? rmssdList : sdnnList).filter { $0.date >= dayStart && $0.date < dayEnd }
-        let daytimeOnly: [TimedHealthSample]
-        if let sl = sleepSession {
-            daytimeOnly = primaryDayPool.filter { !sl.isDuringAsleep($0.date, toleranceSec: 90) }
-        } else {
-            daytimeOnly = primaryDayPool
+        let excludeSleep: ([TimedHealthSample]) -> [TimedHealthSample] = { list in
+            let inDay = list.filter { $0.date >= dayStart && $0.date < dayEnd }
+            if let sl = sleepSession {
+                return inDay.filter { !sl.isDuringAsleep($0.date, toleranceSec: 90) }
+            }
+            return inDay
         }
+        let awakeRmssd = excludeSleep(rmssdList)
+        let daytimeOnly: [TimedHealthSample]
+        if !awakeRmssd.isEmpty {
+            daytimeOnly = awakeRmssd
+        } else if !sdnnList.isEmpty {
+            daytimeOnly = excludeSleep(sdnnList)
+        } else if selectedMethod != .appleHealth {
+            let lazyDaySdnn = (await querySdnnSamplesTagged(from: dayStart, to: dayEnd)).map(\.sample)
+            daytimeOnly = excludeSleep(lazyDaySdnn)
+        } else {
+            daytimeOnly = []
+        }
+        let primaryDayPool = (!rmssdList.isEmpty ? rmssdList : sdnnList).filter { $0.date >= dayStart && $0.date < dayEnd }
 
         // 2. Post-wake Mindfulness ("Respirar") samples sliced from single mindful query
         let mWinStart: Date
@@ -2196,11 +2215,15 @@ public final class HealthKitReader: ObservableObject {
                 let bpm = s.quantity.doubleValue(for: bpmUnit)
                 guard (28...235).contains(bpm) else { continue }
                 if Self.isAppleWatchSample(s) {
-                    let ep = s.endDate.timeIntervalSince1970
-                    if let prev = latestWatchHrEpoch {
-                        if ep > prev { latestWatchHrEpoch = ep }
-                    } else {
-                        latestWatchHrEpoch = ep
+                    // Only count Watch HR samples ending on/after `dayStart` as today's Watch wear so yesterday 22:55 pre-bed Watch HR
+                    // doesn't poison today's `latestWatchWearEpoch` when the user slept & spent today in Amazfit Helio Strap!
+                    if s.endDate >= dayStart {
+                        let ep = s.endDate.timeIntervalSince1970
+                        if let prev = latestWatchHrEpoch {
+                            if ep > prev { latestWatchHrEpoch = ep }
+                        } else {
+                            latestWatchHrEpoch = ep
+                        }
                     }
                 } else if Self.isZeppOrHelioSource(s) {
                     let ep = s.endDate.timeIntervalSince1970
@@ -2374,9 +2397,13 @@ public final class HealthKitReader: ObservableObject {
                 }
                 healthStore.execute(q)
             }
+            // Scope Helio/Zepp `bodyTemperature` strictly to the sleep window (-15m .. +45m) when sleep exists so
+            // pre-midnight bedtime readings are included and post-wake daytime/exercise fluctuations are excluded!
+            let zeppTempStart = sleepSession?.startDate.addingTimeInterval(-15 * 60) ?? dayStart
+            let zeppTempEnd = sleepSession?.endDate.addingTimeInterval(45 * 60) ?? dayEnd
             let zeppBodyTemps = bodySamples.compactMap { sample -> Double? in
                 guard Self.isZeppOrHelioSource(sample) else { return nil }
-                guard sample.endDate >= dayStart && sample.endDate < dayEnd else { return nil }
+                guard sample.endDate >= zeppTempStart && sample.endDate <= zeppTempEnd else { return nil }
                 let val = sample.quantity.doubleValue(for: .degreeCelsius())
                 // Amazfit Helio Strap reports wrist skin temperature (commonly 31.0–36.5 °C) in bodyTemperature
                 return (30.0...41.0).contains(val) ? val : nil

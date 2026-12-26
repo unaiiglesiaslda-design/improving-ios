@@ -404,6 +404,37 @@ extension ImprovingStore {
             }
         } else {
             napMinutesByDate[iso] = clamped
+            // Also align any existing manual/confirmed nap sessions for this day so quick preset buttons (20/30/45/60/90 min)
+            // ALWAYS take immediate effect instead of being shadowed by an earlier exact-time or auto nap!
+            if var day = realHistory[iso], var sessions = day.napSessions, !sessions.isEmpty {
+                let cal = Calendar.current
+                let dayDate = AppFormatters.parseIsoDay(iso, calendar: cal) ?? selectedDate
+                let defStart = cal.date(bySettingHour: 14, minute: 30, second: 0, of: dayDate) ?? dayDate
+                let anchorStart = sessions.first(where: { $0.source == .manual })?.startEpochSec
+                    ?? sessions.first(where: { $0.status == .confirmed })?.startEpochSec
+                    ?? Int64(defStart.timeIntervalSince1970)
+                sessions = sessions.compactMap { s in
+                    if s.source == .manual { return nil }
+                    var copy = s
+                    copy.status = .dismissed
+                    copy.didNotify = true
+                    return copy
+                }
+                let presetRec = NapSessionRecord(
+                    id: "nap_manual_preset_\(iso)",
+                    startEpochSec: anchorStart,
+                    endEpochSec: anchorStart + Int64(clamped * 60),
+                    durationMinutes: clamped,
+                    source: .manual,
+                    confidencePct: 100,
+                    status: .confirmed,
+                    didNotify: true
+                )
+                sessions.append(presetRec)
+                day.napSessions = sessions
+                syncConfirmedNapAggregates(in: &day)
+                realHistory[iso] = day
+            }
         }
         if !watchRawByDate.isEmpty || !whoopSensorCacheByDate.isEmpty {
             reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: true)

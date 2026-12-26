@@ -1863,6 +1863,7 @@ struct CoachAppSettingsSnapshot: Codable, Equatable, Hashable {
     var smartAlarmEnabled: Bool
     var notificationSettings: SmartNotificationSettings
     var hiddenJournalHabitIds: [String]
+    var enabledExtraJournalHabitIds: [String]? = nil
     var weatherCityName: String
     var calendarSyncEnabled: Bool
     var calendarPrivacyMode: CalendarPrivacyMode

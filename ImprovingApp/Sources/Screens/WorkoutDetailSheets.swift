@@ -135,13 +135,23 @@ struct WorkoutAIExerciseLoggerSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     HStack(spacing: 8) {
-                        Label(store.whoopConnected ? "WHOOP 100 Hz lista" : "WHOOP sin conectar", systemImage: "waveform.path.ecg")
-                            .font(ImprovingFont.caption(11.5))
-                            .fontWeight(.semibold)
-                            .foregroundColor(store.whoopConnected ? BevelColors.emeraldEnd : BevelColors.amberStart)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Capsule().fill(store.whoopConnected ? BevelColors.greenSoftBg : BevelColors.amberSoftBg))
+                        if !store.whoopConnected && store.helioConnected {
+                            Label(store.helioLiveHrBpm.map { "Helio ♥ \($0) ppm" } ?? "Helio Strap activa", systemImage: "waveform.path.ecg")
+                                .font(ImprovingFont.caption(11.5))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.emeraldEnd)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Capsule().fill(BevelColors.greenSoftBg))
+                        } else {
+                            Label(store.whoopConnected ? "WHOOP 100 Hz lista" : "WHOOP sin conectar", systemImage: "waveform.path.ecg")
+                                .font(ImprovingFont.caption(11.5))
+                                .fontWeight(.semibold)
+                                .foregroundColor(store.whoopConnected ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Capsule().fill(store.whoopConnected ? BevelColors.greenSoftBg : BevelColors.amberSoftBg))
+                        }
 
                         Label(store.liveStrengthSession.startedFromWatch ? "Watch en directo" : "Bi-muñeca lista", systemImage: "applewatch")
                             .font(ImprovingFont.caption(11.5))

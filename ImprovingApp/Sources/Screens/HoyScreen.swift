@@ -1737,6 +1737,22 @@ private struct HelioLiveHeaderPill: View {
                         .monospacedDigit()
                         .foregroundColor(BevelColors.textPrimary)
                         .contentTransition(.numericText())
+                } else if telemetry.skinContactLost {
+                    Text("Quitada")
+                        .font(ImprovingFont.caption(10.5))
+                        .fontWeight(.semibold)
+                        .foregroundColor(BevelColors.amberStart)
+                } else if telemetry.hrServiceMissing {
+                    Text("Sin FC")
+                        .font(ImprovingFont.caption(10.5))
+                        .fontWeight(.semibold)
+                        .foregroundColor(BevelColors.amberStart)
+                } else if let batt = telemetry.batteryPercent {
+                    Text("Helio \(batt)%")
+                        .font(ImprovingFont.caption(10.5))
+                        .fontWeight(.semibold)
+                        .monospacedDigit()
+                        .foregroundColor(batt <= 20 ? BevelColors.coralHigh : BevelColors.textSecondary)
                 } else {
                     Text("Helio")
                         .font(ImprovingFont.caption(10.5))

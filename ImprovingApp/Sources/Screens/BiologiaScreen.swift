@@ -1107,7 +1107,7 @@ private struct CycleTrackingSettingsSheet: View {
             }
             .onAppear {
                 let cfg = store.cycleTrackingSettings
-                isEnabled = cfg.isEnabled || store.userProfile.sex == .female
+                isEnabled = cfg.isEnabled
                 cycleLength = cfg.cycleLengthDays
                 periodDuration = cfg.periodDurationDays
                 if let dt = store.isoFormatter.date(from: cfg.lastPeriodStartIso) {

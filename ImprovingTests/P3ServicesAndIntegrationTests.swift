@@ -6981,4 +6981,149 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(pass2[nightIso]?.sleepSession?.sleepSpo2Samples.count, 6)
         XCTAssertEqual(pass2[nightIso]?.sleepSession?.sleepSpo2SourceLabel, "Amazfit Helio Strap")
     }
+
+    @MainActor
+    func testV1130PersistenceReliabilityTempIsolationAndCrossDeviceGuards() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_v1130_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let storeUrl = tmpDir.appendingPathComponent("store.json")
+
+        // 1. Rapid debounced persistState(immediate: false) followed immediately by persistState(immediate: true)
+        // must NEVER drop earlier edits to disk.
+        let store1 = ImprovingStore(persistenceURL: storeUrl)
+        let iso = "2026-12-26"
+        store1.selectDate(iso: iso)
+        store1.mealsByDate[iso] = [
+            NutritionMealItem(
+                id: "m_rapid_1",
+                title: "Avena con proteína",
+                timeLabel: "09:00",
+                kcal: 480,
+                proteinG: 36,
+                carbsG: 54,
+                fatG: 12,
+                qualityScore: 88
+            )
+        ]
+        store1.persistState(immediate: false) // would have advanced lastPersistedMealsByDate prematurely before fix
+        store1.mealsByDate[iso]?.append(
+            NutritionMealItem(
+                id: "m_rapid_2",
+                title: "Salmón con arroz",
+                timeLabel: "13:30",
+                kcal: 640,
+                proteinG: 44,
+                carbsG: 62,
+                fatG: 20,
+                qualityScore: 92
+            )
+        )
+        store1.persistState(immediate: true)
+
+        let reloaded = ImprovingStore(persistenceURL: storeUrl)
+        XCTAssertEqual(reloaded.mealsByDate[iso]?.count, 2, "Immediate flush after debounced edit must persist both meals losslessly")
+
+        // 2. Duplicate-ID guard in logCompletedStrengthSession must prevent duplicate strengthLogs sets AND preserve avgHrBpm + targetIso
+        let setRec = StrengthLoggedSet(
+            id: "s_1",
+            dateIso: "2020-01-01",
+            exercise: "Press Banca",
+            reps: 8,
+            weightKg: 80,
+            primaryMuscles: [.pectorales],
+            secondaryMuscles: [.triceps],
+            completed: true,
+            rpe: 8
+        )
+        let w1 = store1.logCompletedStrengthSession(
+            title: "Pecho Fuerza",
+            durationMin: 45,
+            kcal: 320,
+            sets: [setRec],
+            rpe: 8,
+            dateIso: iso,
+            endedAt: Date(timeIntervalSince1970: 1_766_743_500),
+            customWorkoutId: "watch_strength_dedup_1",
+            sourceName: "Apple Watch",
+            avgHrBpm: 134
+        )
+        let countAfterFirst = store1.strengthLogs.count
+        let w2 = store1.logCompletedStrengthSession(
+            title: "Pecho Fuerza",
+            durationMin: 45,
+            kcal: 320,
+            sets: [setRec],
+            rpe: 8,
+            dateIso: iso,
+            endedAt: Date(timeIntervalSince1970: 1_766_743_500),
+            customWorkoutId: "watch_strength_dedup_1",
+            sourceName: "Apple Watch",
+            avgHrBpm: 134
+        )
+        XCTAssertEqual(w1.id, w2.id)
+        XCTAssertEqual(w1.avgHrBpm, 134)
+        XCTAssertEqual(store1.strengthLogs.count, countAfterFirst, "Duplicate workout replay must NOT append duplicate strengthLogs")
+        XCTAssertEqual(store1.strengthLogs.last?.dateIso, iso, "Enriched strength log dateIso must match targetIso")
+
+        // 3. Cycle tracking disabled must hide currentCyclePhaseSnapshot even if lastPeriodStartIso is populated
+        store1.userProfile.sex = .female
+        store1.cycleTrackingSettings = CycleTrackingSettings(
+            isEnabled: false,
+            lastPeriodStartIso: "2026-12-15",
+            cycleLengthDays: 28,
+            periodDurationDays: 5
+        )
+        XCTAssertNil(store1.currentCyclePhaseSnapshot, "Disabled cycle tracking must return nil even when lastPeriodStartIso is set")
+
+        // 4. WatchRawDaySnapshot.mergeNonRegressively must preserve hrZone0Minutes even when Z1..Z5 == 0
+        let baseRaw = WatchRawDaySnapshot(dateIso: iso, hrZoneMinutes: [0, 0, 0, 0, 0], hrZone0Minutes: 0)
+        let incomingRaw = WatchRawDaySnapshot(dateIso: iso, hrZoneMinutes: [0, 0, 0, 0, 0], hrZone0Minutes: 42)
+        let mergedRaw = baseRaw.mergeNonRegressively(with: incomingRaw)
+        XCTAssertEqual(mergedRaw.hrZone0Minutes, 42, "Z0 minutes must update even when active Z1..Z5 minutes are all 0")
+
+        // 5. Helio vs Watch temperature baseline isolation in DualSensorFusionEngine:
+        // Switching from Watch (~36.4 C wrist) to Helio (~33.2 C skin) must NOT trigger a false -3.2 C fever/hypothermia recovery penalty
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        var rawMap: [String: WatchRawDaySnapshot] = [:]
+        let dayStartBase: Int64 = 1_765_843_200 // 2025-12-16T00:00Z
+        for idx in 0..<7 {
+            let dEpoch = dayStartBase + Int64(idx * 86_400)
+            let dIso = store1.isoFormatter.string(from: Date(timeIntervalSince1970: Double(dEpoch)))
+            let isHelioDay = (idx >= 5)
+            rawMap[dIso] = WatchRawDaySnapshot(
+                dateIso: dIso,
+                capturedAtEpoch: Double(dEpoch + 30_000),
+                asleepMinutes: 450,
+                inBedMinutes: 470,
+                sleepSession: SleepSessionDetail(
+                    startEpochSec: dEpoch,
+                    endEpochSec: dEpoch + 450 * 60,
+                    sourceName: isHelioDay ? "Amazfit Helio Strap" : "Apple Watch"
+                ),
+                hrvMs: 65.0,
+                restingHrBpm: 52.0,
+                wristTempAbsoluteC: isHelioDay ? 33.2 : 36.4,
+                primaryWearableSourceLabel: isHelioDay ? "Amazfit Helio Strap" : "Apple Watch"
+            )
+        }
+        let reconciled = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: rawMap,
+            whoopCacheByDate: [:],
+            existingHistory: [:],
+            config: DualSensorFusionEngine.ReconcileConfig(
+                profile: UserPhysiologyProfile(),
+                fusionMode: .autoBestOfBoth,
+                hrvMethod: .bevel,
+                calendar: cal,
+                nowEpoch: Double(dayStartBase + 7 * 86_400)
+            )
+        )
+        let lastIso = store1.isoFormatter.string(from: Date(timeIntervalSince1970: Double(dayStartBase + 6 * 86_400)))
+        if let delta = reconciled[lastIso]?.wristTempDeltaC {
+            XCTAssertLessThan(abs(delta), 0.5, "Helio temperature delta must compare against Helio baseline, never Watch wrist baseline (got \(delta))")
+        }
+    }
 }

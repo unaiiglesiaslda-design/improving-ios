@@ -78,6 +78,17 @@ extension ImprovingStore {
         if bucket == "hidratacion" {
             hydrationGlassesByDate.removeValue(forKey: iso)
             manualNutrientsByDate[iso]?.removeValue(forKey: "hidratacion_extra_ml")
+        } else if bucket == "cafeina" {
+            manualNutrientsByDate[iso]?.removeValue(forKey: "cafeina")
+            if var dayMeals = mealsByDate[iso] {
+                dayMeals.removeAll { $0.isZeroCalorieCaffeineOnlyDrink }
+                if dayMeals.isEmpty {
+                    mealsByDate.removeValue(forKey: iso)
+                } else {
+                    mealsByDate[iso] = dayMeals
+                }
+            }
+            syncAutoJournalHabits(for: iso, clearMissingFromDeletedMeal: true, deletedHadCaffeine: true)
         } else {
             manualNutrientsByDate[iso]?.removeValue(forKey: bucket)
         }
@@ -293,14 +304,15 @@ extension ImprovingStore {
         ensureDerivedCacheFresh(observing: [.biometrics, .nutrition])
         if let hit = cachedDailyMicronutrients { return hit }
         let meals = mealsToday.filter { !$0.isZeroCalorieCaffeineOnlyDrink }
-        let fiber = meals.reduce(0.0) { $0 + $1.effectiveFiberG }
-        let sugar = meals.reduce(0.0) { $0 + $1.effectiveSugarG }
-        let sodium = meals.reduce(0.0) { $0 + $1.effectiveSodiumMg }
-        let potassium = meals.reduce(0.0) { $0 + $1.effectivePotassiumMg }
-        let magnesium = meals.reduce(0.0) { $0 + $1.effectiveMagnesiumMg }
-        let iron = meals.reduce(0.0) { $0 + $1.effectiveIronMg }
-        let vitD = meals.reduce(0.0) { $0 + $1.effectiveVitaminDMcg }
-        let omega3 = meals.reduce(0.0) { $0 + $1.effectiveOmega3G }
+        let man = manualNutrientsByDate[selectedDateIso] ?? [:]
+        let fiber = meals.reduce(0.0) { $0 + $1.effectiveFiberG } + (man["fibra"] ?? 0)
+        let sugar = meals.reduce(0.0) { $0 + $1.effectiveSugarG } + (man["azucar"] ?? 0)
+        let sodium = meals.reduce(0.0) { $0 + $1.effectiveSodiumMg } + (man["sodio"] ?? 0)
+        let potassium = meals.reduce(0.0) { $0 + $1.effectivePotassiumMg } + (man["potasio"] ?? 0)
+        let magnesium = meals.reduce(0.0) { $0 + $1.effectiveMagnesiumMg } + (man["magnesio"] ?? 0)
+        let iron = meals.reduce(0.0) { $0 + $1.effectiveIronMg } + (man["hierro"] ?? 0)
+        let vitD = meals.reduce(0.0) { $0 + $1.effectiveVitaminDMcg } + (man["vitamina_d"] ?? 0)
+        let omega3 = meals.reduce(0.0) { $0 + $1.effectiveOmega3G } + (man["omega3"] ?? man["omega_3"] ?? 0)
         let norms = personalizedNorms
 
         let res = [

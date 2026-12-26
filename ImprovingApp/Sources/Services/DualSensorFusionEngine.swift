@@ -3202,18 +3202,23 @@ enum DualSensorFusionEngine {
             let diffStr = String(format: "%.1f", locale: Locale(identifier: "es_ES"), abs(wr - whr))
             divergenceParts.append("FCR Δ\(diffStr) ppm (Watch vs \(deviceLabel))")
         }
+        let hkFallbackLabel: String = {
+            if let p = watchRaw?.primaryWearableSourceLabel, !p.isEmpty { return p }
+            if let ss = d.sleepSession?.sourceName, !ss.isEmpty, !ss.uppercased().contains("WHOOP") { return ss }
+            return "Apple Watch"
+        }()
         let hrvSrc = d.hrvSourceDeviceLabel
-            ?? (whoopMeasuredOvernightHrv != nil ? "\(deviceLabel) BLE" : (d.hrvMs != nil ? "Apple Watch" : "Sin datos"))
+            ?? (whoopMeasuredOvernightHrv != nil ? "\(deviceLabel) BLE" : (d.hrvMs != nil ? hkFallbackLabel : "Sin datos"))
         let rhrSrc = resolvedMorningLock?.rhrSourceLabel
             ?? ((whoopMeasuredOvernightRhr != nil && (activeNightMode != .appleWatchPrimary || d.watchBaselineRhrBpm == nil))
                 ? "\(deviceLabel) BLE"
-                : (d.watchBaselineRhrBpm != nil ? "Apple Watch" : "Sin datos"))
-        let sleepSrc = d.sleepSourceLabel ?? (d.hasRecordedSleep ? "Apple Watch" : "Sin sueño")
+                : (d.watchBaselineRhrBpm != nil ? hkFallbackLabel : "Sin datos"))
+        let sleepSrc = d.sleepSourceLabel ?? (d.hasRecordedSleep ? hkFallbackLabel : "Sin sueño")
         let watchHadVitals = (watchRaw?.spo2Percent != nil) || (watchRaw?.wristTempAbsoluteC != nil) || (watchRaw?.respRateRpm != nil)
         let vitalsSrc: String = {
-            if watchHadVitals && whoopContributedVital { return "Apple Watch + \(deviceLabel)" }
+            if watchHadVitals && whoopContributedVital { return "\(hkFallbackLabel) + \(deviceLabel)" }
             if whoopContributedVital { return "\(deviceLabel) BLE" }
-            if watchHadVitals { return "Apple Watch" }
+            if watchHadVitals { return hkFallbackLabel }
             return "Sin vitales"
         }()
         let recSrc: String = {

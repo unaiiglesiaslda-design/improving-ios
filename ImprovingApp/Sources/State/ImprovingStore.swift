@@ -959,7 +959,7 @@ final class ImprovingStore {
             cachedLatestBiomarkers = nil
         }
 
-        let nutFp = "\(bioFp)#\(_nutritionGen)"
+        let nutFp = "\(bioFp)#\(_nutritionGen)#\(_journalGen)#\(notificationSettings.smartAlarmHour):\(notificationSettings.smartAlarmMinute)"
         if cachedNutritionFp != nutFp {
             cachedNutritionFp = nutFp
             cachedEmpiricalAdaptiveTdee = nil
@@ -980,7 +980,8 @@ final class ImprovingStore {
             cachedAllTrackableManualHabitIds = nil
         }
 
-        let whoopFp = "\(bioFp)#\(whoopCacheRevision)"
+        let calFp = "\(calendarSyncEnabled ? 1 : 0)#\(calendarPrivacyMode.rawValue)#\(Int(calendarContextSnapshot?.updatedAtEpoch ?? 0))"
+        let whoopFp = "\(bioFp)#\(whoopCacheRevision)#\(watchRawRevision)#\(_nutritionGen)#\(calFp)"
         if cachedWhoopRawFp != whoopFp {
             cachedWhoopRawFp = whoopFp
             cachedNocturnalHrMorphology.removeAll(keepingCapacity: true)
@@ -1379,7 +1380,11 @@ final class ImprovingStore {
     /// Unified Morning Lock status for the selected day (consumed by Hoy, Recuperación, VFC detail, Watch & Widgets).
     var morningLockDisplayStatus: (isProvisional: Bool, isFinal: Bool, summary: String, sourceShort: String)? {
         guard let day = currentDaySummary, let lock = day.morningLock else { return nil }
-        let rawSrc = lock.hrvSourceDeviceLabel ?? day.hrvSourceDeviceLabel ?? day.fusionProvenance?.hrvSource ?? "Apple Watch"
+        let rawSrc = lock.hrvSourceDeviceLabel
+            ?? day.hrvSourceDeviceLabel
+            ?? day.fusionProvenance?.hrvSource
+            ?? watchRawByDate[selectedDateIso]?.primaryWearableSourceLabel
+            ?? "Apple Watch"
         let cleanSrc = rawSrc.replacingOccurrences(of: " BLE", with: "")
         // Once a morning lock is sealed (isFinal == true), daytime WHOOP offloads NEVER revert it to Provisional!
         let offloadingProvisionalToday = (dayOffset == 0 && whoopOffloadingHistory && !lock.isFinal)
@@ -1679,8 +1684,15 @@ final class ImprovingStore {
         guard !counts.isEmpty else { return (0, false, nil) }
         let avg = Double(counts.reduce(0, +)) / Double(counts.count)
         let low = avg <= 2.2 && hrvCalculationMethod != .appleHealth
+        let isHelioRecent = recent.contains {
+            ($0.hrvSourceDeviceLabel?.uppercased().contains("HELIO") == true)
+            || ($0.hrvMethodLabel?.uppercased().contains("HELIO") == true)
+            || ($0.sleepSourceLabel?.uppercased().contains("HELIO") == true)
+        }
         let tip: String? = low
-            ? "Tu Apple Watch registró una media de \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), avg)) lecturas VFC/noche. Usa Modo Sueño cada noche o activa el ancla de Mindfulness matinal («Respirar» al despertar) para una serie latido a latido más estable."
+            ? (isHelioRecent
+                ? "Zepp exportó una media de \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), avg)) lecturas VFC/noche a Apple Salud (límite habitual de Zepp). Mantén «Empuje de FC» activo en Zepp para complementar con R-R BLE directo cuando esté disponible."
+                : "Tu Apple Watch registró una media de \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), avg)) lecturas VFC/noche. Usa Modo Sueño cada noche o activa el ancla de Mindfulness matinal («Respirar» al despertar) para una serie latido a latido más estable.")
             : nil
         return (avg, low, tip)
     }
@@ -1847,17 +1859,24 @@ final class ImprovingStore {
         dateIso: String? = nil,
         endedAt: Date? = nil,
         customWorkoutId: String? = nil,
-        sourceName: String? = nil
+        sourceName: String? = nil,
+        avgHrBpm: Int = 0
     ) -> EffortEventItem {
         let targetIso = (dateIso?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
             ? dateIso!
             : selectedDateIso
+        let evId = (customWorkoutId?.isEmpty == false) ? customWorkoutId! : UUID().uuidString
+        var d = realHistory[targetIso] ?? activeHistory[targetIso] ?? RealBiometricDaySummary(dateIso: targetIso)
+        // Check duplicate workout ID BEFORE appending `strengthLogs` so re-delivered WatchConnectivity events never duplicate sets!
+        if let existing = d.workouts.first(where: { $0.id == evId }) {
+            return existing
+        }
         let completedOnly = sets.filter(\.completed)
         let totalSets = completedOnly.count
-        let evId = (customWorkoutId?.isEmpty == false) ? customWorkoutId! : UUID().uuidString
         for s in completedOnly {
             var enriched = s
             enriched.workoutId = evId
+            enriched.dateIso = targetIso
             strengthLogs.append(enriched)
         }
         let totalVol = completedOnly.reduce(0.0) { $0 + Double($1.reps) * $1.weightKg }
@@ -1919,13 +1938,12 @@ final class ImprovingStore {
             }
         }()
 
-        var d = realHistory[targetIso] ?? activeHistory[targetIso] ?? RealBiometricDaySummary(dateIso: targetIso)
         let ev = EffortEventItem(
             id: evId,
             title: title,
             timeRange: "\(startStr) - \(endStr)",
             durationMin: clampedDuration,
-            avgHrBpm: 0,
+            avgHrBpm: max(avgHrBpm, 0),
             strainScore: 0,
             strainPct: 0,
             categoryLabel: "Fuerza",
@@ -1943,9 +1961,6 @@ final class ImprovingStore {
             sourceName: sourceName,
             loggedExercises: structuredExercises
         )
-        if d.workouts.contains(where: { $0.id == ev.id }) {
-            return d.workouts.first(where: { $0.id == ev.id }) ?? ev
-        }
         d.workouts.insert(ev, at: 0)
         // Persist in realHistory first, then run the single authoritative strain/1RM/muscular/energy recomputer!
         realHistory[targetIso] = d
@@ -2465,7 +2480,14 @@ final class ImprovingStore {
             )
             saveFoodToLibrary(libItem)
         } else {
-            removeFoodFromLibrary(id: "fav_\(updated.id)")
+            let normTitle = updated.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            savedFoodsLibrary.removeAll { item in
+                item.id == "fav_\(updated.id)"
+                    || (item.kind == .favorite
+                        && item.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normTitle
+                        && item.kcal == updated.kcal)
+            }
+            persistState()
         }
     }
 
@@ -2963,11 +2985,8 @@ final class ImprovingStore {
     }
 
     var currentCyclePhaseSnapshot: CyclePhaseSnapshot? {
-        var cfg = cycleTrackingSettings
-        if !cfg.isEnabled && userProfile.sex == .female && !cfg.lastPeriodStartIso.isEmpty {
-            cfg.isEnabled = true
-        }
-        return WhoopPhysiologyEngine.computeCyclePhase(settings: cfg, referenceDate: selectedDate)
+        guard cycleTrackingSettings.isEnabled else { return nil }
+        return WhoopPhysiologyEngine.computeCyclePhase(settings: cycleTrackingSettings, referenceDate: selectedDate)
     }
 
     func updateCycleTrackingSettings(_ settings: CycleTrackingSettings) {
@@ -3225,8 +3244,30 @@ final class ImprovingStore {
             if let p10 = d?.daytimeHrP10Bpm { row["fc_diurna_p10_ppm"] = p10 }
             if let slope = d?.sleepSession?.recoverySlopeBpmPerHour { row["pendiente_recuperacion_ppm_h"] = slope }
             if let zones = d?.hrZoneMinutes { row["zonas_fc_z1_z5_min"] = zones }
+            if let wr = watchRawByDate[iso] {
+                if let pLbl = wr.primaryWearableSourceLabel { row["wearable_healthkit"] = pLbl }
+                if let mLbl = wr.hrvMethodLabel { row["vfc_metodo"] = mLbl }
+                row["vfc_diurna_muestras"] = wr.daytimeHrvSamples.count
+                row["fc_intradia_5m_muestras"] = wr.intradayHr5m.count
+            }
             return row
         }
+        var helioDiag: [String: Any] = [
+            "conectada": helioConnected,
+            "estado": helioTelemetry.connectionState.rawValue,
+            "dispositivo": helioTelemetry.deviceName,
+            "paquetes_fc_recibidos": helioTelemetry.packetsReceived,
+            "notificando_0x180d": helioTelemetry.isHrNotifying,
+            "falta_0x180d": helioTelemetry.hrServiceMissing,
+            "soporta_0x1802": helioTelemetry.supportsDirectBleAlert,
+            "contacto_perdido": helioTelemetry.skinContactLost,
+            "alarma_inteligente_activa": notificationSettings.helioSmartAlarmEnabled
+        ]
+        if let hb = helioBatteryPct { helioDiag["bateria_pct"] = hb }
+        if let hm = helioTelemetry.modelNumber { helioDiag["modelo"] = hm }
+        if let hf = helioTelemetry.firmwareRevision { helioDiag["firmware"] = hf }
+        if let lastHk = latestHelioHealthKitSyncDate { helioDiag["ultima_sync_zepp_utc"] = AppFormatters.iso8601UTCString(from: lastHk) }
+
         var report: [String: Any] = [
             "generado_utc": AppFormatters.iso8601UTCString(from: Date()),
             "modo_fusion": dualSensorFusionMode.rawValue,
@@ -3234,6 +3275,7 @@ final class ImprovingStore {
             "whoop_conectada": whoopConnected,
             "deriva_reloj_whoop_seg": whoopClockDriftSeconds ?? 0,
             "dias_cache_whoop": whoopSensorCacheByDate.count,
+            "amazfit_helio_strap": helioDiag,
             "lthr_estimado_ppm": dynamicLthrEstimate.lthrBpm,
             "confianza_hoy": todayConfidenceEvaluation.tier.rawValue,
             "dias_48h": daysPayload

@@ -28,15 +28,15 @@ struct WeeklyReviewScreen: View {
         func avgInt(_ vals: [Int]) -> Int? { vals.isEmpty ? nil : Int((Double(vals.reduce(0, +)) / Double(vals.count)).rounded()) }
         func avgDbl(_ vals: [Double]) -> Double? { vals.isEmpty ? nil : (vals.reduce(0, +) / Double(vals.count)) }
 
-        let cRec = avgInt(cur.compactMap { $0.summary?.recoveryPct })
-        let pRec = avgInt(prev.compactMap { $0.summary?.recoveryPct })
+        let cRec = avgInt(cur.compactMap { store.validRecoveryPct(for: $0.summary) })
+        let pRec = avgInt(prev.compactMap { store.validRecoveryPct(for: $0.summary) })
         let cHrv = avgDbl(cur.compactMap { $0.summary?.hrvMs })
         let pHrv = avgDbl(prev.compactMap { $0.summary?.hrvMs })
-        let cSlp = avgInt(cur.compactMap { $0.summary?.asleepMinutes })
-        let pSlp = avgInt(prev.compactMap { $0.summary?.asleepMinutes })
+        let cSlp = avgInt(cur.compactMap { $0.summary?.hasRecordedSleep == true ? $0.summary?.asleepMinutes : nil })
+        let pSlp = avgInt(prev.compactMap { $0.summary?.hasRecordedSleep == true ? $0.summary?.asleepMinutes : nil })
         let cStr = avgInt(cur.compactMap { $0.summary?.strainPct })
         let pStr = avgInt(prev.compactMap { $0.summary?.strainPct })
-        let validDays = cur.filter { $0.summary?.recoveryPct != nil || $0.summary?.asleepMinutes != nil || $0.summary?.strainPct != nil }.count
+        let validDays = cur.filter { store.validRecoveryPct(for: $0.summary) != nil || ($0.summary?.hasRecordedSleep == true && $0.summary?.asleepMinutes != nil) || $0.summary?.strainPct != nil }.count
 
         return (
             cRec, (cRec != nil && pRec != nil) ? (cRec! - pRec!) : nil,
@@ -54,10 +54,47 @@ struct WeeklyReviewScreen: View {
         let doubleWindow = store.trailingCalendarSummaries(days: span * 2)
         let periodStats = computePeriodSummary(days: span, window: doubleWindow)
         let curWindow = Array(doubleWindow.suffix(span))
-        let recSeries: [Double?] = curWindow.map { $0.summary?.recoveryPct.map { Double($0) } }
-        let sleepSeries: [Double?] = curWindow.map { $0.summary?.asleepMinutes.map { Double($0) / 60.0 } }
+        let prevWindow = Array(doubleWindow.prefix(span))
+        let recSeries: [Double?] = curWindow.map { store.validRecoveryPct(for: $0.summary).map { Double($0) } }
+        let sleepSeries: [Double?] = curWindow.map { $0.summary?.hasRecordedSleep == true ? $0.summary?.asleepMinutes.map { Double($0) / 60.0 } : nil }
         let strainSeries: [Double?] = curWindow.map { $0.summary?.strainPct.map { Double($0) } }
         let zoneProg = store.longevityZoneProgress
+
+        // Period-accurate aggregates matching `selectedPeriod` (7d / 30d / 90d) so workouts, steps, nutrition,
+        // and top habits stay 100% consistent with the selected time window!
+        let curWorkouts = curWindow.flatMap { $0.summary?.workouts ?? [] }
+        let prevWorkoutsCount = prevWindow.reduce(0) { $0 + ($1.summary?.workouts.count ?? 0) }
+        let periodWorkoutsCount = (span == 7) ? report.workoutsCount : curWorkouts.count
+        let periodWorkoutMin = (span == 7) ? report.totalWorkoutMinutes : curWorkouts.reduce(0) { $0 + $1.durationMin }
+        let periodWorkoutsDelta = (span == 7) ? report.workoutsDelta : (curWorkouts.count - prevWorkoutsCount)
+        let periodStepsVals = curWindow.compactMap { $0.summary?.stepsCount }.filter { $0 > 0 }
+        let periodAvgSteps: Int? = (span == 7) ? report.avgSteps : (periodStepsVals.isEmpty ? nil : Int((Double(periodStepsVals.reduce(0, +)) / Double(periodStepsVals.count)).rounded()))
+        let periodNutScores: [Int] = curWindow.compactMap { item in
+            let ms = (store.mealsByDate[item.iso] ?? []).filter { !$0.isZeroCalorieCaffeineOnlyDrink }
+            guard !ms.isEmpty else { return nil }
+            let sum = ms.reduce(0) { $0 + $1.qualityScore }
+            return Int((Double(sum) / Double(ms.count)).rounded())
+        }
+        let periodAvgNutScore: Int? = (span == 7) ? report.avgNutritionScore : (periodNutScores.isEmpty ? nil : Int((Double(periodNutScores.reduce(0, +)) / Double(periodNutScores.count)).rounded()))
+        let periodTopHabits: [(title: String, emoji: String, count: Int)] = {
+            if span == 7 {
+                return report.topHabits.map { ($0.title, $0.emoji, $0.count) }
+            }
+            var counts: [String: Int] = [:]
+            for item in curWindow {
+                let map = store.journalCheckinsByDate[item.iso] ?? [:]
+                for (hid, st) in map where st == .yes {
+                    counts[hid, default: 0] += 1
+                }
+            }
+            return counts
+                .sorted { $0.value > $1.value }
+                .prefix(5)
+                .compactMap { hid, cnt in
+                    guard cnt > 0, let cat = JournalCatalog.byId[hid] else { return nil }
+                    return (cat.title, cat.emoji, cnt)
+                }
+        }()
 
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -321,9 +358,9 @@ struct WeeklyReviewScreen: View {
                             summaryMetricRow(
                                 icon: "figure.run",
                                 color: BevelColors.orangeEnd,
-                                label: "Entrenamientos completados",
-                                value: "\(report.workoutsCount) (\(report.totalWorkoutMinutes) min)",
-                                sub: report.workoutsDelta == 0 ? "Igual que semana previa" : (report.workoutsDelta > 0 ? "+\(report.workoutsDelta) vs semana pasada" : "\(report.workoutsDelta) vs semana pasada")
+                                label: "Entrenamientos completados (\(span) d)",
+                                value: "\(periodWorkoutsCount) (\(periodWorkoutMin) min)",
+                                sub: periodWorkoutsDelta == 0 ? "Igual que período previo" : (periodWorkoutsDelta > 0 ? "+\(periodWorkoutsDelta) vs período previo" : "\(periodWorkoutsDelta) vs período previo")
                             )
                             Divider().background(BevelColors.divider)
                             summaryMetricRow(
@@ -345,16 +382,16 @@ struct WeeklyReviewScreen: View {
                             summaryMetricRow(
                                 icon: "fork.knife",
                                 color: NutritionPalette.scoreLavender,
-                                label: "Nutrición media (7 d)",
-                                value: report.avgNutritionScore.map { "\($0)/100" } ?? "--",
-                                sub: report.avgNetEnergyKcal.map { "Balance neto medio: \($0 > 0 ? "+" : "")\($0) kcal/día" } ?? "Registra comidas para ver balance"
+                                label: "Nutrición media (\(span) d)",
+                                value: periodAvgNutScore.map { "\($0)/100" } ?? "--",
+                                sub: (span == 7 ? report.avgNetEnergyKcal.map { "Balance neto medio: \($0 > 0 ? "+" : "")\($0) kcal/día" } : nil) ?? "Calidad media de tus comidas registradas"
                             )
-                            if let steps = report.avgSteps {
+                            if let steps = periodAvgSteps {
                                 Divider().background(BevelColors.divider)
                                 summaryMetricRow(
                                     icon: "shoeprints.fill",
                                     color: BevelColors.skyBlue,
-                                    label: "Pasos medios diarios",
+                                    label: "Pasos medios diarios (\(span) d)",
                                     value: "\(steps)",
                                     sub: steps >= 8000 ? "Por encima del objetivo activo" : "Margen de mejora en actividad diaria"
                                 )
@@ -364,21 +401,21 @@ struct WeeklyReviewScreen: View {
                     }
 
                     // 4. Most Consistent Journal Habits
-                    if !report.topHabits.isEmpty {
-                        Text("Hábitos más constantes del Diario")
+                    if !periodTopHabits.isEmpty {
+                        Text("Hábitos más constantes del Diario (\(span) d)")
                             .font(ImprovingFont.sectionTitle(17.5))
                             .foregroundColor(BevelColors.textPrimary)
 
                         BevelCard(cornerRadius: 20) {
                             VStack(spacing: 10) {
-                                ForEach(Array(report.topHabits.enumerated()), id: \.offset) { idx, h in
+                                ForEach(Array(periodTopHabits.enumerated()), id: \.offset) { idx, h in
                                     HStack(spacing: 10) {
                                         Text(h.emoji).font(.system(size: 18))
                                         Text(h.title)
                                             .font(ImprovingFont.cardTitle(14))
                                             .foregroundColor(BevelColors.textPrimary)
                                         Spacer()
-                                        Text("\(h.count) / 7 días")
+                                        Text("\(h.count) / \(span) días")
                                             .font(ImprovingFont.caption(12.5))
                                             .fontWeight(.bold)
                                             .monospacedDigit()
@@ -387,7 +424,7 @@ struct WeeklyReviewScreen: View {
                                             .padding(.vertical, 4)
                                             .background(Capsule().fill(BevelColors.greenSoftBg))
                                     }
-                                    if idx < report.topHabits.count - 1 {
+                                    if idx < periodTopHabits.count - 1 {
                                         Divider().background(BevelColors.divider)
                                     }
                                 }

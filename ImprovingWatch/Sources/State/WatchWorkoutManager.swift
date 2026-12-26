@@ -510,6 +510,7 @@ final class WatchWorkoutManager: NSObject, ObservableObject {
                     durationMin: durationMin,
                     kcal: kcal,
                     rpe: rpe,
+                    avgHrBpm: avgHrBpm,
                     sets: sets
                 )
             } else {

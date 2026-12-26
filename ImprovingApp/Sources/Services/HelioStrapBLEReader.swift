@@ -177,6 +177,7 @@ final class HelioStrapBLEReader: NSObject {
 
     private var centralManager: CBCentralManager?
     private var activePeripheral: CBPeripheral?
+    private var pendingRestoredPeripheral: CBPeripheral?
     private var batteryCharacteristic: CBCharacteristic?
     private var immediateAlertCharacteristic: CBCharacteristic?
     private var peripheralsById: [UUID: CBPeripheral] = [:]
@@ -487,6 +488,7 @@ final class HelioStrapBLEReader: NSObject {
         let huamiConnectedIds = Set(cm.retrieveConnectedPeripherals(withServices: [Self.huamiPrimaryServiceUUID, Self.huamiSecondaryServiceUUID]).map(\.identifier))
         var seenSystemIds = Set<UUID>()
         let alreadyConnected = cm.retrieveConnectedPeripherals(withServices: Self.systemConnectedLookupServices)
+        var autoConnectedSaved = false
         for p in alreadyConnected where seenSystemIds.insert(p.identifier).inserted {
             let pName = p.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if pName.lowercased().contains("whoop") { continue }
@@ -513,9 +515,12 @@ final class HelioStrapBLEReader: NSObject {
             if isSaved, activePeripheral?.state != .connected && activePeripheral?.state != .connecting {
                 emitLog("Helio Strap guardada detectada en iOS (\(resolvedName)); reconectando…")
                 connect(peripheral: p, isAutoReconnect: true)
+                autoConnectedSaved = true
             }
         }
         publishDiscoveredList()
+        // If we already initiated auto-reconnect to the saved system-connected strap, skip the 24s open radio scan!
+        if autoConnectedSaved { return }
 
         // 2. Open foreground BLE scan (`withServices: nil`) filtered in `didDiscover`!
         //    Crucial for Amazfit Helio Strap because Huami devices often advertise 0xFEE0 / SIG 0x0157 / local name
@@ -576,21 +581,23 @@ final class HelioStrapBLEReader: NSObject {
             CBConnectPeripheralOptionNotifyOnDisconnectionKey: false
         ])
 
-        // Guard against CoreBluetooth hanging indefinitely in `.connecting` when strap is asleep or out of range
+        // Guard against CoreBluetooth hanging indefinitely ONLY on foreground manual connects.
+        // For auto-reconnect or background operation (overnight Smart Alarm / R-R), NEVER cancel iOS's
+        // OS-managed indefinite `cm.connect` — CoreBluetooth wakes the app automatically when the strap returns in range!
         connectTimeoutTask?.cancel()
-        let targetId = peripheral.identifier
-        connectTimeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 15_000_000_000)
-            guard let self, !Task.isCancelled else { return }
-            guard let active = self.activePeripheral, active.identifier == targetId, active.state != .connected else { return }
-            self.centralManager?.cancelPeripheralConnection(active)
-            self.activePeripheral = nil
-            let msg = "Tiempo de conexión agotado con \(self.savedDeviceName). Acerca la pulsera o abre Zepp."
-            self.onDisconnectReason?(msg)
-            self.emitLog("⚠ \(msg)")
-            if isAutoReconnect && !self.userInitiatedDisconnect && self.savedPeripheralUUID != nil {
-                self.scheduleReconnectIfSaved()
-            } else {
+        connectTimeoutTask = nil
+        if !isAutoReconnect && !isAppInBackground {
+            let targetId = peripheral.identifier
+            connectTimeoutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                guard !self.isAppInBackground else { return }
+                guard let active = self.activePeripheral, active.identifier == targetId, active.state != .connected else { return }
+                self.centralManager?.cancelPeripheralConnection(active)
+                self.activePeripheral = nil
+                let msg = "Tiempo de conexión agotado con \(self.savedDeviceName). Acerca la pulsera o abre Zepp."
+                self.onDisconnectReason?(msg)
+                self.emitLog("⚠ \(msg)")
                 self.setConnectionState(.idle)
             }
         }
@@ -665,9 +672,19 @@ final class HelioStrapBLEReader: NSObject {
     private func inspectDiscoveredServices(on peripheral: CBPeripheral) {
         guard let services = peripheral.services else { return }
         let hasHrService = services.contains { $0.uuid == Self.heartRateServiceUUID }
+        let hasBatteryService = services.contains { $0.uuid == Self.batteryServiceUUID }
+        let hasAlertService = services.contains { $0.uuid == Self.immediateAlertServiceUUID }
         onHrServiceMissing?(!hasHrService)
         if !hasHrService {
+            onHrNotifyingChanged?(false)
             emitLog("⚠ Conectada, pero falta el servicio de FC (0x180D). Activa «Empuje de frecuencia cardíaca» en Zepp → Amazfit Helio Strap → Monitorización de salud.")
+        }
+        if !hasBatteryService {
+            batteryCharacteristic = nil
+        }
+        if !hasAlertService {
+            immediateAlertCharacteristic = nil
+            onImmediateAlertSupportChanged?(false)
         }
         for service in services {
             if service.uuid == Self.heartRateServiceUUID {
@@ -697,11 +714,43 @@ extension HelioStrapBLEReader: CBCentralManagerDelegate {
         MainActor.assumeIsolated {
             switch state {
             case .poweredOn:
+                if let restored = self.pendingRestoredPeripheral {
+                    self.pendingRestoredPeripheral = nil
+                    restored.delegate = self
+                    switch restored.state {
+                    case .connected:
+                        self.activePeripheral = restored
+                        self.reconnectAttempt = 0
+                        self.connectedAt = Date()
+                        self.lastHrReceivedAt = .distantPast
+                        self.setConnectionState(.connected)
+                        self.startStaleHrWatchdog()
+                        self.startBatteryRefreshLoop()
+                        if let existing = restored.services, !existing.isEmpty {
+                            self.inspectDiscoveredServices(on: restored)
+                        } else {
+                            restored.discoverServices(nil)
+                        }
+                    case .connecting:
+                        self.activePeripheral = restored
+                        self.setConnectionState(.reconnecting)
+                    default:
+                        if self.savedPeripheralUUID != nil && !self.userInitiatedDisconnect {
+                            self.connectToSavedStrapIfAvailable(allowFallbackScan: !self.isAppInBackground)
+                        }
+                    }
+                    return
+                }
                 if self.pendingAutoScan {
                     self.pendingAutoScan = false
                     self.performScan(on: central, timeoutSeconds: 24.0)
-                } else if self.isConnected {
+                } else if self.isConnected, let active = self.activePeripheral {
                     self.setConnectionState(.connected)
+                    if let existing = active.services, !existing.isEmpty {
+                        self.inspectDiscoveredServices(on: active)
+                    } else {
+                        active.discoverServices(nil)
+                    }
                 } else if self.savedPeripheralUUID != nil && !self.userInitiatedDisconnect {
                     self.connectToSavedStrapIfAvailable(allowFallbackScan: !self.isAppInBackground)
                 }
@@ -725,24 +774,16 @@ extension HelioStrapBLEReader: CBCentralManagerDelegate {
             guard let p = restored.first else { return }
             self.peripheralsById[p.identifier] = p
             p.delegate = self
-            switch p.state {
-            case .connected:
+            // Defer all GATT discovery until `centralManagerDidUpdateState(.poweredOn)` — calling `discoverServices`
+            // while central.state == .unknown is dropped by CoreBluetooth!
+            self.pendingRestoredPeripheral = p
+            if p.state == .connected {
                 self.activePeripheral = p
-                self.reconnectAttempt = 0
-                self.connectedAt = Date()
-                self.lastHrReceivedAt = .distantPast
                 self.setConnectionState(.connected)
-                self.startStaleHrWatchdog()
-                self.startBatteryRefreshLoop()
-                if let existing = p.services, !existing.isEmpty {
-                    self.inspectDiscoveredServices(on: p)
-                } else {
-                    p.discoverServices(nil)
-                }
-            case .connecting:
+            } else if p.state == .connecting {
                 self.activePeripheral = p
                 self.setConnectionState(.reconnecting)
-            default:
+            } else {
                 self.activePeripheral = nil
             }
         }
@@ -804,6 +845,9 @@ extension HelioStrapBLEReader: CBCentralManagerDelegate {
 
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         MainActor.assumeIsolated {
+            self.scanStopTask?.cancel()
+            self.scanStopTask = nil
+            central.stopScan()
             self.connectTimeoutTask?.cancel()
             self.connectTimeoutTask = nil
             self.reconnectAttempt = 0
@@ -908,8 +952,19 @@ extension HelioStrapBLEReader: CBPeripheralDelegate {
 
     /// Triggered live by iOS whenever the Helio Strap adds/removes GATT services (e.g. toggling «Empuje de FC» in Zepp!).
     nonisolated func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
+        let invalidatedIds = Set(invalidatedServices.map(\.uuid))
         MainActor.assumeIsolated {
             guard self.activePeripheral?.identifier == peripheral.identifier, peripheral.state == .connected else { return }
+            if invalidatedIds.contains(Self.heartRateServiceUUID) {
+                self.onHrNotifyingChanged?(false)
+            }
+            if invalidatedIds.contains(Self.batteryServiceUUID) {
+                self.batteryCharacteristic = nil
+            }
+            if invalidatedIds.contains(Self.immediateAlertServiceUUID) {
+                self.immediateAlertCharacteristic = nil
+                self.onImmediateAlertSupportChanged?(false)
+            }
             self.emitLog("↻ Servicios GATT de Helio actualizados; re-descubriendo FC (0x180D)…")
             peripheral.discoverServices(nil)
         }

@@ -321,6 +321,7 @@ final class WatchStore: NSObject, ObservableObject {
         durationMin: Int,
         kcal: Int,
         rpe: Int,
+        avgHrBpm: Int = 0,
         sets: [WatchCompletedSetPayload]
     ) {
         let iso = currentIsoDay()
@@ -331,6 +332,7 @@ final class WatchStore: NSObject, ObservableObject {
             durationMin: durationMin,
             kcal: kcal,
             rpe: rpe,
+            avgHrBpm: avgHrBpm > 0 ? avgHrBpm : nil,
             completedSets: sets
         )
         sendEventToPhone(event)

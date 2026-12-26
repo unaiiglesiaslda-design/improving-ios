@@ -391,7 +391,16 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
                 out.remMinutes = incoming.remMinutes
                 out.coreMinutes = incoming.coreMinutes
                 out.awakeMinutes = incoming.awakeMinutes
-                out.sleepSession = incoming.sleepSession
+                // Preserve denser direct Helio BLE overnight R-R HRV curve if HealthKit returned fewer samples
+                var mergedSess = incoming.sleepSession
+                if let prevHrv = out.sleepSession?.sleepHrvSamples,
+                   let nextHrv = mergedSess?.sleepHrvSamples,
+                   out.hrvMethodLabel == "RMSSD · Helio BLE (R-R directo)",
+                   prevHrv.count > nextHrv.count {
+                    mergedSess?.sleepHrvSamples = prevHrv
+                    mergedSess?.sleepHrvSourceLabel = out.sleepSession?.sleepHrvSourceLabel ?? "Amazfit Helio Strap"
+                }
+                out.sleepSession = mergedSess
             }
         } else if allowExplicitClear && incoming.capturedAtEpoch > out.capturedAtEpoch {
             // Never wipe valid primary sleep on a partial observer burst unless explicit full clear
@@ -401,9 +410,14 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
             out.healthKitNaps = incoming.healthKitNaps
         }
         if let h = incoming.hrvMs, h > 2.0 {
-            out.hrvMs = h
-            out.hrvMethodLabel = incoming.hrvMethodLabel
-            out.hrvSampleCount = incoming.hrvSampleCount
+            let keepDenserHelioBle = (out.hrvMethodLabel == "RMSSD · Helio BLE (R-R directo)")
+                && (out.hrvSampleCount ?? 0) > (incoming.hrvSampleCount ?? 0)
+                && !allowExplicitClear
+            if !keepDenserHelioBle {
+                out.hrvMs = h
+                out.hrvMethodLabel = incoming.hrvMethodLabel
+                out.hrvSampleCount = incoming.hrvSampleCount
+            }
         }
         if let r = incoming.restingHrBpm, r > 25.0 { out.restingHrBpm = r }
         if let sHr = incoming.sleepingMeanHrBpm, sHr > 25.0 { out.sleepingMeanHrBpm = sHr }
@@ -427,7 +441,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
 
         // Merge workouts preserving hydrated GPS routes/HR samples from previous fetches
         if !incoming.workouts.isEmpty {
-            let existingById = Dictionary(uniqueKeysWithValues: out.workouts.map { ($0.id, $0) })
+            let existingById = Dictionary(out.workouts.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
             var mergedWks: [EffortEventItem] = incoming.workouts.map { fresh in
                 if let prev = existingById[fresh.id] {
                     return ImprovingStore.mergeWorkoutPreservingUserAnnotations(fresh: fresh, existing: prev)
@@ -443,7 +457,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
 
         // Merge compact 5-min intraday HR, step, kcal & daytime HRV buckets additively
         if !incoming.intradayHr5m.isEmpty {
-            var byMin = Dictionary(uniqueKeysWithValues: out.intradayHr5m.map { ($0.minuteOfDay, $0) })
+            var byMin = Dictionary(out.intradayHr5m.map { ($0.minuteOfDay, $0) }, uniquingKeysWith: { _, latest in latest })
             for pt in incoming.intradayHr5m { byMin[pt.minuteOfDay] = pt }
             out.intradayHr5m = byMin.keys.sorted().compactMap { byMin[$0] }
         }
@@ -469,7 +483,9 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         }
         if incoming.hrZoneMinutes.reduce(0, +) > 0 {
             out.hrZoneMinutes = incoming.hrZoneMinutes
-            out.hrZone0Minutes = incoming.hrZone0Minutes ?? out.hrZone0Minutes
+        }
+        if let z0 = incoming.hrZone0Minutes, z0 > 0 {
+            out.hrZone0Minutes = max(out.hrZone0Minutes ?? 0, z0)
         }
         if let wearEp = incoming.latestWatchWearEpoch, wearEp > 0 {
             out.latestWatchWearEpoch = max(out.latestWatchWearEpoch ?? 0, wearEp)

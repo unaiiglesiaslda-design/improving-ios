@@ -1841,6 +1841,21 @@ struct HelioSettingsSummaryChip: View {
                         .foregroundColor(BevelColors.textPrimary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
+                } else if isConnected, telemetry.hrServiceMissing {
+                    Text("Helio · Sin FC")
+                        .font(ImprovingFont.caption(11))
+                        .fontWeight(.semibold)
+                        .foregroundColor(BevelColors.amberStart)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                } else if isConnected, let batt = telemetry.batteryPercent {
+                    Text("Helio \(batt)%")
+                        .font(ImprovingFont.caption(11))
+                        .fontWeight(.semibold)
+                        .monospacedDigit()
+                        .foregroundColor(BevelColors.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 } else {
                     Text(isConnected ? "Helio ✓" : "Helio Salud")
                         .font(ImprovingFont.caption(11))
@@ -1865,6 +1880,10 @@ struct HelioStrapHubCard: View {
 
     @State private var showSetupGuide: Bool = false
     @State private var showBleLogs: Bool = false
+    @State private var showVagalSheet: Bool = false
+    @State private var showCardioCoachSheet: Bool = false
+    @State private var showOrthostaticSheet: Bool = false
+    @State private var diagnosticCopied: Bool = false
 
     private var statusBadgeColor: Color {
         switch telemetry.connectionState {
@@ -2195,6 +2214,113 @@ struct HelioStrapHubCard: View {
                 .padding(10)
                 .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.cardSubtle))
 
+                // Biofeedback Lab + Circadian DLMO + 48h Diagnostics (100% real BLE 0x180D HR/R-R + ANCS!)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("LABORATORIO EN DIRECTO · HELIO BLE")
+                        .font(ImprovingFont.microLabel(9.5))
+                        .foregroundColor(BevelColors.textMuted)
+
+                    HStack(spacing: 7) {
+                        Button {
+                            AppHaptics.lightImpact()
+                            showVagalSheet = true
+                        } label: {
+                            VStack(spacing: 4) {
+                                Image(systemName: "wind")
+                                    .font(.system(size: 13.5, weight: .bold))
+                                    .foregroundColor(BevelColors.skyBlue)
+                                Text("Vagal R-R")
+                                    .font(ImprovingFont.caption(10.5))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(BevelColors.textPrimary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.cardSubtle))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            AppHaptics.lightImpact()
+                            showCardioCoachSheet = true
+                        } label: {
+                            VStack(spacing: 4) {
+                                Image(systemName: "figure.run")
+                                    .font(.system(size: 13.5, weight: .bold))
+                                    .foregroundColor(BevelColors.emeraldEnd)
+                                Text("Coach Zonas")
+                                    .font(ImprovingFont.caption(10.5))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(BevelColors.textPrimary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.cardSubtle))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            AppHaptics.lightImpact()
+                            showOrthostaticSheet = true
+                        } label: {
+                            VStack(spacing: 4) {
+                                Image(systemName: "figure.stand")
+                                    .font(.system(size: 13.5, weight: .bold))
+                                    .foregroundColor(BevelColors.periwinkleStart)
+                                Text("Ortostático")
+                                    .font(ImprovingFont.caption(10.5))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(BevelColors.textPrimary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.cardSubtle))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Toggle(isOn: Binding(
+                        get: { store.whoopCircadianDlmoHapticEnabled },
+                        set: { store.setWhoopCircadianDlmoHaptic($0) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            Text("Aviso circadiano DLMO antes de dormir")
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.textPrimary)
+                            Text("Envía un aviso suave por ANCS/BLE al acercarse tu ventana natural de melatonina.")
+                                .font(ImprovingFont.caption(10))
+                                .foregroundColor(BevelColors.textMuted)
+                        }
+                    }
+                    .tint(BevelColors.emeraldEnd)
+                    .padding(.top, 2)
+
+                    HStack(spacing: 8) {
+                        Label("VFC RMSSD aislado · BLE \(telemetry.packetsReceived > 0 ? "\(telemetry.packetsReceived) pkt" : "listo")", systemImage: "waveform.path.ecg")
+                            .font(ImprovingFont.caption(10.5))
+                            .foregroundColor(BevelColors.textSecondary)
+                            .lineLimit(1)
+                        Spacer()
+                        Button {
+                            UIPasteboard.general.string = store.exportDualSensorDiagnosticsJson()
+                            AppHaptics.lightImpact()
+                            diagnosticCopied = true
+                        } label: {
+                            Label(diagnosticCopied ? "Copiado 48h" : "Diagnóstico 48h", systemImage: diagnosticCopied ? "checkmark.circle.fill" : "doc.on.doc")
+                                .font(ImprovingFont.caption(10.5))
+                                .fontWeight(.semibold)
+                                .foregroundColor(diagnosticCopied ? BevelColors.emeraldEnd : BevelColors.skyBlue)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.cardSubtle.opacity(0.65)))
+
                 // Collapsible 4-step Setup Guide + BLE Logs
                 HStack(spacing: 12) {
                     Button {
@@ -2250,6 +2376,15 @@ struct HelioStrapHubCard: View {
                 }
             }
             .padding(14)
+        }
+        .sheet(isPresented: $showVagalSheet) {
+            VagalResonanceBiofeedbackSheet(store: store, bio: store.liveBiofeedback, telemetry: store.liveBleTelemetry)
+        }
+        .sheet(isPresented: $showCardioCoachSheet) {
+            CardioZoneHapticCoachSheet(store: store, bio: store.liveBiofeedback, telemetry: store.liveBleTelemetry)
+        }
+        .sheet(isPresented: $showOrthostaticSheet) {
+            OrthostaticTestSheet(store: store, bio: store.liveBiofeedback, telemetry: store.liveBleTelemetry)
         }
     }
 
