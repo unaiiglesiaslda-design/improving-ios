@@ -708,6 +708,9 @@ extension ImprovingStore {
         let liveHk = healthKitAuthorized || healthKitPreviouslyAuthorized
         let calNote = upcomingEarlyWakeWarning()?.label
 
+        let helioFailSafeOn = alarmOn && cfg.helioSmartAlarmEnabled && (helioHasSavedStrap || helioConnected)
+        let helioAlarmCfg = currentWatchAlarmConfig
+
         Task { @MainActor [weak self] in
             let status = await LocalNotificationManager.shared.syncAllSchedules(
                 settings: cfg,
@@ -721,6 +724,12 @@ extension ImprovingStore {
                 promptPermissionIfNeeded: promptPermission,
                 usesLiveHealthKit: liveHk,
                 earlyTomorrowCalendarNote: calNote
+            )
+            await LocalNotificationManager.shared.scheduleHelioFailSafeDeadlineAlarm(
+                hour: helioAlarmCfg.targetHour,
+                minute: helioAlarmCfg.targetMinute,
+                enabled: helioFailSafeOn,
+                useCustomChime: cfg.smartAlarmBackupSoundEnabled
             )
             self?.notificationStatusText = status
         }

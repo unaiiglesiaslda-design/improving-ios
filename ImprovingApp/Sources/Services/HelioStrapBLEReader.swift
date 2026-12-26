@@ -142,6 +142,11 @@ final class HelioLiveTelemetryState {
     var lastDirectSyncDate: Date? = nil
     var directBatteryCharging: Bool? = nil
     var directRealtimeSteps: Int? = nil
+    var placementIsBicep: Bool = false
+    var autoExportHealthKitEnabled: Bool = false
+    var isExportingHealthKit: Bool = false
+    var healthKitExportStatus: String? = nil
+    var lastHealthKitExportDate: Date? = nil
     var bleLogs: [String] = [
         "Activa «Empuje de FC» (Heart Rate Push) en Zepp y pulsa Buscar para enlazar tu Amazfit Helio Strap."
     ]

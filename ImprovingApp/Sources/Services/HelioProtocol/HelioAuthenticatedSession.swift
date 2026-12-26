@@ -316,6 +316,8 @@ final class HelioAuthenticatedSession {
         }
         self.serviceList = list
         self.supportsMotorVibrate = list.has(HelioEndpoint.motorVibrate) || list.has(HelioEndpoint.findDevice)
+        let epHexList = list.endpoints.keys.sorted().map { String(format: "0x%04X", $0) }.joined(separator: ",")
+        onLog?("📡 Servicios 0x0000 Helio (\(list.endpoints.count)): \(epHexList)")
         guard list.has(HelioEndpoint.auth) else {
             throw SessionError.protocolError("La pulsera no expone el endpoint de autenticación 0x0082")
         }

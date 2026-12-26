@@ -14,7 +14,7 @@ extension ImprovingStore {
         guard !urls.isEmpty else { return }
         importStatus = ExportImportStatus(
             isImporting: true,
-            summaryMessage: "Leyendo exportación de Apple Health / WHOOP..."
+            summaryMessage: "Leyendo exportación de Apple Health / WHOOP / Zepp..."
         )
         let profileSnapshot = userProfile
         let priorSnapshot = realHistory
@@ -244,6 +244,7 @@ extension ImprovingStore {
         liveStrengthSession.ensureLiveActivityActiveIfRunning()
         whoopBleReader.setAppInBackground(false)
         helioBleReader.setAppInBackground(false)
+        autoSyncHelioDirectIfNeeded(reason: "foreground")
         if whoopOffloadingHistory {
             updateWhoopOffloadSystemProtection(active: true)
         }
@@ -3082,6 +3083,7 @@ extension ImprovingStore {
     // MARK: - Amazfit Helio Strap Standard BLE (0x180D / 0x180F / 0x180A)
 
     func bindHelioBle() {
+        loadHelioPreferences()
         helioTelemetry.deviceName = helioBleReader.savedDeviceName
 
         helioBleReader.onConnectionStateChanged = { [weak self] state in
@@ -3213,8 +3215,12 @@ extension ImprovingStore {
 
         helioBleReader.onChannelAuthStateChanged = { [weak self] authed, errMsg in
             guard let self else { return }
+            let wasAuthed = self.helioTelemetry.isChannelAuthenticated
             self.helioTelemetry.isChannelAuthenticated = authed
             self.helioTelemetry.authErrorMessage = errMsg
+            if authed && !wasAuthed {
+                self.autoSyncHelioDirectIfNeeded(reason: "auth_connected")
+            }
         }
 
         helioBleReader.onDirectSyncStateChanged = { [weak self] syncing, statusText in
@@ -3267,6 +3273,7 @@ extension ImprovingStore {
         }
 
         helioBleReader.syncCurrentStateToCallbacks()
+        loadHelioPreferences()
 
         if customPersistenceURL == nil && helioBleReader.hasSavedStrap {
             helioBleReader.connectToSavedStrapIfAvailable(allowFallbackScan: true)
@@ -3667,8 +3674,19 @@ extension ImprovingStore {
         }
         persistState()
         refreshSmartNotificationSchedules(promptPermission: enabled && smartAlarmEnabled)
+        let cfgAlarm = currentWatchAlarmConfig
+        let backupSoundOn = notificationSettings.smartAlarmBackupSoundEnabled
+        let failSafeOn = enabled && smartAlarmEnabled
+        Task { @MainActor in
+            await LocalNotificationManager.shared.scheduleHelioFailSafeDeadlineAlarm(
+                hour: cfgAlarm.targetHour,
+                minute: cfgAlarm.targetMinute,
+                enabled: failSafeOn,
+                useCustomChime: backupSoundOn
+            )
+        }
         appendHelioBleLog(enabled
-            ? "⏰ Alarma inteligente por sueño ligero activada para Helio Strap."
+            ? "⏰ Alarma inteligente por sueño ligero activada para Helio Strap (+ respaldo local \(String(format: "%02d:%02d", cfgAlarm.targetHour, cfgAlarm.targetMinute)))."
             : "Alarma inteligente para Helio Strap desactivada.")
     }
 
@@ -3735,6 +3753,201 @@ extension ImprovingStore {
     // MARK: - Direct Encrypted Helio Strap Sync (Zepp OS v2 Auth Key + GDSP 0x004B)
 
     private static let helioGdspCursorsDefaultsKey = "improving_helio_gdsp_cursors_v1"
+    private static let helioPlacementBicepDefaultsKey = "improving_helio_placement_bicep_v1"
+    private static let helioAutoExportHkDefaultsKey = "improving_helio_auto_export_hk_v1"
+    private static let helioLastExportHkDefaultsKey = "improving_helio_last_export_hk_epoch_v1"
+
+    func loadHelioPreferences() {
+        guard customPersistenceURL == nil else { return }
+        helioTelemetry.placementIsBicep = UserDefaults.standard.bool(forKey: Self.helioPlacementBicepDefaultsKey)
+        helioTelemetry.autoExportHealthKitEnabled = UserDefaults.standard.bool(forKey: Self.helioAutoExportHkDefaultsKey)
+        let ep = UserDefaults.standard.double(forKey: Self.helioLastExportHkDefaultsKey)
+        if ep > 1_600_000_000 {
+            helioTelemetry.lastHealthKitExportDate = Date(timeIntervalSince1970: ep)
+        }
+    }
+
+    func setHelioPlacementIsBicep(_ isBicep: Bool) {
+        helioTelemetry.placementIsBicep = isBicep
+        if customPersistenceURL == nil {
+            UserDefaults.standard.set(isBicep, forKey: Self.helioPlacementBicepDefaultsKey)
+        }
+        appendHelioBleLog("📍 Colocación Helio ajustada a \(isBicep ? "Bíceps / Brazo" : "Muñeca").")
+    }
+
+    func setHelioAutoExportHealthKitEnabled(_ enabled: Bool) {
+        helioTelemetry.autoExportHealthKitEnabled = enabled
+        if customPersistenceURL == nil {
+            UserDefaults.standard.set(enabled, forKey: Self.helioAutoExportHkDefaultsKey)
+        }
+        guard enabled else {
+            helioTelemetry.healthKitExportStatus = "Exportación automática a Apple Salud desactivada."
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await HealthKitHelioExporter.shared.requestWriteAuthorization()
+                self.appendHelioBleLog("♥ Permiso de escritura en Apple Salud configurado (deduplicado).")
+                self.exportHelioDataToAppleHealthNow(daysBack: 14)
+            } catch {
+                self.helioTelemetry.autoExportHealthKitEnabled = false
+                if self.customPersistenceURL == nil {
+                    UserDefaults.standard.set(false, forKey: Self.helioAutoExportHkDefaultsKey)
+                }
+                self.helioTelemetry.healthKitExportStatus = error.localizedDescription
+            }
+        }
+    }
+
+    /// Exports recent Helio-sourced days from `watchRawByDate` to Apple Health with strict deduplication
+    /// so Apple Watch and Zepp records are NEVER duplicated.
+    func exportHelioDataToAppleHealthNow(daysBack: Int = 14) {
+        guard !helioTelemetry.isExportingHealthKit else { return }
+        helioTelemetry.isExportingHealthKit = true
+        helioTelemetry.healthKitExportStatus = "Exportando a Apple Salud sin duplicados…"
+
+        let cal = Calendar.current
+        let today = Date()
+        var payloads: [HelioHealthKitExportDayPayload] = []
+        for offset in 0..<max(daysBack, 1) {
+            guard let dt = cal.date(byAdding: .day, value: -offset, to: today) else { continue }
+            let iso = AppFormatters.isoDayString(from: dt, calendar: cal)
+            guard let raw = watchRawByDate[iso],
+                  raw.latestWatchWearEpoch == nil,
+                  (raw.primaryWearableSourceLabel?.lowercased().contains("helio") == true
+                    || raw.hrvMethodLabel?.contains("Helio BLE") == true
+                    || raw.sleepSession?.sourceName?.lowercased().contains("helio") == true) else {
+                continue
+            }
+
+            let stages: [HelioHealthKitExportStage] = (raw.sleepSession?.stages ?? []).compactMap { st in
+                guard st.endEpochSec > st.startEpochSec else { return nil }
+                let code: Int = switch st.stage {
+                case .awake: 0
+                case .rem: 1
+                case .deep: 3
+                case .core: 2
+                }
+                return HelioHealthKitExportStage(
+                    stageCode: code,
+                    startDate: Date(timeIntervalSince1970: TimeInterval(st.startEpochSec)),
+                    endDate: Date(timeIntervalSince1970: TimeInterval(st.endEpochSec))
+                )
+            }
+            let hrvSrc = !(raw.sleepSession?.sleepHrvSamples.isEmpty ?? true)
+                ? (raw.sleepSession?.sleepHrvSamples ?? [])
+                : raw.helioDirectNightHrv5m
+            let hrvPts: [HelioHealthKitExportPoint] = hrvSrc.compactMap { pt in
+                guard let ep = pt.epochSec else { return nil }
+                return HelioHealthKitExportPoint(date: Date(timeIntervalSince1970: TimeInterval(ep)), value: pt.value)
+            }
+            let hrPts: [HelioHealthKitExportPoint] = raw.intradayHr5m.compactMap { pt in
+                guard let ep = pt.epochSec else { return nil }
+                return HelioHealthKitExportPoint(date: Date(timeIntervalSince1970: TimeInterval(ep)), value: pt.value)
+            }
+            let spo2Pts: [HelioHealthKitExportPoint] = (raw.sleepSession?.sleepSpo2Samples ?? []).compactMap { pt in
+                guard let ep = pt.epochSec else { return nil }
+                return HelioHealthKitExportPoint(date: Date(timeIntervalSince1970: TimeInterval(ep)), value: pt.value)
+            }
+            let respPts: [HelioHealthKitExportPoint] = (raw.sleepSession?.sleepRespSamples ?? []).compactMap { pt in
+                guard let ep = pt.epochSec else { return nil }
+                return HelioHealthKitExportPoint(date: Date(timeIntervalSince1970: TimeInterval(ep)), value: pt.value)
+            }
+            let rhrDate: Date? = raw.sleepSession?.endEpochSec.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+                ?? AppFormatters.parseIsoDay(iso, calendar: cal)?.addingTimeInterval(7 * 3600)
+            let wkPayloads: [HelioHealthKitExportWorkout] = raw.workouts.compactMap { wk in
+                guard let sEp = wk.startEpochSec,
+                      wk.id.hasPrefix("helio_live_wk_") || wk.id.hasPrefix("helio_ble_wk_") else { return nil }
+                let dur = max(wk.totalDurationSec ?? (wk.durationMin * 60), 60)
+                return HelioHealthKitExportWorkout(
+                    id: wk.id,
+                    categoryLabel: wk.categoryLabel,
+                    title: wk.title,
+                    startDate: Date(timeIntervalSince1970: TimeInterval(sEp)),
+                    endDate: Date(timeIntervalSince1970: TimeInterval(sEp + Int64(dur))),
+                    kcal: Double(wk.kcal),
+                    distanceMeters: wk.distanceKm.map { $0 * 1000.0 }
+                )
+            }
+
+            let payload = HelioHealthKitExportDayPayload(
+                dateIso: iso,
+                sleepStart: raw.sleepSession?.startEpochSec.map { Date(timeIntervalSince1970: TimeInterval($0)) },
+                sleepEnd: raw.sleepSession?.endEpochSec.map { Date(timeIntervalSince1970: TimeInterval($0)) },
+                sleepStages: stages,
+                hrvSamples: hrvPts,
+                hrSamples: hrPts,
+                restingHrBpm: raw.restingHrBpm,
+                restingHrDate: rhrDate,
+                spo2Samples: spo2Pts,
+                respSamples: respPts,
+                workouts: wkPayloads
+            )
+            payloads.append(payload)
+        }
+
+        Task { @MainActor [weak self] in
+            let res = await HealthKitHelioExporter.shared.exportDays(payloads)
+            guard let self else { return }
+            self.helioTelemetry.isExportingHealthKit = false
+            self.helioTelemetry.healthKitExportStatus = res.message
+            let now = Date()
+            self.helioTelemetry.lastHealthKitExportDate = now
+            if self.customPersistenceURL == nil {
+                UserDefaults.standard.set(now.timeIntervalSince1970, forKey: Self.helioLastExportHkDefaultsKey)
+            }
+            self.appendHelioBleLog("♥ Apple Salud: \(res.message)")
+        }
+    }
+
+    /// Persists a live workout recorded directly on iPhone using Helio Strap / WHOOP BLE HR + optional GPS.
+    func saveLiveHelioWorkout(_ workout: EffortEventItem) {
+        let iso = workout.dateIso ?? isoFormatter.string(from: Date())
+        let nowEp = Date().timeIntervalSince1970
+        var raw = watchRawByDate[iso] ?? WatchRawDaySnapshot(
+            dateIso: iso,
+            capturedAtEpoch: nowEp,
+            primaryWearableSourceLabel: workout.sourceName ?? "Amazfit Helio Strap"
+        )
+        raw.workouts.removeAll { $0.id == workout.id }
+        raw.workouts.append(workout)
+        raw.activeKcal = (raw.activeKcal ?? 0) + workout.kcal
+        if let hrr = workout.hrRecovery1MinBpm {
+            raw.hrRecoveryBpm = max(raw.hrRecoveryBpm ?? 0, hrr)
+        }
+        raw.latestHelioHealthKitEpoch = nowEp
+        watchRawByDate[iso] = raw
+        if !hasImportedOrPairedRealData {
+            hasImportedOrPairedRealData = true
+            clearPreviewSeededArtifactsOnRealData()
+        }
+        reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: true)
+        pushWatchSnapshotNow(force: true)
+        appendHelioBleLog("🏃 Entreno en vivo guardado: \(workout.title) (\(workout.durationMin) min · \(workout.kcal) kcal).")
+        if helioTelemetry.autoExportHealthKitEnabled {
+            exportHelioDataToAppleHealthNow(daysBack: 2)
+        }
+    }
+
+    /// Smart automatic incremental GDSP sync on foreground return or reconnect:
+    /// runs immediately on morning wake (>= 05:00 when today has no sleep yet), or every >= 15 minutes during the day.
+    func autoSyncHelioDirectIfNeeded(reason: String) {
+        guard customPersistenceURL == nil,
+              helioTelemetry.isChannelAuthenticated,
+              !helioTelemetry.isSyncingDirectHistory else { return }
+        let now = Date()
+        let cal = Calendar.current
+        let todayIso = AppFormatters.isoDayString(from: now, calendar: cal)
+        let hour = cal.component(.hour, from: now)
+        let missingMorningSleep = (hour >= 5) && (realHistory[todayIso]?.hasRecordedSleep != true)
+        let cooldownSec: TimeInterval = missingMorningSleep ? 180.0 : 900.0
+        if let last = helioTelemetry.lastDirectSyncDate, now.timeIntervalSince(last) < cooldownSec {
+            return
+        }
+        appendHelioBleLog("🔄 Auto-sincronización directa Helio (\(reason))…")
+        helioBleReader.triggerDirectHistorySync(fullResync: false)
+    }
 
     func loadHelioGdspCursors() -> [UInt8: Int64] {
         guard customPersistenceURL == nil,
@@ -3800,12 +4013,20 @@ extension ImprovingStore {
             saveHelioGdspCursors(bundle.updatedCursorsByType)
         }
         let nowEp = Date().timeIntervalSince1970
-        let snapshots = HelioHistoryDayAggregator.buildWatchRawSnapshots(from: bundle, nowEpoch: nowEp)
+        let snapshots = HelioHistoryDayAggregator.buildWatchRawSnapshots(
+            from: bundle,
+            profile: userProfile,
+            placementIsBicep: helioTelemetry.placementIsBicep,
+            autoWorkoutDetectionEnabled: true,
+            nowEpoch: nowEp
+        )
         guard !snapshots.isEmpty else {
             helioTelemetry.lastDirectSyncDate = Date()
             return
         }
+        var totalAutoWorkouts = 0
         for (iso, incoming) in snapshots {
+            totalAutoWorkouts += incoming.workouts.count
             watchRawByDate[iso] = WatchRawDaySnapshot.mergeNonRegressively(
                 existing: watchRawByDate[iso],
                 incoming: incoming,
@@ -3819,7 +4040,11 @@ extension ImprovingStore {
         }
         reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: true)
         pushWatchSnapshotNow(force: true)
-        appendHelioBleLog("✓ \(snapshots.count) días actualizados desde la memoria interna de Helio Strap.")
+        let wkNote = totalAutoWorkouts > 0 ? " · \(totalAutoWorkouts) entreno(s)" : ""
+        appendHelioBleLog("✓ \(snapshots.count) días actualizados desde la memoria interna de Helio Strap\(wkNote).")
+        if helioTelemetry.autoExportHealthKitEnabled {
+            exportHelioDataToAppleHealthNow(daysBack: 7)
+        }
     }
 
 }

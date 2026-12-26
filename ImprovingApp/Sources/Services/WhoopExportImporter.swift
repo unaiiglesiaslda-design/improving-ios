@@ -11,6 +11,7 @@ enum WhoopExportImporter {
 
         var appleUrls: [URL] = []
         var shortcutsUrls: [URL] = []
+        var zeppUrls: [URL] = []
         var whoopUrls: [URL] = []
         for u in urls {
             let scoped = u.startAccessingSecurityScopedResource()
@@ -19,12 +20,15 @@ enum WhoopExportImporter {
                 shortcutsUrls.append(u)
             } else if AppleHealthExportImporter.isAppleHealthFile(url: u) {
                 appleUrls.append(u)
+            } else if ZeppExportImporter.isZeppExportURL(u) {
+                zeppUrls.append(u)
             } else {
                 whoopUrls.append(u)
             }
         }
 
         let appleRes = appleUrls.isEmpty ? nil : AppleHealthExportImporter.importURLs(appleUrls, profile: profile)
+        let zeppRes = zeppUrls.isEmpty ? nil : ZeppExportImporter.importURLs(zeppUrls, profile: profile)
         var namedCsvs: [(String, Data)] = []
 
         for url in whoopUrls {
@@ -64,6 +68,13 @@ enum WhoopExportImporter {
                 totalWorkouts += a.workoutsCount
             } else if let e = a.errorMessage { lastError = e }
         }
+        if let z = zeppRes {
+            if !z.days.isEmpty {
+                merged = mergeDays(existing: merged, imported: z.days)
+                parsedFiles.append(contentsOf: z.filesParsed)
+                totalWorkouts += z.workoutsCount
+            } else if let e = z.errorMessage { lastError = e }
+        }
         if let w = whoopRes {
             if !w.days.isEmpty {
                 merged = mergeDays(existing: merged, imported: w.days)
@@ -84,7 +95,7 @@ enum WhoopExportImporter {
         }
 
         guard !merged.isEmpty else {
-            return .error(lastError ?? "No se encontraron datos válidos de Apple Health, Atajos o WHOOP.")
+            return .error(lastError ?? "No se encontraron datos válidos de Apple Health, Atajos, Zepp o WHOOP.")
         }
 
         let sortedKeys = merged.keys.sorted()

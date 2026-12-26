@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import AppleWatchReader
 import WhoopBLE
 
@@ -2215,6 +2216,9 @@ struct HelioStrapHubCard: View {
     @State private var authKeyDraft: String = ""
     @State private var authKeyFeedback: String? = nil
     @State private var authKeyFeedbackError: Bool = false
+    @State private var showZeppLoginSheet: Bool = false
+    @State private var showLiveWorkoutSheet: Bool = false
+    @State private var showZeppImporter: Bool = false
 
     private var statusBadgeColor: Color {
         switch telemetry.connectionState {
@@ -2537,13 +2541,38 @@ struct HelioStrapHubCard: View {
                         Spacer()
                     }
 
-                    Text("Para que vibre en la muñeca al detectar sueño ligero, activa Improving en Zepp → Amazfit Helio Strap → Notificaciones → Alertas de apps. (La alarma fija interna de Zepp usa canal cifrado 0xFEE0.)")
+                    Text("Para que vibre en la muñeca al detectar sueño ligero, activa Improving en Zepp → Amazfit Helio Strap → Notificaciones → Alertas de apps. Improving además programa automáticamente una alarma local de respaldo en tu iPhone a la hora límite por si se pierde el Bluetooth.")
                         .font(ImprovingFont.caption(10))
                         .foregroundColor(BevelColors.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(10)
                 .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.cardSubtle))
+
+                // Wear Placement (Wrist vs Bicep) — calibrates auto-workout sedentary guard & Coach AI context
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Colocación de la pulsera")
+                            .font(ImprovingFont.caption(12))
+                            .fontWeight(.semibold)
+                            .foregroundColor(BevelColors.textPrimary)
+                        Text(telemetry.placementIsBicep ? "Bíceps · detección de entrenos adaptada a menos pasos" : "Muñeca · cadencia y detección estándar")
+                            .font(ImprovingFont.caption(10))
+                            .foregroundColor(BevelColors.textMuted)
+                    }
+                    Spacer(minLength: 6)
+                    Picker("Colocación", selection: Binding(
+                        get: { telemetry.placementIsBicep },
+                        set: { store.setHelioPlacementIsBicep($0) }
+                    )) {
+                        Text("Muñeca").tag(false)
+                        Text("Bíceps").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 148)
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.cardSubtle.opacity(0.8)))
 
                 // Direct Encrypted History Sync (Zepp OS v2 · 0xFEE0 + Auth Key -> Full Overnight HRV RMSSD, Sleep, SpO2, Temp)
                 VStack(alignment: .leading, spacing: 8) {
@@ -2673,21 +2702,35 @@ struct HelioStrapHubCard: View {
                             .buttonStyle(.plain)
                         }
                     } else {
-                        Text("Desbloquea toda la curva nocturna de VFC RMSSD, fases de sueño, SpO₂, respiración, temperatura de piel y vibración física directa sin el límite de 3 muestras de Zepp.")
+                        Text("Desbloquea toda la curva nocturna de VFC RMSSD, fases de sueño, estrés nativo, SpO₂, respiración, temperatura de piel y entrenos automáticos sin el límite de 3 muestras de Zepp.")
                             .font(ImprovingFont.caption(10.5))
                             .foregroundColor(BevelColors.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
 
                         Button {
                             AppHaptics.lightImpact()
+                            showZeppLoginSheet = true
+                        } label: {
+                            Label("Conectar cuenta Zepp (1 paso)", systemImage: "person.badge.key.fill")
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.bold)
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9.5)
+                                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.emeraldEnd))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            AppHaptics.lightImpact()
                             withAnimation(.easeInOut(duration: 0.2)) { showAuthKeyEditor.toggle() }
                         } label: {
-                            Label(showAuthKeyEditor ? "Ocultar Auth Key" : "Configurar Auth Key (32 hex)", systemImage: "key.fill")
-                                .font(ImprovingFont.caption(11.5))
+                            Label(showAuthKeyEditor ? "Ocultar clave manual" : "Introducir Auth Key manual (32 hex)", systemImage: "key.fill")
+                                .font(ImprovingFont.caption(11))
                                 .fontWeight(.semibold)
                                 .foregroundColor(BevelColors.skyBlue)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
+                                .padding(.vertical, 7.5)
                                 .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.skyBlue.opacity(0.14)))
                         }
                         .buttonStyle(.plain)
@@ -2695,6 +2738,21 @@ struct HelioStrapHubCard: View {
 
                     if showAuthKeyEditor {
                         VStack(alignment: .leading, spacing: 7) {
+                            if telemetry.hasAuthKey {
+                                Button {
+                                    AppHaptics.lightImpact()
+                                    showZeppLoginSheet = true
+                                } label: {
+                                    Label("Re-extraer clave con cuenta Zepp (1 paso)", systemImage: "person.badge.key.fill")
+                                        .font(ImprovingFont.caption(11.5))
+                                        .fontWeight(.semibold)
+                                        .foregroundColor(BevelColors.emeraldEnd)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 7.5)
+                                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.greenSoftBg))
+                                }
+                                .buttonStyle(.plain)
+                            }
                             SecureField("Pega tu Auth Key (32 caracteres hex)", text: $authKeyDraft)
                                 .font(.system(size: 12, design: .monospaced))
                                 .textInputAutocapitalization(.never)
@@ -2736,6 +2794,108 @@ struct HelioStrapHubCard: View {
                         Text(fb)
                             .font(ImprovingFont.caption(10.5))
                             .foregroundColor(authKeyFeedbackError ? BevelColors.coralHigh : BevelColors.emeraldEnd)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.cardSubtle.opacity(0.75)))
+
+                // Apple Health Deduplicated Export + Official Zepp Historical ZIP/CSV Importer
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "heart.text.square.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(BevelColors.coralHigh)
+                        Text("APPLE SALUD Y MIGRACIÓN ZEPP")
+                            .font(ImprovingFont.microLabel(9.5))
+                            .foregroundColor(BevelColors.textMuted)
+                        Spacer()
+                        if let lastHk = telemetry.lastHealthKitExportDate {
+                            Text(AppFormatters.hhmmString(from: lastHk))
+                                .font(ImprovingFont.caption(10))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textMuted)
+                        }
+                    }
+
+                    Toggle(isOn: Binding(
+                        get: { telemetry.autoExportHealthKitEnabled },
+                        set: { store.setHelioAutoExportHealthKitEnabled($0) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            Text("Exportar Helio a Apple Salud (sin duplicados)")
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.textPrimary)
+                            Text("Escribe sueño, VFC densa, FC, FCR, SpO₂, respiración y entrenos en Apple Salud comprobando antes que no existan de Apple Watch o Zepp.")
+                                .font(ImprovingFont.caption(10))
+                                .foregroundColor(BevelColors.textMuted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .tint(BevelColors.emeraldEnd)
+
+                    HStack(spacing: 8) {
+                        Button {
+                            AppHaptics.lightImpact()
+                            store.exportHelioDataToAppleHealthNow(daysBack: 14)
+                        } label: {
+                            HStack(spacing: 5) {
+                                if telemetry.isExportingHealthKit {
+                                    ProgressView().scaleEffect(0.7)
+                                } else {
+                                    Image(systemName: "square.and.arrow.up.fill")
+                                        .font(.system(size: 11, weight: .bold))
+                                }
+                                Text(telemetry.isExportingHealthKit ? "Exportando…" : "Exportar ahora")
+                                    .font(ImprovingFont.caption(11))
+                                    .fontWeight(.semibold)
+                            }
+                            .foregroundColor(BevelColors.coralHigh)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7.5)
+                            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.coralHigh.opacity(0.12)))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(telemetry.isExportingHealthKit)
+
+                        Button {
+                            AppHaptics.lightImpact()
+                            showZeppImporter = true
+                        } label: {
+                            Label("Importar Zepp ZIP/CSV", systemImage: "tray.and.arrow.down.fill")
+                                .font(ImprovingFont.caption(11))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.skyBlue)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7.5)
+                                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.skyBlue.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if let hkStatus = telemetry.healthKitExportStatus, !hkStatus.isEmpty {
+                        Text(hkStatus)
+                            .font(ImprovingFont.caption(10))
+                            .foregroundColor(BevelColors.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if store.importStatus.isImporting {
+                        HStack(spacing: 6) {
+                            ProgressView().scaleEffect(0.7)
+                            Text(store.importStatus.summaryMessage ?? "Importando histórico…")
+                                .font(ImprovingFont.caption(10))
+                                .foregroundColor(BevelColors.skyBlue)
+                        }
+                    } else if let err = store.importStatus.errorMessage, !err.isEmpty {
+                        Text(err)
+                            .font(ImprovingFont.caption(10))
+                            .foregroundColor(BevelColors.coralHigh)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if let msg = store.importStatus.summaryMessage, !msg.isEmpty {
+                        Text(msg)
+                            .font(ImprovingFont.caption(10))
+                            .foregroundColor(BevelColors.emeraldEnd)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -2798,6 +2958,26 @@ struct HelioStrapHubCard: View {
                                     .font(.system(size: 13.5, weight: .bold))
                                     .foregroundColor(BevelColors.periwinkleStart)
                                 Text("Ortostático")
+                                    .font(ImprovingFont.caption(10.5))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(BevelColors.textPrimary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.cardSubtle))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            AppHaptics.lightImpact()
+                            showLiveWorkoutSheet = true
+                        } label: {
+                            VStack(spacing: 4) {
+                                Image(systemName: "record.circle.fill")
+                                    .font(.system(size: 13.5, weight: .bold))
+                                    .foregroundColor(BevelColors.coralHigh)
+                                Text("Entreno")
                                     .font(ImprovingFont.caption(10.5))
                                     .fontWeight(.semibold)
                                     .foregroundColor(BevelColors.textPrimary)
@@ -2925,6 +3105,32 @@ struct HelioStrapHubCard: View {
         }
         .sheet(isPresented: $showOrthostaticSheet) {
             OrthostaticTestSheet(store: store, bio: store.liveBiofeedback, telemetry: store.liveBleTelemetry)
+        }
+        .sheet(isPresented: $showZeppLoginSheet) {
+            HelioZeppLoginSheet { hexKey, deviceLabel in
+                let res = store.saveHelioAuthKey(hexKey)
+                authKeyFeedback = res.ok ? "\(deviceLabel): \(res.message)" : res.message
+                authKeyFeedbackError = !res.ok
+                if res.ok && telemetry.connectionState != .connected {
+                    if store.helioHasSavedStrap {
+                        store.reconnectHelioStrap()
+                    } else {
+                        store.scanForHelioStrap()
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $showLiveWorkoutSheet) {
+            HelioLiveWorkoutSheet(store: store, helioTelemetry: telemetry, whoopTelemetry: store.liveBleTelemetry)
+        }
+        .fileImporter(
+            isPresented: $showZeppImporter,
+            allowedContentTypes: [.zip, .commaSeparatedText, .plainText, .data],
+            allowsMultipleSelection: true
+        ) { result in
+            if case .success(let urls) = result {
+                store.importExportFiles(urls: urls)
+            }
         }
     }
 

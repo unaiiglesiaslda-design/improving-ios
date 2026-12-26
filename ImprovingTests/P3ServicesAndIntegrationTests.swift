@@ -7777,4 +7777,243 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(fragmentedCont.significantAwakeCount, 4)
         XCTAssertLessThanOrEqual(fragmentedCont.continuityPct, 40, "Four 15-minute real awakenings must still score poor continuity")
     }
+
+    @MainActor
+    func testV1150HelioEliteZeppAuthDirectMetricsAutoWorkoutsAndZeppCsvImporter() throws {
+        // 1. In-app 1-step Zepp Login allowlist, cookie parsing & multi-device auth_key extraction
+        XCTAssertTrue(HelioZeppAuthParser.isAllowedLoginURL(URL(string: "https://watchface.zepp.com/")!))
+        XCTAssertTrue(HelioZeppAuthParser.isAllowedLoginURL(URL(string: "https://account-de2.huami.com/login")!))
+        XCTAssertTrue(HelioZeppAuthParser.isAllowedLoginURL(URL(string: "https://accounts.google.com/o/oauth2/v2/auth")!))
+        XCTAssertFalse(HelioZeppAuthParser.isAllowedLoginURL(URL(string: "http://watchface.zepp.com/")!))
+        XCTAssertFalse(HelioZeppAuthParser.isAllowedLoginURL(URL(string: "https://evil-zepp-phish.example.com/")!))
+
+        let cookieJson = "%7B%22token_info%22%3A%7B%22user_id%22%3A7086596307%2C%22app_token%22%3A%22tok_abc_123%22%7D%7D"
+        let parsedCreds = try XCTUnwrap(HelioZeppAuthParser.parseCookieCredentials(cookies: ["hm-user-login-info": cookieJson]))
+        XCTAssertEqual(parsedCreds.userId, "7086596307")
+        XCTAssertEqual(parsedCreds.appToken, "tok_abc_123")
+
+        let devicesPayload = """
+        {
+          "items": [
+            {
+              "macAddress": "AA:BB:CC:DD:EE:01",
+              "deviceSource": 100,
+              "activeStatus": 0,
+              "additionalInfo": "{\\"productName\\":\\"Old Band\\",\\"auth_key\\":\\"00112233445566778899aabbccddeeff\\"}"
+            },
+            {
+              "macAddress": "AA:BB:CC:DD:EE:02",
+              "deviceSource": 265,
+              "activeStatus": 1,
+              "additionalInfo": "{\\"productName\\":\\"Amazfit Helio Strap\\",\\"hardwareVersion\\":\\"A2445\\",\\"auth_key\\":\\"fedcba98765432100123456789abcdef\\"}"
+            },
+            {
+              "macAddress": "AA:BB:CC:DD:EE:03",
+              "deviceSource": 200,
+              "activeStatus": 1,
+              "additionalInfo": "{\\"auth_key\\":\\"INVALID_SHORT\\"}"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let devices = HelioZeppAuthParser.parseDevicesResponse(data: devicesPayload)
+        XCTAssertEqual(devices.count, 2)
+        XCTAssertEqual(devices.first?.macAddress, "AA:BB:CC:DD:EE:02")
+        XCTAssertTrue(devices.first?.isLikelyHelio == true)
+        XCTAssertEqual(devices.first?.authKeyHex, "fedcba98765432100123456789abcdef")
+
+        // 2. Direct Helio History Aggregator: Sleep continuity/HR Dip/Slope, Native Stress (Type 19),
+        //    Historical Keytel kcal, Sedentary guard & Genuine Auto-Workout with Peak-Anchored HRR!
+        let tz = TimeZone(secondsFromGMT: 0)!
+        let dayMidnight: Int64 = 1_766_707_200 // 2025-12-26 00:00:00 UTC
+        let sleepStart = dayMidnight + 60 * 60       // 01:00 (rawMin = 1500)
+        let sleepEnd = dayMidnight + 8 * 3600        // 08:00 (rawMin = 1920)
+        let sleepRec = HelioSleepResultRecord(
+            timestamp: sleepEnd,
+            belongTime: dayMidnight + 4 * 3600,
+            version: 1,
+            hasMainSleep: true,
+            mainSleepStartMin: 1500,
+            mainSleepEndMin: 1920,
+            onBedMin: 1490,
+            offBedMin: 1925,
+            averageHr: 50,
+            sleepScore: 86,
+            shortSleeps: [],
+            mainStages: [
+                HelioSleepStageRecord(startMin: 1500, stopMin: 1620, rawCode: 5), // Deep 120m
+                HelioSleepStageRecord(startMin: 1620, stopMin: 1780, rawCode: 4), // Light 160m
+                HelioSleepStageRecord(startMin: 1780, stopMin: 1790, rawCode: 7), // Awake 10m
+                HelioSleepStageRecord(startMin: 1790, stopMin: 1920, rawCode: 8)  // REM 130m
+            ],
+            remMinutes: 130,
+            lightMinutes: 160,
+            deepMinutes: 120,
+            wakeMinutes: 10
+        )
+
+        var acts: [HelioActivityRecord] = []
+        // Overnight sleeping HR (01:00 -> 08:00) drifting down gently from 54 -> 47 bpm
+        for m in 60..<480 {
+            let hrVal = UInt8(max(45, 54 - (m - 60) / 60))
+            acts.append(HelioActivityRecord(timestamp: dayMidnight + Int64(m * 60), rawMode: 1, intensity: 0, steps: 0, rawHr: hrVal))
+        }
+        // Daytime normal awake HR (09:00 -> 11:00) at 68 bpm
+        for m in 540..<660 {
+            acts.append(HelioActivityRecord(timestamp: dayMidnight + Int64(m * 60), rawMode: 1, intensity: 10, steps: 12, rawHr: 68))
+        }
+        // Sedentary stress spike (12:00 -> 12:20): HR 122 bpm with 0 steps & 0 intensity -> MUST BE REJECTED by sedentary guard!
+        for m in 720..<740 {
+            acts.append(HelioActivityRecord(timestamp: dayMidnight + Int64(m * 60), rawMode: 1, intensity: 0, steps: 0, rawHr: 122))
+        }
+        // Genuine 25-min run (17:00 -> 17:25): HR rises to 174 bpm peak at min 22, drops during 17:25 -> 17:30 cool-down
+        for m in 1020..<1045 {
+            let offset = m - 1020
+            let hrVal: UInt8 = (offset == 22) ? 174 : (offset >= 18 ? 166 : 155)
+            acts.append(HelioActivityRecord(timestamp: dayMidnight + Int64(m * 60), rawMode: 1, intensity: 85, steps: 145, rawHr: hrVal))
+        }
+        // Post-run recovery minutes (17:25 -> 17:30)
+        for (idx, bpm) in [138, 122, 110, 102, 95].enumerated() {
+            acts.append(HelioActivityRecord(timestamp: dayMidnight + Int64((1045 + idx) * 60), rawMode: 1, intensity: 10, steps: 20, rawHr: UInt8(bpm)))
+        }
+
+        let stressRecs: [HelioStressRecord] = [
+            HelioStressRecord(timestamp: dayMidnight + 10 * 3600, stress: 32),
+            HelioStressRecord(timestamp: dayMidnight + 14 * 3600, stress: 64)
+        ]
+
+        var bundle = HelioDirectSyncBundle()
+        bundle.sleepResults = [sleepRec]
+        bundle.activity = acts
+        bundle.stress = stressRecs
+        bundle.restingHr = [HelioRestingHrRecord(timestamp: sleepEnd, rhrBpm: 48)]
+
+        let prof = UserPhysiologyProfile(ageYears: 28, sex: .male, weightKg: 75, heightCm: 178)
+        let snaps = HelioHistoryDayAggregator.buildWatchRawSnapshots(
+            from: bundle,
+            profile: prof,
+            placementIsBicep: false,
+            autoWorkoutDetectionEnabled: true,
+            timeZone: tz,
+            nowEpoch: Double(dayMidnight + 20 * 3600)
+        )
+        let snap = try XCTUnwrap(snaps["2025-12-26"])
+        XCTAssertEqual(snap.sleepSession?.startEpochSec, sleepStart)
+        XCTAssertNotNil(snap.sleepSession?.continuityPct)
+        XCTAssertGreaterThan(snap.sleepSession?.hrDipPct ?? 0, 10.0, "Awake daytime HR vs sleeping HR must yield honest positive HR Dip")
+        XCTAssertNotNil(snap.sleepSession?.recoverySlopeBpmPerHour)
+        XCTAssertEqual(snap.helioDirectStress5m.count, 2)
+        XCTAssertGreaterThan(snap.activeKcal ?? 0, 150, "Historical Keytel kcal fallback must populate active calories without Type 88")
+        XCTAssertEqual(snap.workouts.count, 1, "Sedentary stress spike must be rejected and only the genuine 25-min run detected")
+        let autoRun = try XCTUnwrap(snap.workouts.first)
+        XCTAssertTrue(autoRun.id.hasPrefix("helio_ble_wk_"))
+        XCTAssertGreaterThan(autoRun.strainScore, 0)
+        XCTAssertGreaterThan(autoRun.kcal, 120)
+        XCTAssertEqual(autoRun.maxHrBpm, 174)
+        XCTAssertGreaterThanOrEqual(autoRun.hrRecoveryPeakHrBpm ?? 0, 170.0)
+        XCTAssertGreaterThan(autoRun.hrRecovery1MinBpm ?? 0, 10.0)
+
+        // Explicit live workout in same window suppresses duplicate auto-detected helio_ble_wk_ on merge!
+        var explicitSnap = WatchRawDaySnapshot(dateIso: "2025-12-26", capturedAtEpoch: Double(dayMidnight + 19 * 3600))
+        explicitSnap.workouts = [
+            EffortEventItem(
+                id: "helio_live_wk_2025-12-26_\(dayMidnight + 1020 * 60)",
+                title: "Correr (Helio)",
+                timeRange: "17:00 – 17:25",
+                durationMin: 25,
+                avgHrBpm: 158,
+                strainScore: 10.2,
+                strainPct: 48,
+                categoryLabel: "Cardio",
+                kcal: 310,
+                dateIso: "2025-12-26",
+                startEpochSec: dayMidnight + 1020 * 60,
+                activeDurationSec: 1500,
+                totalDurationSec: 1500
+            )
+        ]
+        let mergedNoDup = WatchRawDaySnapshot.mergeNonRegressively(existing: explicitSnap, incoming: snap, allowExplicitClear: false)
+        XCTAssertEqual(mergedNoDup.workouts.count, 1)
+        XCTAssertTrue(mergedNoDup.workouts.first?.id.hasPrefix("helio_live_wk_") == true)
+
+        // 3. HealthKitHelioExporter write-set safety: strictly excludes read-only wrist temp & clinical body temp
+        #if os(iOS)
+        let writable = HealthKitHelioExporter.writableShareTypes
+        XCTAssertTrue(writable.contains(HKObjectType.workoutType()))
+        if let hrvType = HKObjectType.quantityType(forIdentifier: .heartRateVariabilitySDNN) {
+            XCTAssertTrue(writable.contains(hrvType))
+        }
+        if let bodyTemp = HKObjectType.quantityType(forIdentifier: .bodyTemperature) {
+            XCTAssertFalse(writable.contains(bodyTemp), "Peripheral wrist temp must NEVER be written to clinical bodyTemperature")
+        }
+        if #available(iOS 16.0, *), let wristTemp = HKObjectType.quantityType(forIdentifier: .appleSleepingWristTemperature) {
+            XCTAssertFalse(writable.contains(wristTemp), "Read-only appleSleepingWristTemperature must NEVER be requested in toShare:")
+        }
+        #endif
+
+        // 4. Official Zepp GDPR CSV Importer (SLEEP, HEARTRATE_AUTO, ACTIVITY, SPORT, BODY)
+        let sleepCsv = """
+        date,deepSleepTime,shallowSleepTime,wakeTime,start,stop,REMTime
+        2026-01-10,105,245,15,2026-01-10 00:30:00,2026-01-10 08:00:00,85
+        """.data(using: .utf8)!
+        let hrCsv = """
+        date,time,heartRate
+        2026-01-10,01:00:00,51
+        2026-01-10,02:00:00,49
+        2026-01-10,03:00:00,48
+        2026-01-10,04:00:00,50
+        2026-01-10,05:00:00,52
+        2026-01-10,06:00:00,53
+        2026-01-10,10:00:00,72
+        2026-01-10,10:30:00,74
+        2026-01-10,11:00:00,71
+        2026-01-10,11:30:00,75
+        2026-01-10,12:00:00,73
+        2026-01-10,12:30:00,70
+        2026-01-10,13:00:00,76
+        2026-01-10,13:30:00,72
+        2026-01-10,14:00:00,74
+        2026-01-10,14:30:00,73
+        """.data(using: .utf8)!
+        let activityCsv = """
+        date,steps,distance,calories
+        2026-01-10,11240,8600,485
+        """.data(using: .utf8)!
+        let sportCsv = """
+        type,startTime,sportTime,distance,calories,avgHeartRate
+        1,2026-01-10 18:00:00,2100,6200,380,156
+        """.data(using: .utf8)!
+        let bodyCsv = """
+        time,weight,bmi,fatRate
+        2026-01-10 08:15:00,74.5,23.5,14.2
+        """.data(using: .utf8)!
+
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = tz
+        let zeppRes = ZeppExportImporter.parseNamedCsvs(
+            [
+                ("SLEEP/SLEEP_2026.csv", sleepCsv),
+                ("HEARTRATE_AUTO/HEARTRATE_AUTO_2026.csv", hrCsv),
+                ("ACTIVITY/ACTIVITY_2026.csv", activityCsv),
+                ("SPORT/SPORT_2026.csv", sportCsv),
+                ("BODY/BODY_2026.csv", bodyCsv)
+            ],
+            profile: prof,
+            calendar: utcCal
+        )
+        XCTAssertNil(zeppRes.errorMessage)
+        XCTAssertEqual(zeppRes.workoutsCount, 1)
+        let importedDay = try XCTUnwrap(zeppRes.days["2026-01-10"])
+        XCTAssertEqual(importedDay.asleepMinutes, 435)
+        XCTAssertEqual(importedDay.deepMinutes, 105)
+        XCTAssertEqual(importedDay.remMinutes, 85)
+        XCTAssertGreaterThan(importedDay.sleepPct ?? 0, 70)
+        XCTAssertEqual(importedDay.stepsCount, 11240)
+        XCTAssertEqual(importedDay.activeKcal, 485)
+        XCTAssertEqual(importedDay.bodyWeightKg, 74.5)
+        XCTAssertEqual(importedDay.bodyFatPct, 14.2)
+        XCTAssertNotNil(importedDay.leanMassKg)
+        XCTAssertGreaterThan(importedDay.sleepSession?.hrDipPct ?? 0, 15.0)
+        XCTAssertEqual(importedDay.workouts.first?.distanceKm, 6.2)
+    }
 }

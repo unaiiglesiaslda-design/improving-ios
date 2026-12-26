@@ -3554,7 +3554,7 @@ enum DualSensorFusionEngine {
         return Int(totalKcal.rounded())
     }
 
-    private static func estimateKeytelKcal(avgHr: Double, durationMin: Double, profile: UserPhysiologyProfile) -> Int {
+    static func estimateKeytelKcal(avgHr: Double, durationMin: Double, profile: UserPhysiologyProfile) -> Int {
         let age = profile.effectiveAgeYears
         let wt = profile.weightKg
         let kcalPerMin: Double

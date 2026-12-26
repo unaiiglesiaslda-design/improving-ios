@@ -185,6 +185,8 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
     /// Dedicated overnight direct BLE R-R RMSSD 5-min curve (e.g. Helio Strap / BLE HR sensor with R-R support),
     /// stored independently of `sleepSession` so overnight captures survive until morning Zepp sleep sync!
     var helioDirectNightHrv5m: [TimedBiometricPoint] = []
+    /// Direct 24h native stress 5-min curve downloaded from Amazfit Helio Strap (`stressAllDay` GDSP type 19).
+    var helioDirectStress5m: [TimedBiometricPoint] = []
     /// Preserved Apple Watch native 5-zone active minutes (`[Z1..Z5]`) and Z0 minutes.
     var hrZoneMinutes: [Int] = [0, 0, 0, 0, 0]
     var hrZone0Minutes: Int? = nil
@@ -205,7 +207,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         case stepsCount, activeKcal, basalKcal, daylightMinutes
         case vo2MaxMlKgMin, hrRecoveryBpm
         case bodyWeightKg, bodyFatPct, leanMassKg, systolicBp, diastolicBp
-        case workouts, intradayHr5m, stepBuckets5m, activeKcalBuckets5m, daytimeHrvSamples, helioDirectNightHrv5m
+        case workouts, intradayHr5m, stepBuckets5m, activeKcalBuckets5m, daytimeHrvSamples, helioDirectNightHrv5m, helioDirectStress5m
         case hrZoneMinutes, hrZone0Minutes, latestWatchWearEpoch
         case latestHelioHealthKitEpoch, primaryWearableSourceLabel
     }
@@ -249,6 +251,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         activeKcalBuckets5m: [Int: Double] = [:],
         daytimeHrvSamples: [TimedBiometricPoint] = [],
         helioDirectNightHrv5m: [TimedBiometricPoint] = [],
+        helioDirectStress5m: [TimedBiometricPoint] = [],
         hrZoneMinutes: [Int] = [0, 0, 0, 0, 0],
         hrZone0Minutes: Int? = nil,
         latestWatchWearEpoch: Double? = nil,
@@ -293,6 +296,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         self.activeKcalBuckets5m = activeKcalBuckets5m
         self.daytimeHrvSamples = daytimeHrvSamples
         self.helioDirectNightHrv5m = helioDirectNightHrv5m
+        self.helioDirectStress5m = helioDirectStress5m
         self.hrZoneMinutes = hrZoneMinutes
         self.hrZone0Minutes = hrZone0Minutes
         self.latestWatchWearEpoch = latestWatchWearEpoch
@@ -340,6 +344,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         activeKcalBuckets5m = try c.decodeIfPresent([Int: Double].self, forKey: .activeKcalBuckets5m) ?? [:]
         daytimeHrvSamples = try c.decodeIfPresent([TimedBiometricPoint].self, forKey: .daytimeHrvSamples) ?? []
         helioDirectNightHrv5m = try c.decodeIfPresent([TimedBiometricPoint].self, forKey: .helioDirectNightHrv5m) ?? []
+        helioDirectStress5m = try c.decodeIfPresent([TimedBiometricPoint].self, forKey: .helioDirectStress5m) ?? []
         hrZoneMinutes = try c.decodeIfPresent([Int].self, forKey: .hrZoneMinutes) ?? [0, 0, 0, 0, 0]
         hrZone0Minutes = try c.decodeIfPresent(Int.self, forKey: .hrZone0Minutes)
         latestWatchWearEpoch = try c.decodeIfPresent(Double.self, forKey: .latestWatchWearEpoch)
@@ -369,6 +374,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
             || !workouts.isEmpty
             || !intradayHr5m.isEmpty
             || !healthKitNaps.isEmpty
+            || !helioDirectStress5m.isEmpty
     }
 
     /// Non-regressive HealthKit update: a partial observer firing (e.g. locked screen or incomplete watchOS flush)
@@ -466,16 +472,44 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         if let dia = incoming.diastolicBp { out.diastolicBp = dia }
 
         // Merge workouts preserving hydrated GPS routes/HR samples from previous fetches
+        // and skipping auto-detected `helio_ble_wk_` bouts that overlap an explicit Watch/Zepp/Live workout.
         if !incoming.workouts.isEmpty {
             let existingById = Dictionary(out.workouts.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-            var mergedWks: [EffortEventItem] = incoming.workouts.map { fresh in
+            let explicitExistingSpans: [ClosedRange<Int64>] = out.workouts.compactMap { wk in
+                guard !wk.id.hasPrefix("helio_ble_wk_"), let s = wk.startEpochSec else { return nil }
+                let dur = Int64(max(wk.totalDurationSec ?? (wk.durationMin * 60), 60))
+                return s...(s + dur)
+            }
+            var mergedWks: [EffortEventItem] = incoming.workouts.compactMap { fresh in
+                if fresh.id.hasPrefix("helio_ble_wk_"), let s = fresh.startEpochSec {
+                    let dur = Int64(max(fresh.totalDurationSec ?? (fresh.durationMin * 60), 60))
+                    let e = s + dur
+                    let overlapsExplicit = explicitExistingSpans.contains { span in
+                        let oStart = max(s, span.lowerBound)
+                        let oEnd = min(e, span.upperBound)
+                        return oEnd > oStart && Double(oEnd - oStart) >= Double(dur) * 0.35
+                    }
+                    if overlapsExplicit { return nil }
+                }
                 if let prev = existingById[fresh.id] {
                     return ImprovingStore.mergeWorkoutPreservingUserAnnotations(fresh: fresh, existing: prev)
                 }
                 return fresh
             }
-            let incomingIds = Set(incoming.workouts.map(\.id))
+            let incomingIds = Set(mergedWks.map(\.id))
             for prev in out.workouts where !incomingIds.contains(prev.id) && !allowExplicitClear {
+                if prev.id.hasPrefix("helio_ble_wk_"), let s = prev.startEpochSec {
+                    let dur = Int64(max(prev.totalDurationSec ?? (prev.durationMin * 60), 60))
+                    let e = s + dur
+                    let coveredByFreshExplicit = mergedWks.contains { wk in
+                        guard !wk.id.hasPrefix("helio_ble_wk_"), let ws = wk.startEpochSec else { return false }
+                        let wd = Int64(max(wk.totalDurationSec ?? (wk.durationMin * 60), 60))
+                        let oStart = max(s, ws)
+                        let oEnd = min(e, ws + wd)
+                        return oEnd > oStart && Double(oEnd - oStart) >= Double(dur) * 0.35
+                    }
+                    if coveredByFreshExplicit { continue }
+                }
                 mergedWks.append(prev)
             }
             out.workouts = mergedWks
@@ -517,6 +551,16 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
                 byBin[bin] = p
             }
             out.helioDirectNightHrv5m = byBin.keys.sorted().compactMap { byBin[$0] }
+        }
+        if !incoming.helioDirectStress5m.isEmpty {
+            var byBin = Dictionary(
+                out.helioDirectStress5m.map { ($0.minuteOfDay / 5, $0) },
+                uniquingKeysWith: { _, latest in latest }
+            )
+            for p in incoming.helioDirectStress5m {
+                byBin[p.minuteOfDay / 5] = p
+            }
+            out.helioDirectStress5m = byBin.keys.sorted().compactMap { byBin[$0] }
         }
         // Automatically splice persisted overnight BLE R-R RMSSD readings into `sleepSession.sleepHrvSamples`
         // once morning Zepp sleep arrives, upgrading sparse 2–4 point Zepp exports whenever BLE R-R is denser!

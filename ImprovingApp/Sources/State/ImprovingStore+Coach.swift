@@ -510,6 +510,8 @@ extension ImprovingStore {
                 "paquetes_rr_ble_recibidos": helioTelemetry.rrPacketsReceived,
                 "modo_directo_cifrado_activo": helioTelemetry.isChannelAuthenticated,
                 "tiene_auth_key_guardada": helioTelemetry.hasAuthKey,
+                "colocacion_helio": helioTelemetry.placementIsBicep ? "bíceps" : "muñeca",
+                "exportacion_apple_salud_activa": helioTelemetry.autoExportHealthKitEnabled,
                 "nota_vfc_zepp": helioTelemetry.isChannelAuthenticated
                     ? "Modo BLE directo cifrado (0xFEE0) activo: Improving descarga la curva completa de VFC RMSSD, fases de sueño, SpO₂, frecuencia respiratoria y temperatura directamente desde la Helio Strap."
                     : "Sin modo directo cifrado (Auth Key), la app oficial de Zepp solo exporta 2–4 muestras de VFC/noche a Apple Salud y el Empuje de FC BLE (0x2A37) solo transmite BPM sin R-R."

@@ -720,10 +720,30 @@ extension DualSensorFusionEngine {
                         daytimeLnHrvSigma: dayHrvBase.sigma
                     )
                     if !stress5m.isEmpty {
-                        d.stressSamples5m = stress5m
+                        // On Helio-only days without Watch/WHOOP daytime HRV, blend native on-chip PPG stress (type 19)
+                        // cleanly into each matching 5-min bin so autonomic load reflects Helio's direct PPG stress!
+                        let finalStress5m: [TimedBiometricPoint]
+                        if dayIsHelioPrimary && watchDayHrvTuples.isEmpty,
+                           let nativeHelioStress = watchRaw?.helioDirectStress5m,
+                           !nativeHelioStress.isEmpty {
+                            let nativeByBin = Dictionary(
+                                nativeHelioStress.map { ($0.minuteOfDay / 5, $0.value) },
+                                uniquingKeysWith: { _, latest in latest }
+                            )
+                            finalStress5m = stress5m.map { pt in
+                                if let ns = nativeByBin[pt.minuteOfDay / 5], (1.0...100.0).contains(ns) {
+                                    let blended = min(max((pt.value * 0.45 + ns * 0.55).rounded(), 1.0), 100.0)
+                                    return TimedBiometricPoint(minuteOfDay: pt.minuteOfDay, value: blended, epochSec: pt.epochSec, isWorkout: pt.isWorkout)
+                                }
+                                return pt
+                            }
+                        } else {
+                            finalStress5m = stress5m
+                        }
+                        d.stressSamples5m = finalStress5m
                         d.stressSourceLabel = hkDeviceLabel
                         d.stressScore = WhoopPhysiologyEngine.computeAwakeDailyStressScore(
-                            stressSamples5m: stress5m,
+                            stressSamples5m: finalStress5m,
                             sleepStartEpoch: d.sleepSession?.startEpochSec,
                             sleepEndEpoch: d.sleepSession?.endEpochSec
                         )
@@ -756,6 +776,16 @@ extension DualSensorFusionEngine {
                         }
                         d.hrZoneMinutes = merged5
                     }
+                } else if dayIsHelioPrimary,
+                          let nativeHelioStress = watchRaw?.helioDirectStress5m,
+                          !nativeHelioStress.isEmpty {
+                    d.stressSamples5m = nativeHelioStress
+                    d.stressSourceLabel = "Amazfit Helio Strap"
+                    d.stressScore = WhoopPhysiologyEngine.computeAwakeDailyStressScore(
+                        stressSamples5m: nativeHelioStress,
+                        sleepStartEpoch: d.sleepSession?.startEpochSec,
+                        sleepEndEpoch: d.sleepSession?.endEpochSec
+                    )
                 }
                 let effectiveHrvSrc = d.hrvSourceDeviceLabel ?? hkDeviceLabel
                 let effectiveRhrSrc = (hkSleepDeviceLabel.uppercased().contains("HELIO") || hkSleepDeviceLabel.uppercased().contains("AMAZFIT"))
@@ -791,9 +821,9 @@ extension DualSensorFusionEngine {
                 d.workouts.removeAll { config.deletedWorkoutIds.contains($0.id) }
             }
             if !dayExclusions.isEmpty {
-                // Prevent auto-detected WHOOP workouts from resurrecting a deleted workout's time window
+                // Prevent auto-detected WHOOP / Helio workouts from resurrecting a deleted workout's time window
                 d.workouts.removeAll { wk in
-                    guard wk.id.hasPrefix("wh_ble_wk_") || wk.id.hasPrefix("whoop_ble_"),
+                    guard wk.id.hasPrefix("wh_ble_wk_") || wk.id.hasPrefix("whoop_ble_") || wk.id.hasPrefix("helio_ble_wk_"),
                           let ws = wk.startEpochSec else { return false }
                     let we = ws + Int64(max(wk.totalDurationSec ?? (wk.durationMin * 60), 60))
                     return activeExcludedSpans.contains { span in

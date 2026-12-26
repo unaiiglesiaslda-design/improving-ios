@@ -87,7 +87,7 @@
 	<key>NSHealthShareUsageDescription</key>
 	<string>Improving lee tu sueño, variabilidad cardíaca (VFC y serie latido a latido), pulso en reposo, frecuencia respiratoria, SpO2, temperatura de muñeca, entrenamientos, rutas GPS y métricas de actividad de Apple Salud.</string>
 	<key>NSHealthUpdateUsageDescription</key>
-	<string>Improving solicita permiso opcional de escritura en Apple Salud únicamente si decides guardar sesiones registradas manualmente.</string>
+	<string>Improving solicita permiso opcional de escritura en Apple Salud únicamente si activas la exportación deduplicada de tu Amazfit Helio Strap o guardas entrenamientos registrados manualmente.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Improving usa la fototeca cuando eliges una foto para tu perfil o analizas una comida con IA.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

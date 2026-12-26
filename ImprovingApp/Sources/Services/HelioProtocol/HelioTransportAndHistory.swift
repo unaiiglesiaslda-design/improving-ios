@@ -1135,15 +1135,20 @@ struct HelioDirectSyncBundle: Sendable {
 
     var totalRecords: Int {
         sleepResults.count + hrvRmssd.count + hrvSdnn.count + restingHr.count
-            + spo2.count + breathRate.count + skinTemp.count + activity.count + todayExt.count
+            + spo2.count + breathRate.count + skinTemp.count + activity.count + todayExt.count + stress.count
     }
 }
 
 enum HelioHistoryDayAggregator {
     /// Converts a raw direct BLE `HelioDirectSyncBundle` into clean per-day `WatchRawDaySnapshot` patches
     /// ready to merge non-regressively into `ImprovingStore.watchRawByDate` and flow through `DualSensorFusionEngine`.
+    /// Populates full sleep continuity, nocturnal HR Dip, nocturnal HR recovery slope/nadir, 24h native stress (Type 19),
+    /// historical Keytel active calories fallback, and auto-detected Helio workouts with Karvonen zones + peak-anchored HRR!
     static func buildWatchRawSnapshots(
         from bundle: HelioDirectSyncBundle,
+        profile: UserPhysiologyProfile = UserPhysiologyProfile(),
+        placementIsBicep: Bool = false,
+        autoWorkoutDetectionEnabled: Bool = true,
         timeZone: TimeZone = .current,
         nowEpoch: Double = Date().timeIntervalSince1970
     ) -> [String: WatchRawDaySnapshot] {
@@ -1169,20 +1174,25 @@ enum HelioHistoryDayAggregator {
         let allBreath = bundle.breathRate.sorted { $0.timestamp < $1.timestamp }
         let allTemp = bundle.skinTemp.sorted { $0.timestamp < $1.timestamp }
         let allAct = bundle.activity.sorted { $0.timestamp < $1.timestamp }
+        let allStress = bundle.stress.sorted { $0.timestamp < $1.timestamp }
 
-        // Group daytime activity, steps, active kcal, and RHR by local calendar ISO day
+        // Group daytime activity, steps, active kcal, native stress, and RHR by local calendar ISO day
         var hrByDayBin5m: [String: [Int: [Double]]] = [:]
         var hrEpochByDayBin5m: [String: [Int: Int64]] = [:]
         var stepsByDayBin5m: [String: [Int: Int]] = [:]
         var stepsTotalByDay: [String: Int] = [:]
         var kcalByDayBin5m: [String: [Int: Double]] = [:]
         var kcalTotalByDay: [String: Int] = [:]
+        var stressByDayBin5m: [String: [Int: [Double]]] = [:]
+        var stressEpochByDayBin5m: [String: [Int: Int64]] = [:]
         var rhrByDay: [String: [Double]] = [:]
+        var actByDay: [String: [HelioActivityRecord]] = [:]
         var allDayIsos: Set<String> = []
 
         for act in allAct {
             let iso = isoFor(act.timestamp)
             allDayIsos.insert(iso)
+            actByDay[iso, default: []].append(act)
             let mod = minuteOfDayFor(act.timestamp)
             let bin = min(max(mod / 5, 0), 287)
             if let hr = act.heartRate {
@@ -1203,6 +1213,14 @@ enum HelioHistoryDayAggregator {
                 kcalByDayBin5m[iso, default: [:]][bin, default: 0.0] += Double(ext.calories)
                 kcalTotalByDay[iso, default: 0] += ext.calories
             }
+        }
+        for st in allStress {
+            let iso = isoFor(st.timestamp)
+            allDayIsos.insert(iso)
+            let mod = minuteOfDayFor(st.timestamp)
+            let bin = min(max(mod / 5, 0), 287)
+            stressByDayBin5m[iso, default: [:]][bin, default: []].append(Double(st.stress))
+            stressEpochByDayBin5m[iso, default: [:]][bin] = st.timestamp
         }
         for r in bundle.restingHr {
             let iso = isoFor(r.timestamp)
@@ -1228,6 +1246,9 @@ enum HelioHistoryDayAggregator {
         for s in allSpo2 { allDayIsos.insert(isoFor(s.timestamp)) }
         for b in allBreath { allDayIsos.insert(isoFor(b.timestamp)) }
 
+        let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: profile)
+        let maxHr = Double(max(norms.maxHrBpm, 150))
+
         var result: [String: WatchRawDaySnapshot] = [:]
 
         for iso in allDayIsos.sorted() {
@@ -1238,7 +1259,7 @@ enum HelioHistoryDayAggregator {
             )
             snap.latestHelioHealthKitEpoch = nowEpoch
 
-            // 1. Sleep Session + Overnight Vitals (HR, dense HRV RMSSD, SpO2, Resp, Skin Temp, Naps)
+            // 1. Sleep Session + Overnight Vitals (HR, dense HRV RMSSD, SpO2, Resp, Skin Temp, Continuity, HR Dip, Recovery Slope, Naps)
             var sleepSpan: ClosedRange<Int64>? = nil
             if let sl = sleepByDay[iso] {
                 let sEp = sl.resolveEpoch(rawMinutes: sl.mainSleepStartMin, timeZone: timeZone)
@@ -1362,6 +1383,34 @@ enum HelioHistoryDayAggregator {
                         return (0...180).contains(diff) ? diff : nil
                     }()
                     let effPct = inBedMin > 0 ? min(max(Int((Double(totalAsleep) / Double(inBedMin) * 100.0).rounded()), 1), 100) : nil
+                    let continuityPct: Int? = mappedStages.isEmpty
+                        ? nil
+                        : WhoopPhysiologyEngine.computeSleepContinuity(
+                            stages: mappedStages,
+                            awakeMinutes: sl.wakeMinutes
+                        ).continuityPct
+
+                    // Honest HR Dip % against same-day awake daytime Helio HR (strictly outside sleep ±30 min)
+                    let hrDipPct: Double? = {
+                        guard let sleepHr = snap.sleepingMeanHrBpm, sleepHr > 25.0 else { return nil }
+                        let awakeHrs: [Double] = (actByDay[iso] ?? []).compactMap { act in
+                            guard act.timestamp > eEp + 1800 || act.timestamp < sEp - 1800,
+                                  let h = act.heartRate, (42...135).contains(h) else { return nil }
+                            return Double(h)
+                        }
+                        guard awakeHrs.count >= 12,
+                              let dayHr = WhoopPhysiologyEngine.robustMedian(awakeHrs),
+                              dayHr > 35.0 else { return nil }
+                        return AppleHealthExportImporter.round1(max(-10.0, min(40.0, (dayHr - sleepHr) / dayHr * 100.0)))
+                    }()
+
+                    // Nocturnal HR recovery slope & nadir timing (matches Apple Watch & WHOOP sleep detail!)
+                    let slopeRes = WhoopPhysiologyEngine.computeNocturnalRecoverySlope(
+                        hrSamples: nightHrPts,
+                        sleepStartEpoch: sEp,
+                        sleepEndEpoch: eEp,
+                        calendar: cal
+                    )
 
                     let sDate = Date(timeIntervalSince1970: TimeInterval(sEp))
                     let sc = cal.dateComponents([.day, .month, .year, .hour, .minute], from: sDate)
@@ -1382,11 +1431,15 @@ enum HelioHistoryDayAggregator {
                         deepSeconds: sl.deepMinutes * 60,
                         latencyMinutes: latencyMin,
                         efficiencyPct: effPct,
+                        hrDipPct: hrDipPct,
+                        continuityPct: continuityPct,
                         stages: mappedStages,
                         sleepHrSamples: nightHrPts,
                         sleepHrvSamples: chosenHrvPts,
                         sleepRespSamples: nightRespPts,
                         sleepSpo2Samples: nightSpo2Pts,
+                        recoverySlopeBpmPerHour: slopeRes?.slopeBpmPerHour,
+                        nadirMinuteOfDay: slopeRes?.nadirMinuteOfDay,
                         sleepHrSourceLabel: !nightHrPts.isEmpty ? "Amazfit Helio Strap" : nil,
                         sleepHrvSourceLabel: !chosenHrvPts.isEmpty ? "Amazfit Helio Strap" : nil,
                         sleepRespSourceLabel: !nightRespPts.isEmpty ? "Amazfit Helio Strap" : nil,
@@ -1419,8 +1472,9 @@ enum HelioHistoryDayAggregator {
                 let p10 = sorted[max(0, Int(Double(sorted.count) * 0.10))]
                 snap.restingHrBpm = (p10 * 10.0).rounded() / 10.0
             }
+            let rhrRef = min(max(snap.restingHrBpm ?? norms.restingHrExpected, 38.0), 90.0)
 
-            // 3. Compact 5-minute intraday HR, steps, and active kcal
+            // 3. Compact 5-minute intraday HR, native Stress (type 19), steps, and active kcal (with historical Keytel fallback!)
             if let dayBins = hrByDayBin5m[iso], !dayBins.isEmpty {
                 snap.intradayHr5m = dayBins.keys.sorted().compactMap { bin in
                     guard let vals = dayBins[bin], !vals.isEmpty else { return nil }
@@ -1432,20 +1486,82 @@ enum HelioHistoryDayAggregator {
                     )
                 }
             }
+            if let sBins = stressByDayBin5m[iso], !sBins.isEmpty {
+                snap.helioDirectStress5m = sBins.keys.sorted().compactMap { bin in
+                    guard let vals = sBins[bin], !vals.isEmpty else { return nil }
+                    let mean = vals.reduce(0, +) / Double(vals.count)
+                    return TimedBiometricPoint(
+                        minuteOfDay: bin * 5,
+                        value: min(max(mean.rounded(), 1.0), 100.0),
+                        epochSec: stressEpochByDayBin5m[iso]?[bin]
+                    )
+                }
+            }
             if let sBins = stepsByDayBin5m[iso], !sBins.isEmpty {
                 snap.stepBuckets5m = sBins
             }
             if let stTotal = stepsTotalByDay[iso], stTotal > 0 {
                 snap.stepsCount = stTotal
             }
-            if let kBins = kcalByDayBin5m[iso], !kBins.isEmpty {
+            if let kBins = kcalByDayBin5m[iso], !kBins.isEmpty, (kcalTotalByDay[iso] ?? 0) > 0 {
                 snap.activeKcalBuckets5m = kBins
-            }
-            if let kTotal = kcalTotalByDay[iso], kTotal > 0 {
-                snap.activeKcal = kTotal
+                snap.activeKcal = kcalTotalByDay[iso]
+            } else if let dayActs = actByDay[iso], !dayActs.isEmpty {
+                // Historical days (beyond Type 88 todayActivityExtended): derive honest net active kcal from 1-min HR + movement
+                var estBins: [Int: Double] = [:]
+                var estTotal = 0.0
+                let restKcalPerMin = Double(DualSensorFusionEngine.estimateKeytelKcal(avgHr: rhrRef + 8.0, durationMin: 10.0, profile: profile)) / 10.0
+                for act in dayActs {
+                    if let sp = sleepSpan, sp.contains(act.timestamp) { continue }
+                    let hasMove = act.steps >= 5 || act.intensity >= 18
+                    guard let hr = act.heartRate else {
+                        if act.steps >= 15 {
+                            let stepKc = Double(act.steps) * 0.038
+                            let bin = min(max(minuteOfDayFor(act.timestamp) / 5, 0), 287)
+                            estBins[bin, default: 0.0] += stepKc
+                            estTotal += stepKc
+                        }
+                        continue
+                    }
+                    let hrD = Double(hr)
+                    guard hasMove || hrD >= rhrRef + 26.0 else { continue }
+                    let grossPerMin = Double(DualSensorFusionEngine.estimateKeytelKcal(avgHr: hrD, durationMin: 10.0, profile: profile)) / 10.0
+                    let scale = hasMove ? 0.90 : 0.35
+                    let netMin = max(0.0, (grossPerMin - restKcalPerMin) * scale)
+                    if netMin > 0.05 {
+                        let bin = min(max(minuteOfDayFor(act.timestamp) / 5, 0), 287)
+                        estBins[bin, default: 0.0] += netMin
+                        estTotal += netMin
+                    }
+                }
+                if estTotal >= 15.0 {
+                    snap.activeKcalBuckets5m = estBins.mapValues { ($0 * 10.0).rounded() / 10.0 }
+                    snap.activeKcal = Int(estTotal.rounded())
+                }
             }
 
-            // 4. Awake daytime HRV samples strictly outside sleep
+            // 4. Auto-detected Helio Workouts from 1-min activity stream (strictly outside sleep, with sedentary guard & peak-anchored HRR!)
+            if autoWorkoutDetectionEnabled, let dayActs = actByDay[iso], dayActs.count >= 12 {
+                let autoWks = detectAutoWorkouts(
+                    iso: iso,
+                    dayActivities: dayActs,
+                    allActivities: allAct,
+                    sleepSpan: sleepSpan,
+                    rhrRef: rhrRef,
+                    maxHr: maxHr,
+                    profile: profile,
+                    placementIsBicep: placementIsBicep,
+                    calendar: cal
+                )
+                if !autoWks.isEmpty {
+                    snap.workouts = autoWks
+                    if let bestHrr = autoWks.compactMap(\.hrRecovery1MinBpm).max() {
+                        snap.hrRecoveryBpm = bestHrr
+                    }
+                }
+            }
+
+            // 5. Awake daytime HRV samples strictly outside sleep
             let dayAwakeHrv: [TimedBiometricPoint] = allHrvRmssd.compactMap { h in
                 guard isoFor(h.timestamp) == iso else { return nil }
                 if let sp = sleepSpan, sp.contains(h.timestamp) { return nil }
@@ -1465,5 +1581,187 @@ enum HelioHistoryDayAggregator {
         }
 
         return result
+    }
+
+    /// Detects genuine physical workouts (`>= 12 min` sustained elevated HR with movement confirmation)
+    /// from Amazfit Helio Strap's 1-minute `activity` stream, computing 6 Karvonen zones, sex-calibrated
+    /// Banister Strain, Keytel kcal, and peak-anchored Heart Rate Recovery (HRR).
+    static func detectAutoWorkouts(
+        iso: String,
+        dayActivities: [HelioActivityRecord],
+        allActivities: [HelioActivityRecord],
+        sleepSpan: ClosedRange<Int64>?,
+        rhrRef: Double,
+        maxHr: Double,
+        profile: UserPhysiologyProfile,
+        placementIsBicep: Bool,
+        calendar: Calendar
+    ) -> [EffortEventItem] {
+        let sorted = dayActivities
+            .filter { act in
+                if let sp = sleepSpan, sp.contains(act.timestamp) { return false }
+                return act.heartRate != nil
+            }
+            .sorted { $0.timestamp < $1.timestamp }
+        guard sorted.count >= 12 else { return [] }
+
+        let hrrReserve = max(maxHr - rhrRef, 45.0)
+        let hrEnterThr = max(rhrRef + 0.44 * hrrReserve, 105.0)
+        let hrStayThr = max(rhrRef + 0.34 * hrrReserve, 96.0)
+
+        var bouts: [[HelioActivityRecord]] = []
+        var cur: [HelioActivityRecord] = []
+        var lowGapMinutes = 0
+
+        for act in sorted {
+            let hr = Double(act.heartRate ?? 0)
+            let isGapTooLong = cur.last.map { (act.timestamp - $0.timestamp) > 240 } ?? false
+            if isGapTooLong {
+                if cur.count >= 12 { bouts.append(cur) }
+                cur = []
+                lowGapMinutes = 0
+            }
+            if cur.isEmpty {
+                if hr >= hrEnterThr {
+                    cur.append(act)
+                    lowGapMinutes = 0
+                }
+            } else {
+                if hr >= hrStayThr {
+                    cur.append(act)
+                    lowGapMinutes = 0
+                } else {
+                    lowGapMinutes += 1
+                    if lowGapMinutes <= 3 {
+                        cur.append(act)
+                    } else {
+                        // Trim trailing cool-down minutes before closing bout
+                        while let last = cur.last, Double(last.heartRate ?? 0) < hrStayThr {
+                            cur.removeLast()
+                        }
+                        if cur.count >= 12 { bouts.append(cur) }
+                        cur = []
+                        lowGapMinutes = 0
+                    }
+                }
+            }
+        }
+        while let last = cur.last, Double(last.heartRate ?? 0) < hrStayThr {
+            cur.removeLast()
+        }
+        if cur.count >= 12 { bouts.append(cur) }
+        guard !bouts.isEmpty else { return [] }
+
+        var detected: [EffortEventItem] = []
+        for bout in bouts {
+            guard let first = bout.first, let last = bout.last else { continue }
+            let startEp = first.timestamp
+            let endEp = last.timestamp + 60
+            let durMin = max(Int(((endEp - startEp) / 60)), bout.count)
+            guard durMin >= 12 else { continue }
+
+            let hrs = bout.compactMap { $0.heartRate.map(Double.init) }
+            guard hrs.count >= 10 else { continue }
+            let meanHr = hrs.reduce(0.0, +) / Double(hrs.count)
+            let minHr = Int((hrs.min() ?? meanHr).rounded())
+            let maxHrBout = Int((hrs.max() ?? meanHr).rounded())
+            let totalSteps = bout.reduce(0) { $0 + Int($1.steps) }
+            let activeIntensityMins = bout.filter { $0.intensity >= 20 || $0.steps >= 10 }.count
+            let highCardioMins = hrs.filter { $0 >= rhrRef + 0.58 * hrrReserve }.count
+
+            // Sedentary anti-false-positive guard (protects against desk stress / caffeine spike without movement)
+            let minStepsGuard = placementIsBicep ? 20 : 45
+            let isUnmistakableStationaryCardio = (highCardioMins >= 8 && maxHrBout >= Int((rhrRef + 0.65 * hrrReserve).rounded()))
+            if totalSteps < minStepsGuard && activeIntensityMins < 6 && !isUnmistakableStationaryCardio {
+                continue
+            }
+
+            var zoneSec6 = [0, 0, 0, 0, 0, 0]
+            var hrPts: [TimedBiometricPoint] = []
+            hrPts.reserveCapacity(bout.count)
+            for act in bout {
+                guard let h = act.heartRate else { continue }
+                let z = DualSensorFusionEngine.karvonenZoneIndex(bpm: Double(h), rhrRef: rhrRef, maxHr: maxHr)
+                zoneSec6[min(max(z, 0), 5)] += 60
+                let comps = calendar.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(act.timestamp)))
+                let mod = ((comps.hour ?? 0) * 60 + (comps.minute ?? 0)) % 1440
+                hrPts.append(TimedBiometricPoint(minuteOfDay: mod, value: Double(h), epochSec: act.timestamp))
+            }
+            let zoneMin6 = zoneSec6.map { Int((Double($0) / 60.0).rounded()) }
+
+            // Gather post-bout 1-min HR samples (up to 6 min after end) for peak-anchored HRR
+            let postPts: [TimedBiometricPoint] = allActivities.compactMap { act in
+                guard act.timestamp > last.timestamp, act.timestamp <= endEp + 360,
+                      let h = act.heartRate else { return nil }
+                let comps = calendar.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(act.timestamp)))
+                let mod = ((comps.hour ?? 0) * 60 + (comps.minute ?? 0)) % 1440
+                return TimedBiometricPoint(minuteOfDay: mod, value: Double(h), epochSec: act.timestamp)
+            }
+            let peakHrr = WhoopPhysiologyEngine.computePeakAnchoredHeartRateRecovery(
+                workoutHrSamples: hrPts,
+                postWorkoutHrSamples: postPts,
+                workoutEndEpochSec: endEp,
+                rhrBpm: rhrRef,
+                maxHrBpm: maxHr
+            )
+
+            let estKcal = DualSensorFusionEngine.estimateKeytelKcal(avgHr: meanHr, durationMin: Double(durMin), profile: profile)
+            let ws = WhoopPhysiologyEngine.computeWorkoutStrain(
+                durationMin: durMin,
+                kcal: estKcal,
+                avgHrBpm: Int(meanHr.rounded()),
+                rhrBpm: rhrRef,
+                maxHrBpm: maxHr,
+                banisterB: profile.sex.banisterB,
+                hrSamples: hrPts,
+                hrZoneSeconds6: zoneSec6
+            )
+
+            // Classify workout discipline cleanly from cadence & HR profile
+            let stepsPerMin = Double(totalSteps) / Double(max(durMin, 1))
+            let (title, category): (String, String) = {
+                if !placementIsBicep && stepsPerMin >= 112.0 {
+                    return ("Carrera (Helio)", "Cardio")
+                }
+                if !placementIsBicep && stepsPerMin >= 70.0 && meanHr < rhrRef + 0.62 * hrrReserve {
+                    return ("Caminata rápida (Helio)", "Cardio")
+                }
+                if stepsPerMin < 28.0 && highCardioMins < durMin / 2 {
+                    return ("Fuerza / Funcional (Helio)", "Fuerza")
+                }
+                return ("Entreno Cardio (Helio)", "Cardio")
+            }()
+
+            let sLbl = AppFormatters.hhmmString(from: Date(timeIntervalSince1970: TimeInterval(startEp)), calendar: calendar)
+            let eLbl = AppFormatters.hhmmString(from: Date(timeIntervalSince1970: TimeInterval(endEp)), calendar: calendar)
+            let item = EffortEventItem(
+                id: "helio_ble_wk_\(iso)_\(startEp)",
+                title: title,
+                timeRange: "\(sLbl) – \(eLbl)",
+                durationMin: durMin,
+                avgHrBpm: Int(meanHr.rounded()),
+                strainScore: ws.strain21,
+                strainPct: ws.strainPct,
+                categoryLabel: category,
+                kcal: estKcal,
+                dateIso: iso,
+                startEpochSec: startEp,
+                hrZoneMinutes6: zoneMin6,
+                hrRecovery1MinBpm: peakHrr?.hrr1MinBpm,
+                activeDurationSec: durMin * 60,
+                totalDurationSec: durMin * 60,
+                minHrBpm: minHr,
+                maxHrBpm: maxHrBout,
+                sourceName: "Amazfit Helio Strap",
+                hrZoneSeconds6: zoneSec6,
+                hrSamples: hrPts,
+                hrRecovery2MinBpm: peakHrr?.hrr2MinBpm,
+                hrRecoveryPeakHrBpm: peakHrr?.peakHrBpm,
+                hrRecoveryAfter1MinBpm: peakHrr?.hrAt1MinBpm,
+                hrRecoveryPeakEpochSec: peakHrr?.peakEpochSec
+            )
+            detected.append(item)
+        }
+        return detected
     }
 }

@@ -795,6 +795,8 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         useCustomChime: Bool = true
     ) async {
         let center = UNUserNotificationCenter.current()
+        // Cancel today's fail-safe backup once the live light-sleep wake already fired
+        center.removePendingNotificationRequests(withIdentifiers: ["com.improving.notif.helio.failsafe"])
         let settings = await center.notificationSettings()
         let allowed = settings.authorizationStatus == .authorized
             || settings.authorizationStatus == .provisional
@@ -883,5 +885,42 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         } catch {
             return "Error al enviar prueba: \(error.localizedDescription)"
         }
+    }
+
+    /// Schedules (or cancels) a deterministic iOS Time-Sensitive backup deadline alarm for Amazfit Helio Strap
+    /// so even if BLE disconnects or iOS suspends background tasks overnight, the wake deadline ALWAYS fires.
+    func scheduleHelioFailSafeDeadlineAlarm(
+        hour: Int,
+        minute: Int,
+        enabled: Bool,
+        useCustomChime: Bool = true
+    ) async {
+        let center = UNUserNotificationCenter.current()
+        let id = "com.improving.notif.helio.failsafe"
+        center.removePendingNotificationRequests(withIdentifiers: [id])
+        guard enabled else { return }
+        let settings = await center.notificationSettings()
+        let allowed = settings.authorizationStatus == .authorized
+            || settings.authorizationStatus == .provisional
+            || settings.authorizationStatus == .ephemeral
+        guard allowed else { return }
+
+        var comps = DateComponents()
+        comps.hour = min(max(hour, 0), 23)
+        comps.minute = min(max(minute, 0), 59)
+        let hhmm = String(format: "%02d:%02d", comps.hour ?? 7, comps.minute ?? 0)
+
+        let content = UNMutableNotificationContent()
+        content.title = "⏰ Hora límite de despertar · Helio Strap"
+        content.body = "Respaldo de alarma inteligente (\(hhmm)). Toca para abrir Improving y ver tu recuperación."
+        content.sound = useCustomChime
+            ? UNNotificationSound(named: UNNotificationSoundName("smart_wake_chime.wav"))
+            : .default
+        content.interruptionLevel = .timeSensitive
+        content.userInfo = ["route": "sleep"]
+
+        let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
+        let req = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
+        try? await center.add(req)
     }
 }

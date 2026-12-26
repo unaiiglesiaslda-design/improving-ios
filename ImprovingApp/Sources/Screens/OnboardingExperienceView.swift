@@ -607,8 +607,8 @@ private struct SensorsAndPrivacyStepView: View {
                         icon: "wave.3.right.circle.fill",
                         tint: BevelColors.periwinkleStart,
                         softBg: BevelColors.indigoSoftBg,
-                        title: "WHOOP 4.0 / 5.0 y Helio Strap BLE",
-                        subtitle: "Enlaza tu pulsera por Bluetooth directo desde la pestaña Dispositivos y Ajustes.",
+                        title: "WHOOP 4.0 / 5.0 y Amazfit Helio Strap",
+                        subtitle: "Conexión BLE directa en 1 paso (VFC nocturna completa, sueño, SpO₂ y exportación opcional a Apple Salud).",
                         badge: "En Ajustes",
                         active: false,
                         action: onContinue
