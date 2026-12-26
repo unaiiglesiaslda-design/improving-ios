@@ -892,8 +892,8 @@ extension ImprovingStore {
                     snap.sleep != nil
                         || snap.hrv.sampleCount > 0
                         || snap.heartRate.restingHR > 0
-                        || snap.steps > 0
-                        || snap.activeCalories > 0
+                        || (snap.steps ?? 0) > 0
+                        || (snap.activeCalories ?? 0) > 0
                         || !snap.workouts.isEmpty
                         || !snap.intradayHrSamples.isEmpty
                         || snap.vitals.meanSpO2 != nil
@@ -928,8 +928,8 @@ extension ImprovingStore {
             snap.sleep != nil
                 || snap.hrv.sampleCount > 0
                 || snap.heartRate.restingHR > 0
-                || snap.steps > 0
-                || snap.activeCalories > 0
+                || (snap.steps ?? 0) > 0
+                || (snap.activeCalories ?? 0) > 0
                 || !snap.workouts.isEmpty
                 || !snap.intradayHrSamples.isEmpty
                 || snap.vitals.meanSpO2 != nil

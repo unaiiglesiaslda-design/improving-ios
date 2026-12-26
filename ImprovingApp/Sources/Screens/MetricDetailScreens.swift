@@ -978,6 +978,7 @@ private struct OvernightContinuousHrvCard: View {
                                 .foregroundColor(BevelColors.textPrimary)
                         }
                     }
+                    .padding(.top, 2)
 
                     if isHelio && pts.count <= 4 {
                         HStack(alignment: .top, spacing: 7) {
@@ -993,7 +994,6 @@ private struct OvernightContinuousHrvCard: View {
                         .padding(9)
                         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(BevelColors.cardSubtle))
                     }
-                    .padding(.top, 2)
                 }
             }
             .padding(14)

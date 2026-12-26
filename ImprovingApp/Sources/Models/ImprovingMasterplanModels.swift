@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import AppleWatchReader
 
 // MARK: - M1: Multi-Sensor Automatic Nap Detection Models
 
