@@ -81,11 +81,11 @@ enum SettingsSearchCatalog {
         SettingsSearchItem(
             id: "sensor_helio",
             title: "Amazfit Helio Strap",
-            subtitle: "FC/R-R BLE en vivo, alarma inteligente, biofeedback y VFC RMSSD",
+            subtitle: "Modo directo cifrado (Auth Key), VFC completa, sueño, alarma y BLE",
             sectionLabel: "Dispositivos y Fuentes",
             icon: "bolt.heart.fill",
             iconHex: 0x38BDF8,
-            keywords: ["helio", "amazfit", "strap", "zepp", "ble", "fc", "frecuencia cardiaca", "alarma", "vibracion", "ancs", "bateria", "rr", "vfc", "rmssd", "biofeedback", "dlmo"],
+            keywords: ["helio", "amazfit", "strap", "zepp", "a2445", "ble", "auth key", "authkey", "clave", "vfc completa", "fc", "frecuencia cardiaca", "alarma", "vibracion", "ancs", "bateria", "rr", "vfc", "rmssd", "biofeedback", "dlmo"],
             route: .settingsHelio
         ),
         SettingsSearchItem(

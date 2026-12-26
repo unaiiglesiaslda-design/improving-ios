@@ -985,7 +985,7 @@ private struct OvernightContinuousHrvCard: View {
                                 .font(.system(size: 11.5))
                                 .foregroundColor(BevelColors.skyBlue)
                                 .padding(.top, 1)
-                            Text("La app oficial de Zepp solo exporta 2–4 muestras de VFC/noche a Apple Salud (límite propio de Zepp, no de Improving). Si sincronizas la curva completa a Apple Salud con un puente como ZeppSync o LeibFit, Improving la detecta automáticamente.")
+                            Text("La app oficial de Zepp solo exporta 2–4 muestras de VFC/noche a Apple Salud. Activa el «Modo directo completo (Auth Key)» en Ajustes → Amazfit Helio Strap para descargar toda la curva nocturna de VFC directamente desde la pulsera por BLE.")
                                 .font(ImprovingFont.caption(10.5))
                                 .foregroundColor(BevelColors.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)

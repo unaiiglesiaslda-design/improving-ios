@@ -350,12 +350,15 @@ extension DualSensorFusionEngine {
                                 sess.sleepHrvSamples = sliced
                                 sess.sleepHrvSourceLabel = "Amazfit Helio Strap"
                                 let rounded = (agg * 10.0).rounded() / 10.0
+                                let directLabel = (wr.hrvMethodLabel?.contains("Histórico directo") == true)
+                                    ? "RMSSD · Helio BLE (Histórico directo)"
+                                    : "RMSSD · Helio BLE (R-R directo)"
                                 d.hrvMs = rounded
-                                d.hrvMethodLabel = "RMSSD · Helio BLE (R-R directo)"
+                                d.hrvMethodLabel = directLabel
                                 d.hrvSampleCount = sliced.count
                                 d.hrvSourceDeviceLabel = "Amazfit Helio Strap"
                                 d.watchBaselineHrvMs = rounded
-                                d.watchBaselineHrvLabel = "RMSSD · Helio BLE (R-R directo)"
+                                d.watchBaselineHrvLabel = directLabel
                                 d.watchBaselineHrvSampleCount = sliced.count
                             }
                         }

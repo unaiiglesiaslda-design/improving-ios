@@ -3068,6 +3068,55 @@ extension ImprovingStore {
             }
         }
 
+        helioBleReader.savedCursorsProvider = { [weak self] in
+            self?.loadHelioGdspCursors() ?? [:]
+        }
+
+        helioBleReader.onChannelAuthStateChanged = { [weak self] authed, errMsg in
+            guard let self else { return }
+            self.helioTelemetry.isChannelAuthenticated = authed
+            self.helioTelemetry.authErrorMessage = errMsg
+        }
+
+        helioBleReader.onDirectSyncStateChanged = { [weak self] syncing, statusText in
+            guard let self else { return }
+            self.helioTelemetry.isSyncingDirectHistory = syncing
+            self.helioTelemetry.directSyncStatusText = statusText
+        }
+
+        helioBleReader.onDirectBatteryChargingChanged = { [weak self] charging in
+            self?.helioTelemetry.directBatteryCharging = charging
+        }
+
+        helioBleReader.onDirectRealtimeSteps = { [weak self] totals in
+            guard let self, self.customPersistenceURL == nil else { return }
+            self.helioTelemetry.directRealtimeSteps = totals.steps
+            let todayIso = self.isoFormatter.string(from: Date())
+            var raw = self.watchRawByDate[todayIso] ?? WatchRawDaySnapshot(
+                dateIso: todayIso,
+                capturedAtEpoch: Date().timeIntervalSince1970,
+                primaryWearableSourceLabel: "Amazfit Helio Strap"
+            )
+            var changed = false
+            if totals.steps > (raw.stepsCount ?? 0) {
+                raw.stepsCount = totals.steps
+                changed = true
+            }
+            if let kc = totals.calories, kc > (raw.activeKcal ?? 0) {
+                raw.activeKcal = kc
+                changed = true
+            }
+            if changed {
+                raw.latestHelioHealthKitEpoch = Date().timeIntervalSince1970
+                self.watchRawByDate[todayIso] = raw
+                self.reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: false)
+            }
+        }
+
+        helioBleReader.onDirectHistoryBundleReady = { [weak self] bundle in
+            self?.ingestHelioDirectHistoryBundle(bundle)
+        }
+
         helioBleReader.onDisconnectReason = { [weak self] reason in
             if self?.helioTelemetry.lastDisconnectReason != reason {
                 self?.helioTelemetry.lastDisconnectReason = reason
@@ -3542,6 +3591,96 @@ extension ImprovingStore {
         if helioTelemetry.bleLogs.count > 40 {
             helioTelemetry.bleLogs.removeLast(helioTelemetry.bleLogs.count - 40)
         }
+    }
+
+    // MARK: - Direct Encrypted Helio Strap Sync (Zepp OS v2 Auth Key + GDSP 0x004B)
+
+    private static let helioGdspCursorsDefaultsKey = "improving_helio_gdsp_cursors_v1"
+
+    func loadHelioGdspCursors() -> [UInt8: Int64] {
+        guard customPersistenceURL == nil,
+              let raw = UserDefaults.standard.dictionary(forKey: Self.helioGdspCursorsDefaultsKey) as? [String: NSNumber] else {
+            return [:]
+        }
+        var out: [UInt8: Int64] = [:]
+        for (k, v) in raw {
+            if let code = UInt8(k) { out[code] = v.int64Value }
+        }
+        return out
+    }
+
+    func saveHelioGdspCursors(_ cursors: [UInt8: Int64]) {
+        guard customPersistenceURL == nil else { return }
+        var dict: [String: NSNumber] = [:]
+        for (k, v) in cursors {
+            dict[String(k)] = NSNumber(value: v)
+        }
+        UserDefaults.standard.set(dict, forKey: Self.helioGdspCursorsDefaultsKey)
+    }
+
+    /// Validates and stores the user's 32-hex Amazfit Helio Auth Key exclusively in the iOS Keychain,
+    /// then starts the encrypted `0xFEE0` direct history channel immediately if connected.
+    @discardableResult
+    func saveHelioAuthKey(_ rawHex: String) -> (ok: Bool, message: String) {
+        guard let keyData = HelioKeychainStore.parseHexAuthKey(rawHex) else {
+            return (false, "Clave inválida: introduce exactamente 32 caracteres hexadecimales (0-9, A-F).")
+        }
+        guard HelioKeychainStore.saveAuthKey(keyData) else {
+            return (false, "No se pudo guardar la clave en el Keychain de iOS.")
+        }
+        let masked = HelioKeychainStore.maskedFingerprint(for: keyData)
+        helioTelemetry.hasAuthKey = true
+        helioTelemetry.authKeyMasked = masked
+        helioTelemetry.authErrorMessage = nil
+        appendHelioBleLog("🔐 Auth Key (\(masked)) guardada en Keychain. Desactiva el Bluetooth de la app Zepp en Ajustes de iOS para sincronizar directo.")
+        helioBleReader.restartAuthenticatedSessionIfConnected()
+        return (true, "Auth Key guardada (\(masked)). Conectando canal directo cifrado…")
+    }
+
+    /// Removes the saved Auth Key from Keychain and returns cleanly to standard Zepp / Apple Health + Heart Rate Push mode.
+    func deleteHelioAuthKey() {
+        _ = HelioKeychainStore.deleteAuthKey()
+        UserDefaults.standard.removeObject(forKey: Self.helioGdspCursorsDefaultsKey)
+        helioTelemetry.hasAuthKey = false
+        helioTelemetry.authKeyMasked = nil
+        helioTelemetry.isChannelAuthenticated = false
+        helioTelemetry.isSyncingDirectHistory = false
+        helioTelemetry.directSyncStatusText = nil
+        helioTelemetry.authErrorMessage = nil
+        helioBleReader.stopAuthenticatedSession()
+    }
+
+    /// Triggers an on-demand GDSP history download (Sleep, dense HRV RMSSD/SDNN, SpO₂, Skin Temp, Resp, RHR, Activity).
+    func syncHelioDirectHistoryNow(fullResync: Bool = false) {
+        helioBleReader.triggerDirectHistorySync(fullResync: fullResync)
+    }
+
+    /// Merges a freshly downloaded `HelioDirectSyncBundle` into `watchRawByDate` and recomputes all biometric metrics.
+    func ingestHelioDirectHistoryBundle(_ bundle: HelioDirectSyncBundle) {
+        if !bundle.updatedCursorsByType.isEmpty {
+            saveHelioGdspCursors(bundle.updatedCursorsByType)
+        }
+        let nowEp = Date().timeIntervalSince1970
+        let snapshots = HelioHistoryDayAggregator.buildWatchRawSnapshots(from: bundle, nowEpoch: nowEp)
+        guard !snapshots.isEmpty else {
+            helioTelemetry.lastDirectSyncDate = Date()
+            return
+        }
+        for (iso, incoming) in snapshots {
+            watchRawByDate[iso] = WatchRawDaySnapshot.mergeNonRegressively(
+                existing: watchRawByDate[iso],
+                incoming: incoming,
+                allowExplicitClear: false
+            )
+        }
+        helioTelemetry.lastDirectSyncDate = Date()
+        if !hasImportedOrPairedRealData {
+            hasImportedOrPairedRealData = true
+            clearPreviewSeededArtifactsOnRealData()
+        }
+        reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: true)
+        pushWatchSnapshotNow(force: true)
+        appendHelioBleLog("✓ \(snapshots.count) días actualizados desde la memoria interna de Helio Strap.")
     }
 
 }

@@ -133,6 +133,15 @@ final class HelioLiveTelemetryState {
     var hrServiceMissing: Bool = false
     var isHrNotifying: Bool = false
     var supportsDirectBleAlert: Bool = false
+    var hasAuthKey: Bool = HelioKeychainStore.hasAuthKey
+    var authKeyMasked: String? = HelioKeychainStore.savedMaskedFingerprint
+    var isChannelAuthenticated: Bool = false
+    var isSyncingDirectHistory: Bool = false
+    var directSyncStatusText: String? = nil
+    var authErrorMessage: String? = nil
+    var lastDirectSyncDate: Date? = nil
+    var directBatteryCharging: Bool? = nil
+    var directRealtimeSteps: Int? = nil
     var bleLogs: [String] = [
         "Activa «Empuje de FC» (Heart Rate Push) en Zepp y pulsa Buscar para enlazar tu Amazfit Helio Strap."
     ]
@@ -156,6 +165,9 @@ final class HelioStrapBLEReader: NSObject {
     nonisolated static let heartRateMeasurementUUID  = CBUUID(string: "2A37")
     nonisolated static let huamiPrimaryServiceUUID   = CBUUID(string: "FEE0")
     nonisolated static let huamiSecondaryServiceUUID = CBUUID(string: "FEE1")
+    nonisolated static let huamiControl0016UUID      = CBUUID(string: "00000016-0000-3512-2118-0009AF100700")
+    nonisolated static let huamiData0017UUID         = CBUUID(string: "00000017-0000-3512-2118-0009AF100700")
+    nonisolated static let huamiActivityData0005UUID = CBUUID(string: "00000005-0000-3512-2118-0009AF100700")
     nonisolated static let batteryServiceUUID        = CBUUID(string: "180F")
     nonisolated static let batteryLevelUUID          = CBUUID(string: "2A19")
     nonisolated static let immediateAlertServiceUUID = CBUUID(string: "1802")
@@ -181,6 +193,16 @@ final class HelioStrapBLEReader: NSObject {
     private var pendingRestoredPeripheral: CBPeripheral?
     private var batteryCharacteristic: CBCharacteristic?
     private var immediateAlertCharacteristic: CBCharacteristic?
+    private var huamiControl0016Char: CBCharacteristic?
+    private var huamiData0017Char: CBCharacteristic?
+    private var huamiActivityData0005Char: CBCharacteristic?
+    private var channel0016Notifying: Bool = false
+    private var channel0017Notifying: Bool = false
+    private var channel0005Notifying: Bool = false
+    private var standardHrNotifying: Bool = false
+    private var channelSessionStarted: Bool = false
+    private var authRejectedUntilKeyChange: Bool = false
+    private let authSession = HelioAuthenticatedSession()
     private var peripheralsById: [UUID: CBPeripheral] = [:]
     private var discoveredNamesById: [UUID: String] = [:]
     private var reconnectTask: Task<Void, Never>?
@@ -210,6 +232,12 @@ final class HelioStrapBLEReader: NSObject {
     var onHrServiceMissing: ((Bool) -> Void)?
     var onHrNotifyingChanged: ((Bool) -> Void)?
     var onImmediateAlertSupportChanged: ((Bool) -> Void)?
+    var onChannelAuthStateChanged: ((Bool, String?) -> Void)?
+    var onDirectSyncStateChanged: ((Bool, String?) -> Void)?
+    var onDirectHistoryBundleReady: ((HelioDirectSyncBundle) -> Void)?
+    var onDirectRealtimeSteps: ((HelioStepTotals) -> Void)?
+    var onDirectBatteryChargingChanged: ((Bool?) -> Void)?
+    var savedCursorsProvider: (() -> [UInt8: Int64])?
     var onDisconnectReason: ((String?) -> Void)?
     var onLog: ((String) -> Void)?
 
@@ -237,6 +265,7 @@ final class HelioStrapBLEReader: NSObject {
         let storedName = UserDefaults.standard.string(forKey: Self.savedNameKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         self.savedDeviceName = storedName.isEmpty ? "Amazfit Helio Strap" : storedName
         super.init()
+        configureAuthSessionCallbacks()
 
         if startCentralManager {
             let options: [String: Any] = [
@@ -397,6 +426,8 @@ final class HelioStrapBLEReader: NSObject {
         activePeripheral = nil
         batteryCharacteristic = nil
         immediateAlertCharacteristic = nil
+        standardHrNotifying = false
+        resetAuthenticatedChannelState(keepCharacteristics: false)
         lastHrReceivedAt = .distantPast
         staleHrNotified = false
         onHrServiceMissing?(false)
@@ -445,6 +476,12 @@ final class HelioStrapBLEReader: NSObject {
             if isConnected {
                 refreshBatteryIfAvailable()
                 startBatteryRefreshLoop()
+                if authSession.isAuthenticated {
+                    let stale = authSession.lastDirectSyncDate.map { Date().timeIntervalSince($0) >= 900 } ?? true
+                    if stale {
+                        triggerDirectHistorySync(fullResync: false)
+                    }
+                }
             } else if hasSavedStrap && !userInitiatedDisconnect {
                 reconnectAttempt = 0
                 connectToSavedStrapIfAvailable(allowFallbackScan: true)
@@ -452,15 +489,142 @@ final class HelioStrapBLEReader: NSObject {
         }
     }
 
+    /// Re-runs or starts the encrypted `0xFEE0` channel session right after the user saves a new Auth Key.
+    func restartAuthenticatedSessionIfConnected() {
+        authRejectedUntilKeyChange = false
+        guard let p = activePeripheral, p.state == .connected else {
+            if hasSavedStrap {
+                connectToSavedStrapIfAvailable(allowFallbackScan: true)
+            }
+            return
+        }
+        resetAuthenticatedChannelState(keepCharacteristics: false)
+        p.discoverServices(nil)
+    }
+
+    /// Stops the encrypted `0xFEE0` session cleanly when the user deletes their saved Auth Key.
+    func stopAuthenticatedSession() {
+        authRejectedUntilKeyChange = false
+        resetAuthenticatedChannelState(keepCharacteristics: false)
+        emitLog("🔓 Modo directo cifrado desactivado (usando modo Zepp / Apple Salud).")
+    }
+
+    /// Triggers an immediate on-demand GDSP historical sync (Sleep, dense HRV RMSSD, SpO₂, Skin Temp, Resp, RHR, Activity).
+    func triggerDirectHistorySync(fullResync: Bool = false) {
+        guard isConnected, authSession.isAuthenticated else {
+            emitLog("Conecta y autentica primero la Helio Strap con tu Auth Key para sincronizar el historial directo.")
+            return
+        }
+        let cursors = savedCursorsProvider?() ?? [:]
+        authSession.triggerHistorySync(savedCursors: cursors, fullResync: fullResync)
+    }
+
+    var isChannelAuthenticated: Bool {
+        authSession.isAuthenticated
+    }
+
+    private func configureAuthSessionCallbacks() {
+        authSession.writeControl0016 = { [weak self] bytes in
+            guard let self, let p = self.activePeripheral, p.state == .connected, let ch = self.huamiControl0016Char else { return }
+            let wt: CBCharacteristicWriteType = ch.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
+            p.writeValue(Data(bytes), for: ch, type: wt)
+        }
+        authSession.writeData0017 = { [weak self] bytes in
+            guard let self, let p = self.activePeripheral, p.state == .connected, let ch = self.huamiData0017Char else { return }
+            let wt: CBCharacteristicWriteType = ch.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
+            p.writeValue(Data(bytes), for: ch, type: wt)
+        }
+        authSession.maxBleWriteLength = { [weak self] in
+            guard let self, let p = self.activePeripheral else { return 20 }
+            return max(p.maximumWriteValueLength(for: .withoutResponse), 20)
+        }
+        authSession.onAuthenticated = { [weak self] in
+            guard let self else { return }
+            self.authRejectedUntilKeyChange = false
+            self.onHrServiceMissing?(false)
+            self.onImmediateAlertSupportChanged?(self.authSession.supportsMotorVibrate || self.immediateAlertCharacteristic != nil)
+            self.onChannelAuthStateChanged?(true, nil)
+        }
+        authSession.onAuthRejected = { [weak self] reason in
+            guard let self else { return }
+            self.authRejectedUntilKeyChange = true
+            self.onChannelAuthStateChanged?(false, reason)
+        }
+        authSession.onBattery = { [weak self] level, charging in
+            self?.onBatteryPercent?(level)
+            self?.onDirectBatteryChargingChanged?(charging)
+        }
+        authSession.onLiveHr = { [weak self] bpm in
+            guard let self else { return }
+            let now = Date()
+            self.lastHrReceivedAt = now
+            self.staleHrNotified = false
+            self.onLiveHeartRate?(bpm, [], .supportedDetected, now)
+        }
+        authSession.onRealtimeSteps = { [weak self] totals in
+            self?.onDirectRealtimeSteps?(totals)
+        }
+        authSession.onSyncStateChanged = { [weak self] syncing, status in
+            self?.onDirectSyncStateChanged?(syncing, status)
+        }
+        authSession.onHistoryBundleReady = { [weak self] bundle in
+            self?.onDirectHistoryBundleReady?(bundle)
+        }
+        authSession.onLog = { [weak self] text in
+            self?.emitLog(text)
+        }
+    }
+
+    private func resetAuthenticatedChannelState(keepCharacteristics: Bool) {
+        authSession.stop()
+        channelSessionStarted = false
+        if !keepCharacteristics {
+            huamiControl0016Char = nil
+            huamiData0017Char = nil
+            huamiActivityData0005Char = nil
+            channel0016Notifying = false
+            channel0017Notifying = false
+            channel0005Notifying = false
+        }
+        onChannelAuthStateChanged?(false, nil)
+        onDirectSyncStateChanged?(false, nil)
+    }
+
+    private func maybeStartAuthenticatedChannel() {
+        guard !channelSessionStarted,
+              !authRejectedUntilKeyChange,
+              let key = HelioKeychainStore.loadAuthKey(),
+              channel0016Notifying,
+              channel0017Notifying else {
+            return
+        }
+        if huamiActivityData0005Char != nil && !channel0005Notifying {
+            return
+        }
+        channelSessionStarted = true
+        let cursors = savedCursorsProvider?() ?? [:]
+        authSession.start(
+            authKey: key,
+            savedCursors: cursors,
+            startChannelLiveHr: !standardHrNotifying
+        )
+    }
+
     func refreshBatteryIfAvailable() {
         guard let p = activePeripheral, p.state == .connected, let ch = batteryCharacteristic else { return }
         p.readValue(for: ch)
     }
 
-    /// Triggers standard BLE Immediate Alert Service (`0x1802` / `0x2A06`) vibration when exposed by the strap firmware.
-    /// Returns `true` if a direct BLE alert write was sent; `false` when the strap relies on iOS ANCS notifications.
+    /// Triggers physical wrist vibration on the Helio Strap:
+    /// 1) Authenticated Zepp OS MotorVibrate (`0x0018`) / FindDevice (`0x001A`) when Auth Key channel is active.
+    /// 2) Standard BLE Immediate Alert Service (`0x1802` / `0x2A06`) fallback if exposed.
+    /// Returns `true` if a direct BLE vibration command was sent; `false` when falling back to iOS ANCS notifications.
     @discardableResult
     func triggerImmediateAlertHaptic(high: Bool = true) -> Bool {
+        if authSession.vibrateWrist(high: high) {
+            emitLog("📳 Vibración física directa enviada al motor Helio (\(high ? "intensa" : "suave")).")
+            return true
+        }
         guard let p = activePeripheral, p.state == .connected, let ch = immediateAlertCharacteristic else {
             return false
         }
@@ -673,23 +837,31 @@ final class HelioStrapBLEReader: NSObject {
     private func inspectDiscoveredServices(on peripheral: CBPeripheral) {
         guard let services = peripheral.services else { return }
         let hasHrService = services.contains { $0.uuid == Self.heartRateServiceUUID }
+        let hasHuamiService = services.contains { $0.uuid == Self.huamiPrimaryServiceUUID }
         let hasBatteryService = services.contains { $0.uuid == Self.batteryServiceUUID }
         let hasAlertService = services.contains { $0.uuid == Self.immediateAlertServiceUUID }
-        onHrServiceMissing?(!hasHrService)
-        if !hasHrService {
+        let hasAuthKey = HelioKeychainStore.hasAuthKey
+        onHrServiceMissing?(!hasHrService && !(hasHuamiService && hasAuthKey))
+        if !hasHrService && !(hasHuamiService && hasAuthKey) {
             onHrNotifyingChanged?(false)
-            emitLog("⚠ Conectada, pero falta el servicio de FC (0x180D). Activa «Empuje de frecuencia cardíaca» en Zepp → Amazfit Helio Strap → Monitorización de salud.")
+            emitLog("⚠ Conectada, pero falta el servicio de FC (0x180D). Activa «Empuje de frecuencia cardíaca» en Zepp o configura tu Auth Key para modo directo completo.")
         }
         if !hasBatteryService {
             batteryCharacteristic = nil
         }
-        if !hasAlertService {
+        if !hasAlertService && !authSession.supportsMotorVibrate {
             immediateAlertCharacteristic = nil
             onImmediateAlertSupportChanged?(false)
         }
         for service in services {
             if service.uuid == Self.heartRateServiceUUID {
                 peripheral.discoverCharacteristics([Self.heartRateMeasurementUUID], for: service)
+            } else if service.uuid == Self.huamiPrimaryServiceUUID && hasAuthKey {
+                peripheral.discoverCharacteristics([
+                    Self.huamiControl0016UUID,
+                    Self.huamiData0017UUID,
+                    Self.huamiActivityData0005UUID
+                ], for: service)
             } else if service.uuid == Self.batteryServiceUUID {
                 peripheral.discoverCharacteristics([Self.batteryLevelUUID], for: service)
             } else if service.uuid == Self.immediateAlertServiceUUID {
@@ -911,6 +1083,8 @@ extension HelioStrapBLEReader: CBCentralManagerDelegate {
             self.activePeripheral = nil
             self.batteryCharacteristic = nil
             self.immediateAlertCharacteristic = nil
+            self.standardHrNotifying = false
+            self.resetAuthenticatedChannelState(keepCharacteristics: false)
             self.connectTimeoutTask?.cancel()
             self.connectTimeoutTask = nil
             self.staleHrWatchdogTask?.cancel()
@@ -964,7 +1138,10 @@ extension HelioStrapBLEReader: CBPeripheralDelegate {
             }
             if invalidatedIds.contains(Self.immediateAlertServiceUUID) {
                 self.immediateAlertCharacteristic = nil
-                self.onImmediateAlertSupportChanged?(false)
+                self.onImmediateAlertSupportChanged?(self.authSession.supportsMotorVibrate)
+            }
+            if invalidatedIds.contains(Self.huamiPrimaryServiceUUID) {
+                self.resetAuthenticatedChannelState(keepCharacteristics: false)
             }
             self.emitLog("↻ Servicios GATT de Helio actualizados; re-descubriendo FC (0x180D)…")
             peripheral.discoverServices(nil)
@@ -985,6 +1162,21 @@ extension HelioStrapBLEReader: CBPeripheralDelegate {
                         peripheral.setNotifyValue(true, for: ch)
                     } else {
                         self.emitLog("⚠ Característica 0x2A37 sin soporte de notificaciones.")
+                    }
+                } else if ch.uuid == Self.huamiControl0016UUID {
+                    self.huamiControl0016Char = ch
+                    if ch.properties.contains(.notify) || ch.properties.contains(.indicate) {
+                        peripheral.setNotifyValue(true, for: ch)
+                    }
+                } else if ch.uuid == Self.huamiData0017UUID {
+                    self.huamiData0017Char = ch
+                    if ch.properties.contains(.notify) || ch.properties.contains(.indicate) {
+                        peripheral.setNotifyValue(true, for: ch)
+                    }
+                } else if ch.uuid == Self.huamiActivityData0005UUID {
+                    self.huamiActivityData0005Char = ch
+                    if ch.properties.contains(.notify) || ch.properties.contains(.indicate) {
+                        peripheral.setNotifyValue(true, for: ch)
                     }
                 } else if ch.uuid == Self.batteryLevelUUID {
                     self.batteryCharacteristic = ch
@@ -1013,15 +1205,26 @@ extension HelioStrapBLEReader: CBPeripheralDelegate {
         MainActor.assumeIsolated {
             if uuid == Self.heartRateMeasurementUUID {
                 if let errDesc {
+                    self.standardHrNotifying = false
                     self.onHrNotifyingChanged?(false)
                     self.emitLog("⚠ Error al suscribir FC (0x2A37): \(errDesc)")
                 } else {
+                    self.standardHrNotifying = isNotifying
                     self.onHrNotifyingChanged?(isNotifying)
                     if isNotifying {
                         self.onHrServiceMissing?(false)
-                        self.emitLog("♥ Pulso y R-R en directo activos (0x2A37).")
+                        self.emitLog("♥ Pulso en directo activo (0x2A37).")
                     }
                 }
+            } else if uuid == Self.huamiControl0016UUID {
+                self.channel0016Notifying = (errDesc == nil && isNotifying)
+                self.maybeStartAuthenticatedChannel()
+            } else if uuid == Self.huamiData0017UUID {
+                self.channel0017Notifying = (errDesc == nil && isNotifying)
+                self.maybeStartAuthenticatedChannel()
+            } else if uuid == Self.huamiActivityData0005UUID {
+                self.channel0005Notifying = (errDesc == nil && isNotifying)
+                self.maybeStartAuthenticatedChannel()
             }
         }
     }
@@ -1033,6 +1236,18 @@ extension HelioStrapBLEReader: CBPeripheralDelegate {
         let now = Date()
 
         MainActor.assumeIsolated {
+            if uuid == Self.huamiControl0016UUID {
+                self.authSession.onControl0016Notification(bytes)
+                return
+            }
+            if uuid == Self.huamiData0017UUID {
+                self.authSession.onData0017Notification(bytes)
+                return
+            }
+            if uuid == Self.huamiActivityData0005UUID {
+                self.authSession.onGdspData0005Notification(bytes)
+                return
+            }
             if uuid == Self.heartRateMeasurementUUID {
                 guard let parsed = StandardHeartRate.parse(bytes) else { return }
                 let cleanHr = HelioStrapBleClassifier.sanitizeLiveHr(bpm: parsed.hr, contact: parsed.contact)

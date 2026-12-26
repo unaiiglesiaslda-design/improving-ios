@@ -508,7 +508,11 @@ extension ImprovingStore {
                 "contacto_piel_perdido": helioTelemetry.skinContactLost,
                 "soporta_alerta_ble_0x1802": helioTelemetry.supportsDirectBleAlert,
                 "paquetes_rr_ble_recibidos": helioTelemetry.rrPacketsReceived,
-                "nota_vfc_zepp": "La app oficial de Zepp solo exporta 2–4 muestras de VFC/noche a Apple Salud y el Empuje de FC BLE (0x2A37) de Helio Strap solo transmite BPM sin intervalos R-R."
+                "modo_directo_cifrado_activo": helioTelemetry.isChannelAuthenticated,
+                "tiene_auth_key_guardada": helioTelemetry.hasAuthKey,
+                "nota_vfc_zepp": helioTelemetry.isChannelAuthenticated
+                    ? "Modo BLE directo cifrado (0xFEE0) activo: Improving descarga la curva completa de VFC RMSSD, fases de sueño, SpO₂, frecuencia respiratoria y temperatura directamente desde la Helio Strap."
+                    : "Sin modo directo cifrado (Auth Key), la app oficial de Zepp solo exporta 2–4 muestras de VFC/noche a Apple Salud y el Empuje de FC BLE (0x2A37) solo transmite BPM sin R-R."
             ]
             if let bpm = helioLiveHrBpm { helioInfo["fc_directo_ppm"] = bpm }
             if let batt = helioBatteryPct { helioInfo["bateria_pct"] = batt }

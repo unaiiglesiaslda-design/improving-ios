@@ -397,14 +397,33 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
                 out.remMinutes = incoming.remMinutes
                 out.coreMinutes = incoming.coreMinutes
                 out.awakeMinutes = incoming.awakeMinutes
-                // Preserve denser direct Helio BLE overnight R-R HRV curve if HealthKit returned fewer samples
+                // Preserve denser direct Helio BLE overnight HRV / SpO2 / Resp / HR curves if incoming HealthKit returned fewer samples
                 var mergedSess = incoming.sleepSession
+                let prevIsDirectHelioBle = (out.hrvMethodLabel?.contains("Helio BLE") == true)
                 if let prevHrv = out.sleepSession?.sleepHrvSamples,
                    let nextHrv = mergedSess?.sleepHrvSamples,
-                   out.hrvMethodLabel == "RMSSD · Helio BLE (R-R directo)",
+                   prevIsDirectHelioBle,
                    prevHrv.count > nextHrv.count {
                     mergedSess?.sleepHrvSamples = prevHrv
                     mergedSess?.sleepHrvSourceLabel = out.sleepSession?.sleepHrvSourceLabel ?? "Amazfit Helio Strap"
+                }
+                if let prevSpo2 = out.sleepSession?.sleepSpo2Samples,
+                   let nextSpo2 = mergedSess?.sleepSpo2Samples,
+                   prevSpo2.count > nextSpo2.count {
+                    mergedSess?.sleepSpo2Samples = prevSpo2
+                    mergedSess?.sleepSpo2SourceLabel = out.sleepSession?.sleepSpo2SourceLabel
+                }
+                if let prevResp = out.sleepSession?.sleepRespSamples,
+                   let nextResp = mergedSess?.sleepRespSamples,
+                   prevResp.count > nextResp.count {
+                    mergedSess?.sleepRespSamples = prevResp
+                    mergedSess?.sleepRespSourceLabel = out.sleepSession?.sleepRespSourceLabel
+                }
+                if let prevHr = out.sleepSession?.sleepHrSamples,
+                   let nextHr = mergedSess?.sleepHrSamples,
+                   prevHr.count > nextHr.count {
+                    mergedSess?.sleepHrSamples = prevHr
+                    mergedSess?.sleepHrSourceLabel = out.sleepSession?.sleepHrSourceLabel
                 }
                 out.sleepSession = mergedSess
             }
@@ -416,7 +435,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
             out.healthKitNaps = incoming.healthKitNaps
         }
         if let h = incoming.hrvMs, h > 2.0 {
-            let keepDenserHelioBle = (out.hrvMethodLabel == "RMSSD · Helio BLE (R-R directo)")
+            let keepDenserHelioBle = (out.hrvMethodLabel?.contains("Helio BLE") == true)
                 && (out.hrvSampleCount ?? 0) > (incoming.hrvSampleCount ?? 0)
                 && !allowExplicitClear
             if !keepDenserHelioBle {
@@ -515,7 +534,9 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
                 sess.sleepHrvSourceLabel = "Amazfit Helio Strap"
                 out.sleepSession = sess
                 out.hrvMs = (agg * 10.0).rounded() / 10.0
-                out.hrvMethodLabel = "RMSSD · Helio BLE (R-R directo)"
+                out.hrvMethodLabel = (out.hrvMethodLabel?.contains("Histórico directo") == true)
+                    ? "RMSSD · Helio BLE (Histórico directo)"
+                    : "RMSSD · Helio BLE (R-R directo)"
                 out.hrvSampleCount = sliced.count
             }
         }

@@ -3264,6 +3264,9 @@ final class ImprovingStore {
             "notificando_0x180d": helioTelemetry.isHrNotifying,
             "falta_0x180d": helioTelemetry.hrServiceMissing,
             "soporta_0x1802": helioTelemetry.supportsDirectBleAlert,
+            "tiene_auth_key": helioTelemetry.hasAuthKey,
+            "canal_cifrado_autenticado": helioTelemetry.isChannelAuthenticated,
+            "sincronizando_historico_directo": helioTelemetry.isSyncingDirectHistory,
             "contacto_perdido": helioTelemetry.skinContactLost,
             "alarma_inteligente_activa": notificationSettings.helioSmartAlarmEnabled
         ]

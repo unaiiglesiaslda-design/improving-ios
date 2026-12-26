@@ -1884,6 +1884,10 @@ struct HelioStrapHubCard: View {
     @State private var showCardioCoachSheet: Bool = false
     @State private var showOrthostaticSheet: Bool = false
     @State private var diagnosticCopied: Bool = false
+    @State private var showAuthKeyEditor: Bool = false
+    @State private var authKeyDraft: String = ""
+    @State private var authKeyFeedback: String? = nil
+    @State private var authKeyFeedbackError: Bool = false
 
     private var statusBadgeColor: Color {
         switch telemetry.connectionState {
@@ -2214,6 +2218,203 @@ struct HelioStrapHubCard: View {
                 .padding(10)
                 .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.cardSubtle))
 
+                // Direct Encrypted History Sync (Zepp OS v2 · 0xFEE0 + Auth Key -> Full Overnight HRV RMSSD, Sleep, SpO2, Temp)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .center, spacing: 6) {
+                        Image(systemName: telemetry.isChannelAuthenticated ? "lock.shield.fill" : "key.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(telemetry.isChannelAuthenticated ? BevelColors.emeraldEnd : BevelColors.skyBlue)
+                        Text("MODO DIRECTO COMPLETO · VFC NOCTURNA")
+                            .font(ImprovingFont.microLabel(9.5))
+                            .foregroundColor(BevelColors.textMuted)
+                        Spacer(minLength: 4)
+                        if telemetry.isChannelAuthenticated {
+                            Text("Autenticada ✓")
+                                .font(ImprovingFont.microLabel(9.5))
+                                .foregroundColor(BevelColors.emeraldEnd)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(BevelColors.greenSoftBg))
+                        } else if telemetry.hasAuthKey {
+                            Text(telemetry.authKeyMasked ?? "Guardada")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundColor(BevelColors.skyBlue)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(BevelColors.skyBlue.opacity(0.14)))
+                        }
+                    }
+
+                    if let authErr = telemetry.authErrorMessage, !authErr.isEmpty {
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 11.5))
+                                .foregroundColor(BevelColors.coralHigh)
+                                .padding(.top, 1)
+                            Text(authErr)
+                                .font(ImprovingFont.caption(10.5))
+                                .foregroundColor(BevelColors.coralHigh)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
+                    if telemetry.hasAuthKey {
+                        if telemetry.isSyncingDirectHistory {
+                            HStack(spacing: 8) {
+                                ProgressView().scaleEffect(0.75)
+                                Text(telemetry.directSyncStatusText ?? "Descargando historial desde la pulsera…")
+                                    .font(ImprovingFont.caption(11))
+                                    .foregroundColor(BevelColors.skyBlue)
+                                    .lineLimit(1)
+                            }
+                            .padding(.vertical, 2)
+                        } else {
+                            let lastSyncTxt: String = {
+                                if let dt = telemetry.lastDirectSyncDate {
+                                    return "Última descarga directa: \(AppFormatters.hhmmString(from: dt))"
+                                }
+                                if telemetry.isChannelAuthenticated {
+                                    return "Canal cifrado listo (VFC RMSSD completa, sueño, SpO₂, FR, temperatura y vibración)."
+                                }
+                                return "Auth Key \(telemetry.authKeyMasked ?? "") lista en Keychain. Desactiva Bluetooth de Zepp en Ajustes de iOS y conecta aquí."
+                            }()
+                            Text(lastSyncTxt)
+                                .font(ImprovingFont.caption(10.5))
+                                .foregroundColor(BevelColors.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        HStack(spacing: 7) {
+                            Button {
+                                AppHaptics.lightImpact()
+                                store.syncHelioDirectHistoryNow(fullResync: false)
+                            } label: {
+                                Label("Sincronizar ahora", systemImage: "arrow.down.circle.fill")
+                                    .font(ImprovingFont.caption(11.5))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(telemetry.isChannelAuthenticated && !telemetry.isSyncingDirectHistory ? .white : BevelColors.textMuted)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            .fill(telemetry.isChannelAuthenticated && !telemetry.isSyncingDirectHistory ? BevelColors.emeraldEnd : BevelColors.cardSubtle)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!telemetry.isChannelAuthenticated || telemetry.isSyncingDirectHistory)
+
+                            Button {
+                                AppHaptics.lightImpact()
+                                store.syncHelioDirectHistoryNow(fullResync: true)
+                            } label: {
+                                Text("14 días")
+                                    .font(ImprovingFont.caption(11))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(telemetry.isChannelAuthenticated && !telemetry.isSyncingDirectHistory ? BevelColors.skyBlue : BevelColors.textMuted)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 8)
+                                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.cardSubtle))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!telemetry.isChannelAuthenticated || telemetry.isSyncingDirectHistory)
+
+                            Button {
+                                AppHaptics.lightImpact()
+                                withAnimation(.easeInOut(duration: 0.2)) { showAuthKeyEditor.toggle() }
+                            } label: {
+                                Image(systemName: "key")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                    .padding(8)
+                                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.cardSubtle))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                AppHaptics.lightImpact()
+                                store.deleteHelioAuthKey()
+                                authKeyFeedback = "Auth Key eliminada. Modo Zepp / Salud activo."
+                                authKeyFeedbackError = false
+                                showAuthKeyEditor = false
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(BevelColors.coralHigh)
+                                    .padding(8)
+                                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.coralHigh.opacity(0.12)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    } else {
+                        Text("Desbloquea toda la curva nocturna de VFC RMSSD, fases de sueño, SpO₂, respiración, temperatura de piel y vibración física directa sin el límite de 3 muestras de Zepp.")
+                            .font(ImprovingFont.caption(10.5))
+                            .foregroundColor(BevelColors.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        Button {
+                            AppHaptics.lightImpact()
+                            withAnimation(.easeInOut(duration: 0.2)) { showAuthKeyEditor.toggle() }
+                        } label: {
+                            Label(showAuthKeyEditor ? "Ocultar Auth Key" : "Configurar Auth Key (32 hex)", systemImage: "key.fill")
+                                .font(ImprovingFont.caption(11.5))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.skyBlue)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.skyBlue.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if showAuthKeyEditor {
+                        VStack(alignment: .leading, spacing: 7) {
+                            SecureField("Pega tu Auth Key (32 caracteres hex)", text: $authKeyDraft)
+                                .font(.system(size: 12, design: .monospaced))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled(true)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(BevelColors.card))
+                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
+
+                            Button {
+                                AppHaptics.lightImpact()
+                                let res = store.saveHelioAuthKey(authKeyDraft)
+                                authKeyFeedback = res.message
+                                authKeyFeedbackError = !res.ok
+                                if res.ok {
+                                    authKeyDraft = ""
+                                    showAuthKeyEditor = false
+                                }
+                            } label: {
+                                Label("Guardar en Keychain y activar", systemImage: "checkmark.shield.fill")
+                                    .font(ImprovingFont.caption(11.5))
+                                    .fontWeight(.bold)
+                                    .foregroundColor(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.emeraldEnd))
+                            }
+                            .buttonStyle(.plain)
+
+                            Text("1) Obtén tu Auth Key de 32 hex (sin desvincular la pulsera en Zepp). 2) Guárdala aquí (solo se almacena cifrada en el Keychain de este iPhone). 3) En Ajustes de iOS → Zepp → Bluetooth, desactívalo para que Zepp no compita por el canal cifrado.")
+                                .font(ImprovingFont.caption(10))
+                                .foregroundColor(BevelColors.textMuted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.top, 2)
+                    }
+
+                    if let fb = authKeyFeedback, !fb.isEmpty {
+                        Text(fb)
+                            .font(ImprovingFont.caption(10.5))
+                            .foregroundColor(authKeyFeedbackError ? BevelColors.coralHigh : BevelColors.emeraldEnd)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.cardSubtle.opacity(0.75)))
+
                 // Biofeedback Lab + Circadian DLMO + 48h Diagnostics (100% real BLE 0x180D HR/R-R + ANCS!)
                 VStack(alignment: .leading, spacing: 8) {
                     Text("LABORATORIO EN DIRECTO · HELIO BLE")
@@ -2300,6 +2501,9 @@ struct HelioStrapHubCard: View {
                     .padding(.top, 2)
 
                     let bleRrCaption: String = {
+                        if telemetry.isChannelAuthenticated {
+                            return "Canal cifrado 0xFEE0 · VFC completa ✓"
+                        }
                         if telemetry.rrPacketsReceived > 0 {
                             return "R-R BLE activo · \(telemetry.rrPacketsReceived) pkt"
                         }

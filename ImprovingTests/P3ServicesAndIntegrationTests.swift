@@ -7205,4 +7205,195 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(merged.hrvSampleCount, 16)
         XCTAssertEqual(merged.hrvMethodLabel, "RMSSD · Helio BLE (R-R directo)")
     }
+
+    func testV1140HelioProtocolCryptoHandshakeChunkingAndFullHistoryAggregator() throws {
+        // 1. Keychain Auth Key hex parser & validator
+        let keyData = try XCTUnwrap(HelioKeychainStore.parseHexAuthKey("0x0011 2233-4455:6677 8899aabbccddeeff"))
+        XCTAssertEqual(keyData.count, 16)
+        XCTAssertEqual(HelioKeychainStore.maskedFingerprint(for: keyData), "••••EEFF")
+        XCTAssertNil(HelioKeychainStore.parseHexAuthKey("00000000000000000000000000000000"), "All-zero auth key must be rejected")
+        XCTAssertNil(HelioKeychainStore.parseHexAuthKey("001122"), "Short auth key must be rejected")
+
+        // 2. NIST B-163 (sect163r2) field & curve invariants + golden scalar multiplication vector
+        XCTAssertTrue(HelioB163.isOnCurve(HelioB163.G))
+        XCTAssertTrue(HelioB163.multiply(HelioB163.N, HelioB163.G).isInfinity, "Generator G must have exact order N")
+
+        let aElem = HelioGF2_163(w0: 0x89AB_CDEF_0123_4567, w1: 0x0123_4567_89AB_CDEF, w2: 0x0000_0001_2345_6789)
+        XCTAssertEqual(HelioB163.mul(aElem, HelioB163.inv(aElem)), .one, "a * inv(a) must equal 1 in GF(2^163)")
+
+        // Golden vector verified independently against reference NIST B-163 arithmetic:
+        // k = 0x123456789abcdef0123456789abcdef012345678
+        let testK = HelioGF2_163(w0: 0x9ABC_DEF0_1234_5678, w1: 0x9ABC_DEF0_1234_5678, w2: 0x0000_0000_1234_5678)
+        let testP = HelioB163.multiply(testK, HelioB163.G)
+        XCTAssertTrue(HelioB163.isOnCurve(testP))
+        let expPx = HelioGF2_163(w0: 0xC848_0E95_6496_02E3, w1: 0xB7E3_89DD_E6E4_269D, w2: 0x0000_0007_8865_0D46)
+        let expPy = HelioGF2_163(w0: 0xA426_EB61_0357_1E4B, w1: 0xE262_E5F3_109B_91D5, w2: 0x0000_0005_78B2_AF4D)
+        XCTAssertEqual(testP.x, expPx, "B-163 scalar multiplication X coordinate must match NIST B-163 golden vector")
+        XCTAssertEqual(testP.y, expPy, "B-163 scalar multiplication Y coordinate must match NIST B-163 golden vector")
+
+        // Verify pure-Swift IEEE CRC-32 & Apple Compression RFC 1950 zlib inflate
+        XCTAssertEqual(HelioCryptoPrimitives.crc32(Array("123456789".utf8)), 0xCBF4_3926)
+        let zlibFixture: [UInt8] = [
+            0x78, 0x9C, 0xF3, 0x48, 0xCD, 0xC9, 0xCC, 0x0F, 0x2E, 0x29, 0x4A, 0x2C,
+            0x88, 0xF7, 0x08, 0x0A, 0x8B, 0x0F, 0xF2, 0x0D, 0x0E, 0x76, 0x89, 0x37,
+            0x32, 0x30, 0x32, 0x53, 0xF4, 0xA0, 0xAA, 0x0C, 0x00, 0x29, 0xA5, 0x21, 0xF1
+        ]
+        let inflated = try HelioCryptoPrimitives.inflateZlib(zlibFixture)
+        XCTAssertEqual(String(bytes: inflated, encoding: .utf8), String(repeating: "HelioStrap_HRV_RMSSD_2026!", count: 4))
+
+        // Re-check byte-exact LE encoding of GX (lowest byte 0x36 first, byte 23 == 0x00)
+        let encodedG = HelioB163.encodePoint(HelioB163.G)
+        XCTAssertEqual(encodedG.count, 48)
+        XCTAssertEqual(encodedG[0], 0x36)
+        XCTAssertEqual(encodedG[23], 0x00)
+
+        // Order-2 cofactor point (0, sqrt(b)) is on curve but MUST be rejected by subgroup check
+        let orderTwoY = HelioGF2_163(w0: 0xDA89_C039_69F3_4DA5, w1: 0xDF89_2759_3D21_C366, w2: 0x0000_0002_C25B_85BA)
+        let orderTwoPt = HelioB163.Point(x: .zero, y: orderTwoY)
+        XCTAssertTrue(HelioB163.isOnCurve(orderTwoPt))
+        XCTAssertThrowsError(try HelioB163.decodePoint(HelioB163.encodePoint(orderTwoPt)))
+
+        // 3. Full 2-step Auth Handshake + AES-128-ECB Channel Cipher + Chunk Reassembly
+        let authKeyBytes = [UInt8](keyData)
+        let strapKeys = HelioB163.generateKeyPair()
+        let phoneHs = try HelioAuthHandshake(authKey: authKeyBytes)
+        XCTAssertEqual(phoneHs.step1Request.count, 52)
+        XCTAssertEqual(Array(phoneHs.step1Request[0..<4]), [0x04, 0x02, 0x00, 0x02])
+
+        let challenge: [UInt8] = (0..<16).map { UInt8(($0 * 7) & 0xFF) }
+        let strapShared = try HelioB163.sharedSecret(privateKey: strapKeys.privateKey, peerPublic: Array(phoneHs.step1Request[4..<52]))
+        let strapCipher = try HelioChannelCipher(sharedSecret: strapShared, authKey: authKeyBytes)
+
+        let step1Reply: [UInt8] = [0x01] + challenge + strapKeys.publicKey
+        let step2Req = try phoneHs.handleStep1Reply(step1Reply)
+        XCTAssertEqual(step2Req.count, 33)
+        XCTAssertEqual(step2Req[0], 0x05)
+        let expAuthEnc = try HelioCryptoPrimitives.aesEcbEncrypt(key: authKeyBytes, data: challenge)
+        let expSessEnc = try HelioCryptoPrimitives.aesEcbEncrypt(key: strapCipher.sessionKey, data: challenge)
+        XCTAssertEqual(Array(step2Req[1..<17]), expAuthEnc)
+        XCTAssertEqual(Array(step2Req[17..<33]), expSessEnc)
+
+        let phoneCipher = try phoneHs.handleStep2Reply([0x01])
+        XCTAssertEqual(phoneCipher.sessionKey, strapCipher.sessionKey)
+
+        // Wrong key returns status 0x26 error
+        let badHs = try HelioAuthHandshake(authKey: [UInt8](repeating: 0xAA, count: 16))
+        _ = try badHs.handleStep1Reply(step1Reply)
+        XCTAssertThrowsError(try badHs.handleStep2Reply([0x26]))
+
+        // Multi-chunk encrypted message round-trip at default 20-byte MTU
+        let secretPayload: [UInt8] = (0..<64).map { UInt8(($0 * 3 + 11) & 0xFF) }
+        let encryptedBody = try phoneCipher.encrypt(sessionId: 7, payload: secretPayload)
+        let chunks = HelioChunkCodec.buildChunks(
+            endpoint: HelioEndpoint.history,
+            sessionId: 7,
+            data: encryptedBody,
+            plainLength: secretPayload.count,
+            encrypted: true,
+            payloadMtu: 20
+        )
+        XCTAssertGreaterThan(chunks.count, 3)
+
+        var receivedMsg: HelioChannelMessage? = nil
+        let reassembler = HelioChunkReassembler(
+            isKnownEndpoint: { $0 == HelioEndpoint.history },
+            decrypt: { sid, raw, len in try strapCipher.decrypt(sessionId: sid, cipher: raw, plainLength: len) },
+            onMessage: { receivedMsg = $0 }
+        )
+        for ch in chunks {
+            _ = reassembler.accept(ch)
+        }
+        XCTAssertEqual(receivedMsg?.endpoint, HelioEndpoint.history)
+        XCTAssertEqual(receivedMsg?.payload, secretPayload)
+
+        // 4. Binary History Parsers (SleepResult 594 B, HRV_RMSSD 73, SpO2 38, Breath 56, SkinTemp 46, Activity 1) + Day Aggregator
+        let tz = TimeZone(secondsFromGMT: 0)!
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+        let midnight: Int64 = 1_766_707_200 // 2025-12-26T00:00:00Z
+        // Build 594-byte SleepResult for 23:30 (-30m -> raw 1410) to 07:00 (+420m -> raw 1860)
+        var slBytes: [UInt8] = []
+        slBytes += HelioByteCodec.u32LE(UInt32(midnight + 7 * 3600)) // ts
+        slBytes += HelioByteCodec.u32LE(UInt32(midnight))            // belongTime
+        slBytes += [2, 1]                                            // version=2, hasMainSleep=1
+        slBytes += HelioByteCodec.u16LE(1410) + HelioByteCodec.u16LE(1860) // mainStart, mainEnd
+        slBytes += HelioByteCodec.u16LE(1400) + HelioByteCodec.u16LE(1865) // onBed, offBed
+        slBytes += [1, 1, 0, 52, 86, 0]                              // remSup, shortSup, hasShort, aveHr, score, shortCount
+        slBytes += [UInt8](repeating: 0, count: 60)                  // 10 shortSleeps * 6B
+        slBytes += [3, 0]                                            // mainStageCount=3, napStageCount=0
+        // 3 stages: Light 1410..1530 (code 4), Deep 1530..1680 (code 5), REM 1680..1860 (code 8)
+        slBytes += HelioByteCodec.u16LE(1410) + HelioByteCodec.u16LE(1530) + [4]
+        slBytes += HelioByteCodec.u16LE(1530) + HelioByteCodec.u16LE(1680) + [5]
+        slBytes += HelioByteCodec.u16LE(1680) + HelioByteCodec.u16LE(1860) + [8]
+        slBytes += [UInt8](repeating: 0, count: 47 * 5)              // remaining 47 main stage slots
+        slBytes += [UInt8](repeating: 0, count: 50 * 5)              // 50 nap stage slots
+        slBytes += HelioByteCodec.u16LE(180) + HelioByteCodec.u16LE(120) + HelioByteCodec.u16LE(150) + HelioByteCodec.u16LE(0)
+        XCTAssertEqual(slBytes.count, HelioHistoryParsers.sleepResultSize)
+
+        let parsedSleep = HelioHistoryParsers.parseSleepResult(payload: slBytes).records
+        XCTAssertEqual(parsedSleep.count, 1)
+        XCTAssertEqual(parsedSleep[0].deepMinutes, 150)
+        XCTAssertEqual(parsedSleep[0].remMinutes, 180)
+        XCTAssertEqual(parsedSleep[0].lightMinutes, 120)
+
+        // 20 dense overnight HRV_RMSSD (Type 73) readings across sleep!
+        var hrvBytes: [UInt8] = []
+        for i in 0..<20 {
+            let ts = UInt32(midnight + Int64(i * 1200))
+            hrvBytes += HelioByteCodec.u32LE(ts) + [0, UInt8(62 + (i % 7))]
+        }
+        let parsedHrv = HelioHistoryParsers.parseHrvRmssd(payload: hrvBytes).records
+        XCTAssertEqual(parsedHrv.count, 20)
+
+        // Skin temperature (Type 46): 10 minutes at 33.45 C (3345)
+        var tempBytes: [UInt8] = []
+        for _ in 0..<10 {
+            tempBytes += HelioByteCodec.u16LE(2200) + HelioByteCodec.u16LE(3345) + [0, 0, 0, 0]
+        }
+        let parsedTemp = HelioHistoryParsers.parseSkinTemperature(payload: tempBytes, headerTime: midnight + 3600).records
+        XCTAssertEqual(parsedTemp.count, 10)
+        XCTAssertEqual(parsedTemp[0].plausibleSkinCelsius ?? 0, 33.45, accuracy: 0.01)
+
+        var bundle = HelioDirectSyncBundle()
+        bundle.sleepResults = parsedSleep
+        bundle.hrvRmssd = parsedHrv
+        bundle.skinTemp = parsedTemp
+        bundle.restingHr = [HelioRestingHrRecord(timestamp: midnight + 3600, rhrBpm: 51)]
+        bundle.spo2 = (0..<6).map { HelioSpo2Record(timestamp: midnight + Int64($0 * 3600), spo2Pct: 98, isSleepSample: true) }
+        bundle.breathRate = (0..<6).map { HelioBreathRateRecord(timestamp: midnight + Int64($0 * 3600), breathRateRpm: 14) }
+
+        let daySnaps = HelioHistoryDayAggregator.buildWatchRawSnapshots(from: bundle, timeZone: tz, nowEpoch: Double(midnight + 36_000))
+        let wakeIso = AppFormatters.isoDayString(from: Date(timeIntervalSince1970: TimeInterval(midnight)), calendar: cal)
+        let snap = try XCTUnwrap(daySnaps[wakeIso])
+        XCTAssertEqual(snap.asleepMinutes, 450)
+        XCTAssertEqual(snap.hrvSampleCount, 20, "Direct Helio BLE history must preserve all 20 overnight RMSSD readings")
+        XCTAssertEqual(snap.sleepSession?.sleepHrvSamples.count, 20)
+        XCTAssertEqual(snap.sleepSession?.sleepSpo2Samples.count, 6)
+        XCTAssertEqual(snap.sleepSession?.sleepRespSamples.count, 6)
+        XCTAssertEqual(snap.hrvMethodLabel, "RMSSD · Helio BLE (Histórico directo)")
+        XCTAssertEqual(snap.wristTempAbsoluteC ?? 0, 33.45, accuracy: 0.02)
+        XCTAssertEqual(snap.restingHrBpm ?? 0, 51.0, accuracy: 0.1)
+
+        // Sparse 3-point Zepp HealthKit update arriving later must NEVER overwrite our 20-point direct BLE curve!
+        let sparseZepp = WatchRawDaySnapshot(
+            dateIso: wakeIso,
+            capturedAtEpoch: Double(midnight + 40_000),
+            asleepMinutes: 450,
+            inBedMinutes: 450,
+            sleepSession: SleepSessionDetail(
+                startEpochSec: midnight - 1800,
+                endEpochSec: midnight + 7 * 3600,
+                sourceName: "Amazfit Helio Strap",
+                sleepHrvSamples: (0..<3).map { TimedBiometricPoint(minuteOfDay: $0 * 120, value: 55, epochSec: midnight + Int64($0 * 7200)) }
+            ),
+            hrvMs: 55.0,
+            hrvMethodLabel: "RMSSD · Helio Strap (Zepp)",
+            hrvSampleCount: 3,
+            primaryWearableSourceLabel: "Amazfit Helio Strap"
+        )
+        let protected = WatchRawDaySnapshot.mergeNonRegressively(existing: snap, incoming: sparseZepp)
+        XCTAssertEqual(protected.hrvSampleCount, 20)
+        XCTAssertEqual(protected.sleepSession?.sleepHrvSamples.count, 20)
+        XCTAssertEqual(protected.hrvMethodLabel, "RMSSD · Helio BLE (Histórico directo)")
+    }
 }
