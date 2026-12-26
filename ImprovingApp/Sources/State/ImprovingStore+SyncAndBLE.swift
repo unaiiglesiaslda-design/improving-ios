@@ -1301,15 +1301,6 @@ extension ImprovingStore {
             let awMin = sl.awakeMinutes > 0 ? Int(sl.awakeMinutes.rounded()) : nil
             let sEp = Int64(sl.startDate.timeIntervalSince1970)
             let eEp = Int64(sl.endDate.timeIntervalSince1970)
-            let awakeBlocks = sl.stages.filter { $0.stageCode == 0 }.count
-            let continuityPct: Int? = awakeBlocks > 0
-                ? max(20, min(100, 100 - awakeBlocks * 7 - Int(sl.awakeMinutes * 0.8)))
-                : nil
-            let hrDipPct: Double? = {
-                let refDayHr = priorDaytimeHrRef ?? snap.liveHeartRate
-                guard let dayHr = refDayHr, dayHr > 35.0, snap.heartRate.sleepingMeanHR > 25.0 else { return nil }
-                return AppleHealthExportImporter.round1(max(-10.0, min(40.0, (dayHr - snap.heartRate.sleepingMeanHR) / dayHr * 100.0)))
-            }()
             let stageBlocks: [SleepStageBlock] = sl.stages.enumerated().map { idx, st in
                 let kind: SleepStageKind = switch st.stageCode {
                 case 0: .awake
@@ -1324,6 +1315,17 @@ extension ImprovingStore {
                     endEpochSec: Int64(st.endDate.timeIntervalSince1970)
                 )
             }
+            let continuityPct: Int? = stageBlocks.isEmpty
+                ? nil
+                : WhoopPhysiologyEngine.computeSleepContinuity(
+                    stages: stageBlocks,
+                    awakeMinutes: awMin ?? 0
+                ).continuityPct
+            let hrDipPct: Double? = {
+                let refDayHr = priorDaytimeHrRef ?? snap.liveHeartRate
+                guard let dayHr = refDayHr, dayHr > 35.0, snap.heartRate.sleepingMeanHR > 25.0 else { return nil }
+                return AppleHealthExportImporter.round1(max(-10.0, min(40.0, (dayHr - snap.heartRate.sleepingMeanHR) / dayHr * 100.0)))
+            }()
             let realAsleepStart = sl.asleepIntervals.map(\.0).min() ?? sl.startDate
             let explicitLO = notificationSettings.bedtimeLightsOutEpochByWakeDate[iso].map { Date(timeIntervalSince1970: $0) }
             let resolvedLat = SmartWakeEngine.resolveSleepLatency(

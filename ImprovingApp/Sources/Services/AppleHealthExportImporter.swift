@@ -509,10 +509,12 @@ enum AppleHealthExportImporter {
                     hrDipPct = round1(((dayMean - slpMean) / dayMean) * 100.0)
                 }
 
-                let awakeCount = primaryAwake.count
                 let continuityPct: Int? = combinedStages.isEmpty
                     ? nil
-                    : max(25, min(100, 100 - awakeCount * 6 - Int((Double(awakeSec) / 60.0) * 0.7)))
+                    : WhoopPhysiologyEngine.computeSleepContinuity(
+                        stages: combinedStages,
+                        awakeMinutes: Int((Double(awakeSec) / 60.0).rounded())
+                    ).continuityPct
 
                 let startDate = Date(timeIntervalSince1970: TimeInterval(sStart))
                 let endDate = Date(timeIntervalSince1970: TimeInterval(sEnd))
@@ -638,6 +640,12 @@ enum AppleHealthExportImporter {
             }()
 
             // 4. Bevel-Calibrated Sleep Score (only from measured components, personalized to user's age & sex!)
+            let significantAwakeCount = sleepSession.map {
+                WhoopPhysiologyEngine.computeSleepContinuity(
+                    stages: $0.stages,
+                    awakeMinutes: awakeOrNil ?? 0
+                ).significantAwakeCount
+            } ?? primaryAwake.count
             let sleepPct: Int? = asleepOrNil.map { asleep in
                 WhoopPhysiologyEngine.computeBevelSleepScore(
                     asleepMinutes: asleep,
@@ -645,7 +653,7 @@ enum AppleHealthExportImporter {
                     deepMinutes: deepOrNil,
                     remMinutes: remOrNil,
                     awakeMinutes: awakeOrNil,
-                    awakeCount: primaryAwake.count,
+                    awakeCount: significantAwakeCount,
                     hrDipPct: hrDipPct,
                     targetMinutes: targetSleepMin,
                     deepTargetPct: norms.deepTargetPct,

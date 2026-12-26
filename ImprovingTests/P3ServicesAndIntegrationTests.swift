@@ -7641,4 +7641,140 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertNotNil(cache[wakeIso], "5-min bins must survive 90-day retention")
         XCTAssertNil(cache[wakeIso]?.sleepEpochs30s, "30-second high-res epochs older than 21 days must be pruned to cap storage")
     }
+
+    func testV1143WhoopSleepStagerCircadianDetrendMicroArousalFilterAndContinuity() throws {
+        // 1. Reproduce a 9h 10m late-morning WHOOP 4.0 night (03:00 -> 12:10 UTC) with:
+        //    - strong circadian morning HR rise (+9.5 bpm from 44.5 -> 54.0 bpm)
+        //    - 15 brief 25-second bed rollovers (normal sleep posture shifts, NOT real awakenings)
+        //    - ultra-low WHOOP 4.0 quiescent gravity noise (~0.0003 g)
+        //    Verify:
+        //      a) Micro-rollovers do NOT create a forest of 15+ wake needles (<= 3 wake blocks)
+        //      b) Morning circadian HR drift does NOT glue the entire second half to REM (REM <= 32%, Core >= 42%)
+        //      c) Continuity stays healthy (>= 78%) rather than collapsing to 25% red
+        let tz = TimeZone(secondsFromGMT: 0)!
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+        let startEp: Int64 = 1_766_718_000 // 2025-12-26 03:00:00 UTC
+        let durSec = 550 * 60              // 9h 10m
+        let endEp = startEp + Int64(durSec)
+        let wakeIso = "2025-12-26"
+
+        let rolloverStarts: [Int] = [
+            2700, 5600, 6200, 9900, 14500, 15800, 18200, 20300,
+            21200, 22400, 23600, 26100, 27400, 28800, 30200
+        ]
+
+        var hrSamples: [HRSample] = []
+        var rrSamples: [RRInterval] = []
+        var gravSamples: [GravitySample] = []
+        hrSamples.reserveCapacity(durSec)
+        rrSamples.reserveCapacity(durSec)
+        gravSamples.reserveCapacity(durSec)
+
+        for s in 0..<durSec {
+            let ts = Int(startEp) + s
+            let frac = Double(s) / Double(durSec)
+            let cyc = Double(s % 5700) / 5700.0
+            let isRoll = rolloverStarts.contains { s >= $0 && s < $0 + 25 }
+            let isDeep = (s < 14000) && (cyc >= 0.15 && cyc <= 0.48)
+            let isRem = (s > 4800) && (cyc >= 0.72)
+
+            let baseHr = 44.5 + 9.5 * frac
+            let bpmVal: Double
+            let jerkAmp: Double
+            let rrMs: Int
+            if isRoll {
+                bpmVal = baseHr + 7.0
+                jerkAmp = (s % 4 == 0) ? 0.14 : 0.02
+                rrMs = 1040
+            } else if isDeep {
+                bpmVal = baseHr - 1.5 + 0.3 * sin(Double(s) * 0.03)
+                jerkAmp = 0.0003
+                rrMs = Int((1260.0 + 42.0 * sin(2.0 * Double.pi * 0.25 * Double(s))).rounded())
+            } else if isRem {
+                bpmVal = baseHr + 2.8 + 2.2 * sin(Double(s) * 0.11) + 1.2 * cos(Double(s) * 0.27)
+                jerkAmp = 0.0004
+                rrMs = Int((1100.0 + 28.0 * sin(2.0 * Double.pi * 0.16 * Double(s)) + 32.0 * cos(2.0 * Double.pi * 0.35 * Double(s))).rounded())
+            } else {
+                bpmVal = baseHr + 0.7 * sin(Double(s) * 0.05)
+                jerkAmp = 0.00035
+                rrMs = Int((1180.0 + 22.0 * sin(2.0 * Double.pi * 0.23 * Double(s))).rounded())
+            }
+            hrSamples.append(HRSample(ts: ts, bpm: Int(bpmVal.rounded())))
+            rrSamples.append(RRInterval(ts: ts, rrMs: rrMs, srcChannel: .whoop4Historical))
+            let sign = (s % 2 == 0) ? 1.0 : -1.0
+            gravSamples.append(GravitySample(ts: ts, x: sign * jerkAmp, y: 0.0, z: 1.0))
+        }
+
+        let streams = Streams(hr: hrSamples, rr: rrSamples, gravity: gravSamples)
+        var cache: [String: WhoopBleDailySensorCache] = [:]
+        _ = DualSensorFusionEngine.ingestStreamsIntoCache(
+            streams,
+            family: .whoop4,
+            cache: &cache,
+            isHistoricalOffload: true,
+            calendar: cal,
+            nowEpoch: endEp + 7200
+        )
+
+        let padded = DualSensorFusionEngine.overnightSleepEpochs30s(
+            forWakeDateIso: wakeIso,
+            cache: cache,
+            startEp: startEp,
+            endEp: endEp,
+            calendar: cal
+        )
+        let staged = try XCTUnwrap(WhoopSleepStagerV2.stageHighRes30s(
+            paddedEpochs: padded,
+            startEp: startEp,
+            endEp: endEp,
+            wakeDateIso: wakeIso
+        ))
+        let totalMin = max(staged.deepMinutes + staged.remMinutes + staged.coreMinutes + staged.awakeMinutes, 1)
+        let remPct = Double(staged.remMinutes) / Double(totalMin) * 100.0
+        let corePct = Double(staged.coreMinutes) / Double(totalMin) * 100.0
+        let wakeBlocks = staged.stages.filter { $0.stage == .awake }.count
+        let cont = WhoopPhysiologyEngine.computeSleepContinuity(stages: staged.stages, awakeMinutes: staged.awakeMinutes)
+
+        XCTAssertLessThanOrEqual(wakeBlocks, 3, "Brief 25s bed rollovers must not fragment the hypnogram into dozens of wake needles")
+        XCTAssertLessThanOrEqual(remPct, 32.0, "90-min circadian HR detrend must prevent late-morning cortisol rise from inflating REM to 40%")
+        XCTAssertGreaterThanOrEqual(corePct, 42.0, "Core sleep must retain healthy physiological dominance (~45–60%)")
+        XCTAssertGreaterThanOrEqual(cont.continuityPct, 80, "High-efficiency night without real awakenings must score healthy continuity")
+
+        // 2. Continuity unit checks: real sustained awakenings penalize cleanly; brief micro-arousals & leading wake do not crash score
+        let t0: Int64 = 1_766_700_000
+        let uninterrupted: [SleepStageBlock] = [
+            SleepStageBlock(id: "u0", stage: .awake, startEpochSec: t0, endEpochSec: t0 + 300), // leading latency (not interior WASO)
+            SleepStageBlock(id: "u1", stage: .core, startEpochSec: t0 + 300, endEpochSec: t0 + 28800)
+        ]
+        let uninterruptedCont = WhoopPhysiologyEngine.computeSleepContinuity(stages: uninterrupted, awakeMinutes: 5)
+        XCTAssertEqual(uninterruptedCont.continuityPct, 100)
+        XCTAssertEqual(uninterruptedCont.significantAwakeCount, 0)
+
+        let microOnly: [SleepStageBlock] = [
+            SleepStageBlock(id: "m0", stage: .core, startEpochSec: t0, endEpochSec: t0 + 3600),
+            SleepStageBlock(id: "m1", stage: .awake, startEpochSec: t0 + 3600, endEpochSec: t0 + 3660),
+            SleepStageBlock(id: "m2", stage: .core, startEpochSec: t0 + 3660, endEpochSec: t0 + 7200),
+            SleepStageBlock(id: "m3", stage: .awake, startEpochSec: t0 + 7200, endEpochSec: t0 + 7260),
+            SleepStageBlock(id: "m4", stage: .core, startEpochSec: t0 + 7260, endEpochSec: t0 + 28800)
+        ]
+        let microCont = WhoopPhysiologyEngine.computeSleepContinuity(stages: microOnly, awakeMinutes: 2)
+        XCTAssertEqual(microCont.significantAwakeCount, 0)
+        XCTAssertGreaterThanOrEqual(microCont.continuityPct, 90)
+
+        let fragmented: [SleepStageBlock] = [
+            SleepStageBlock(id: "f0", stage: .core, startEpochSec: t0, endEpochSec: t0 + 3600),
+            SleepStageBlock(id: "f1", stage: .awake, startEpochSec: t0 + 3600, endEpochSec: t0 + 4500),
+            SleepStageBlock(id: "f2", stage: .core, startEpochSec: t0 + 4500, endEpochSec: t0 + 10800),
+            SleepStageBlock(id: "f3", stage: .awake, startEpochSec: t0 + 10800, endEpochSec: t0 + 11700),
+            SleepStageBlock(id: "f4", stage: .core, startEpochSec: t0 + 11700, endEpochSec: t0 + 18000),
+            SleepStageBlock(id: "f5", stage: .awake, startEpochSec: t0 + 18000, endEpochSec: t0 + 18900),
+            SleepStageBlock(id: "f6", stage: .core, startEpochSec: t0 + 18900, endEpochSec: t0 + 25200),
+            SleepStageBlock(id: "f7", stage: .awake, startEpochSec: t0 + 25200, endEpochSec: t0 + 26100),
+            SleepStageBlock(id: "f8", stage: .core, startEpochSec: t0 + 26100, endEpochSec: t0 + 28800)
+        ]
+        let fragmentedCont = WhoopPhysiologyEngine.computeSleepContinuity(stages: fragmented, awakeMinutes: 60)
+        XCTAssertEqual(fragmentedCont.significantAwakeCount, 4)
+        XCTAssertLessThanOrEqual(fragmentedCont.continuityPct, 40, "Four 15-minute real awakenings must still score poor continuity")
+    }
 }

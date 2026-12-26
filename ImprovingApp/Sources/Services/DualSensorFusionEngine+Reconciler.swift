@@ -859,7 +859,10 @@ extension DualSensorFusionEngine {
                     method: activeMethod,
                     goalPct: 100
                 )
-                let awakeCnt = d.sleepSession?.stages.filter { $0.stage == .awake }.count ?? 0
+                let awakeCnt = WhoopPhysiologyEngine.computeSleepContinuity(
+                    stages: d.sleepSession?.stages ?? [],
+                    awakeMinutes: d.awakeMinutes ?? 0
+                ).significantAwakeCount
                 let todaySched = sleepSched(d.sleepSession?.startEpochSec, d.sleepSession?.endEpochSec)
                 let trailingSchedules = todaySched.map { priorSleepSchedules + [$0] } ?? priorSleepSchedules
                 let consistencyToday = WhoopPhysiologyEngine.computeSleepConsistencyPercent(

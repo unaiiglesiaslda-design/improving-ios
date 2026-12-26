@@ -1116,8 +1116,11 @@ enum DualSensorFusionEngine {
         let finalAwakeMin = max(inBedMin - finalAsleepMin, 0)
         let effPct = min(100, max(1, Int((Double(finalAsleepMin) / Double(max(inBedMin, 1)) * 100.0).rounded())))
 
-        let awakeBlocks = stages.filter { $0.stage == .awake }.count
-        let continuityPct = max(25, min(100, 100 - awakeBlocks * 7 - Int(Double(finalAwakeMin) * 0.8)))
+        let continuity = WhoopPhysiologyEngine.computeSleepContinuity(
+            stages: stages,
+            awakeMinutes: finalAwakeMin
+        )
+        let continuityPct = continuity.continuityPct
 
         let asleepMeanHr: Double = {
             let src = asleepSlice.isEmpty ? sliceBins : asleepSlice

@@ -1228,7 +1228,10 @@ extension ImprovingStore {
                         method: activeMethod,
                         goalPct: 100
                     )
-                    let awakeCnt = day.sleepSession?.stages.filter { $0.stage == .awake }.count ?? 0
+                    let awakeCnt = WhoopPhysiologyEngine.computeSleepContinuity(
+                        stages: day.sleepSession?.stages ?? [],
+                        awakeMinutes: day.awakeMinutes ?? 0
+                    ).significantAwakeCount
                     let todaySched: (startMinuteOfDay: Int, endMinuteOfDay: Int)? = {
                         guard let sEp = day.sleepSession?.startEpochSec, let eEp = day.sleepSession?.endEpochSec, eEp > sEp else { return nil }
                         let sc = cal.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(sEp)))

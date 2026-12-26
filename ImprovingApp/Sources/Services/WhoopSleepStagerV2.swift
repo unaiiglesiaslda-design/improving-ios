@@ -53,8 +53,12 @@ enum WhoopSleepStagerV2 {
 
     static let jerkFloorMoveMult: Double = 38.0
     static let jerkFloorGateMult: Double = 55.0
+    /// Physical accelerometer floors (g) so ultra-quiet WHOOP 4.0 DSP gravity streams never treat
+    /// 1–3° micro-twitches as full awakenings; noisier straps still self-calibrate upward.
+    static let moveFloorMinG: Double = 0.025
+    static let gateFloorMinG: Double = 0.075
     static let motionGateBoost: Double = 2.0
-    static let respWeight: Double = 0.6
+    static let respWeight: Double = 0.55
 
     static let remLatencyPenalty: Double = 3.0
     static let remLatencyMinutes: Double = 60.0
@@ -87,11 +91,12 @@ enum WhoopSleepStagerV2 {
         remLatencyPenalty * min(1.0, max(0.0, 1.0 - minutesSinceOnset / remLatencyMinutes))
     }
 
-    /// Soft sleep-cycle prior (deep concentrated early; REM rises across night minus onset latency guard).
+    /// Soft sleep-cycle prior (deep concentrated early; REM rises modestly toward morning minus 60-min onset guard)
+    /// balanced so Core (N2) stays the neutral default (~45–60%) unless cardiorespiratory signals favor Deep or REM.
     static func cyclePrior(clockFrac c: Double, minutesSinceOnset: Double) -> [Double] {
         [
-            1.2 * max(0.0, 1.0 - c / 0.55),                   // deep
-            1.0 * c - remLatencyGuard(minutesSinceOnset),     // rem
+            0.95 * max(0.0, 1.0 - c / 0.55),                  // deep
+            0.45 * c - remLatencyGuard(minutesSinceOnset),    // rem
             0.0,                                               // core
             0.0                                                // awake
         ]
@@ -450,6 +455,15 @@ enum WhoopSleepStagerV2 {
             }
         }
 
+        func meanOverWindow(loSec: Int64, hiSec: Int64) -> Double? {
+            let a = max(0, Int((loSec - gridLo) / 30))
+            let b = min(slotCount, Int((hiSec - gridLo) / 30))
+            guard b > a else { return nil }
+            let cnt = pCnt[b] - pCnt[a]
+            guard cnt >= 1 else { return nil }
+            return (pSum[b] - pSum[a]) / Double(cnt)
+        }
+
         func stdOverWindow(loSec: Int64, hiSec: Int64) -> Double? {
             let a = max(0, Int((loSec - gridLo) / 30))
             let b = min(slotCount, Int((hiSec - gridLo) / 30))
@@ -465,6 +479,7 @@ enum WhoopSleepStagerV2 {
         }
 
         // Night quiescent jerk floor (`jerkScale` = median of per-epoch jerk medians over the session)
+        // guarded by physical accelerometer floors so ultra-quiet WHOOP 4.0 straps ignore 1–3° sleep twitches.
         let positiveMedJerks = inWindow.filter { $0.jerkCount > 0 }.map(\.jerkMedianG).sorted()
         let jerkScale: Double = {
             guard !positiveMedJerks.isEmpty else { return 1e-6 }
@@ -474,13 +489,16 @@ enum WhoopSleepStagerV2 {
                 : 0.5 * (positiveMedJerks[mid - 1] + positiveMedJerks[mid])
             return max(med, 1e-6)
         }()
-        let moveThr = jerkScale * jerkFloorMoveMult
-        let gateThr = jerkScale * jerkFloorGateMult
+        let moveThr = max(jerkScale * jerkFloorMoveMult, moveFloorMinG)
+        let gateThr = max(jerkScale * jerkFloorGateMult, gateFloorMinG)
         let spanSec = Double(max(endEp - startEp, 1))
 
         struct Feat {
             let epochSec: Int64
             let hr: Double?
+            /// Circadian-detrended HR (`hr - 90 min centered ultradian baseline`): removes slow morning cortisol
+            /// drift so sleeping late never paints the entire second half of the night solid REM.
+            let hrRel: Double?
             let hrVar5m: Double?
             let hrFlat11m: Double?
             let moveFrac: Double
@@ -495,13 +513,17 @@ enum WhoopSleepStagerV2 {
         feats.reserveCapacity(inWindow.count)
         for ep in inWindow {
             let e = ep.epochSec
+            let hrMean = ep.meanHrBpm
+            let hrBase90m = meanOverWindow(loSec: e - 2700, hiSec: e + 2700)
+            let hrRel = hrMean.flatMap { h in hrBase90m.map { h - $0 } }
             let hrVar5m = stdOverWindow(loSec: e - 150, hiSec: e + 180)
             let hrFlat11m = stdOverWindow(loSec: e - 330, hiSec: e + 390)
             let mFrac = estimateMoveFrac(epoch: ep, moveThreshold: moveThr)
             let quiescent = (mFrac <= 0.0 && ep.jerkMaxG <= gateThr)
             feats.append(Feat(
                 epochSec: e,
-                hr: ep.meanHrBpm,
+                hr: hrMean,
+                hrRel: hrRel,
                 hrVar5m: hrVar5m,
                 hrFlat11m: hrFlat11m,
                 moveFrac: mFrac,
@@ -513,26 +535,31 @@ enum WhoopSleepStagerV2 {
             ))
         }
 
-        let zhr = makeZScore(feats.map(\.hr))
-        let zhv = makeZScore(feats.map(\.hrVar5m))
-        let zmv = makeZScore(feats.map { Optional($0.moveFrac) })
-        let zrg = makeZScore(feats.map(\.respReg))
+        // Clamped z-scores prevent zero-inflated movement nights (95% still) from turning one 30s bed rollover
+        // into a +12 sigma wake spike that breaks through the Viterbi transition penalty.
+        let zhr = makeZScore(feats.map(\.hr), minZ: -3.0, maxZ: 3.0)
+        let zhrRel = makeZScore(feats.map(\.hrRel), minZ: -3.0, maxZ: 3.0)
+        let zhv = makeZScore(feats.map(\.hrVar5m), minZ: -3.0, maxZ: 3.0)
+        let zmv = makeZScore(feats.map { Optional($0.moveFrac) }, minZ: -2.5, maxZ: 3.5)
+        let zrg = makeZScore(feats.map(\.respReg), minZ: -2.5, maxZ: 2.5)
         let flatSorted = feats.compactMap(\.hrFlat11m).sorted()
 
         var emissions: [[Double]] = []
         emissions.reserveCapacity(feats.count)
         for f in feats {
             let zhrv = zhr(f.hr)
+            let zhrRelV = zhrRel(f.hrRel)
             let zhvv = zhv(f.hrVar5m)
             let zmvv = zmv(f.moveFrac)
+            let mvPen = max(0.0, zmvv)
             let flatRank = percentileRank(f.hrFlat11m, inSorted: flatSorted)
             let deepGate = deepGateSlope * max(0.0, flatRank - deepGateThresh)
             let awakeCardiac0 = 0.8 * zhvv + 0.4 * zhrv
             let awakeCardiac = f.motionQuiescent ? min(0.0, awakeCardiac0) : awakeCardiac0
 
             let prior = cyclePrior(clockFrac: f.clock, minutesSinceOnset: .infinity)
-            var emDeep = -1.1 * zhvv - 0.5 * zmvv - deepGate + baseLogPrior[idxDeep] + prior[idxDeep]
-            var emRem = 0.6 * zhvv - 0.6 * zmvv + 0.4 * zhrv + baseLogPrior[idxRem] + prior[idxRem]
+            var emDeep = -1.10 * zhvv - 0.25 * zhrRelV - 0.50 * mvPen - deepGate + baseLogPrior[idxDeep] + prior[idxDeep]
+            var emRem = 0.60 * zhvv + 0.45 * zhrRelV - 0.60 * mvPen + baseLogPrior[idxRem] + prior[idxRem]
             let emCore = baseLogPrior[idxCore] + prior[idxCore]
             var emAwake = 1.0 * zmvv + awakeCardiac + baseLogPrior[idxAwake] + prior[idxAwake]
 
@@ -556,7 +583,13 @@ enum WhoopSleepStagerV2 {
         for i in feats.indices {
             emissions[i][idxRem] -= remLatencyGuard(feats[i].minutesFromStart - originMin)
         }
-        let finalStates = viterbi4(emissions: emissions, logTransition: logTransition30s)
+        let rawFinalStates = viterbi4(emissions: emissions, logTransition: logTransition30s)
+        let finalStates = absorbBriefInteriorMicroArousals(
+            states: rawFinalStates,
+            hrs: feats.map(\.hr),
+            jerkMaxes: feats.map(\.jerkMax),
+            gateThr: gateThr
+        )
 
         return buildOutputFromEpochs(
             epochStarts: feats.map(\.epochSec),
@@ -604,7 +637,7 @@ enum WhoopSleepStagerV2 {
             guard !motions.isEmpty else { return 0.008 }
             let mid = motions.count / 2
             let med = motions.count % 2 == 1 ? motions[mid] : 0.5 * (motions[mid - 1] + motions[mid])
-            return max(med, 0.002)
+            return max(med, 0.008)
         }()
 
         // Per-bin 5-min HR spread & rolling 15-min (3-bin) HR-flatness std
@@ -621,10 +654,12 @@ enum WhoopSleepStagerV2 {
             return sqrt(max(0.0, v))
         }
 
+        var hrRels: [Double?] = []
         var hrVars: [Double?] = []
         var hrFlats15m: [Double?] = []
         var relMotions: [Double] = []
         var rmssds: [Double?] = []
+        hrRels.reserveCapacity(sliceBins.count)
         hrVars.reserveCapacity(sliceBins.count)
         hrFlats15m.reserveCapacity(sliceBins.count)
         relMotions.reserveCapacity(sliceBins.count)
@@ -632,6 +667,18 @@ enum WhoopSleepStagerV2 {
 
         for i in 0..<sliceBins.count {
             let b = sliceBins[i]
+            // 90-minute centered rolling HR baseline (±9 bins of 5 min) to remove slow circadian morning drift
+            let bLo = max(0, i - 9)
+            let bHi = min(sliceBins.count - 1, i + 9)
+            var baseSum = 0.0
+            var baseCnt = 0
+            for j in bLo...bHi {
+                baseSum += sliceBins[j].avgHrBpm
+                baseCnt += 1
+            }
+            let base90m = baseCnt > 0 ? (baseSum / Double(baseCnt)) : b.avgHrBpm
+            hrRels.append(b.avgHrBpm - base90m)
+
             hrVars.append(popStd(binHrValues(b)) ?? max(0.0, (b.maxHrBpm - b.minHrBpm) * 0.35))
             var windowVals: [Double] = []
             for j in max(0, i - 1)...min(sliceBins.count - 1, i + 1) {
@@ -639,16 +686,18 @@ enum WhoopSleepStagerV2 {
             }
             hrFlats15m.append(popStd(windowVals))
             let rawM = b.dynAccelG ?? b.motionDeltaG ?? motionFloor
-            relMotions.append(max(0.0, (rawM - motionFloor) / max(motionFloor, 0.004)))
+            relMotions.append(max(0.0, (rawM - motionFloor) / max(motionFloor, 0.008)))
             rmssds.append(b.rmssdMs)
         }
 
-        let zhr = makeZScore(sliceBins.map { Optional($0.avgHrBpm) })
-        let zhv = makeZScore(hrVars)
-        let zmv = makeZScore(relMotions.map { Optional($0) })
-        let zrm = makeZScore(rmssds)
+        let zhr = makeZScore(sliceBins.map { Optional($0.avgHrBpm) }, minZ: -3.0, maxZ: 3.0)
+        let zhrRel = makeZScore(hrRels, minZ: -3.0, maxZ: 3.0)
+        let zhv = makeZScore(hrVars, minZ: -3.0, maxZ: 3.0)
+        let zmv = makeZScore(relMotions.map { Optional($0) }, minZ: -2.5, maxZ: 3.5)
+        let zrm = makeZScore(rmssds, minZ: -2.0, maxZ: 2.0)
         let flatSorted = hrFlats15m.compactMap { $0 }.sorted()
         let spanSec = Double(max(endEp - startEp, 3600))
+        let wakeMotionBurstG = max(motionFloor * 3.0, 0.045)
 
         var emissions: [[Double]] = []
         emissions.reserveCapacity(sliceBins.count)
@@ -662,24 +711,26 @@ enum WhoopSleepStagerV2 {
             minutesFromStart.append(minFromStart)
 
             let zhrv = zhr(b.avgHrBpm)
+            let zhrRelV = zhrRel(hrRels[i])
             let zhvv = zhv(hrVars[i])
             let zmvv = zmv(relMotions[i])
+            let mvPen = max(0.0, zmvv)
             let flatRank = percentileRank(hrFlats15m[i], inSorted: flatSorted)
             let deepGate = deepGateSlope * max(0.0, flatRank - deepGateThresh)
             let rawM = b.dynAccelG ?? b.motionDeltaG ?? motionFloor
-            let quiescent = (rawM <= motionFloor * 1.45) && asleepMask[i]
+            let quiescent = (rawM <= max(motionFloor * 1.45, 0.018)) && asleepMask[i]
 
             let awakeCardiac0 = 0.8 * zhvv + 0.4 * zhrv
             let awakeCardiac = quiescent ? min(0.0, awakeCardiac0) : awakeCardiac0
             let prior = cyclePrior(clockFrac: clockFrac, minutesSinceOnset: .infinity)
 
-            var emDeep = -1.1 * zhvv - 0.5 * zmvv - deepGate + baseLogPrior[idxDeep] + prior[idxDeep]
-            var emRem = 0.6 * zhvv - 0.6 * zmvv + 0.4 * zhrv + baseLogPrior[idxRem] + prior[idxRem]
+            var emDeep = -1.10 * zhvv - 0.25 * zhrRelV - 0.50 * mvPen - deepGate + baseLogPrior[idxDeep] + prior[idxDeep]
+            var emRem = 0.60 * zhvv + 0.45 * zhrRelV - 0.60 * mvPen + baseLogPrior[idxRem] + prior[idxRem]
             let emCore = baseLogPrior[idxCore] + prior[idxCore]
             var emAwake = 1.0 * zmvv + awakeCardiac + baseLogPrior[idxAwake] + prior[idxAwake]
 
             if let rm = b.rmssdMs {
-                let z = min(max(zrm(rm), -2.0), 2.0)
+                let z = zrm(rm)
                 emDeep += 0.35 * z
                 emRem -= 0.25 * z
             }
@@ -688,7 +739,7 @@ enum WhoopSleepStagerV2 {
             }
             if !asleepMask[i] {
                 emAwake += 1.65
-            } else if rawM > motionFloor * 3.0 {
+            } else if rawM > wakeMotionBurstG {
                 emAwake += 1.2
             }
             emissions.append([emDeep, emRem, emCore, emAwake])
@@ -715,9 +766,57 @@ enum WhoopSleepStagerV2 {
         )
     }
 
-    // MARK: - Shared Pure Math & Viterbi Decoder
+    // MARK: - Shared Pure Math, Micro-Arousal Filtering & Viterbi Decoder
 
-    private static func makeZScore(_ vals: [Double?]) -> (Double?) -> Double {
+    /// Absorbs brief nocturnal micro-arousals / posture rollovers (`<= 60 s` without strong cardiac arousal,
+    /// or `90 s` straddling at most two motion-burst epochs with modest HR) flanked by sleep into Core (N2).
+    /// Leading sleep-onset wake, trailing final wake, and real awakenings (`>= 2 min` or strong sustained arousal)
+    /// are preserved intact. Replacing interior `awake` with `core` preserves the PSG no-`awake -> deep/rem` invariant.
+    private static func absorbBriefInteriorMicroArousals(
+        states: [Int],
+        hrs: [Double?],
+        jerkMaxes: [Double],
+        gateThr: Double
+    ) -> [Int] {
+        guard states.count >= 6,
+              let firstSleep = states.firstIndex(where: { $0 != idxAwake }),
+              let lastSleep = states.lastIndex(where: { $0 != idxAwake }),
+              lastSleep > firstSleep else {
+            return states
+        }
+        let sleepHrs = (0..<states.count).compactMap { idx -> Double? in
+            states[idx] != idxAwake ? hrs[idx] : nil
+        }.sorted()
+        let sleepMedianHr: Double = {
+            guard !sleepHrs.isEmpty else { return 52.0 }
+            let mid = sleepHrs.count / 2
+            return sleepHrs.count % 2 == 1 ? sleepHrs[mid] : 0.5 * (sleepHrs[mid - 1] + sleepHrs[mid])
+        }()
+
+        var out = states
+        var i = firstSleep
+        while i <= lastSleep {
+            guard out[i] == idxAwake else { i += 1; continue }
+            var j = i
+            while j <= lastSleep && out[j] == idxAwake { j += 1 }
+            let runLen = j - i
+            let runHrs = (i..<j).compactMap { hrs[$0] }
+            let meanHr = runHrs.isEmpty ? sleepMedianHr : (runHrs.reduce(0.0, +) / Double(runHrs.count))
+            let burstCount = (i..<j).reduce(0) { $0 + (jerkMaxes[$1] > gateThr ? 1 : 0) }
+
+            let isBriefRollover =
+                (runLen <= 2 && meanHr < sleepMedianHr + 14.0)
+                || (runLen == 3 && burstCount <= 2 && meanHr < sleepMedianHr + 12.0)
+
+            if isBriefRollover {
+                for k in i..<j { out[k] = idxCore }
+            }
+            i = j
+        }
+        return out
+    }
+
+    private static func makeZScore(_ vals: [Double?], minZ: Double = -3.0, maxZ: Double = 3.0) -> (Double?) -> Double {
         let present = vals.compactMap { $0 }
         guard !present.isEmpty else { return { _ in 0.0 } }
         let m = present.reduce(0.0, +) / Double(present.count)
@@ -726,7 +825,7 @@ enum WhoopSleepStagerV2 {
         let safeSd = sd > 1e-9 ? sd : 1.0
         return { v in
             guard let v else { return 0.0 }
-            return (v - m) / safeSd
+            return min(max((v - m) / safeSd, minZ), maxZ)
         }
     }
 

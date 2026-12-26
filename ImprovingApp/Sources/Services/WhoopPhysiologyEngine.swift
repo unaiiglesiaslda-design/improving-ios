@@ -2281,6 +2281,53 @@ enum WhoopPhysiologyEngine {
         return Int(min(max(raw, lo), hi).rounded())
     }
 
+    // MARK: - Physiological Sleep Continuity (Interior WASO vs Brief Micro-Arousals)
+
+    /// Computes sleep continuity (25–100%) and the count of significant awakenings (`>= 2 min` interior WASO)
+    /// from staged sleep blocks. Excludes leading sleep-onset wake and trailing morning wake (already captured
+    /// by efficiency/latency) and weights brief micro-arousals (`< 2 min`) lightly so isolated bed rollovers
+    /// never collapse Continuity to "Deficiente" on an otherwise restorative night.
+    static func computeSleepContinuity(
+        stages: [SleepStageBlock],
+        awakeMinutes: Int
+    ) -> (continuityPct: Int, significantAwakeCount: Int) {
+        let sorted = stages.sorted { $0.startEpochSec < $1.startEpochSec }
+        let sleepBlocks = sorted.filter { $0.stage != .awake }
+        guard let firstSleepStart = sleepBlocks.first?.startEpochSec,
+              let lastSleepEnd = sleepBlocks.last?.endEpochSec,
+              lastSleepEnd > firstSleepStart else {
+            let aw = max(awakeMinutes, 0)
+            let cont = aw == 0 ? 100 : max(25, min(100, 100 - Int((Double(aw) * 0.75).rounded())))
+            return (cont, 0)
+        }
+
+        var significantCount = 0
+        var microCount = 0
+        var interiorAwakeSec: Int64 = 0
+        for s in sorted where s.stage == .awake {
+            let w0 = max(s.startEpochSec, firstSleepStart)
+            let w1 = min(s.endEpochSec, lastSleepEnd)
+            let dur = w1 - w0
+            guard dur > 0 else { continue }
+            interiorAwakeSec += dur
+            if dur >= 120 {
+                significantCount += 1
+            } else {
+                microCount += 1
+            }
+        }
+
+        let wasoMin = Int((Double(interiorAwakeSec) / 60.0).rounded())
+        if significantCount == 0 && microCount == 0 && wasoMin == 0 {
+            return (100, 0)
+        }
+        let sigPenalty = significantCount * 6
+        let microPenalty = min(12, Int((Double(microCount) * 1.5).rounded()))
+        let wasoPenalty = Int((Double(wasoMin) * 0.75).rounded())
+        let cont = max(25, min(100, 100 - sigPenalty - microPenalty - wasoPenalty))
+        return (cont, significantCount)
+    }
+
     // MARK: - Bevel-Calibrated Sleep Score % (Strictly Measured Components + Age/Sex Restorative Targets + Circadian Consistency!)
 
     static func computeBevelSleepScore(
@@ -2329,7 +2376,7 @@ enum WhoopPhysiologyEngine {
             let aw = max(awakeMinutes ?? 0, 0)
             let contScore: Double = (awakeCount == 0 && aw == 0)
                 ? 100.0
-                : Double(max(20, min(100, 100 - awakeCount * 7 - Int(Double(aw) * 0.8))))
+                : Double(max(25, min(100, 100 - awakeCount * 6 - Int((Double(aw) * 0.75).rounded()))))
             scoreSum += 0.10 * contScore
             weightSum += 0.10
         }
