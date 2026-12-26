@@ -77,7 +77,12 @@ enum NapDetectionEngine {
 
         var rawCandidates: [CandidateNap] = []
 
-        // ── TIER 1: Native Apple Health / Watch `sleepAnalysis` daytime nap blocks (Confidence ~95%)
+        // ── TIER 1: Native Apple Health / Watch / Helio `sleepAnalysis` daytime nap blocks (Confidence ~95%)
+        let dayIsHelioPrimary: Bool = {
+            let p = (watchRaw?.primaryWearableSourceLabel ?? "").lowercased()
+            let s = (watchRaw?.sleepSession?.sourceName ?? "").lowercased()
+            return p.contains("helio") || p.contains("amazfit") || s.contains("helio") || s.contains("amazfit")
+        }()
         if let hkNaps = watchRaw?.healthKitNaps, !hkNaps.isEmpty {
             for n in hkNaps {
                 let s = n.startEpochSec
@@ -86,11 +91,13 @@ enum NapDetectionEngine {
                 guard (15...180).contains(mins),
                       s >= napWindowStartEp, s < napWindowEndEp,
                       !overlapsExcluded(s, e) else { continue }
+                let napSrcLower = (n.sourceName ?? "").lowercased()
+                let isHelioNap = napSrcLower.contains("helio") || napSrcLower.contains("amazfit") || napSrcLower.contains("zepp") || (napSrcLower.isEmpty && dayIsHelioPrimary)
                 rawCandidates.append(CandidateNap(
                     startEpochSec: s,
                     endEpochSec: e,
                     durationMinutes: mins,
-                    source: .healthKit,
+                    source: isHelioNap ? .helioStrap : .healthKit,
                     confidencePct: 95,
                     avgHrBpm: nil,
                     hrvMs: nil,
@@ -287,7 +294,7 @@ enum NapDetectionEngine {
                                 startEpochSec: sEp,
                                 endEpochSec: eEp,
                                 durationMinutes: mins,
-                                source: .watchInferred,
+                                source: dayIsHelioPrimary ? .helioInferred : .watchInferred,
                                 confidencePct: conf,
                                 avgHrBpm: AppleHealthExportImporter.round1(meanHr),
                                 hrvMs: nil,

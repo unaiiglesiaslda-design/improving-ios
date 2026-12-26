@@ -71,6 +71,13 @@ extension ImprovingStore {
                     }
                 }
             }
+            if vals.count < 8, let pIso = prevIso, let pwr = watchRawByDate[pIso] {
+                for pt in pwr.intradayHr5m where (40.0...175.0).contains(pt.value) && pt.isWorkout != true {
+                    if pt.minuteOfDay >= 9 * 60 && pt.minuteOfDay <= 21 * 60 {
+                        vals.append(pt.value)
+                    }
+                }
+            }
             return vals
         }()
         let daytimeRefHr: Double? = wakingHrs.count >= 6

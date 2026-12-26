@@ -24,6 +24,38 @@ struct SettingsSensorsHubScreen: View {
                     .padding(.horizontal, 16)
                 }
 
+                // Live Amazfit Helio Strap Direct History Sync Banner (only when actively syncing 0xFEE0!)
+                if store.helioTelemetry.isSyncingDirectHistory {
+                    Button {
+                        onNavigate(.settingsHelio)
+                    } label: {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                                .scaleEffect(0.8)
+                                .tint(BevelColors.skyBlue)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Sincronizando Amazfit Helio Strap (0xFEE0)")
+                                    .font(ImprovingFont.caption(12))
+                                    .fontWeight(.bold)
+                                    .foregroundColor(BevelColors.textPrimary)
+                                Text(store.helioTelemetry.directSyncStatusText ?? "Descargando sueño, VFC nocturna y actividad…")
+                                    .font(ImprovingFont.caption(10.5))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(BevelColors.textMuted)
+                        }
+                        .padding(12)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(BevelColors.card))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(BevelColors.skyBlue.opacity(0.35), lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 16)
+                }
+
                 // Wearables Bluetooth Directos
                 SettingsSectionGroupCard(title: "WEARABLES BLUETOOTH (BLE)") {
                     SettingsMenuRowView(
@@ -110,13 +142,21 @@ struct SettingsSensorsHubScreen: View {
     }
 
     private var helioSubtitle: String {
+        if store.helioTelemetry.isSyncingDirectHistory {
+            return store.helioTelemetry.directSyncStatusText ?? "Descargando historial directo (0xFEE0)…"
+        }
+        let modePrefix = store.helioTelemetry.isChannelAuthenticated ? "Modo Directo 0xFEE0" : "BLE activo"
         if store.helioConnected, let hr = store.helioTelemetry.liveHrBpm {
-            return "BLE activo · ♥ \(hr) ppm en directo"
+            return "\(modePrefix) · ♥ \(hr) ppm en directo"
         }
         if store.helioConnected {
-            return "Conectada por Bluetooth · HR en tiempo real"
+            return store.helioTelemetry.directBatteryCharging == true
+                ? "\(modePrefix) · ⚡ Cargando"
+                : "\(modePrefix) · Conectada por Bluetooth"
         }
-        return "Frecuencia cardíaca BLE en directo + datos de Zepp en Apple Salud"
+        return store.helioTelemetry.hasAuthKey
+            ? "Auth Key lista (0xFEE0) · Toca para conectar y descargar"
+            : "Frecuencia cardíaca BLE en directo + Modo Directo 0xFEE0 + Apple Salud"
     }
 
     private var appleWatchBadgeText: String? {

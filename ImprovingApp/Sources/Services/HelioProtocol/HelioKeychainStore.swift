@@ -65,20 +65,30 @@ enum HelioKeychainStore {
         loadAuthKey().map(maskedFingerprint(for:))
     }
 
-    /// Saves or replaces the 16-byte Auth Key in the iOS Keychain.
+    /// Saves or atomically updates the 16-byte Auth Key in the iOS Keychain (never deletes before adding!).
     @discardableResult
     nonisolated static func saveAuthKey(_ keyData: Data) -> Bool {
         guard keyData.count == 16, keyData.contains(where: { $0 != 0 }) else { return false }
-        deleteAuthKey()
-        let attrs: [String: Any] = [
+        let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
+            kSecAttrAccount as String: account
+        ]
+        let updates: [String: Any] = [
             kSecValueData as String: keyData,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
-        let status = SecItemAdd(attrs as CFDictionary, nil)
-        return status == errSecSuccess
+        let updateStatus = SecItemUpdate(query as CFDictionary, updates as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return true
+        }
+        if updateStatus == errSecItemNotFound {
+            var attrs = query
+            attrs[kSecValueData as String] = keyData
+            attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            return SecItemAdd(attrs as CFDictionary, nil) == errSecSuccess
+        }
+        return false
     }
 
     @discardableResult

@@ -135,7 +135,7 @@ struct CircadianDigitalTwinDetailSheet: View {
                                 .font(ImprovingFont.caption(12.5))
                                 .fontWeight(.semibold)
                                 .foregroundColor(BevelColors.textPrimary)
-                            Text("Pulso suave en tu WHOOP al entrar en tu ventana de melatonina para recordarte bajar las luces.")
+                            Text("Pulso suave en \(store.whoopConnected ? "tu WHOOP" : (store.helioConnected ? "tu Helio Strap" : "tu pulsera")) al entrar en tu ventana de melatonina para recordarte bajar las luces.")
                                 .font(ImprovingFont.caption(10.5))
                                 .foregroundColor(BevelColors.textSecondary)
                         }
@@ -283,6 +283,23 @@ struct VagalResonanceBiofeedbackSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    // Honest capability warning when Helio Strap BLE is connected without beat-to-beat R-R intervals
+                    if !store.whoopConnected && store.helioConnected && store.helioTelemetry.rrPacketsReceived == 0 {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "info.circle.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(BevelColors.amberStart)
+                                .padding(.top, 1)
+                            Text("Nota sobre Helio Strap: su transmisión BLE estándar (0x2A37) envía pulso BPM sin intervalos R-R latido a latido, por lo que la curva RSA en vivo puede permanecer plana. Tu VFC nocturna RMSSD completa se descarga igualmente en Modo Directo (0xFEE0), y Coach Cardio Zonas funciona 100 % en directo.")
+                                .font(ImprovingFont.caption(11))
+                                .foregroundColor(BevelColors.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.amberSoftBg))
+                    }
+
                     // Mode Picker (Guided vs Discovery Sweep)
                     Picker("Modo", selection: $selectedSweepMode) {
                         Text("Coherencia guiada").tag(false)
@@ -430,7 +447,7 @@ struct VagalResonanceBiofeedbackSheet: View {
                                 .font(ImprovingFont.caption(12))
                                 .fontWeight(.semibold)
                                 .foregroundColor(BevelColors.textPrimary)
-                            Text("Pulso suave al inhalar y doble toque al exhalar directamente en tu WHOOP.")
+                            Text("Pulso suave al inhalar y doble toque al exhalar directamente en \(store.whoopConnected ? "tu WHOOP" : (store.helioConnected ? "tu Helio Strap" : "tu pulsera")).")
                                 .font(ImprovingFont.caption(10.5))
                                 .foregroundColor(BevelColors.textSecondary)
                         }
@@ -720,6 +737,23 @@ struct OrthostaticTestSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    // Honest capability warning when Helio Strap BLE is connected without beat-to-beat R-R intervals
+                    if !store.whoopConnected && store.helioConnected && store.helioTelemetry.rrPacketsReceived == 0 {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "info.circle.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(BevelColors.amberStart)
+                                .padding(.top, 1)
+                            Text("Nota sobre Helio Strap: el protocolo BLE en vivo de Helio (0x2A37) solo emite BPM sin intervalos R-R, por lo que el Ratio 30:15 latido a latido requiere WHOOP o banda R-R. Puedes seguir usando ΔFC ortostático y tu VFC nocturna completa vía 0xFEE0.")
+                                .font(ImprovingFont.caption(11))
+                                .foregroundColor(BevelColors.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.amberSoftBg))
+                    }
+
                     // Active Protocol Card
                     VStack(spacing: 10) {
                         Image(systemName: bio.orthoPhase == .standing ? "figure.stand" : (bio.orthoPhase == .supine ? "bed.double.fill" : "waveform.path.ecg"))

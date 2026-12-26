@@ -6,17 +6,21 @@ import AppleWatchReader
 
 enum NapDetectionSource: String, Codable, Equatable, Hashable, Sendable {
     case healthKit      // Native Apple Watch / Apple Health sleepAnalysis secondary block
+    case helioStrap     // Native Amazfit Helio Strap shortSleeps / Zepp nap block
     case whoopBLE       // WHOOP 4.0 / 5.0 multi-signal 5-min bins
     case dualFusion     // Confirmed jointly by WHOOP BLE + Apple Watch stillness/steps
     case watchInferred  // Apple Watch inferred from resting HR dip + 0 steps + basal kcal
+    case helioInferred  // Amazfit Helio Strap inferred from resting HR dip + 0 steps + basal kcal
     case manual         // Manually logged or adjusted by the user
 
     var displayBadge: String {
         switch self {
         case .healthKit: return "Apple Watch"
+        case .helioStrap: return "Helio Strap"
         case .whoopBLE: return "WHOOP"
         case .dualFusion: return "Fusión Dual"
         case .watchInferred: return "Watch (inferida)"
+        case .helioInferred: return "Helio (inferida)"
         case .manual: return "Manual"
         }
     }
@@ -24,9 +28,11 @@ enum NapDetectionSource: String, Codable, Equatable, Hashable, Sendable {
     var icon: String {
         switch self {
         case .healthKit: return "applewatch"
+        case .helioStrap: return "waveform.path.ecg"
         case .whoopBLE: return "waveform.path.ecg"
         case .dualFusion: return "arrow.triangle.merge"
         case .watchInferred: return "applewatch.radiowaves.left.and.right"
+        case .helioInferred: return "waveform.path.ecg"
         case .manual: return "hand.tap.fill"
         }
     }
@@ -196,6 +202,9 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
     var latestHelioHealthKitEpoch: Double? = nil
     /// Non-Watch HealthKit wearable attribution (e.g. `"Amazfit Helio Strap"`). `nil` defaults to `"Apple Watch"`.
     var primaryWearableSourceLabel: String? = nil
+    /// Explicit attribution for `wristTempAbsoluteC` (`true` = Amazfit Helio peripheral skin temp ~33–35 °C,
+    /// `false`/`nil` = Apple Watch sleeping wrist temp ~36 °C) so hybrid Watch+Helio days NEVER cross-mix pools!
+    var wristTempSourceIsHelio: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
         case dateIso, capturedAtEpoch
@@ -209,7 +218,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         case bodyWeightKg, bodyFatPct, leanMassKg, systolicBp, diastolicBp
         case workouts, intradayHr5m, stepBuckets5m, activeKcalBuckets5m, daytimeHrvSamples, helioDirectNightHrv5m, helioDirectStress5m
         case hrZoneMinutes, hrZone0Minutes, latestWatchWearEpoch
-        case latestHelioHealthKitEpoch, primaryWearableSourceLabel
+        case latestHelioHealthKitEpoch, primaryWearableSourceLabel, wristTempSourceIsHelio
     }
 
     init(
@@ -256,7 +265,8 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         hrZone0Minutes: Int? = nil,
         latestWatchWearEpoch: Double? = nil,
         latestHelioHealthKitEpoch: Double? = nil,
-        primaryWearableSourceLabel: String? = nil
+        primaryWearableSourceLabel: String? = nil,
+        wristTempSourceIsHelio: Bool? = nil
     ) {
         self.dateIso = dateIso
         self.capturedAtEpoch = capturedAtEpoch
@@ -302,6 +312,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         self.latestWatchWearEpoch = latestWatchWearEpoch
         self.latestHelioHealthKitEpoch = latestHelioHealthKitEpoch
         self.primaryWearableSourceLabel = primaryWearableSourceLabel
+        self.wristTempSourceIsHelio = wristTempSourceIsHelio
     }
 
     init(from decoder: Decoder) throws {
@@ -350,6 +361,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         latestWatchWearEpoch = try c.decodeIfPresent(Double.self, forKey: .latestWatchWearEpoch)
         latestHelioHealthKitEpoch = try c.decodeIfPresent(Double.self, forKey: .latestHelioHealthKitEpoch)
         primaryWearableSourceLabel = try c.decodeIfPresent(String.self, forKey: .primaryWearableSourceLabel)
+        wristTempSourceIsHelio = try c.decodeIfPresent(Bool.self, forKey: .wristTempSourceIsHelio)
     }
 
     var hasPrimaryWatchSleep: Bool {
@@ -373,6 +385,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
             || (activeKcal ?? 0) > 0
             || !workouts.isEmpty
             || !intradayHr5m.isEmpty
+            || !daytimeHrvSamples.isEmpty
             || !healthKitNaps.isEmpty
             || !helioDirectStress5m.isEmpty
     }
@@ -388,15 +401,23 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         out.capturedAtEpoch = max(out.capturedAtEpoch, incoming.capturedAtEpoch)
 
         if incoming.hasPrimaryWatchSleep {
-            // Only replace existing Watch sleep if incoming is at least as complete (or within 15 min & newer)
+            // Commutative Watch vs Helio protection: never let Helio GDSP silently overwrite a valid Apple Watch sleep night
+            // on hybrid Watch+Helio days, while still letting a fuller sleep upgrade a shorter/partial one from the same device!
+            let prevSrc = (out.sleepSession?.sourceName ?? "").lowercased()
+            let nextSrc = (incoming.sleepSession?.sourceName ?? "").lowercased()
+            let prevIsAppleWatchSleep = out.hasPrimaryWatchSleep && !prevSrc.contains("helio") && !prevSrc.contains("zepp") && !prevSrc.contains("amazfit") && !prevSrc.isEmpty
+            let nextIsHelioSleep = nextSrc.contains("helio") || nextSrc.contains("zepp") || nextSrc.contains("amazfit")
+
             let prevMin = out.asleepMinutes ?? 0
             let nextMin = incoming.asleepMinutes ?? 0
             let prevStages = out.sleepSession?.stages.count ?? 0
             let nextStages = incoming.sleepSession?.stages.count ?? 0
-            let isImprovement = !out.hasPrimaryWatchSleep
+            let isImprovement = (!prevIsAppleWatchSleep || !nextIsHelioSleep || allowExplicitClear) && (
+                !out.hasPrimaryWatchSleep
                 || nextMin >= prevMin - 15
                 || nextStages > prevStages
                 || allowExplicitClear
+            )
             if isImprovement {
                 out.asleepMinutes = incoming.asleepMinutes
                 out.inBedMinutes = incoming.inBedMinutes
@@ -443,7 +464,8 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         }
         if let h = incoming.hrvMs, h > 2.0 {
             let keepDenserHelioBle = (out.hrvMethodLabel?.contains("Helio BLE") == true)
-                && (out.hrvSampleCount ?? 0) > (incoming.hrvSampleCount ?? 0)
+                && (out.hrvSampleCount ?? 0) >= (incoming.hrvSampleCount ?? 0)
+                && !(incoming.hrvMethodLabel?.contains("Helio BLE") == true)
                 && !allowExplicitClear
             if !keepDenserHelioBle {
                 out.hrvMs = h
@@ -456,7 +478,17 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         if let lHr = incoming.liveHrBpm, lHr > 28 { out.liveHrBpm = lHr }
         if let rr = incoming.respRateRpm, rr > 5.0 { out.respRateRpm = rr }
         if let sp = incoming.spo2Percent, sp >= 60.0 { out.spo2Percent = sp }
-        if let tAbs = incoming.wristTempAbsoluteC { out.wristTempAbsoluteC = tAbs }
+        if let tAbs = incoming.wristTempAbsoluteC {
+            let incomingIsHelioTemp = incoming.wristTempSourceIsHelio
+                ?? (incoming.primaryWearableSourceLabel?.lowercased().contains("helio") == true && incoming.latestWatchWearEpoch == nil)
+            let existingIsWatchTemp = out.wristTempAbsoluteC != nil && out.wristTempSourceIsHelio == false
+            // Never overwrite Apple Watch sleeping wrist temp (~36.3 °C) with Helio peripheral skin temp (~33.4 °C)
+            // on hybrid Watch+Helio days — prevents false -2.9 °C thermal alarms!
+            if !(existingIsWatchTemp && incomingIsHelioTemp && !allowExplicitClear) {
+                out.wristTempAbsoluteC = tAbs
+                out.wristTempSourceIsHelio = incomingIsHelioTemp
+            }
+        }
         if let tDelta = incoming.wristTempDeltaC { out.wristTempDeltaC = tDelta }
         if let noise = incoming.sleepNoiseOver50Db { out.sleepNoiseOver50Db = noise }
         if let st = incoming.stepsCount, st > 0 { out.stepsCount = max(out.stepsCount ?? 0, st) }
@@ -472,43 +504,52 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         if let dia = incoming.diastolicBp { out.diastolicBp = dia }
 
         // Merge workouts preserving hydrated GPS routes/HR samples from previous fetches
-        // and skipping auto-detected `helio_ble_wk_` bouts that overlap an explicit Watch/Zepp/Live workout.
+        // and deduplicating: (a) auto-detected `helio_ble_wk_` vs explicit Watch/Zepp/Live workouts,
+        // (b) overlapping incremental `helio_ble_wk_` vs `helio_ble_wk_` (keeping the longer bout), and
+        // (c) `helio_live_wk_` vs any overlapping HKWorkout echo!
         if !incoming.workouts.isEmpty {
             let existingById = Dictionary(out.workouts.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-            let explicitExistingSpans: [ClosedRange<Int64>] = out.workouts.compactMap { wk in
-                guard !wk.id.hasPrefix("helio_ble_wk_"), let s = wk.startEpochSec else { return nil }
+            func spanOf(_ wk: EffortEventItem) -> (start: Int64, end: Int64, dur: Int64)? {
+                guard let s = wk.startEpochSec else { return nil }
                 let dur = Int64(max(wk.totalDurationSec ?? (wk.durationMin * 60), 60))
-                return s...(s + dur)
+                return (s, s + dur, dur)
             }
-            var mergedWks: [EffortEventItem] = incoming.workouts.compactMap { fresh in
-                if fresh.id.hasPrefix("helio_ble_wk_"), let s = fresh.startEpochSec {
-                    let dur = Int64(max(fresh.totalDurationSec ?? (fresh.durationMin * 60), 60))
-                    let e = s + dur
-                    let overlapsExplicit = explicitExistingSpans.contains { span in
-                        let oStart = max(s, span.lowerBound)
-                        let oEnd = min(e, span.upperBound)
-                        return oEnd > oStart && Double(oEnd - oStart) >= Double(dur) * 0.35
+            func overlaps(_ a: EffortEventItem, _ b: EffortEventItem, minFrac: Double = 0.35) -> Bool {
+                guard let sa = spanOf(a), let sb = spanOf(b) else { return false }
+                let oStart = max(sa.start, sb.start)
+                let oEnd = min(sa.end, sb.end)
+                guard oEnd > oStart else { return false }
+                let minDur = Double(min(sa.dur, sb.dur))
+                return Double(oEnd - oStart) >= minDur * minFrac
+            }
+            var mergedWks: [EffortEventItem] = []
+            for fresh in incoming.workouts {
+                if fresh.id.hasPrefix("helio_ble_wk_") {
+                    if out.workouts.contains(where: { !$0.id.hasPrefix("helio_ble_wk_") && overlaps(fresh, $0) }) {
+                        continue
                     }
-                    if overlapsExplicit { return nil }
+                    if let dupAuto = out.workouts.first(where: { $0.id.hasPrefix("helio_ble_wk_") && $0.id != fresh.id && overlaps(fresh, $0) }) {
+                        if dupAuto.durationMin > fresh.durationMin { continue }
+                    }
+                } else if !fresh.id.hasPrefix("helio_live_wk_") {
+                    // Defense-in-depth: never duplicate an existing `helio_live_wk_` with an overlapping HKWorkout
+                    if out.workouts.contains(where: { $0.id.hasPrefix("helio_live_wk_") && overlaps(fresh, $0, minFrac: 0.45) }) {
+                        continue
+                    }
                 }
                 if let prev = existingById[fresh.id] {
-                    return ImprovingStore.mergeWorkoutPreservingUserAnnotations(fresh: fresh, existing: prev)
+                    mergedWks.append(ImprovingStore.mergeWorkoutPreservingUserAnnotations(fresh: fresh, existing: prev))
+                } else {
+                    mergedWks.append(fresh)
                 }
-                return fresh
             }
             let incomingIds = Set(mergedWks.map(\.id))
             for prev in out.workouts where !incomingIds.contains(prev.id) && !allowExplicitClear {
-                if prev.id.hasPrefix("helio_ble_wk_"), let s = prev.startEpochSec {
-                    let dur = Int64(max(prev.totalDurationSec ?? (prev.durationMin * 60), 60))
-                    let e = s + dur
-                    let coveredByFreshExplicit = mergedWks.contains { wk in
-                        guard !wk.id.hasPrefix("helio_ble_wk_"), let ws = wk.startEpochSec else { return false }
-                        let wd = Int64(max(wk.totalDurationSec ?? (wk.durationMin * 60), 60))
-                        let oStart = max(s, ws)
-                        let oEnd = min(e, ws + wd)
-                        return oEnd > oStart && Double(oEnd - oStart) >= Double(dur) * 0.35
-                    }
-                    if coveredByFreshExplicit { continue }
+                if prev.id.hasPrefix("helio_ble_wk_") {
+                    if mergedWks.contains(where: { !$0.id.hasPrefix("helio_ble_wk_") && overlaps(prev, $0) }) { continue }
+                    if mergedWks.contains(where: { $0.id.hasPrefix("helio_ble_wk_") && overlaps(prev, $0) }) { continue }
+                } else if !prev.id.hasPrefix("helio_live_wk_") {
+                    if mergedWks.contains(where: { $0.id.hasPrefix("helio_live_wk_") && overlaps(prev, $0, minFrac: 0.45) }) { continue }
                 }
                 mergedWks.append(prev)
             }
@@ -525,10 +566,18 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
             for (bin, steps) in incoming.stepBuckets5m {
                 out.stepBuckets5m[bin] = max(out.stepBuckets5m[bin] ?? 0, steps)
             }
+            let bucketStepSum = out.stepBuckets5m.values.reduce(0, +)
+            if bucketStepSum > (out.stepsCount ?? 0) {
+                out.stepsCount = bucketStepSum
+            }
         }
         if !incoming.activeKcalBuckets5m.isEmpty {
             for (bin, kc) in incoming.activeKcalBuckets5m {
                 out.activeKcalBuckets5m[bin] = max(out.activeKcalBuckets5m[bin] ?? 0.0, kc)
+            }
+            let bucketKcalSum = Int(out.activeKcalBuckets5m.values.reduce(0.0, +).rounded())
+            if bucketKcalSum > (out.activeKcal ?? 0) {
+                out.activeKcal = bucketKcalSum
             }
         }
         if !incoming.daytimeHrvSamples.isEmpty {
@@ -563,11 +612,15 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
             out.helioDirectStress5m = byBin.keys.sorted().compactMap { byBin[$0] }
         }
         // Automatically splice persisted overnight BLE R-R RMSSD readings into `sleepSession.sleepHrvSamples`
-        // once morning Zepp sleep arrives, upgrading sparse 2–4 point Zepp exports whenever BLE R-R is denser!
+        // once morning sleep arrives, upgrading sparse 2–4 point Zepp exports whenever BLE R-R is denser!
+        // Check sleep attribution (NOT whole-day `latestWatchWearEpoch`), so wearing Apple Watch during the day
+        // after sleeping with Helio Strap NEVER blocks overnight Helio HRV splicing!
+        let sleepSrcLower = (out.sleepSession?.sourceName ?? "").lowercased()
+        let sleepIsAppleWatch = !sleepSrcLower.isEmpty && !sleepSrcLower.contains("helio") && !sleepSrcLower.contains("zepp") && !sleepSrcLower.contains("amazfit")
         if !out.helioDirectNightHrv5m.isEmpty,
            var sess = out.sleepSession,
            let sEp = sess.startEpochSec, let eEp = sess.endEpochSec, eEp > sEp,
-           out.latestWatchWearEpoch == nil {
+           !sleepIsAppleWatch {
             let sliced = out.helioDirectNightHrv5m.filter { pt in
                 guard let ep = pt.epochSec else { return false }
                 return ep >= sEp - 900 && ep <= eEp + 900

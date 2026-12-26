@@ -132,17 +132,17 @@ struct FitnessScreen: View {
                         store.openLiveWorkout()
                     }
 
-                    // Unified 1-Tap Gym Quick-Action Strip (Live VBT · Routines · Manual Log)
-                    HStack(spacing: 8) {
+                    // Unified 1-Tap Gym & Cardio Quick-Action Strip (Live VBT · Cardio Helio · Routines · Manual Log)
+                    HStack(spacing: 7) {
                         Button {
                             AppHaptics.lightImpact()
                             store.openLiveWorkout()
                         } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "waveform.path.ecg")
-                                    .font(.system(size: 12.5, weight: .bold))
-                                Text("En vivo")
-                                    .font(ImprovingFont.caption(12))
+                            HStack(spacing: 5) {
+                                Image(systemName: "dumbbell.fill")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                Text("Fuerza")
+                                    .font(ImprovingFont.caption(11.5))
                                     .fontWeight(.bold)
                                     .lineLimit(1)
                             }
@@ -154,15 +154,34 @@ struct FitnessScreen: View {
                         .buttonStyle(.plain)
 
                         Button {
+                            AppHaptics.lightImpact()
+                            store.openHelioLiveWorkout()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "figure.run")
+                                    .font(.system(size: 11.5, weight: .bold))
+                                Text("Cardio")
+                                    .font(ImprovingFont.caption(11.5))
+                                    .fontWeight(.bold)
+                                    .lineLimit(1)
+                            }
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10.5)
+                            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.skyBlue))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
                             AppHaptics.selection()
                             showRoutinesLibrarySheet = true
                         } label: {
-                            HStack(spacing: 6) {
+                            HStack(spacing: 5) {
                                 Image(systemName: "list.bullet.rectangle.fill")
-                                    .font(.system(size: 12, weight: .semibold))
+                                    .font(.system(size: 11.5, weight: .semibold))
                                     .foregroundColor(BevelColors.skyBlue)
                                 Text("Rutinas")
-                                    .font(ImprovingFont.caption(12))
+                                    .font(ImprovingFont.caption(11.5))
                                     .fontWeight(.semibold)
                                     .foregroundColor(BevelColors.textPrimary)
                                     .lineLimit(1)
@@ -178,12 +197,12 @@ struct FitnessScreen: View {
                             AppHaptics.selection()
                             showWorkoutLoggerSheet = true
                         } label: {
-                            HStack(spacing: 6) {
+                            HStack(spacing: 5) {
                                 Image(systemName: "plus.circle.fill")
-                                    .font(.system(size: 12, weight: .semibold))
+                                    .font(.system(size: 11.5, weight: .semibold))
                                     .foregroundColor(BevelColors.amberStart)
-                                Text("Registrar")
-                                    .font(ImprovingFont.caption(12))
+                                Text("Manual")
+                                    .font(ImprovingFont.caption(11.5))
                                     .fontWeight(.semibold)
                                     .foregroundColor(BevelColors.textPrimary)
                                     .lineLimit(1)
@@ -864,7 +883,7 @@ struct StrengthSessionLoggerSheet: View {
                                     .font(ImprovingFont.microLabel(10.5))
                                     .foregroundColor(BevelColors.textMuted)
                                 Spacer()
-                                LiveBleHrChipView(telemetry: store.liveBleTelemetry)
+                                LiveBleHrChipView(telemetry: store.liveBleTelemetry, helioTelemetry: store.helioTelemetry)
                             }
                             TextField("Nombre de la sesión", text: $sessionTitle)
                                 .font(ImprovingFont.cardTitle(15))
@@ -1280,6 +1299,7 @@ struct StrengthSessionLoggerSheet: View {
         let liveVol = completedSets.reduce(0.0) { $0 + Double($1.reps) * $1.weightKg }
         return LiveRpeStrainSection(
             telemetry: store.liveBleTelemetry,
+            helioTelemetry: store.helioTelemetry,
             rpeDraft: $rpeDraft,
             durationMin: durationMin,
             kcalEstimate: kcalEstimate,
@@ -1293,14 +1313,16 @@ struct StrengthSessionLoggerSheet: View {
 
 private struct LiveBleHrChipView: View {
     var telemetry: LiveBleTelemetryState
+    var helioTelemetry: HelioLiveTelemetryState
 
     var body: some View {
-        if let liveHr = telemetry.liveHrBpm, liveHr > 35 {
+        if let liveHr = telemetry.liveHrBpm ?? helioTelemetry.liveHrBpm, liveHr > 35 {
+            let label = telemetry.liveHrBpm != nil ? "WHOOP" : "Helio"
             HStack(spacing: 4) {
                 Image(systemName: "heart.fill")
                     .font(.system(size: 10))
                     .foregroundColor(BevelColors.coralHigh)
-                Text("\(liveHr) ppm BLE en vivo")
+                Text("\(liveHr) ppm \(label)")
                     .font(ImprovingFont.caption(11))
                     .fontWeight(.bold)
                     .monospacedDigit()
@@ -1345,6 +1367,7 @@ private struct RestTimerCardView: View {
 
 private struct LiveRpeStrainSection: View {
     var telemetry: LiveBleTelemetryState
+    var helioTelemetry: HelioLiveTelemetryState
     @Binding var rpeDraft: Int
     let durationMin: Int
     let kcalEstimate: Int
@@ -1357,7 +1380,7 @@ private struct LiveRpeStrainSection: View {
         let liveEst = WhoopPhysiologyEngine.computeWorkoutStrain(
             durationMin: max(durationMin, 5),
             kcal: kcalEstimate,
-            avgHrBpm: telemetry.liveHrBpm ?? 0,
+            avgHrBpm: telemetry.liveHrBpm ?? helioTelemetry.liveHrBpm ?? 0,
             rhrBpm: restingHrBpm > 30 ? restingHrBpm : 55.0,
             maxHrBpm: Double(WhoopPhysiologyEngine.computeMaxHeartRate(profile: userProfile)),
             banisterB: userProfile.sex.banisterB,

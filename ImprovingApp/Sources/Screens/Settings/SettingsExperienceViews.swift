@@ -598,7 +598,7 @@ struct SettingsNotificationsScreen: View {
                                     Text("Detectar siestas automáticamente")
                                         .font(ImprovingFont.body(13.5))
                                         .foregroundColor(BevelColors.textPrimary)
-                                    Text("Combina WHOOP BLE y Apple Watch para identificar descansos diurnos reales de ≥ 20 min.")
+                                    Text("Combina WHOOP BLE, Helio Strap y Apple Watch para identificar descansos diurnos reales de ≥ 20 min.")
                                         .font(ImprovingFont.caption(11))
                                         .foregroundColor(BevelColors.textSecondary)
                                 }

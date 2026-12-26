@@ -94,7 +94,7 @@ struct EstresScreen: View {
                             if let rhr = store.currentDaySummary?.restingHrBpm, store.dayOffset > 0 {
                                 return Int(rhr.rounded())
                             }
-                            return store.liveHrBpm
+                            return store.activeLiveBandHrBpm ?? store.liveHrBpm
                         }()
                         HeaderedMetricCard(
                             icon: "heart.fill",
@@ -107,9 +107,33 @@ struct EstresScreen: View {
                     LiveAiCoachingCard(section: .estres, store: store)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(store.fullDateLabel)
-                            .font(ImprovingFont.cardTitle(16))
-                            .foregroundColor(BevelColors.textPrimary)
+                        HStack(alignment: .center, spacing: 8) {
+                            Text(store.fullDateLabel)
+                                .font(ImprovingFont.cardTitle(16))
+                                .foregroundColor(BevelColors.textPrimary)
+                            Spacer()
+                            if let src = store.currentDaySummary?.stressSourceLabel, !src.isEmpty {
+                                let cleanSrc = src.replacingOccurrences(of: " BLE", with: "")
+                                let isHelioSrc = cleanSrc.uppercased().contains("HELIO") || cleanSrc.uppercased().contains("AMAZFIT")
+                                let isWhoopSrc = cleanSrc.uppercased().contains("WHOOP")
+                                HStack(spacing: 4) {
+                                    Image(systemName: (isWhoopSrc || isHelioSrc) ? "waveform.path.ecg" : "applewatch")
+                                        .font(.system(size: 9.5, weight: .bold))
+                                    Text(cleanSrc)
+                                        .font(ImprovingFont.microLabel(9.5))
+                                }
+                                .foregroundColor(isWhoopSrc ? BevelColors.emeraldEnd : (isHelioSrc ? BevelColors.skyBlue : BevelColors.textSecondary))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
+                                .background(
+                                    Capsule().fill(
+                                        isWhoopSrc
+                                            ? BevelColors.emeraldEnd.opacity(0.15)
+                                            : (isHelioSrc ? BevelColors.skyBlue.opacity(0.15) : BevelColors.cardSubtle)
+                                    )
+                                )
+                            }
+                        }
                         Text("\(store.dayOffset == 0 ? "ESTRÉS DE HOY" : "ESTRÉS DEL DÍA") (\(has5mSamples ? "DETALLE CADA 5 MIN" : "RESUMEN HORARIO"))")
                             .font(ImprovingFont.microLabel(11))
                             .foregroundColor(BevelColors.textMuted)

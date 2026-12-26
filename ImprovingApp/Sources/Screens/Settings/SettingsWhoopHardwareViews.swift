@@ -26,27 +26,31 @@ struct WhoopDualSensorHubCard: View {
 
     private var fusionMatrixRows: [FusionMatrixRow] {
         let label = store.preferredWhoopModel == .whoop5mg ? "WHOOP 5.0" : "WHOOP 4.0"
+        let hasHelioSecondary = store.currentSensorWearSnapshot.watchStatus != .worn
+            && (store.helioConnected || store.helioHasSavedStrap || store.latestHelioHealthKitSyncDate != nil)
+        let secondary = hasHelioSecondary ? "Helio Strap" : "Apple Watch"
+        let secondaryShort = hasHelioSecondary ? "Helio" : "Watch"
         switch store.dualSensorFusionMode {
         case .autoBestOfBoth:
             return [
                 FusionMatrixRow(title: "VFC RMSSD y FCR", source: "\(label) blindado 100 %", accent: BevelColors.emeraldEnd),
-                FusionMatrixRow(title: "Fases y duración sueño", source: "Apple Watch (respaldo \(label))", accent: BevelColors.periwinkleStart),
-                FusionMatrixRow(title: "Estrés y Batería 24/7", source: "\(label) + Watch sin huecos", accent: BevelColors.skyBlue),
-                FusionMatrixRow(title: "GPS, VO₂ y Constantes", source: "Apple Watch + Salud", accent: BevelColors.amberStart)
+                FusionMatrixRow(title: "Fases y duración sueño", source: "\(secondary) (respaldo \(label))", accent: BevelColors.periwinkleStart),
+                FusionMatrixRow(title: "Estrés y Batería 24/7", source: "\(label) + \(secondaryShort) sin huecos", accent: BevelColors.skyBlue),
+                FusionMatrixRow(title: "GPS, VO₂ y Constantes", source: "\(secondary) + Salud", accent: BevelColors.amberStart)
             ]
         case .whoopPrimary:
             return [
                 FusionMatrixRow(title: "VFC RMSSD y FCR", source: "\(label) blindado 100 %", accent: BevelColors.emeraldEnd),
                 FusionMatrixRow(title: "Sueño y Recuperación", source: "\(label) 100 % estable", accent: BevelColors.periwinkleStart),
                 FusionMatrixRow(title: "Estrés y Batería 24/7", source: "\(label) prioridad 24/7", accent: BevelColors.skyBlue),
-                FusionMatrixRow(title: "SpO₂, Temp, GPS y Pasos", source: "Apple Watch complemento", accent: BevelColors.amberStart)
+                FusionMatrixRow(title: "SpO₂, Temp, GPS y Pasos", source: "\(secondary) complemento", accent: BevelColors.amberStart)
             ]
         case .appleWatchPrimary:
             return [
-                FusionMatrixRow(title: "VFC RMSSD y FCR", source: "Apple Watch (respaldo \(label))", accent: BevelColors.periwinkleStart),
-                FusionMatrixRow(title: "Fases de sueño", source: "Apple Watch (respaldo \(label))", accent: BevelColors.periwinkleStart),
-                FusionMatrixRow(title: "Huecos sin reloj", source: "\(label) rellena carga/noches", accent: BevelColors.skyBlue),
-                FusionMatrixRow(title: "GPS, VO₂ y Fuerza", source: "Apple Watch principal", accent: BevelColors.amberStart)
+                FusionMatrixRow(title: "VFC RMSSD y FCR", source: "\(secondary) (respaldo \(label))", accent: BevelColors.periwinkleStart),
+                FusionMatrixRow(title: "Fases de sueño", source: "\(secondary) (respaldo \(label))", accent: BevelColors.periwinkleStart),
+                FusionMatrixRow(title: "Huecos sin \(secondaryShort)", source: "\(label) rellena carga/noches", accent: BevelColors.skyBlue),
+                FusionMatrixRow(title: "GPS, VO₂ y Fuerza", source: "\(secondary) principal", accent: BevelColors.amberStart)
             ]
         }
     }
@@ -2156,12 +2160,38 @@ struct HelioSettingsSummaryChip: View {
 
     var body: some View {
         let bpm = telemetry.liveHrBpm
+        let isCharging = isConnected && (telemetry.directBatteryCharging == true)
         Button(action: onTap) {
             HStack(spacing: 4) {
-                Circle()
-                    .fill(isConnected ? BevelColors.emeraldEnd : BevelColors.skyBlue)
-                    .frame(width: 6.5, height: 6.5)
-                if isConnected, let bpm {
+                if telemetry.isSyncingDirectHistory {
+                    ProgressView()
+                        .scaleEffect(0.55)
+                        .frame(width: 9, height: 9)
+                } else if isCharging {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundColor(BevelColors.emeraldEnd)
+                } else {
+                    Circle()
+                        .fill(isConnected ? BevelColors.emeraldEnd : BevelColors.skyBlue)
+                        .frame(width: 6.5, height: 6.5)
+                }
+                if telemetry.isSyncingDirectHistory {
+                    Text("Helio sync")
+                        .font(ImprovingFont.caption(11))
+                        .fontWeight(.semibold)
+                        .foregroundColor(BevelColors.skyBlue)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                } else if isCharging {
+                    Text(telemetry.batteryPercent.map { "Helio \($0)%" } ?? "Cargando")
+                        .font(ImprovingFont.caption(11))
+                        .fontWeight(.semibold)
+                        .monospacedDigit()
+                        .foregroundColor(BevelColors.emeraldEnd)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                } else if isConnected, let bpm {
                     Text("Helio \(bpm)♥")
                         .font(ImprovingFont.caption(11))
                         .fontWeight(.semibold)
@@ -2185,7 +2215,7 @@ struct HelioSettingsSummaryChip: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                 } else {
-                    Text(isConnected ? "Helio ✓" : "Helio Salud")
+                    Text(isConnected ? "Helio ✓" : (telemetry.hasAuthKey ? "Helio 0xFEE0" : "Helio Salud"))
                         .font(ImprovingFont.caption(11))
                         .fontWeight(.semibold)
                         .foregroundColor(BevelColors.textPrimary)
@@ -2196,7 +2226,11 @@ struct HelioSettingsSummaryChip: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity)
-            .background(RoundedRectangle(cornerRadius: 9).fill(BevelColors.cardSubtle))
+            .background(
+                RoundedRectangle(cornerRadius: 9).fill(
+                    isCharging ? BevelColors.emeraldEnd.opacity(0.14) : BevelColors.cardSubtle
+                )
+            )
         }
         .buttonStyle(.plain)
     }
@@ -2217,7 +2251,6 @@ struct HelioStrapHubCard: View {
     @State private var authKeyFeedback: String? = nil
     @State private var authKeyFeedbackError: Bool = false
     @State private var showZeppLoginSheet: Bool = false
-    @State private var showLiveWorkoutSheet: Bool = false
     @State private var showZeppImporter: Bool = false
 
     private var statusBadgeColor: Color {
@@ -2256,11 +2289,25 @@ struct HelioStrapHubCard: View {
                     }
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(telemetry.deviceName)
-                            .font(ImprovingFont.cardTitle(15))
-                            .foregroundColor(BevelColors.textPrimary)
-                            .lineLimit(1)
-                        Text("BLE directo (0x180D / 0xFEE0) + sincronización Zepp → Apple Salud")
+                        HStack(spacing: 6) {
+                            Text(telemetry.deviceName)
+                                .font(ImprovingFont.cardTitle(15))
+                                .foregroundColor(BevelColors.textPrimary)
+                                .lineLimit(1)
+                            if telemetry.isChannelAuthenticated {
+                                Text("0xFEE0")
+                                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                    .foregroundColor(BevelColors.emeraldEnd)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(Capsule().fill(BevelColors.greenSoftBg))
+                            }
+                        }
+                        Text(
+                            telemetry.isChannelAuthenticated
+                                ? "Modo Directo cifrado · VFC RMSSD, sueño, estrés y entrenos"
+                                : "BLE directo (0x180D / 0xFEE0) + sincronización Zepp → Apple Salud"
+                        )
                             .font(ImprovingFont.caption(11))
                             .foregroundColor(BevelColors.textSecondary)
                             .lineLimit(2)
@@ -2310,7 +2357,25 @@ struct HelioStrapHubCard: View {
                 }
 
                 // Live Telemetry Strip (when connected via BLE or synced via Zepp HealthKit)
-                if isConnected || store.latestHelioHealthKitSyncDate != nil {
+                if isConnected || store.latestHelioHealthKitSyncDate != nil || telemetry.lastDirectSyncDate != nil {
+                    let isCharging = (telemetry.directBatteryCharging == true)
+                    let battValueStr: String = {
+                        if let pct = telemetry.batteryPercent {
+                            return isCharging ? "⚡ \(pct)%" : "\(pct)%"
+                        }
+                        return isCharging ? "⚡ Carg." : "--"
+                    }()
+                    let thirdTitle = (isConnected && (telemetry.directRealtimeSteps ?? 0) > 0) ? "PASOS HOY" : (telemetry.isChannelAuthenticated ? "ÚLT. SYNC" : "APPLE SALUD")
+                    let thirdValue: String = {
+                        if isConnected, let st = telemetry.directRealtimeSteps, st > 0 {
+                            return st.formatted(.number.grouping(.automatic))
+                        }
+                        if let dt = telemetry.lastDirectSyncDate {
+                            return AppFormatters.hhmm.string(from: dt)
+                        }
+                        return store.latestHelioHealthKitSyncDate.map { AppFormatters.hhmm.string(from: $0) } ?? "Sin Zepp"
+                    }()
+                    let thirdIcon = (isConnected && (telemetry.directRealtimeSteps ?? 0) > 0) ? "figure.walk" : (telemetry.isChannelAuthenticated ? "arrow.triangle.2.circlepath" : "heart.text.square.fill")
                     HStack(spacing: 8) {
                         helioStatPill(
                             title: "FC EN DIRECTO",
@@ -2319,16 +2384,16 @@ struct HelioStrapHubCard: View {
                             tint: telemetry.liveHrBpm != nil ? BevelColors.coralHigh : BevelColors.textMuted
                         )
                         helioStatPill(
-                            title: "BATERÍA BLE",
-                            value: telemetry.batteryPercent.map { "\($0)%" } ?? "--",
-                            icon: "battery.75",
-                            tint: (telemetry.batteryPercent ?? 100) <= 20 ? BevelColors.coralHigh : BevelColors.emeraldEnd
+                            title: isCharging ? "CARGANDO" : "BATERÍA BLE",
+                            value: battValueStr,
+                            icon: isCharging ? "battery.100.bolt" : "battery.75",
+                            tint: isCharging ? BevelColors.emeraldEnd : ((telemetry.batteryPercent ?? 100) <= 20 ? BevelColors.coralHigh : BevelColors.emeraldEnd)
                         )
                         helioStatPill(
-                            title: "APPLE SALUD",
-                            value: store.latestHelioHealthKitSyncDate.map { AppFormatters.hhmm.string(from: $0) } ?? "Sin Zepp",
-                            icon: "heart.text.square.fill",
-                            tint: store.latestHelioHealthKitSyncDate != nil ? BevelColors.skyBlue : BevelColors.textMuted
+                            title: thirdTitle,
+                            value: thirdValue,
+                            icon: thirdIcon,
+                            tint: (telemetry.directRealtimeSteps ?? 0) > 0 || telemetry.lastDirectSyncDate != nil || store.latestHelioHealthKitSyncDate != nil ? BevelColors.skyBlue : BevelColors.textMuted
                         )
                     }
                 }
@@ -2549,27 +2614,48 @@ struct HelioStrapHubCard: View {
                 .padding(10)
                 .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.cardSubtle))
 
-                // Wear Placement (Wrist vs Bicep) — calibrates auto-workout sedentary guard & Coach AI context
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Colocación de la pulsera")
-                            .font(ImprovingFont.caption(12))
-                            .fontWeight(.semibold)
-                            .foregroundColor(BevelColors.textPrimary)
-                        Text(telemetry.placementIsBicep ? "Bíceps · detección de entrenos adaptada a menos pasos" : "Muñeca · cadencia y detección estándar")
-                            .font(ImprovingFont.caption(10))
-                            .foregroundColor(BevelColors.textMuted)
+                // Wear Placement (Wrist vs Bicep) + Auto-Workout Detection Toggle
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Colocación de la pulsera")
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.textPrimary)
+                            Text(telemetry.placementIsBicep ? "Bíceps · detección de entrenos adaptada a menos pasos" : "Muñeca · cadencia y detección estándar")
+                                .font(ImprovingFont.caption(10))
+                                .foregroundColor(BevelColors.textMuted)
+                        }
+                        Spacer(minLength: 6)
+                        Picker("Colocación", selection: Binding(
+                            get: { telemetry.placementIsBicep },
+                            set: { store.setHelioPlacementIsBicep($0) }
+                        )) {
+                            Text("Muñeca").tag(false)
+                            Text("Bíceps").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 148)
                     }
-                    Spacer(minLength: 6)
-                    Picker("Colocación", selection: Binding(
-                        get: { telemetry.placementIsBicep },
-                        set: { store.setHelioPlacementIsBicep($0) }
+
+                    Divider().background(BevelColors.divider)
+
+                    Toggle(isOn: Binding(
+                        get: { store.notificationSettings.autoHelioWorkoutDetectionEnabled },
+                        set: { store.setAutoHelioWorkoutDetectionEnabled($0) }
                     )) {
-                        Text("Muñeca").tag(false)
-                        Text("Bíceps").tag(true)
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            Text("Detectar entrenos automáticamente (Helio)")
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.textPrimary)
+                            Text("Identifica sesiones continuas ≥ 12 min de cardio o fuerza desde la FC de tu Helio Strap (sin duplicar entrenos manuales).")
+                                .font(ImprovingFont.caption(10))
+                                .foregroundColor(BevelColors.textMuted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 148)
+                    .tint(BevelColors.emeraldEnd)
                 }
                 .padding(10)
                 .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.cardSubtle.opacity(0.8)))
@@ -2615,6 +2701,48 @@ struct HelioStrapHubCard: View {
                     }
 
                     if telemetry.hasAuthKey {
+                        if !telemetry.isChannelAuthenticated {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "checklist")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(BevelColors.skyBlue)
+                                    Text("PROGRESO MODO DIRECTO (3 PASOS)")
+                                        .font(ImprovingFont.microLabel(9))
+                                        .foregroundColor(BevelColors.skyBlue)
+                                }
+                                Label("1. Auth Key guardada en Keychain ✓", systemImage: "checkmark.circle.fill")
+                                    .font(ImprovingFont.caption(10.5))
+                                    .foregroundColor(BevelColors.emeraldEnd)
+                                Label("2. Desactiva Bluetooth de la app Zepp en Ajustes de iOS", systemImage: isConnected ? "exclamationmark.circle.fill" : "circle")
+                                    .font(ImprovingFont.caption(10.5))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                Label("3. Conecta Helio aquí para autenticar 0xFEE0", systemImage: isConnected ? "dot.radiowaves.left.and.right" : "circle")
+                                    .font(ImprovingFont.caption(10.5))
+                                    .foregroundColor(BevelColors.textSecondary)
+
+                                Button {
+                                    AppHaptics.lightImpact()
+                                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                                        UIApplication.shared.open(url)
+                                    }
+                                } label: {
+                                    Label("Abrir Ajustes de iOS", systemImage: "gearshape.fill")
+                                        .font(ImprovingFont.caption(11))
+                                        .fontWeight(.semibold)
+                                        .foregroundColor(BevelColors.skyBlue)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(BevelColors.skyBlue.opacity(0.14)))
+                                }
+                                .buttonStyle(.plain)
+                                .padding(.top, 2)
+                            }
+                            .padding(9)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.card))
+                        }
+
                         if telemetry.isSyncingDirectHistory {
                             HStack(spacing: 8) {
                                 ProgressView().scaleEffect(0.75)
@@ -2971,13 +3099,13 @@ struct HelioStrapHubCard: View {
 
                         Button {
                             AppHaptics.lightImpact()
-                            showLiveWorkoutSheet = true
+                            store.openHelioLiveWorkout()
                         } label: {
                             VStack(spacing: 4) {
-                                Image(systemName: "record.circle.fill")
+                                Image(systemName: store.helioLiveWorkout.isActive ? "waveform.circle.fill" : "record.circle.fill")
                                     .font(.system(size: 13.5, weight: .bold))
-                                    .foregroundColor(BevelColors.coralHigh)
-                                Text("Entreno")
+                                    .foregroundColor(store.helioLiveWorkout.isActive ? BevelColors.emeraldEnd : BevelColors.coralHigh)
+                                Text(store.helioLiveWorkout.isActive ? "En curso" : "Entreno")
                                     .font(ImprovingFont.caption(10.5))
                                     .fontWeight(.semibold)
                                     .foregroundColor(BevelColors.textPrimary)
@@ -3069,10 +3197,10 @@ struct HelioStrapHubCard: View {
 
                 if showSetupGuide {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("1. En la app Zepp → Perfil → Amazfit Helio Strap → Monitorización de salud, activa «Empuje de frecuencia cardíaca» (Heart Rate Push).")
-                        Text("2. En Zepp → Perfil → Añadir cuentas → Apple Salud, activa Sueño, Frecuencia cardíaca, VFC, Energía y Entrenamientos. Nota: Zepp solo exporta 2–4 muestras de VFC/noche a Apple Salud; Improving también detecta automáticamente curvas densas si usas un puente como ZeppSync o LeibFit.")
-                        Text("3. Para la alarma inteligente con vibración en la muñeca, activa Improving en Zepp → Amazfit Helio Strap → Notificaciones → Alertas de apps.")
-                        Text("4. Pulsa «Buscar Helio Strap» aquí para recibir FC en directo en Hoy, Entrenos, Coach Zonas y Alarma inteligente (y R-R si tu firmware/sensor lo emite en 0x2A37).")
+                        Text("1. Modo Directo Completo (recomendado): pulsa «Conectar cuenta Zepp (1 paso)» arriba para guardar tu Auth Key cifrada en el Keychain, desactiva Bluetooth en Ajustes de iOS → Zepp y conecta tu Helio Strap aquí. Así descargas toda la curva nocturna de VFC RMSSD, fases de sueño, estrés nativo, SpO₂, respiración y temperatura sin usar Zepp.")
+                        Text("2. Empuje de FC en directo (0x180D): antes de pausar el Bluetooth de Zepp, asegúrate de tener activo Zepp → Amazfit Helio Strap → Monitorización de salud → «Empuje de frecuencia cardíaca» para ver tu pulso latido a latido en Hoy, Entrenos en vivo, Coach Zonas y Alarma inteligente.")
+                        Text("3. Alarma inteligente por sueño ligero: activa Improving en Zepp → Notificaciones → Alertas de apps para vibración en muñeca; Improving además programa automáticamente el respaldo local en tu iPhone a la hora límite respetando tus días activos.")
+                        Text("4. Ecosistema Apple Salud e histórico Zepp: activa «Exportar Helio a Apple Salud» para compartir tus métricas sin duplicados con otras apps, e importa tu archivo GDPR ZIP/CSV de Zepp para traer meses o años de histórico.")
                     }
                     .font(ImprovingFont.caption(11))
                     .foregroundColor(BevelColors.textSecondary)
@@ -3119,9 +3247,6 @@ struct HelioStrapHubCard: View {
                     }
                 }
             }
-        }
-        .sheet(isPresented: $showLiveWorkoutSheet) {
-            HelioLiveWorkoutSheet(store: store, helioTelemetry: telemetry, whoopTelemetry: store.liveBleTelemetry)
         }
         .fileImporter(
             isPresented: $showZeppImporter,

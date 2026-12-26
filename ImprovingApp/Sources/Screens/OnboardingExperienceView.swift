@@ -58,7 +58,7 @@ struct OnboardingExperienceView: View {
                 eyebrowBg: BevelColors.greenSoftBg,
                 eyebrowColor: BevelColors.emeraldEnd,
                 title: "Entiende tu cuerpo al milímetro",
-                subtitle: "Analiza tu VFC RMSSD durante todo el sueño, frecuencia en reposo, esfuerzo y recuperación real — sincronizado con Apple Salud, Atajos o WHOOP BLE sin inventar datos.",
+                subtitle: "Analiza tu VFC RMSSD durante todo el sueño, frecuencia en reposo, esfuerzo y recuperación real — sincronizado con Apple Salud, WHOOP BLE o Amazfit Helio Strap sin inventar datos.",
                 floatingBadges: [
                     ("VFC RMSSD", "78 ms"),
                     ("Recuperación", "91%"),

@@ -465,7 +465,7 @@ final class HelioChannelCipher: @unchecked Sendable {
         }
     }
 
-    private static let counterMod: UInt64 = 0xFFFF_FFFF
+    private static let counterMod: UInt64 = 0x1_0000_0000
     private static let replayWindow: UInt64 = 100_000
 
     let sessionKey: [UInt8]

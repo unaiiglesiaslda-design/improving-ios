@@ -1688,6 +1688,8 @@ struct SmartNotificationSettings: Codable, Equatable, Hashable {
     /// Opt-in WHOOP-only automatic workout detection (`wh_ble_wk_*`). Disabled by default so users who
     /// record workouts on Apple Watch or Improving VBT never get phantom workouts from WHOOP background HR.
     var autoWhoopWorkoutDetectionEnabled: Bool = false
+    /// Automatic Helio Strap direct BLE workout detection (`helio_ble_wk_*`). Enabled by default for Helio Direct Mode users.
+    var autoHelioWorkoutDetectionEnabled: Bool = true
     /// Personalized local notification right after a workout finishes (Apple Watch, HealthKit or WHOOP).
     var workoutFinishedNotificationEnabled: Bool = true
     var notifiedWorkoutIds: [String] = []
@@ -1703,7 +1705,7 @@ struct SmartNotificationSettings: Codable, Equatable, Hashable {
         case smartAlarmWatchArmedConfigSignature, smartAlarmWakeHistory
         case bedtimeLightsOutEpochByWakeDate
         case autoNapDetectionEnabled, napDetectionNotificationEnabled, requireNapConfirmation
-        case autoWhoopWorkoutDetectionEnabled
+        case autoWhoopWorkoutDetectionEnabled, autoHelioWorkoutDetectionEnabled
         case workoutFinishedNotificationEnabled, notifiedWorkoutIds, notifiedWorkoutTimeSignatures
     }
 
@@ -1731,6 +1733,7 @@ struct SmartNotificationSettings: Codable, Equatable, Hashable {
         napDetectionNotificationEnabled: Bool = true,
         requireNapConfirmation: Bool = true,
         autoWhoopWorkoutDetectionEnabled: Bool = false,
+        autoHelioWorkoutDetectionEnabled: Bool = true,
         workoutFinishedNotificationEnabled: Bool = true,
         notifiedWorkoutIds: [String] = [],
         notifiedWorkoutTimeSignatures: [String] = []
@@ -1758,6 +1761,7 @@ struct SmartNotificationSettings: Codable, Equatable, Hashable {
         self.napDetectionNotificationEnabled = napDetectionNotificationEnabled
         self.requireNapConfirmation = requireNapConfirmation
         self.autoWhoopWorkoutDetectionEnabled = autoWhoopWorkoutDetectionEnabled
+        self.autoHelioWorkoutDetectionEnabled = autoHelioWorkoutDetectionEnabled
         self.workoutFinishedNotificationEnabled = workoutFinishedNotificationEnabled
         self.notifiedWorkoutIds = notifiedWorkoutIds
         self.notifiedWorkoutTimeSignatures = notifiedWorkoutTimeSignatures
@@ -1788,6 +1792,7 @@ struct SmartNotificationSettings: Codable, Equatable, Hashable {
         napDetectionNotificationEnabled = try c.decodeIfPresent(Bool.self, forKey: .napDetectionNotificationEnabled) ?? true
         requireNapConfirmation = try c.decodeIfPresent(Bool.self, forKey: .requireNapConfirmation) ?? true
         autoWhoopWorkoutDetectionEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoWhoopWorkoutDetectionEnabled) ?? false
+        autoHelioWorkoutDetectionEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoHelioWorkoutDetectionEnabled) ?? true
         workoutFinishedNotificationEnabled = try c.decodeIfPresent(Bool.self, forKey: .workoutFinishedNotificationEnabled) ?? true
         notifiedWorkoutIds = try c.decodeIfPresent([String].self, forKey: .notifiedWorkoutIds) ?? []
         notifiedWorkoutTimeSignatures = try c.decodeIfPresent([String].self, forKey: .notifiedWorkoutTimeSignatures) ?? []

@@ -1892,9 +1892,16 @@ enum DualSensorFusionEngine {
             }
         }()
 
+        let secondaryDeviceLabel: String = {
+            if let p = watchRaw?.primaryWearableSourceLabel, !p.isEmpty { return p }
+            if let ss = d.sleepSession?.sourceName, !ss.isEmpty, !ss.uppercased().contains("WHOOP") { return ss }
+            return "Apple Watch"
+        }()
+        let secondaryShortLabel = secondaryDeviceLabel.uppercased().contains("HELIO") ? "Helio" : "Watch"
+
         let chosenWatchSleep = hasWatchSleep && !useWhoopSleep
         if chosenWatchSleep {
-            d.sleepSourceLabel = "Apple Watch"
+            d.sleepSourceLabel = secondaryDeviceLabel
             // Resolve sleep latency strictly from explicit manual «Apagar luces» or Apple HealthKit inBed
             // (never from WHOOP's rear PPG photodiode ambient leakage!).
             if var sess = d.sleepSession, let sEp = sess.startEpochSec {
@@ -1977,8 +1984,8 @@ enum DualSensorFusionEngine {
                 isWhoopEstimatedStaging: (whoopSleep.deepMinutes != nil || whoopSleep.remMinutes != nil) ? true : nil,
                 sleepHrSourceLabel: !whoopSleep.sleepHrSamples.isEmpty ? "\(deviceLabel) BLE" : nil,
                 sleepHrvSourceLabel: !whoopSleep.sleepHrvSamples.isEmpty ? "\(deviceLabel) BLE" : nil,
-                sleepRespSourceLabel: !rescuedWatchResp.isEmpty ? "Apple Watch" : nil,
-                sleepSpo2SourceLabel: !rescuedWatchSpo2.isEmpty ? "Apple Watch" : nil,
+                sleepRespSourceLabel: !rescuedWatchResp.isEmpty ? secondaryDeviceLabel : nil,
+                sleepSpo2SourceLabel: !rescuedWatchSpo2.isEmpty ? secondaryDeviceLabel : nil,
                 nocturnalLightSpikesCount: nocturnalSpikes
             )
             usedWhoopData = true
@@ -2232,11 +2239,11 @@ enum DualSensorFusionEngine {
                 d.hrvSourceDeviceLabel = "\(deviceLabel) BLE"
                 if chosenWatchSleep {
                     if usedLastSwsBlock {
-                        d.hrvMethodLabel = "RMSSD · \(deviceLabel) + Watch (WHOOP SWS)"
+                        d.hrvMethodLabel = "RMSSD · \(deviceLabel) + \(secondaryShortLabel) (WHOOP SWS)"
                     } else if usedAllSwsBlocks {
-                        d.hrvMethodLabel = "RMSSD · \(deviceLabel) + Watch (SWS ponderado)"
+                        d.hrvMethodLabel = "RMSSD · \(deviceLabel) + \(secondaryShortLabel) (SWS ponderado)"
                     } else {
-                        d.hrvMethodLabel = "RMSSD · \(deviceLabel) + Watch (Sueño)"
+                        d.hrvMethodLabel = "RMSSD · \(deviceLabel) + \(secondaryShortLabel) (Sueño)"
                     }
                 } else {
                     d.hrvMethodLabel = usedLastSwsBlock ? "RMSSD · \(deviceLabel) (WHOOP SWS)" : "RMSSD · \(deviceLabel) BLE"
@@ -2247,7 +2254,7 @@ enum DualSensorFusionEngine {
                 d.hrvMs = wHrv
                 d.hrvMethodLabel = d.watchBaselineHrvLabel
                 d.hrvSampleCount = d.watchBaselineHrvSampleCount
-                d.hrvSourceDeviceLabel = "Apple Watch"
+                d.hrvSourceDeviceLabel = secondaryDeviceLabel
             }
 
             let preferWhoopRhr = (activeNightMode != .appleWatchPrimary) || (d.watchBaselineRhrBpm == nil)
@@ -3022,13 +3029,13 @@ enum DualSensorFusionEngine {
                     let blendedDual = (fusionMode == .autoBestOfBoth && !alreadyFusedWithWhoop && !whoopBuiltStress.isEmpty)
                     d.stressSamples5m = merged
                     d.stressSourceLabel = (filledGaps || blendedDual || fusionMode == .whoopPrimary || alreadyFusedWithWhoop)
-                        ? "\(deviceLabel) + Watch"
-                        : "Apple Watch"
+                        ? "\(deviceLabel) + \(secondaryShortLabel)"
+                        : secondaryDeviceLabel
                     if filledGaps || blendedDual || fusionMode == .whoopPrimary { usedWhoopData = true }
                     if !d.stressSamples5m.isEmpty { usedWatchData = true }
                 } else {
                     d.stressSamples5m = whoopBuiltStress
-                    d.stressSourceLabel = !healthKitIntradayHr.isEmpty ? "\(deviceLabel) + Watch" : "\(deviceLabel) (24/7)"
+                    d.stressSourceLabel = !healthKitIntradayHr.isEmpty ? "\(deviceLabel) + \(secondaryShortLabel)" : "\(deviceLabel) (24/7)"
                     usedWhoopData = true
                 }
                 d.stressScore = WhoopPhysiologyEngine.computeAwakeDailyStressScore(
@@ -3084,11 +3091,11 @@ enum DualSensorFusionEngine {
 
         // ── G. PROVENANCE & CROSS-DEVICE CONCORDANCE DIAGNOSTICS
         if usedWhoopData && usedWatchData {
-            d.dualSensorFusionLabel = "Fusión Dual · \(deviceLabel) + Watch"
+            d.dualSensorFusionLabel = "Fusión Dual · \(deviceLabel) + \(secondaryShortLabel)"
         } else if usedWhoopData {
             d.dualSensorFusionLabel = "\(deviceLabel) BLE"
         } else if usedWatchData {
-            d.dualSensorFusionLabel = "Apple Watch"
+            d.dualSensorFusionLabel = secondaryDeviceLabel
         }
 
         d.dualSensorConcordanceLabel = buildConcordanceDiagnostic(
@@ -3151,7 +3158,7 @@ enum DualSensorFusionEngine {
             rhrSource: rhrSrc,
             recoverySource: recSrc,
             vitalsSource: vitalsSrc,
-            stressSource: d.stressSourceLabel ?? (usedWhoopData ? "\(deviceLabel) BLE" : "Apple Watch"),
+            stressSource: d.stressSourceLabel ?? (usedWhoopData ? "\(deviceLabel) BLE" : secondaryDeviceLabel),
             whoopNightCoveragePct: d.whoopNightCoveragePct,
             whoopOvernightRrBins: whoopOvernightRrBinsCount,
             watchSleepMinutes: watchSleepMinutesForAudit,

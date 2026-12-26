@@ -709,7 +709,6 @@ extension ImprovingStore {
         let calNote = upcomingEarlyWakeWarning()?.label
 
         let helioFailSafeOn = alarmOn && cfg.helioSmartAlarmEnabled && (helioHasSavedStrap || helioConnected)
-        let helioAlarmCfg = currentWatchAlarmConfig
 
         Task { @MainActor [weak self] in
             let status = await LocalNotificationManager.shared.syncAllSchedules(
@@ -723,13 +722,8 @@ extension ImprovingStore {
                 userName: uName,
                 promptPermissionIfNeeded: promptPermission,
                 usesLiveHealthKit: liveHk,
-                earlyTomorrowCalendarNote: calNote
-            )
-            await LocalNotificationManager.shared.scheduleHelioFailSafeDeadlineAlarm(
-                hour: helioAlarmCfg.targetHour,
-                minute: helioAlarmCfg.targetMinute,
-                enabled: helioFailSafeOn,
-                useCustomChime: cfg.smartAlarmBackupSoundEnabled
+                earlyTomorrowCalendarNote: calNote,
+                helioSmartAlarmActive: helioFailSafeOn
             )
             self?.notificationStatusText = status
         }
@@ -1436,6 +1430,9 @@ extension ImprovingStore {
                         self.restTimerEndDate = nil
                         UINotificationFeedbackGenerator().notificationOccurred(.success)
                         self.triggerWhoopWorkoutHapticIfEnabled(.restReady)
+                        if !self.whoopConnected && self.helioConnected && self.whoopWorkoutHapticsEnabled {
+                            self.helioBleReader.triggerImmediateAlertHaptic(high: false)
+                        }
                         break
                     }
                     try? await Task.sleep(nanoseconds: 500_000_000)

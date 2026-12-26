@@ -7910,7 +7910,7 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertGreaterThan(autoRun.strainScore, 0)
         XCTAssertGreaterThan(autoRun.kcal, 120)
         XCTAssertEqual(autoRun.maxHrBpm, 174)
-        XCTAssertGreaterThanOrEqual(autoRun.hrRecoveryPeakHrBpm ?? 0, 170.0)
+        XCTAssertGreaterThanOrEqual(autoRun.hrRecoveryPeakHrBpm ?? 0, 170)
         XCTAssertGreaterThan(autoRun.hrRecovery1MinBpm ?? 0, 10.0)
 
         // Explicit live workout in same window suppresses duplicate auto-detected helio_ble_wk_ on merge!
@@ -8015,5 +8015,229 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertNotNil(importedDay.leanMassKg)
         XCTAssertGreaterThan(importedDay.sleepSession?.hrDipPct ?? 0, 15.0)
         XCTAssertEqual(importedDay.workouts.first?.distanceKm, 6.2)
+    }
+
+    @MainActor
+    func testV1151HelioZeroDefectAuditRegressionSuite() throws {
+        let tz = TimeZone(secondsFromGMT: 0)!
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = tz
+
+        // G1: Apple Health echo-loop filter strictly blocks Improving's own exports while allowing real Watch/Zepp samples
+        XCTAssertTrue(HealthKitReader.isOwnImprovingHealthKitSource(
+            bundleIdentifier: "com.improving.health.ios",
+            syncIdentifier: nil,
+            ownBundleIdentifier: "com.improving.health.ios"
+        ))
+        XCTAssertTrue(HealthKitReader.isOwnImprovingHealthKitSource(
+            bundleIdentifier: "com.other.app",
+            syncIdentifier: "com.improving.helio.sleep.1766707200",
+            ownBundleIdentifier: "com.improving.health.ios"
+        ))
+        XCTAssertFalse(HealthKitReader.isOwnImprovingHealthKitSource(
+            bundleIdentifier: "com.apple.health.1234",
+            syncIdentifier: nil,
+            ownBundleIdentifier: "com.improving.health.ios"
+        ))
+        XCTAssertFalse(HealthKitReader.isOwnImprovingHealthKitSource(
+            bundleIdentifier: "com.huami.watch",
+            syncIdentifier: "zepp_sync_123",
+            ownBundleIdentifier: "com.improving.health.ios"
+        ))
+
+        // G2: Zepp 1-step login: region inference (`id-dns`), active-over-inactive MAC dedup & `deviceSource` 10289411 Helio detection
+        let cookieWithRegion = [
+            "hm-user-login-info": "%7B%22token_info%22%3A%7B%22user_id%22%3A7086596307%2C%22app_token%22%3A%22tok_xyz%22%7D%2C%22domain_info%22%3A%7B%22id-dns%22%3A%22https%3A%2F%2Faccount-de2.huami.com%22%7D%7D"
+        ]
+        let creds = try XCTUnwrap(HelioZeppAuthParser.parseCookieCredentials(cookies: cookieWithRegion))
+        XCTAssertEqual(creds.userId, "7086596307")
+        XCTAssertEqual(creds.appToken, "tok_xyz")
+        XCTAssertEqual(creds.preferredRegionHost, "api-mifit-de2.zepp.com")
+        let hosts = HelioZeppAuthParser.prioritizedHosts(preferredRegionHost: creds.preferredRegionHost)
+        XCTAssertEqual(hosts.first, "api-mifit-de2.zepp.com")
+        XCTAssertTrue(hosts.contains("api-mifit-de2.huami.com"))
+
+        let dupMacJson = """
+        {
+          "items": [
+            {
+              "macAddress": "11:22:33:44:55:66",
+              "deviceSource": 10289411,
+              "activeStatus": 0,
+              "additionalInfo": "{\\"auth_key\\":\\"00000000000000000000000000000001\\"}"
+            },
+            {
+              "macAddress": "11:22:33:44:55:66",
+              "deviceSource": 10289411,
+              "activeStatus": 1,
+              "additionalInfo": "{\\"auth_key\\":\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\"}"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+        let deduped = HelioZeppAuthParser.parseDevicesResponse(data: dupMacJson)
+        XCTAssertEqual(deduped.count, 1)
+        XCTAssertTrue(deduped[0].isActive)
+        XCTAssertTrue(deduped[0].isLikelyHelio, "deviceSource 10289411 must be recognized as Amazfit Helio Strap even without productName")
+        XCTAssertEqual(deduped[0].authKeyHex, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+
+        // G3: 4-byte vs 8-byte activity record detection (even when payload.count % 8 == 0!)
+        var payload4b: [UInt8] = []
+        for i in 0..<12 {
+            payload4b.append(contentsOf: [1, 15, 20, UInt8(62 + (i % 5))])
+        }
+        var payload8b: [UInt8] = []
+        for i in 0..<6 {
+            payload8b.append(contentsOf: [1, 15, 20, UInt8(64 + (i % 4)), 0, 0, 0, 0])
+        }
+        XCTAssertEqual(HelioHistoryParsers.detectActivityRecordSize(payload: payload4b, sizeField: 0), 4)
+        XCTAssertEqual(HelioHistoryParsers.detectActivityRecordSize(payload: payload8b, sizeField: 0), 8)
+
+        // G3 + G6: Cross-midnight sleep isolation, incremental sync without sleepResult, female walking Keytel kcal,
+        //          daily HR zone reconciliation & Watch+Helio wristTemp isolation!
+        let day1Mid: Int64 = 1_766_707_200 // 2025-12-26 00:00 UTC
+        let day2Mid: Int64 = day1Mid + 86_400 // 2025-12-27 00:00 UTC
+        // Night starts at 23:00 on Dec 26 (day1Mid + 23h) -> wakes at 07:00 on Dec 27 (day2Mid + 7h)
+        let crossSleepStart = day1Mid + 23 * 3600
+        let crossSleepEnd = day2Mid + 7 * 3600
+        let femaleProf = UserPhysiologyProfile(ageYears: 28, sex: .female, weightKg: 55, heightCm: 165)
+
+        var incBundle = HelioDirectSyncBundle()
+        // Activity spanning 23:00 Dec 26 .. 07:00 Dec 27 + morning walk at 09:00..09:30 (HR 112 bpm)
+        var incActs: [HelioActivityRecord] = []
+        for m in 0..<480 {
+            incActs.append(HelioActivityRecord(timestamp: crossSleepStart + Int64(m * 60), rawMode: 1, intensity: 0, steps: 0, rawHr: 52))
+        }
+        for m in 540..<570 {
+            incActs.append(HelioActivityRecord(timestamp: day2Mid + Int64(m * 60), rawMode: 1, intensity: 35, steps: 105, rawHr: 112))
+        }
+        incBundle.activity = incActs
+        // Pass knownSleepSpansByDate simulating an incremental midday sync where Type 16 sleepResult wasn't re-fetched!
+        let incSnaps = HelioHistoryDayAggregator.buildWatchRawSnapshots(
+            from: incBundle,
+            profile: femaleProf,
+            placementIsBicep: false,
+            autoWorkoutDetectionEnabled: false,
+            knownSleepSpansByDate: ["2025-12-27": crossSleepStart...crossSleepEnd],
+            timeZone: tz,
+            nowEpoch: Double(day2Mid + 12 * 3600)
+        )
+        let dec26Snap = try XCTUnwrap(incSnaps["2025-12-26"])
+        let dec27Snap = try XCTUnwrap(incSnaps["2025-12-27"])
+        XCTAssertTrue(dec26Snap.activeKcalBuckets5m.isEmpty, "Pre-midnight 23:00..23:59 sleep bins must NOT leak kcal onto Dec 26")
+        XCTAssertGreaterThan(dec27Snap.activeKcal ?? 0, 50, "Unclamped Keytel net kcal must record realistic calories for a 55 kg female brisk walk")
+
+        // Watch + Helio merge must NEVER overwrite Apple Watch sleep or wrist temperature with Helio data
+        let watchDay = WatchRawDaySnapshot(
+            dateIso: "2025-12-27",
+            capturedAtEpoch: Double(day2Mid + 10 * 3600),
+            asleepMinutes: 460,
+            sleepSession: SleepSessionDetail(
+                startEpochSec: crossSleepStart,
+                endEpochSec: crossSleepEnd,
+                startTimeLabel: "23:00",
+                endTimeLabel: "07:00",
+                startDateTimeLabel: "27 dic",
+                sourceName: "Apple Watch"
+            ),
+            wristTempAbsoluteC: 36.2,
+            latestWatchWearEpoch: Double(day2Mid + 9 * 3600),
+            primaryWearableSourceLabel: "Apple Watch",
+            wristTempSourceIsHelio: false
+        )
+        let helioDay = WatchRawDaySnapshot(
+            dateIso: "2025-12-27",
+            capturedAtEpoch: Double(day2Mid + 11 * 3600),
+            asleepMinutes: 440,
+            sleepSession: SleepSessionDetail(
+                startEpochSec: crossSleepStart + 600,
+                endEpochSec: crossSleepEnd - 600,
+                startTimeLabel: "23:10",
+                endTimeLabel: "06:50",
+                startDateTimeLabel: "27 dic",
+                sourceName: "Amazfit Helio Strap"
+            ),
+            wristTempAbsoluteC: 33.4,
+            latestHelioHealthKitEpoch: Double(day2Mid + 11 * 3600),
+            primaryWearableSourceLabel: "Amazfit Helio Strap",
+            wristTempSourceIsHelio: true
+        )
+        let fusedWH = WatchRawDaySnapshot.mergeNonRegressively(existing: watchDay, incoming: helioDay, allowExplicitClear: false)
+        XCTAssertEqual(fusedWH.sleepSession?.sourceName, "Apple Watch")
+        XCTAssertEqual(fusedWH.wristTempAbsoluteC, 36.2)
+        XCTAssertEqual(fusedWH.wristTempSourceIsHelio, false)
+
+        // G4: Native Live Helio Workout Controller (wall-clock elapsed, pause intervals, O(1) stats & extrema-preserving HR downsampling)
+        let ctrl = HelioLiveWorkoutController()
+        let t0 = Date(timeIntervalSince1970: 1_766_750_400)
+        ctrl.start(sport: .running, enableGps: false, profile: femaleProf, rhr: 55.0, maxHr: 192.0, sourceName: "Amazfit Helio Strap", initialHr: nil)
+        for sec in 0..<300 {
+            let bpm = (sec == 180) ? 184 : (sec == 240 ? 112 : 148)
+            ctrl.ingestLiveHeartRate(bpm: bpm, at: t0.addingTimeInterval(Double(sec)))
+        }
+        ctrl.togglePause(at: t0.addingTimeInterval(300))
+        ctrl.togglePause(at: t0.addingTimeInterval(360)) // 60s pause
+        let built = ctrl.finishAndBuildWorkout(at: t0.addingTimeInterval(420), calendar: utcCal)
+        XCTAssertEqual(built.pauseIntervals.count, 1)
+        XCTAssertEqual(built.workout.maxHrBpm, 184)
+        XCTAssertEqual(built.workout.minHrBpm, 112)
+        let peakInDownsampled = built.workout.hrSamples?.map(\.value).max() ?? 0
+        XCTAssertEqual(peakInDownsampled, 184.0, "Extrema-preserving downsampling must preserve exact true peak BPM")
+
+        // G5: Real-world Zepp GDPR CSV format (`+0000` with space, `HH:mm`, pre-midnight sleep HR, SPORT without avgHeartRate joined to HEARTRATE_AUTO, <20m GPS noise filter)
+        let realSleepCsv = """
+        date,deepSleepTime,shallowSleepTime,wakeTime,start,stop,REMTime
+        2026-02-05,95,250,15,2026-02-04 23:15:00 +0000,2026-02-05 07:15:00 +0000,90
+        """.data(using: .utf8)!
+        let realHrCsv = """
+        date,time,heartRate
+        2026-02-04,23:30,52
+        2026-02-05,01:00,49
+        2026-02-05,03:00,48
+        2026-02-05,05:00,50
+        2026-02-05,06:30,51
+        2026-02-05,12:00,72
+        2026-02-05,18:05,148
+        2026-02-05,18:10,156
+        2026-02-05,18:15,164
+        2026-02-05,18:20,172
+        2026-02-05,18:25,168
+        2026-02-05,18:30,155
+        """.data(using: .utf8)!
+        // Note: NO avgHeartRate column + tiny 12m indoor GPS noise (must be nil!)
+        let realSportCsv = """
+        type,startTime,sportTime,distance,calories
+        10,2026-02-05 18:00:00 +0000,1800,12,260
+        """.data(using: .utf8)!
+        let zeppReal = ZeppExportImporter.parseNamedCsvs(
+            [
+                ("SLEEP_2026.csv", realSleepCsv),
+                ("HEARTRATE_AUTO_2026.csv", realHrCsv),
+                ("SPORT_2026.csv", realSportCsv)
+            ],
+            profile: femaleProf,
+            calendar: utcCal
+        )
+        XCTAssertNil(zeppReal.errorMessage)
+        let zDay = try XCTUnwrap(zeppReal.days["2026-02-05"])
+        XCTAssertEqual(zDay.sleepSession?.sleepHrSamples.count, 5, "Pre-midnight 23:30 HR must be sliced into cross-midnight sleep session")
+        let zWk = try XCTUnwrap(zDay.workouts.first)
+        XCTAssertGreaterThan(zWk.avgHrBpm, 150, "SPORT row without avgHeartRate must join HEARTRATE_AUTO automatically")
+        XCTAssertEqual(zWk.maxHrBpm, 172)
+        XCTAssertNil(zWk.distanceKm, "Sub-20m indoor GPS noise must be suppressed")
+
+        // G5 Store Reconciler check: importing Zepp days seeds watchRawByDate so reconciliation preserves & enriches them!
+        let tmpUrl = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_v1151_zepp_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmpUrl) }
+        let store = ImprovingStore(persistenceURL: tmpUrl)
+        store.applyImportedResult(zeppReal, navigateToLatest: false)
+        XCTAssertNotNil(store.watchRawByDate["2026-02-05"])
+        XCTAssertNotNil(store.realHistory["2026-02-05"]?.sleepPct)
+        XCTAssertEqual(store.realHistory["2026-02-05"]?.workouts.count, 1)
+
+        // G6: NapDetectionSource Helio badges
+        XCTAssertEqual(NapDetectionSource.helioStrap.badgeLabel, "Helio Strap")
+        XCTAssertEqual(NapDetectionSource.helioInferred.badgeLabel, "Helio BLE")
     }
 }

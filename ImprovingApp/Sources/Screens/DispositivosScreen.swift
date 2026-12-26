@@ -26,7 +26,7 @@ struct DispositivosScreen: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(BevelColors.textMuted)
-                    TextField("Buscar ajustes (VFC, alarma, WHOOP, iCloud, caché…)", text: $searchQuery)
+                    TextField("Buscar ajustes (VFC, alarma, WHOOP, Helio, iCloud…)", text: $searchQuery)
                         .font(ImprovingFont.body(13.5))
                         .foregroundColor(BevelColors.textPrimary)
                         .autocorrectionDisabled()
@@ -192,7 +192,7 @@ struct DispositivosScreen: View {
                     }
                     .buttonStyle(.plain)
 
-                    if !store.whoopConnected && (store.helioConnected || store.latestHelioHealthKitSyncDate != nil) {
+                    if !store.whoopConnected && (store.helioConnected || store.helioHasSavedStrap || store.helioTelemetry.hasAuthKey || store.latestHelioHealthKitSyncDate != nil) {
                         HelioSettingsSummaryChip(
                             telemetry: store.helioTelemetry,
                             isConnected: store.helioConnected,

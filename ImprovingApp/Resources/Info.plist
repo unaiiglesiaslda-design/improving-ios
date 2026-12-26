@@ -73,6 +73,7 @@
 	<array>
 		<string>fetch</string>
 		<string>bluetooth-central</string>
+		<string>location</string>
 	</array>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
@@ -81,9 +82,9 @@
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Improving utiliza Bluetooth para conectar con tu pulsera WHOOP en tiempo real y descargar tu historial biométrico.</string>
+	<string>Improving utiliza Bluetooth para conectar en tiempo real con tu Amazfit Helio Strap, tu pulsera WHOOP o sensores cardíacos BLE y descargar tu historial biométrico.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
-	<string>Improving utiliza Bluetooth para comunicarse con sensores cardíacos y tu pulsera WHOOP.</string>
+	<string>Improving utiliza Bluetooth para comunicarse con sensores cardíacos BLE, tu Amazfit Helio Strap y tu pulsera WHOOP.</string>
 	<key>NSHealthShareUsageDescription</key>
 	<string>Improving lee tu sueño, variabilidad cardíaca (VFC y serie latido a latido), pulso en reposo, frecuencia respiratoria, SpO2, temperatura de muñeca, entrenamientos, rutas GPS y métricas de actividad de Apple Salud.</string>
 	<key>NSHealthUpdateUsageDescription</key>
@@ -99,7 +100,7 @@
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Improving utiliza el reconocimiento de voz de iOS para transcribir tus mensajes al Coach IA y registrar comidas dictadas.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Improving usa tu ubicación aproximada solo cuando activas el clima local para calcular el estrés térmico, el índice UV y tu ajuste de hidratación y esfuerzo.</string>
+	<string>Improving usa tu ubicación cuando grabas entrenamientos al aire libre con GPS (distancia, ritmo y ruta) o cuando activas el clima local para calcular estrés térmico, índice UV e hidratación.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Improving lee tu agenda (Apple Calendar y cuentas conectadas como Google Calendar) para contextualizar tu estrés, buscar huecos reales para entrenar y personalizar tu hora de dormir. También puede guardar un bloque de entrenamiento o recuperación solo cuando tú se lo pidas.</string>
 	<key>NSCalendarsUsageDescription</key>

@@ -703,6 +703,11 @@ enum AutonomicDeepInsightsEngine {
             let key = (pt.minuteOfDay / 5) * 5
             stressByBin[key] = pt.value
         }
+        var daytimeHrvByBin: [Int: Double] = [:]
+        for pt in (watchRaw?.daytimeHrvSamples ?? []) where (6.0...250.0).contains(pt.value) {
+            let key = (pt.minuteOfDay / 5) * 5
+            daytimeHrvByBin[key] = pt.value
+        }
         let stepBuckets = watchRaw?.stepBuckets5m ?? [:]
         let kcalBuckets = watchRaw?.activeKcalBuckets5m ?? [:]
 
@@ -783,7 +788,7 @@ enum AutonomicDeepInsightsEngine {
                 activeKcal: kcal,
                 motionDeltaG: wb?.motionDeltaG,
                 dynAccelG: wb?.dynAccelG,
-                rmssdMs: wb?.rmssdMs,
+                rmssdMs: wb?.rmssdMs ?? daytimeHrvByBin[mod],
                 baevskySi: wb?.baevskySi,
                 stressVal: stressByBin[mod],
                 isWorkoutFlag: isWk,

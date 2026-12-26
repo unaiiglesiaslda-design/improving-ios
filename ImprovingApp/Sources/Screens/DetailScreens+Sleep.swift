@@ -844,8 +844,8 @@ struct SleepSessionDetailScreen: View {
                             case .spo2: "SpO₂ durmiendo"
                             }
                             let subLabelStr: String = switch selectedVital {
-                            case .fc: activeSourceIsWhoop ? "FCR NOCTURNA · \(activeSourceLabel.uppercased())" : "PROMEDIO DE FC · \(activeSourceLabel.uppercased())"
-                            case .vfc: activeSourceIsWhoop ? "VFC NOCTURNA · \(activeSourceLabel.uppercased())" : "PROMEDIO DE VFC · \(activeSourceLabel.uppercased())"
+                            case .fc: (activeSourceIsWhoop || activeSourceIsHelio) ? "FCR NOCTURNA · \(activeSourceLabel.uppercased())" : "PROMEDIO DE FC · \(activeSourceLabel.uppercased())"
+                            case .vfc: (activeSourceIsWhoop || activeSourceIsHelio) ? "VFC NOCTURNA · \(activeSourceLabel.uppercased())" : "PROMEDIO DE VFC · \(activeSourceLabel.uppercased())"
                             case .fr: "PROMEDIO DE FR · \(activeSourceLabel.uppercased())"
                             case .spo2: "PROMEDIO DE SPO₂ · \(activeSourceLabel.uppercased())"
                             }
@@ -864,7 +864,7 @@ struct SleepSessionDetailScreen: View {
                             let canCompareWatch = activeSourceIsWhoop && !activeComparisonSamples.isEmpty
                             let sampleCountText: String? = {
                                 guard !activeSamples.isEmpty else { return nil }
-                                if activeSourceIsWhoop {
+                                if activeSourceIsWhoop || (activeSourceIsHelio && activeSamples.count >= 12) {
                                     return "\(activeSamples.count) lecturas · cada 5 min"
                                 }
                                 return "\(activeSamples.count) \(activeSamples.count == 1 ? "lectura" : "lecturas")"
@@ -881,14 +881,14 @@ struct SleepSessionDetailScreen: View {
                                     Text(activeSourceLabel)
                                         .font(ImprovingFont.microLabel(10))
                                 }
-                                .foregroundColor(activeSourceIsWhoop ? BevelColors.emeraldEnd : (BevelColors.isDarkMode ? Color(hex: 0x9BB5FF) : BevelColors.indigoEnd))
+                                .foregroundColor(activeSourceIsWhoop ? BevelColors.emeraldEnd : (activeSourceIsHelio ? BevelColors.skyBlue : (BevelColors.isDarkMode ? Color(hex: 0x9BB5FF) : BevelColors.indigoEnd)))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                                 .background(
                                     Capsule().fill(
                                         activeSourceIsWhoop
                                             ? BevelColors.emeraldEnd.opacity(0.16)
-                                            : Color(hex: 0x7A9BF8).opacity(0.16)
+                                            : (activeSourceIsHelio ? BevelColors.skyBlue.opacity(0.16) : Color(hex: 0x7A9BF8).opacity(0.16))
                                     )
                                 )
                             }
@@ -1624,19 +1624,24 @@ struct SleepNeedDetailScreen: View {
                         Text("Sonido de respaldo en iPhone (24s crescendo)")
                             .font(ImprovingFont.body(13))
                             .foregroundColor(BevelColors.textPrimary)
-                        Text("Solo suena a las \(plan.wakeLabel) si el Watch no te ha despertado antes")
+                        Text("Solo suena a las \(plan.wakeLabel) si tu reloj o pulsera no te ha despertado antes")
                             .font(ImprovingFont.caption(11))
                             .foregroundColor(BevelColors.textMuted)
                     }
                 }
 
-                // Shortcuts Automation Tip (same frictionless pattern as Bevel)
+                // Shortcuts / Wearable Automation Tip (adapts cleanly to Helio Strap, WHOOP or Apple Watch!)
+                let tipUsesHelio = !armedOnWatch && store.helioConnected && store.notificationSettings.helioSmartAlarmEnabled
                 HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "applewatch.radiowaves.left.and.right")
+                    Image(systemName: tipUsesHelio ? "waveform.path.ecg" : "applewatch.radiowaves.left.and.right")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(BevelColors.periwinkleStart)
+                        .foregroundColor(tipUsesHelio ? BevelColors.skyBlue : BevelColors.periwinkleStart)
                         .padding(.top, 2)
-                    Text("Consejo: abre Improving en el Apple Watch y pulsa «Armar para dormir», o crea en Apple Atajos la automatización «Al empezar Descanso → Armar Alarma Inteligente».")
+                    Text(
+                        tipUsesHelio
+                            ? "Con Helio Strap activa: mantén Improving en segundo plano con «Empuje de FC» encendido para detección de sueño ligero y vibración vía ANCS/BLE, con respaldo automático en tu iPhone."
+                            : "Consejo: abre Improving en el Apple Watch y pulsa «Armar para dormir», o crea en Apple Atajos la automatización «Al empezar Descanso → Armar Alarma Inteligente»."
+                    )
                         .font(ImprovingFont.caption(11.5))
                         .foregroundColor(BevelColors.textSecondary)
                 }
@@ -1649,16 +1654,19 @@ struct SleepNeedDetailScreen: View {
     }
 
     private func smartAlarmWatchStatusBanner(armedOnWatch: Bool, watchCfg: WatchSmartAlarmConfig) -> some View {
-        let armedOnHelio = !armedOnWatch && store.helioConnected && store.notificationSettings.helioSmartAlarmEnabled
-        let armedOnWhoop = !armedOnWatch && !armedOnHelio && store.whoopConnected && store.whoopFirmwareAlarmSyncEnabled
+        let helioMissingHr = !armedOnWatch && store.helioConnected && store.notificationSettings.helioSmartAlarmEnabled && store.helioTelemetry.hrServiceMissing
+        let armedOnHelio = !armedOnWatch && store.helioConnected && store.notificationSettings.helioSmartAlarmEnabled && !store.helioTelemetry.hrServiceMissing
+        let armedOnWhoop = !armedOnWatch && !armedOnHelio && !helioMissingHr && store.whoopConnected && store.whoopFirmwareAlarmSyncEnabled
         let tint: Color = (armedOnWatch || armedOnHelio || armedOnWhoop) ? BevelColors.greenPrimary : BevelColors.amberStart
         let iconName: String = {
             if armedOnWatch { return "checkmark.shield.fill" }
+            if helioMissingHr { return "exclamationmark.triangle.fill" }
             if armedOnHelio || armedOnWhoop { return "alarm.waves.left.and.right.fill" }
             return "exclamationmark.applewatch"
         }()
         let titleText: String = {
             if armedOnWatch { return "Armada en Apple Watch ✓" }
+            if helioMissingHr { return "Helio Strap sin Empuje de FC (0x180D)" }
             if armedOnHelio { return "Alarma inteligente lista en Helio Strap ✓" }
             if armedOnWhoop { return "Alarma sincronizada en WHOOP ✓" }
             return "Pendiente de armar en Apple Watch"
@@ -1666,6 +1674,9 @@ struct SleepNeedDetailScreen: View {
         let subtitleText: String = {
             if armedOnWatch {
                 return "Sesión de fase ligera lista (\(watchCfg.windowRangeText)). Respaldo iPhone activo a las \(watchCfg.targetTimeText)."
+            }
+            if helioMissingHr {
+                return "Activa «Empuje de FC» en Zepp para sueño ligero en vivo. Mientras tanto, el respaldo iPhone sonará a las \(watchCfg.targetTimeText)."
             }
             if armedOnHelio {
                 return "Monitorizando sueño ligero por FC BLE (\(watchCfg.windowRangeText)) con vibración vía \(store.helioTelemetry.supportsDirectBleAlert ? "BLE 0x1802 + ANCS" : "ANCS Zepp")."

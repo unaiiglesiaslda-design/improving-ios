@@ -499,25 +499,44 @@ extension ImprovingStore {
             if let wRhr = d?.watchBaselineRhrBpm { dualInfo["fcr_referencia_watch_ppm"] = wRhr }
             payload["fusion_sensores_dual"] = dualInfo
         }
-        if helioConnected || latestHelioHealthKitSyncDate != nil || d?.hrvSourceDeviceLabel == "Amazfit Helio Strap" || d?.sleepSourceLabel == "Amazfit Helio Strap" {
+        let hasHelioTodayOrSaved = helioConnected
+            || helioHasSavedStrap
+            || helioTelemetry.hasAuthKey
+            || latestHelioHealthKitSyncDate != nil
+            || (d?.hrvSourceDeviceLabel?.uppercased().contains("HELIO") == true)
+            || (d?.sleepSourceLabel?.uppercased().contains("HELIO") == true)
+            || (d?.stressSourceLabel?.uppercased().contains("HELIO") == true)
+        if hasHelioTodayOrSaved {
             var helioInfo: [String: Any] = [
                 "dispositivo": helioTelemetry.deviceName,
                 "conectada_ble_directo": helioConnected,
+                "guardada_en_iphone": helioHasSavedStrap,
                 "alarma_inteligente_helio": notificationSettings.helioSmartAlarmEnabled,
+                "auto_deteccion_entrenos_helio": notificationSettings.autoHelioWorkoutDetectionEnabled,
+                "entreno_en_vivo_helio_activo": helioLiveWorkout.isActive,
                 "falta_servicio_fc_0x180d": helioTelemetry.hrServiceMissing,
                 "contacto_piel_perdido": helioTelemetry.skinContactLost,
                 "soporta_alerta_ble_0x1802": helioTelemetry.supportsDirectBleAlert,
                 "paquetes_rr_ble_recibidos": helioTelemetry.rrPacketsReceived,
                 "modo_directo_cifrado_activo": helioTelemetry.isChannelAuthenticated,
                 "tiene_auth_key_guardada": helioTelemetry.hasAuthKey,
+                "sincronizando_historial_ahora": helioTelemetry.isSyncingDirectHistory,
                 "colocacion_helio": helioTelemetry.placementIsBicep ? "bíceps" : "muñeca",
                 "exportacion_apple_salud_activa": helioTelemetry.autoExportHealthKitEnabled,
                 "nota_vfc_zepp": helioTelemetry.isChannelAuthenticated
-                    ? "Modo BLE directo cifrado (0xFEE0) activo: Improving descarga la curva completa de VFC RMSSD, fases de sueño, SpO₂, frecuencia respiratoria y temperatura directamente desde la Helio Strap."
+                    ? "Modo BLE directo cifrado (0xFEE0) activo: Improving descarga la curva completa de VFC RMSSD, fases de sueño, estrés nativo, SpO₂, frecuencia respiratoria, temperatura y entrenos directamente desde la Helio Strap."
                     : "Sin modo directo cifrado (Auth Key), la app oficial de Zepp solo exporta 2–4 muestras de VFC/noche a Apple Salud y el Empuje de FC BLE (0x2A37) solo transmite BPM sin R-R."
             ]
             if let bpm = helioLiveHrBpm { helioInfo["fc_directo_ppm"] = bpm }
             if let batt = helioBatteryPct { helioInfo["bateria_pct"] = batt }
+            if let chg = helioTelemetry.directBatteryCharging { helioInfo["cargando"] = chg }
+            if let steps = helioTelemetry.directRealtimeSteps, steps > 0 { helioInfo["pasos_ble_directo"] = steps }
+            if let syncDt = helioTelemetry.lastDirectSyncDate {
+                helioInfo["ultima_descarga_directa"] = AppFormatters.hhmm.string(from: syncDt)
+            }
+            if let authErr = helioTelemetry.authErrorMessage, !authErr.isEmpty {
+                helioInfo["error_autenticacion"] = authErr
+            }
             if let model = helioTelemetry.modelNumber { helioInfo["modelo"] = model }
             if let fw = helioTelemetry.firmwareRevision { helioInfo["firmware"] = fw }
             if let hrvMeth = d?.hrvMethodLabel { helioInfo["metodo_vfc_hoy"] = hrvMeth }
@@ -1173,6 +1192,17 @@ extension ImprovingStore {
                 "bateria_pct": liveBleTelemetry.batteryPercent.map { $0 as Any } ?? "NO_DISPONIBLE",
                 "cargando": liveBleTelemetry.isCharging,
                 "dias_cache": whoopSensorCacheByDate.count
+            ],
+            "helio_estado": [
+                "conectada_ble": helioConnected,
+                "modo_directo_0xfee0": helioTelemetry.isChannelAuthenticated,
+                "tiene_auth_key": helioTelemetry.hasAuthKey,
+                "colocacion": helioTelemetry.placementIsBicep ? "Bíceps" : "Muñeca",
+                "bateria_pct": helioTelemetry.batteryPercent.map { $0 as Any } ?? "NO_DISPONIBLE",
+                "cargando": helioTelemetry.directBatteryCharging ?? false,
+                "sincronizando": helioTelemetry.isSyncingDirectHistory,
+                "alarma_inteligente": notificationSettings.helioSmartAlarmEnabled,
+                "auto_entrenos": notificationSettings.autoHelioWorkoutDetectionEnabled
             ],
             "seguridad_y_privacidad": [
                 "bloqueo_biometrico_faceid": biometricAppLockEnabled,

@@ -304,6 +304,17 @@ struct ImprovingRootView: View {
         )) {
             LiveStrengthVbtScreen(store: store, onClose: { store.showLiveWorkoutModal = false })
         }
+        .sheet(isPresented: Binding(
+            get: { store.showHelioLiveWorkoutModal },
+            set: { store.showHelioLiveWorkoutModal = $0 }
+        )) {
+            HelioLiveWorkoutSheet(
+                store: store,
+                controller: store.helioLiveWorkout,
+                helioTelemetry: store.helioTelemetry,
+                whoopTelemetry: store.liveBleTelemetry
+            )
+        }
     }
 
     private func handlePendingDeepLink(_ req: DeepLinkRequest) {

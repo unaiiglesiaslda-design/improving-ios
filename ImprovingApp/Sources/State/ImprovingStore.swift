@@ -282,8 +282,10 @@ final class ImprovingStore {
     let liveBleTelemetry = LiveBleTelemetryState()
     let helioTelemetry = HelioLiveTelemetryState()
     let liveStrengthSession = LiveStrengthSessionController()
+    let helioLiveWorkout = HelioLiveWorkoutController()
     let liveBiofeedback = LiveBiofeedbackState()
     var showLiveWorkoutModal: Bool = false
+    var showHelioLiveWorkoutModal: Bool = false
     var helioConnected: Bool = false
     var metricCalendarPresentation: MetricCalendarPresentation? = nil
     var lastSelectedCalendarTab: MetricCalendarTab = .recovery
@@ -335,6 +337,10 @@ final class ImprovingStore {
             liveStrengthSession.ensureLiveActivityActiveIfRunning()
         }
         showLiveWorkoutModal = true
+    }
+
+    func openHelioLiveWorkout() {
+        showHelioLiveWorkoutModal = true
     }
 
     var whoopLiveHrBpm: Int? {
@@ -1136,6 +1142,8 @@ final class ImprovingStore {
     @ObservationIgnored var aiCachesRevision: UInt64 = 0
     @ObservationIgnored var lastLiveWhoopReconcileAt: Date = .distantPast
     @ObservationIgnored var lastLiveHelioIntradayFoldAt: Date = .distantPast
+    @ObservationIgnored var lastLiveHelioStepsReconcileAt: Date = .distantPast
+    @ObservationIgnored var helioLiveWorkoutPauseIntervalsById: [String: [HelioHealthKitExportPauseInterval]] = [:]
     @ObservationIgnored var helioLiveRrBinId: Int? = nil
     @ObservationIgnored var helioLiveRrBinSamples: [(ts: Int, rrMs: Int)] = []
     @ObservationIgnored var helioLiveRrLastFlushCount: Int = 0
@@ -1402,8 +1410,8 @@ final class ImprovingStore {
             ?? watchRawByDate[selectedDateIso]?.primaryWearableSourceLabel
             ?? "Apple Watch"
         let cleanSrc = rawSrc.replacingOccurrences(of: " BLE", with: "")
-        // Once a morning lock is sealed (isFinal == true), daytime WHOOP offloads NEVER revert it to Provisional!
-        let offloadingProvisionalToday = (dayOffset == 0 && whoopOffloadingHistory && !lock.isFinal)
+        // Once a morning lock is sealed (isFinal == true), daytime WHOOP/Helio offloads NEVER revert it to Provisional!
+        let offloadingProvisionalToday = (dayOffset == 0 && (whoopOffloadingHistory || helioTelemetry.isSyncingDirectHistory) && !lock.isFinal)
         let isProvisional = !lock.isFinal
         let hhmm = AppFormatters.hhmmString(from: Date(timeIntervalSince1970: lock.lockedAtEpoch))
         let summary: String
@@ -1707,7 +1715,7 @@ final class ImprovingStore {
         let low = isHelioRecent ? (avg <= 3.5) : (avg <= 2.2 && hrvCalculationMethod != .appleHealth)
         let tip: String? = low
             ? (isHelioRecent
-                ? "Zepp solo exportó \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), avg)) lecturas VFC/noche a Apple Salud (límite de la app Zepp; su Empuje de FC BLE solo envía BPM sin R-R). Si sincronizas la curva nocturna completa a Apple Salud con ZeppSync o LeibFit, Improving la importará entera automáticamente."
+                ? "Zepp solo exportó \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), avg)) lecturas VFC/noche a Apple Salud (límite de la app Zepp). Activa el Modo Directo en Ajustes → Amazfit Helio Strap («Conectar cuenta Zepp en 1 paso») para descargar toda la curva nocturna de VFC RMSSD directamente desde la pulsera."
                 : "Tu Apple Watch registró una media de \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), avg)) lecturas VFC/noche. Usa Modo Sueño cada noche o activa el ancla de Mindfulness matinal («Respirar» al despertar) para una serie latido a latido más estable.")
             : nil
         return (avg, low, tip)

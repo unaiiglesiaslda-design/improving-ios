@@ -58,7 +58,13 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
     }
 
     private var managedIdentifiers: [String] {
-        var ids = [bedtimeTodayId, bedtimeId, smartAlarmId, "com.improving.notif.journal.daily"]
+        var ids = [
+            bedtimeTodayId,
+            bedtimeId,
+            smartAlarmId,
+            "com.improving.notif.journal.daily",
+            "com.improving.notif.helio.failsafe"
+        ]
         for i in 0...7 {
             ids.append("\(journalDayPrefix)\(i)")
             ids.append("\(bedtimeDayPrefix)\(i)")
@@ -67,7 +73,15 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         return ids
     }
 
-    /// Cancels today's iPhone backup wake notification cleanly when Apple Watch already woke the user
+    /// Cancels any pending follow-up Helio wake pulses (15 s / 30 s) as soon as the user opens the app.
+    func cancelPendingHelioFollowUpPulses() {
+        let center = UNUserNotificationCenter.current()
+        let ids = (0..<4).map { "com.improving.notif.helio.smartalarm.\($0)" }
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+    }
+
+    /// Cancels today's iPhone backup wake notification cleanly when Apple Watch or Helio Strap already woke the user
     /// earlier inside the light-sleep window or disarmed the alarm (preserves tomorrow's rolling backups!).
     func cancelSmartAlarmBackupForToday(dateIso: String? = nil) {
         let center = UNUserNotificationCenter.current()
@@ -78,7 +92,12 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
             let comps = cal.dateComponents([.year, .month, .day], from: now)
             return String(format: "%04d-%02d-%02d", comps.year ?? 2026, comps.month ?? 1, comps.day ?? 1)
         }()
-        let immediateIds = ["\(smartAlarmDayPrefix)\(targetIso)", "\(smartAlarmDayPrefix)0", smartAlarmId]
+        let immediateIds = [
+            "\(smartAlarmDayPrefix)\(targetIso)",
+            "\(smartAlarmDayPrefix)0",
+            smartAlarmId,
+            "com.improving.notif.helio.failsafe"
+        ]
         center.removePendingNotificationRequests(withIdentifiers: immediateIds)
         center.removeDeliveredNotifications(withIdentifiers: immediateIds)
         let prefix = smartAlarmDayPrefix
@@ -560,7 +579,8 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         userName: String,
         promptPermissionIfNeeded: Bool,
         usesLiveHealthKit: Bool = false,
-        earlyTomorrowCalendarNote: String? = nil
+        earlyTomorrowCalendarNote: String? = nil,
+        helioSmartAlarmActive: Bool = false
     ) async -> String {
         // Serialize overlapping schedule updates so rapid Diario habit taps never cancel each other,
         // while preserving any pending iOS notification permission prompt!
@@ -581,7 +601,8 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
                     userName: userName,
                     promptPermissionIfNeeded: shouldPromptNext,
                     usesLiveHealthKit: usesLiveHealthKit,
-                    earlyTomorrowCalendarNote: earlyTomorrowCalendarNote
+                    earlyTomorrowCalendarNote: earlyTomorrowCalendarNote,
+                    helioSmartAlarmActive: helioSmartAlarmActive
                 )
             }
             return "Actualizando avisos…"
@@ -729,11 +750,15 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
                 guard let fireDate = cal.date(from: comps), fireDate > now else { continue }
 
                 let content = UNMutableNotificationContent()
-                content.title = "⏰ Buenos días · Despertar Improving (\(plan.wakeLabel))"
+                content.title = helioSmartAlarmActive
+                    ? "⏰ Hora límite de despertar · Helio Strap (\(plan.wakeLabel))"
+                    : "⏰ Buenos días · Despertar Improving (\(plan.wakeLabel))"
                 content.subtitle = winMin > 0
                     ? "Ventana \(winStartLabel)–\(plan.wakeLabel) · \(settings.smartAlarmMode.title)"
                     : "Objetivo de sueño \(plan.sleepNeedLabel)"
-                content.body = Self.smartAlarmBody(userName: userName, usesLiveHealthKit: usesLiveHealthKit)
+                content.body = helioSmartAlarmActive
+                    ? "Respaldo de alarma inteligente (\(plan.wakeLabel)). Toca para abrir Improving y ver tu recuperación."
+                    : Self.smartAlarmBody(userName: userName, usesLiveHealthKit: usesLiveHealthKit)
                 content.sound = alarmSound
                 content.interruptionLevel = .timeSensitive
                 content.userInfo = ["route": "sleep"]
@@ -792,11 +817,12 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         wakeHrBpm: Int?,
         targetTimeText: String,
         pulseCount: Int = 2,
-        useCustomChime: Bool = true
+        useCustomChime: Bool = true,
+        targetDateIso: String? = nil
     ) async {
         let center = UNUserNotificationCenter.current()
-        // Cancel today's fail-safe backup once the live light-sleep wake already fired
-        center.removePendingNotificationRequests(withIdentifiers: ["com.improving.notif.helio.failsafe"])
+        // Cancel ONLY today's rolling iPhone fail-safe backup (preserving tomorrow's rolling weekday alarms!)
+        cancelSmartAlarmBackupForToday(dateIso: targetDateIso)
         let settings = await center.notificationSettings()
         let allowed = settings.authorizationStatus == .authorized
             || settings.authorizationStatus == .provisional
@@ -826,7 +852,7 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
             content.title = pulseIdx == 0 ? "⏰ Despertar óptimo · Helio Strap" : "⏰ Buenos días · Improving"
             content.body = pulseIdx == 0
                 ? "\(reasonText)\(hrPart). Toca para ver tu recuperación."
-                : "Segundo pulso de despertar (\(targetTimeText))\(hrPart)."
+                : "Pulso \(pulseIdx + 1) de despertar (\(targetTimeText))\(hrPart)."
             content.sound = alertSound
             content.interruptionLevel = .timeSensitive
             content.userInfo = ["route": "sleep"]
@@ -887,40 +913,17 @@ final class LocalNotificationManager: NSObject, UNUserNotificationCenterDelegate
         }
     }
 
-    /// Schedules (or cancels) a deterministic iOS Time-Sensitive backup deadline alarm for Amazfit Helio Strap
-    /// so even if BLE disconnects or iOS suspends background tasks overnight, the wake deadline ALWAYS fires.
+    /// Legacy single-ID cleanup helper. Rolling 7-day weekday-aware Helio fail-safe wake alarms are now
+    /// unified inside `syncAllSchedules(..., helioSmartAlarmActive:)` so they respect configured weekdays,
+    /// avoid duplicate alarms with the iPhone backup, and survive today's single-day cancellation cleanly.
     func scheduleHelioFailSafeDeadlineAlarm(
         hour: Int,
         minute: Int,
         enabled: Bool,
         useCustomChime: Bool = true
     ) async {
+        _ = (hour, minute, enabled, useCustomChime)
         let center = UNUserNotificationCenter.current()
-        let id = "com.improving.notif.helio.failsafe"
-        center.removePendingNotificationRequests(withIdentifiers: [id])
-        guard enabled else { return }
-        let settings = await center.notificationSettings()
-        let allowed = settings.authorizationStatus == .authorized
-            || settings.authorizationStatus == .provisional
-            || settings.authorizationStatus == .ephemeral
-        guard allowed else { return }
-
-        var comps = DateComponents()
-        comps.hour = min(max(hour, 0), 23)
-        comps.minute = min(max(minute, 0), 59)
-        let hhmm = String(format: "%02d:%02d", comps.hour ?? 7, comps.minute ?? 0)
-
-        let content = UNMutableNotificationContent()
-        content.title = "⏰ Hora límite de despertar · Helio Strap"
-        content.body = "Respaldo de alarma inteligente (\(hhmm)). Toca para abrir Improving y ver tu recuperación."
-        content.sound = useCustomChime
-            ? UNNotificationSound(named: UNNotificationSoundName("smart_wake_chime.wav"))
-            : .default
-        content.interruptionLevel = .timeSensitive
-        content.userInfo = ["route": "sleep"]
-
-        let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
-        let req = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
-        try? await center.add(req)
+        center.removePendingNotificationRequests(withIdentifiers: ["com.improving.notif.helio.failsafe"])
     }
 }

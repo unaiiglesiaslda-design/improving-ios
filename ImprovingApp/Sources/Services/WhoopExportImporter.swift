@@ -16,12 +16,12 @@ enum WhoopExportImporter {
         for u in urls {
             let scoped = u.startAccessingSecurityScopedResource()
             defer { if scoped { u.stopAccessingSecurityScopedResource() } }
-            if ShortcutsHealthSyncImporter.isShortcutsOrJsonHealthFile(url: u) {
+            if ZeppExportImporter.isZeppExportURL(u) {
+                zeppUrls.append(u)
+            } else if ShortcutsHealthSyncImporter.isShortcutsOrJsonHealthFile(url: u) {
                 shortcutsUrls.append(u)
             } else if AppleHealthExportImporter.isAppleHealthFile(url: u) {
                 appleUrls.append(u)
-            } else if ZeppExportImporter.isZeppExportURL(u) {
-                zeppUrls.append(u)
             } else {
                 whoopUrls.append(u)
             }

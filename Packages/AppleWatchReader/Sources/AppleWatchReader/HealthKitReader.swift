@@ -1012,12 +1012,10 @@ public final class HealthKitReader: ObservableObject {
               let napMinStart = cal.date(byAdding: .hour, value: 9, to: targetDate),
               let primaryNextNightCutoff = cal.date(byAdding: .minute, value: 19 * 60 + 30, to: targetDate) else { return (nil, []) }
         // M2 defensive hygiene: exclude samples written into Apple Health by the official WHOOP app (`com.whoop.*`)
-        // so Apple Watch raw snapshots NEVER mix with indirect WHOOP-via-HealthKit records!
+        // AND samples exported by Improving itself (`com.improving.helio.*` / own bundle ID) to prevent self-import echo loops!
         let daySamples = samples.filter {
             guard $0.endDate >= prevEveningCutoff && $0.startDate < nextNightCutoff else { return false }
-            let bundle = $0.sourceRevision.source.bundleIdentifier.lowercased()
-            let srcName = $0.sourceRevision.source.name.lowercased()
-            return !bundle.contains("whoop") && !srcName.contains("whoop")
+            return !Self.isWhoopHealthKitSource($0)
         }
         guard !daySamples.isEmpty else { return (nil, []) }
 
@@ -1643,7 +1641,8 @@ public final class HealthKitReader: ObservableObject {
         let cal = Calendar.current
         let dayStart = cal.startOfDay(for: targetDay)
         let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart)!
-        let pred = HKQuery.predicateForSamples(withStart: dayStart, end: dayEnd, options: .strictStartDate)
+        let timePred = HKQuery.predicateForSamples(withStart: dayStart, end: dayEnd, options: .strictStartDate)
+        let pred = excludingOwnSourcePredicate(from: timePred)
         var interval = DateComponents()
         interval.minute = 5
 
@@ -1683,7 +1682,8 @@ public final class HealthKitReader: ObservableObject {
         let cal = Calendar.current
         let dayStart = cal.startOfDay(for: targetDay)
         let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart)!
-        let pred = HKQuery.predicateForSamples(withStart: dayStart, end: dayEnd, options: .strictStartDate)
+        let timePred = HKQuery.predicateForSamples(withStart: dayStart, end: dayEnd, options: .strictStartDate)
+        let pred = excludingOwnSourcePredicate(from: timePred)
         var interval = DateComponents()
         interval.minute = 5
 
@@ -2176,13 +2176,50 @@ public final class HealthKitReader: ObservableObject {
         return exp(meanLn)
     }
 
+    /// Pure, unit-testable check identifying samples written into Apple Health by Improving itself
+    /// (e.g. via `HealthKitHelioExporter`), so `HealthKitReader` NEVER re-imports its own exports
+    /// into an echo loop (which would double-count workouts or contaminate HRV/RHR/Watch-wear pools).
+    public nonisolated static func isOwnImprovingHealthKitSource(
+        bundleIdentifier: String,
+        syncIdentifier: String?,
+        ownBundleIdentifier: String? = Bundle.main.bundleIdentifier
+    ) -> Bool {
+        let lowerBundle = bundleIdentifier.lowercased()
+        let ownLower = (ownBundleIdentifier ?? "com.improving.health.ios").lowercased()
+        if lowerBundle == ownLower || lowerBundle.hasPrefix("com.improving.health.") {
+            return true
+        }
+        if let sync = syncIdentifier?.lowercased(), sync.hasPrefix("com.improving.helio.") {
+            return true
+        }
+        return false
+    }
+
+    public nonisolated static func isOwnImprovingHealthKitSource(_ sample: HKSample) -> Bool {
+        let syncId = sample.metadata?[HKMetadataKeySyncIdentifier] as? String
+        return isOwnImprovingHealthKitSource(
+            bundleIdentifier: sample.sourceRevision.source.bundleIdentifier,
+            syncIdentifier: syncId
+        )
+    }
+
+    private func excludingOwnSourcePredicate(from timePredicate: NSPredicate) -> NSPredicate {
+        let notOwn = NSCompoundPredicate(
+            notPredicateWithSubpredicate: HKQuery.predicateForObjects(from: HKSource.default())
+        )
+        return NSCompoundPredicate(andPredicateWithSubpredicates: [timePredicate, notOwn])
+    }
+
+    /// Excludes indirect WHOOP-via-HealthKit records AND Improving's own exported Helio records from HealthKit reads.
     private static func isWhoopHealthKitSource(_ sample: HKSample) -> Bool {
+        if isOwnImprovingHealthKitSource(sample) { return true }
         let bundle = sample.sourceRevision.source.bundleIdentifier.lowercased()
         let srcName = sample.sourceRevision.source.name.lowercased()
         return bundle.contains("whoop") || srcName.contains("whoop")
     }
 
     public static func isZeppOrHelioSource(_ sample: HKSample) -> Bool {
+        guard !isOwnImprovingHealthKitSource(sample) else { return false }
         let bundle = sample.sourceRevision.source.bundleIdentifier.lowercased()
         let srcName = sample.sourceRevision.source.name.lowercased()
         let devName = (sample.device?.name ?? "").lowercased()
@@ -3601,7 +3638,8 @@ public final class HealthKitReader: ObservableObject {
 
     private func querySumQuantity(_ id: HKQuantityTypeIdentifier, unit: HKUnit, start: Date, end: Date) async -> Double? {
         guard let t = HKQuantityType.quantityType(forIdentifier: id) else { return nil }
-        let pred = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
+        let timePred = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
+        let pred = excludingOwnSourcePredicate(from: timePred)
         return await withCheckedContinuation { continuation in
             let q = HKStatisticsQuery(quantityType: t, quantitySamplePredicate: pred, options: .cumulativeSum) { _, stats, _ in
                 if let qty = stats?.sumQuantity() {

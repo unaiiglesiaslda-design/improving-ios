@@ -26,7 +26,69 @@ struct LiveWorkoutFloatingBanner: View {
 
     var body: some View {
         let live = store.liveStrengthSession
-        if live.isSessionActive {
+        let helioLive = store.helioLiveWorkout
+        if helioLive.isActive && !live.isSessionActive {
+            TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
+                let sec = helioLive.activeElapsedSeconds(at: ctx.date)
+                Button {
+                    AppHaptics.selection()
+                    store.openHelioLiveWorkout()
+                } label: {
+                    BevelCard(cornerRadius: 18) {
+                        HStack(spacing: 10) {
+                            ZStack {
+                                Circle()
+                                    .fill(BevelColors.emeraldEnd.opacity(0.26))
+                                    .frame(width: 14, height: 14)
+                                    .scaleEffect(pulse ? 1.35 : 0.9)
+                                Circle()
+                                    .fill(BevelColors.emeraldEnd)
+                                    .frame(width: 7, height: 7)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("EN DIRECTO · \(helioLive.selectedSport.rawValue.uppercased())")
+                                    .font(ImprovingFont.microLabel(10))
+                                    .foregroundColor(BevelColors.emeraldEnd)
+                                    .lineLimit(1)
+                                HStack(spacing: 8) {
+                                    if let bpm = helioLive.latestHrBpm {
+                                        Text("\(bpm) ppm")
+                                            .font(ImprovingFont.caption(11.5))
+                                            .fontWeight(.bold)
+                                            .foregroundColor(BevelColors.coralHigh)
+                                    }
+                                    if helioLive.gpsTracker.distanceMeters >= 20 {
+                                        Text(String(format: "%.2f km", helioLive.gpsTracker.distanceMeters / 1000.0))
+                                            .font(ImprovingFont.caption(11.5))
+                                            .foregroundColor(BevelColors.textSecondary)
+                                    }
+                                    if helioLive.isPaused {
+                                        Text("En pausa")
+                                            .font(ImprovingFont.caption(11))
+                                            .foregroundColor(BevelColors.amberStart)
+                                    }
+                                }
+                            }
+                            Spacer()
+                            Text(formatClockMMSS(sec))
+                                .font(ImprovingFont.cardTitle(13.5))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textPrimary)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(BevelColors.textMuted)
+                        }
+                        .padding(14)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            .onAppear {
+                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                    pulse = true
+                }
+            }
+        } else if live.isSessionActive {
             Button(action: {
                 AppHaptics.selection()
                 onOpenLive()
@@ -354,7 +416,7 @@ struct LiveStrengthVbtScreen: View {
                         .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.skySoftBg))
                     }
                     .buttonStyle(.plain)
-                } else if !live.whoopImuStreaming {
+                } else if store.whoopConnected && !live.whoopImuStreaming {
                     Button {
                         AppHaptics.selection()
                         live.ensureWhoopImuStreamingIfConnected(store: store)

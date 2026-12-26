@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 
 /// Discovered Amazfit / Zepp device extracted from the user's own authenticated Zepp session.
@@ -13,9 +14,13 @@ struct ZeppDiscoveredDevice: Identifiable, Equatable, Sendable {
     let productName: String?
     let authKeyHex: String
 
+    /// Known Huami / Zepp `deviceSource` IDs for Amazfit Helio Strap (model A2445).
+    nonisolated static let knownHelioDeviceSources: Set<Int> = [10_289_411]
+
     var isActive: Bool { activeStatus == 1 }
 
     var isLikelyHelio: Bool {
+        if Self.knownHelioDeviceSources.contains(deviceSource) { return true }
         let joined = [productName, hardwareVersion]
             .compactMap { $0?.lowercased() }
             .joined(separator: " ")
@@ -24,14 +29,22 @@ struct ZeppDiscoveredDevice: Identifiable, Equatable, Sendable {
 
     var displayName: String {
         if let p = productName, !p.isEmpty { return p }
+        if isLikelyHelio { return "Amazfit Helio Strap" }
         if let hw = hardwareVersion, !hw.isEmpty { return "Amazfit / Zepp (\(hw))" }
-        return "Amazfit Helio Strap"
+        let suffix = macAddress.count >= 5 ? String(macAddress.suffix(5)) : macAddress
+        return "Dispositivo Zepp (\(suffix))"
     }
 
     var maskedKey: String {
         guard let data = HelioKeychainStore.parseHexAuthKey(authKeyHex) else { return "••••" }
         return HelioKeychainStore.maskedFingerprint(for: data)
     }
+}
+
+struct ZeppCookieCredentials: Equatable, Sendable {
+    let userId: String
+    let appToken: String
+    let preferredRegionHost: String?
 }
 
 /// Pure, unit-testable Zepp web cookie + `/users/{uid}/devices` JSON parser & host allowlist.
@@ -42,7 +55,16 @@ enum HelioZeppAuthParser {
         "api-mifit-us2.zepp.com",
         "api-mifit-us3.zepp.com",
         "api-mifit.zepp.com",
-        "api-mifit-sg2.zepp.com"
+        "api-mifit-sg2.zepp.com",
+        "api-mifit-cn2.zepp.com",
+        "api-mifit-ru2.zepp.com",
+        "api-mifit-in2.zepp.com",
+        "api-mifit-de2.huami.com",
+        "api-mifit-us2.huami.com",
+        "api-mifit.huami.com",
+        "api-mifit-cn2.huami.com",
+        "api-mifit-ru2.huami.com",
+        "api-mifit-in2.huami.com"
     ]
 
     nonisolated static let appNamespaces: [String] = [
@@ -51,7 +73,7 @@ enum HelioZeppAuthParser {
         "com.xiaomi.hm.health"
     ]
 
-    /// Strict HTTPS domain allowlist for the ephemeral Zepp sign-in WebView (covers Zepp/Huami + Apple/Google SSO).
+    /// Strict HTTPS domain allowlist for the ephemeral Zepp sign-in WebView (covers Zepp/Huami + Apple/Google/Facebook SSO).
     nonisolated static func isAllowedLoginURL(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "about" else {
             return false
@@ -61,22 +83,54 @@ enum HelioZeppAuthParser {
         let allowedSuffixes = [
             "zepp.com",
             "huami.com",
+            "amazfit.com",
             "xiaomi.com",
             "mi.com",
             "apple.com",
             "icloud.com",
+            "cdn-apple.com",
             "google.com",
             "googleusercontent.com",
             "gstatic.com",
             "googleapis.com",
+            "accounts.youtube.com",
+            "facebook.com",
+            "fbcdn.net",
             "recaptcha.net",
             "cloudflare.com"
         ]
         return allowedSuffixes.contains { host == $0 || host.hasSuffix(".\($0)") }
     }
 
-    /// Extracts `(userId, appToken)` from the active `watchface.zepp.com` cookies (zero credential persistence).
-    nonisolated static func parseCookieCredentials(cookies: [String: String]) -> (userId: String, appToken: String)? {
+    /// Infers the matching `api-mifit-<region>.zepp.com` host from Zepp's `id-dns` cookie or `domain_info` JSON.
+    nonisolated static func preferredApiHost(fromRegionHint hint: String?) -> String? {
+        guard let raw = hint?.lowercased(), !raw.isEmpty else { return nil }
+        for tag in ["de2", "us2", "us3", "sg2", "cn2", "ru2", "in2"] {
+            if raw.contains("-\(tag).") || raw.contains("_\(tag)") || raw.hasSuffix(tag) {
+                return "api-mifit-\(tag).zepp.com"
+            }
+        }
+        return nil
+    }
+
+    /// Returns deduplicated regional hosts with the user's `preferredRegionHost` (plus its `.huami.com` sibling) prioritized first.
+    nonisolated static func prioritizedHosts(preferredRegionHost: String?) -> [String] {
+        var ordered: [String] = []
+        if let pref = preferredRegionHost, !pref.isEmpty {
+            ordered.append(pref)
+            if pref.hasSuffix(".zepp.com") {
+                ordered.append(pref.replacingOccurrences(of: ".zepp.com", with: ".huami.com"))
+            }
+        }
+        for h in regionalHosts where !ordered.contains(h) {
+            ordered.append(h)
+        }
+        return ordered
+    }
+
+    /// Extracts `(userId, appToken, preferredRegionHost)` from active `watchface.zepp.com` cookies (zero credential persistence).
+    nonisolated static func parseCookieCredentials(cookies: [String: String]) -> ZeppCookieCredentials? {
+        let idDnsHint = cookies["id-dns"]?.removingPercentEncoding ?? cookies["id-dns"]
         if let rawCookie = cookies["hm-user-login-info"], !rawCookie.isEmpty {
             var decoded = rawCookie.removingPercentEncoding ?? rawCookie
             decoded = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -88,8 +142,18 @@ enum HelioZeppAuthParser {
                let tokInfo = obj["token_info"] as? [String: Any] {
                 let uid = stringifyId(tokInfo["user_id"])
                 let tok = (tokInfo["app_token"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let domainHint: String? = {
+                    if let dInfo = obj["domain_info"] as? [String: Any] {
+                        return (dInfo["id-dns"] as? String) ?? (dInfo["mifit-dns"] as? String) ?? (dInfo["region"] as? String)
+                    }
+                    return idDnsHint
+                }()
                 if !uid.isEmpty && !tok.isEmpty {
-                    return (uid, tok)
+                    return ZeppCookieCredentials(
+                        userId: uid,
+                        appToken: tok,
+                        preferredRegionHost: preferredApiHost(fromRegionHint: domainHint ?? idDnsHint)
+                    )
                 }
             }
         }
@@ -98,19 +162,23 @@ enum HelioZeppAuthParser {
         let tok = (cookies["apptoken"]?.removingPercentEncoding ?? cookies["apptoken"] ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !uid.isEmpty && !tok.isEmpty {
-            return (uid, tok)
+            return ZeppCookieCredentials(
+                userId: uid,
+                appToken: tok,
+                preferredRegionHost: preferredApiHost(fromRegionHint: idDnsHint)
+            )
         }
         return nil
     }
 
     /// Parses Zepp `/users/{uid}/devices` JSON payload, keeping only devices with a valid 16-byte (32-hex) `auth_key`.
+    /// Sorts `activeStatus == 1` BEFORE deduplicating by MAC so stale inactive re-bindings NEVER shadow the live `auth_key`!
     nonisolated static func parseDevicesResponse(data: Data) -> [ZeppDiscoveredDevice] {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let items = root["items"] as? [[String: Any]] else {
             return []
         }
-        var out: [ZeppDiscoveredDevice] = []
-        var seenMacs = Set<String>()
+        var parsedAll: [ZeppDiscoveredDevice] = []
         for item in items {
             let mac = ((item["macAddress"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
             let src = (item["deviceSource"] as? Int) ?? Int(stringifyId(item["deviceSource"])) ?? 0
@@ -131,15 +199,25 @@ enum HelioZeppAuthParser {
                 ?? ""
             guard let keyBytes = HelioKeychainStore.parseHexAuthKey(rawKey) else { continue }
             let cleanHex = keyBytes.map { String(format: "%02x", $0) }.joined()
-            let hw = (addInfo["hardwareVersion"] as? String) ?? (addInfo["hardware_version"] as? String)
-            let prod = (addInfo["productName"] as? String)
-                ?? (addInfo["deviceName"] as? String)
-                ?? (item["deviceName"] as? String)
+            let hw = firstNonEmpty(
+                addInfo["hardwareVersion"],
+                addInfo["hardware_version"],
+                addInfo["productVersion"],
+                addInfo["model"],
+                item["firmwareVersion"],
+                item["deviceType"]
+            )
+            let prod = firstNonEmpty(
+                addInfo["productName"],
+                addInfo["product_name"],
+                addInfo["deviceName"],
+                addInfo["device_name"],
+                item["deviceName"],
+                item["productName"],
+                addInfo["sn"]
+            )
             let dedupeKey = mac.isEmpty ? cleanHex : mac
-            guard !seenMacs.contains(dedupeKey) else { continue }
-            seenMacs.insert(dedupeKey)
-
-            out.append(ZeppDiscoveredDevice(
+            parsedAll.append(ZeppDiscoveredDevice(
                 id: dedupeKey,
                 macAddress: mac.isEmpty ? "BLE" : mac,
                 deviceSource: src,
@@ -149,12 +227,31 @@ enum HelioZeppAuthParser {
                 authKeyHex: cleanHex
             ))
         }
-        // Sort: active Helio first -> active devices -> remaining
-        return out.sorted { a, b in
+
+        // Sort BEFORE deduplicating by MAC so activeStatus == 1 ALWAYS beats an older inactive entry for the same MAC!
+        let sorted = parsedAll.sorted { a, b in
             if a.isActive != b.isActive { return a.isActive && !b.isActive }
             if a.isLikelyHelio != b.isLikelyHelio { return a.isLikelyHelio && !b.isLikelyHelio }
             return a.macAddress < b.macAddress
         }
+        var seenIds = Set<String>()
+        var out: [ZeppDiscoveredDevice] = []
+        for dev in sorted {
+            if seenIds.insert(dev.id).inserted {
+                out.append(dev)
+            }
+        }
+        return out
+    }
+
+    nonisolated private static func firstNonEmpty(_ values: Any?...) -> String? {
+        for v in values {
+            if let s = v as? String {
+                let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty { return t }
+            }
+        }
+        return nil
     }
 
     nonisolated private static func stringifyId(_ val: Any?) -> String {
@@ -164,67 +261,127 @@ enum HelioZeppAuthParser {
     }
 }
 
-/// Ephemeral network fetcher querying the user's Zepp regional servers (`de2`/`us2`/`us3`/global/`sg2`)
-/// using the exact verified `apptoken` + `appname` header handshake.
+/// Ephemeral concurrent network fetcher querying the user's Zepp regional servers (`id-dns` priority first,
+/// then `.zepp.com` + `.huami.com` across regions) using the verified `apptoken` + `appname` headers.
 enum HelioZeppAuthFetcher {
-    nonisolated static func fetchDevices(userId: String, appToken: String) async -> [ZeppDiscoveredDevice] {
+    nonisolated static func fetchDevices(
+        userId: String,
+        appToken: String,
+        preferredRegionHost: String? = nil
+    ) async -> [ZeppDiscoveredDevice] {
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 8.0
+        cfg.timeoutIntervalForRequest = 7.0
         cfg.timeoutIntervalForResource = 12.0
         cfg.httpCookieStorage = nil
         cfg.urlCache = nil
         let session = URLSession(configuration: cfg)
         defer { session.invalidateAndCancel() }
 
-        let encodedUid = userId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? userId
-        for host in HelioZeppAuthParser.regionalHosts {
-            for appName in HelioZeppAuthParser.appNamespaces {
-                guard !Task.isCancelled else { return [] }
-                var comps = URLComponents()
-                comps.scheme = "https"
-                comps.host = host
-                comps.path = "/users/\(encodedUid)/devices"
-                comps.queryItems = [
-                    URLQueryItem(name: "enableMultiDevice", value: "true"),
-                    URLQueryItem(name: "appname", value: appName),
-                    URLQueryItem(name: "device_type", value: "android_phone"),
-                    URLQueryItem(name: "v", value: "string")
-                ]
-                guard let url = comps.url else { continue }
-                var req = URLRequest(url: url)
-                req.httpMethod = "GET"
-                req.setValue(appToken, forHTTPHeaderField: "apptoken")
-                req.setValue(appName, forHTTPHeaderField: "appname")
-                req.setValue("application/json", forHTTPHeaderField: "Accept")
+        let hosts = HelioZeppAuthParser.prioritizedHosts(preferredRegionHost: preferredRegionHost)
+        // 1. Try the preferred region host first (fast path ~300 ms when `id-dns` cookie is present)
+        if let primary = hosts.first, preferredRegionHost != nil {
+            let fast = await probeHost(primary, userId: userId, appToken: appToken, session: session)
+            if !fast.isEmpty { return fast }
+        }
 
-                do {
-                    let (data, response) = try await session.data(for: req)
-                    guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { continue }
-                    let found = HelioZeppAuthParser.parseDevicesResponse(data: data)
-                    if !found.isEmpty {
-                        return found
-                    }
-                } catch {
-                    continue
+        // 2. Probe remaining regional hosts concurrently with TaskGroup, cancelling siblings on first hit!
+        let remaining = preferredRegionHost != nil ? Array(hosts.dropFirst()) : hosts
+        return await withTaskGroup(of: [ZeppDiscoveredDevice].self) { group in
+            for host in remaining {
+                group.addTask {
+                    await probeHost(host, userId: userId, appToken: appToken, session: session)
                 }
+            }
+            for await result in group {
+                if !result.isEmpty {
+                    group.cancelAll()
+                    return result
+                }
+            }
+            return []
+        }
+    }
+
+    nonisolated private static func probeHost(
+        _ host: String,
+        userId: String,
+        appToken: String,
+        session: URLSession
+    ) async -> [ZeppDiscoveredDevice] {
+        // Note: URLComponents.path auto-percent-encodes; sanitize userId strictly to digits/alphanumerics to avoid double-encoding
+        let safeUid = userId.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
+        guard !safeUid.isEmpty else { return [] }
+
+        for appName in HelioZeppAuthParser.appNamespaces {
+            guard !Task.isCancelled else { return [] }
+            var comps = URLComponents()
+            comps.scheme = "https"
+            comps.host = host
+            comps.path = "/users/\(safeUid)/devices"
+            comps.queryItems = [
+                URLQueryItem(name: "enableMultiDevice", value: "true"),
+                URLQueryItem(name: "appname", value: appName),
+                URLQueryItem(name: "device_type", value: "android_phone"),
+                URLQueryItem(name: "v", value: "string")
+            ]
+            guard let url = comps.url else { continue }
+            var req = URLRequest(url: url)
+            req.httpMethod = "GET"
+            req.setValue(appToken, forHTTPHeaderField: "apptoken")
+            req.setValue(appName, forHTTPHeaderField: "appname")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+
+            do {
+                let (data, response) = try await session.data(for: req)
+                guard let http = response as? HTTPURLResponse else { continue }
+                if http.statusCode == 200 {
+                    let found = HelioZeppAuthParser.parseDevicesResponse(data: data)
+                    if !found.isEmpty { return found }
+                } else if http.statusCode == 401 || http.statusCode == 403 {
+                    // Wrong region for this token — skip remaining namespaces on this host immediately
+                    return []
+                }
+            } catch {
+                // DNS / TLS / network error on this host — skip remaining namespaces
+                return []
             }
         }
         return []
     }
 }
 
+/// Holds a single non-persistent `WKWebsiteDataStore` instance per sheet presentation (prevents re-allocations on SwiftUI body re-eval).
+@MainActor
+private final class EphemeralZeppWebSessionHolder: ObservableObject {
+    let dataStore: WKWebsiteDataStore = .nonPersistent()
+
+    func wipeAllData() {
+        let allTypes = WKWebsiteDataStore.allWebsiteDataTypes()
+        dataStore.removeData(ofTypes: allTypes, modifiedSince: .distantPast) {}
+    }
+}
+
 /// In-app 1-step Zepp login assistant (`WKWebsiteDataStore.nonPersistent()`).
-/// Works with Email/Password, Sign in with Apple, and Sign in with Google without requiring a PC or browser console.
+/// Works with Email/Password, Sign in with Apple, and Sign in with Google (supporting OAuth popups + SPA cookie changes)
+/// without requiring a PC or browser console.
 struct HelioZeppLoginSheet: View {
     @Environment(\.dismiss) private var dismiss
     let onAuthKeyExtracted: (String, String) -> Void
 
+    @StateObject private var sessionHolder = EphemeralZeppWebSessionHolder()
     @State private var statusText: String = "Inicia sesión en tu cuenta de Zepp (la misma que usas con la Helio Strap)."
     @State private var isChecking: Bool = false
     @State private var discoveredDevices: [ZeppDiscoveredDevice] = []
     @State private var errorMessage: String? = nil
     @State private var triggerManualCheckToken: Int = 0
-    @State private var webDataStore: WKWebsiteDataStore = .nonPersistent()
+    @State private var activeFetchTask: Task<Void, Never>? = nil
+
+    private var foundBannerTitle: String {
+        if discoveredDevices.contains(where: \.isLikelyHelio) {
+            return "HELIO STRAP ENCONTRADA"
+        }
+        return "DISPOSITIVO ZEPP ENCONTRADO"
+    }
 
     var body: some View {
         NavigationStack {
@@ -235,7 +392,7 @@ struct HelioZeppLoginSheet: View {
                         Image(systemName: discoveredDevices.isEmpty ? "lock.shield.fill" : "checkmark.shield.fill")
                             .font(.system(size: 13.5, weight: .bold))
                             .foregroundColor(discoveredDevices.isEmpty ? BevelColors.skyBlue : BevelColors.emeraldEnd)
-                        Text(discoveredDevices.isEmpty ? "CONEXIÓN SEGURA · SESIÓN TEMPORAL" : "HELIO STRAP ENCONTRADA")
+                        Text(discoveredDevices.isEmpty ? "CONEXIÓN SEGURA · SESIÓN TEMPORAL" : foundBannerTitle)
                             .font(ImprovingFont.microLabel(9.5))
                             .foregroundColor(discoveredDevices.isEmpty ? BevelColors.skyBlue : BevelColors.emeraldEnd)
                         Spacer()
@@ -265,7 +422,7 @@ struct HelioZeppLoginSheet: View {
                     // Device picker / 1-tap confirmation
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text("Selecciona tu pulsera para guardar la Auth Key cifrada en el Keychain de este iPhone y cerrar la sesión web:")
+                            Text("Selecciona tu pulsera para guardar la Auth Key cifrada en el Keychain de este iPhone y borrar la sesión web temporal:")
                                 .font(ImprovingFont.caption(12))
                                 .foregroundColor(BevelColors.textSecondary)
 
@@ -274,7 +431,8 @@ struct HelioZeppLoginSheet: View {
                                     AppHaptics.success()
                                     let hex = dev.authKeyHex
                                     let label = dev.displayName
-                                    wipeEphemeralSession()
+                                    activeFetchTask?.cancel()
+                                    sessionHolder.wipeAllData()
                                     onAuthKeyExtracted(hex, label)
                                     dismiss()
                                 } label: {
@@ -326,26 +484,35 @@ struct HelioZeppLoginSheet: View {
                     .background(BevelColors.canvas)
                 } else {
                     ZeppLoginWebView(
-                        dataStore: webDataStore,
+                        dataStore: sessionHolder.dataStore,
                         manualCheckToken: triggerManualCheckToken,
-                        onSessionCredentialsDetected: { uid, tok in
+                        onSessionCredentialsDetected: { creds in
                             guard !isChecking, discoveredDevices.isEmpty else { return }
                             isChecking = true
                             errorMessage = nil
-                            statusText = "Sesión detectada (ID \(uid)). Buscando tu Helio Strap en los servidores de Zepp…"
-                            Task {
-                                let devices = await HelioZeppAuthFetcher.fetchDevices(userId: uid, appToken: tok)
+                            statusText = "Sesión detectada (ID \(creds.userId)). Consultando servidores de Zepp…"
+                            activeFetchTask?.cancel()
+                            activeFetchTask = Task {
+                                let devices = await HelioZeppAuthFetcher.fetchDevices(
+                                    userId: creds.userId,
+                                    appToken: creds.appToken,
+                                    preferredRegionHost: creds.preferredRegionHost
+                                )
+                                guard !Task.isCancelled else { return }
                                 await MainActor.run {
                                     isChecking = false
                                     if !devices.isEmpty {
                                         discoveredDevices = devices
-                                        statusText = "Pulsera encontrada. Toca abajo para guardarla en Keychain y conectar."
+                                        statusText = "Dispositivo encontrado. Toca abajo para guardarlo en Keychain y conectar."
                                     } else {
-                                        errorMessage = "Sesión abierta (ID \(uid)), pero Zepp devolvió 0 dispositivos. Comprueba que es la misma cuenta/ID que usas en la app Zepp del iPhone."
+                                        errorMessage = "Sesión abierta (ID \(creds.userId)), pero Zepp devolvió 0 dispositivos. Comprueba que es la misma cuenta/ID que usas en la app Zepp del iPhone."
                                         statusText = "Puedes cerrar sesión dentro de la web o pulsar «Reintentar»."
                                     }
                                 }
                             }
+                        },
+                        onManualCheckMissingCookies: {
+                            errorMessage = "Todavía no se detecta una sesión iniciada en watchface.zepp.com. Completa el inicio de sesión arriba y vuelve a pulsar."
                         }
                     )
 
@@ -356,7 +523,7 @@ struct HelioZeppLoginSheet: View {
                             errorMessage = nil
                             triggerManualCheckToken += 1
                         } label: {
-                            Label("Ya inicié sesión · Extraer clave", systemImage: "key.fill")
+                            Label(isChecking ? "Buscando clave…" : "Ya inicié sesión · Extraer clave", systemImage: "key.fill")
                                 .font(ImprovingFont.caption(12.5))
                                 .fontWeight(.bold)
                                 .foregroundColor(.white)
@@ -377,39 +544,47 @@ struct HelioZeppLoginSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancelar") {
-                        wipeEphemeralSession()
+                        activeFetchTask?.cancel()
+                        sessionHolder.wipeAllData()
                         dismiss()
                     }
                 }
             }
             .onDisappear {
-                wipeEphemeralSession()
+                activeFetchTask?.cancel()
+                sessionHolder.wipeAllData()
             }
         }
-    }
-
-    private func wipeEphemeralSession() {
-        let allTypes = WKWebsiteDataStore.allWebsiteDataTypes()
-        webDataStore.removeData(ofTypes: allTypes, modifiedSince: .distantPast) {}
     }
 }
 
 private struct ZeppLoginWebView: UIViewRepresentable {
     let dataStore: WKWebsiteDataStore
     let manualCheckToken: Int
-    let onSessionCredentialsDetected: (String, String) -> Void
+    let onSessionCredentialsDetected: (ZeppCookieCredentials) -> Void
+    let onManualCheckMissingCookies: () -> Void
+
+    private static let safariCompatibleUserAgent =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onSessionCredentialsDetected: onSessionCredentialsDetected)
+        Coordinator(
+            dataStore: dataStore,
+            onSessionCredentialsDetected: onSessionCredentialsDetected,
+            onManualCheckMissingCookies: onManualCheckMissingCookies
+        )
     }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = dataStore
+        config.preferences.javaScriptCanOpenWindowsAutomatically = true
         let webView = WKWebView(frame: .zero, configuration: config)
+        webView.customUserAgent = Self.safariCompatibleUserAgent
         webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
-        context.coordinator.webView = webView
+        context.coordinator.attach(webView: webView)
         if let url = URL(string: "https://watchface.zepp.com/") {
             webView.load(URLRequest(url: url))
         }
@@ -417,23 +592,76 @@ private struct ZeppLoginWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
+        context.coordinator.onSessionCredentialsDetected = onSessionCredentialsDetected
+        context.coordinator.onManualCheckMissingCookies = onManualCheckMissingCookies
         if context.coordinator.lastManualCheckToken != manualCheckToken {
             context.coordinator.lastManualCheckToken = manualCheckToken
-            context.coordinator.inspectCookies(in: uiView)
+            context.coordinator.inspectCookies(in: uiView, isManualTrigger: true)
         }
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
-        let onSessionCredentialsDetected: (String, String) -> Void
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        coordinator.teardown()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKHTTPCookieStoreObserver {
+        let dataStore: WKWebsiteDataStore
+        var onSessionCredentialsDetected: (ZeppCookieCredentials) -> Void
+        var onManualCheckMissingCookies: () -> Void
         weak var webView: WKWebView?
+        private weak var popupWebView: WKWebView?
         var lastManualCheckToken: Int = 0
         private var lastDispatchedUid: String? = nil
+        private var pollTask: Task<Void, Never>? = nil
 
-        init(onSessionCredentialsDetected: @escaping (String, String) -> Void) {
+        init(
+            dataStore: WKWebsiteDataStore,
+            onSessionCredentialsDetected: @escaping (ZeppCookieCredentials) -> Void,
+            onManualCheckMissingCookies: @escaping () -> Void
+        ) {
+            self.dataStore = dataStore
             self.onSessionCredentialsDetected = onSessionCredentialsDetected
+            self.onManualCheckMissingCookies = onManualCheckMissingCookies
         }
 
-        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        func attach(webView: WKWebView) {
+            self.webView = webView
+            dataStore.httpCookieStore.add(self)
+            pollTask?.cancel()
+            pollTask = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    guard let self, let wv = self.webView, !Task.isCancelled else { break }
+                    self.inspectCookies(in: wv, isManualTrigger: false)
+                }
+            }
+        }
+
+        func teardown() {
+            pollTask?.cancel()
+            pollTask = nil
+            dataStore.httpCookieStore.remove(self)
+            popupWebView?.removeFromSuperview()
+            popupWebView = nil
+        }
+
+        // MARK: WKHTTPCookieStoreObserver (Catches SPA XHR / modal logins immediately without full page reload!)
+
+        nonisolated func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
+            Task { @MainActor [weak self] in
+                guard let self, let wv = self.webView else { return }
+                self.inspectCookies(in: wv, isManualTrigger: false)
+            }
+        }
+
+        // MARK: WKNavigationDelegate
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+        ) {
             if let url = navigationAction.request.url, !HelioZeppAuthParser.isAllowedLoginURL(url) {
                 decisionHandler(.cancel)
                 return
@@ -442,22 +670,58 @@ private struct ZeppLoginWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            inspectCookies(in: webView)
+            inspectCookies(in: webView, isManualTrigger: false)
         }
 
-        func inspectCookies(in webView: WKWebView) {
-            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
-                guard let self else { return }
-                var map: [String: String] = [:]
-                for c in cookies where c.domain.lowercased().contains("zepp.com") || c.domain.lowercased().contains("huami.com") {
-                    map[c.name] = c.value
+        // MARK: WKUIDelegate (Supports Apple / Google / Facebook OAuth popups preserving `window.opener`)
+
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            if let url = navigationAction.request.url, !HelioZeppAuthParser.isAllowedLoginURL(url) {
+                return nil
+            }
+            popupWebView?.removeFromSuperview()
+            let popup = WKWebView(frame: webView.bounds, configuration: configuration)
+            popup.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            popup.customUserAgent = ZeppLoginWebView.safariCompatibleUserAgent
+            popup.navigationDelegate = self
+            popup.uiDelegate = self
+            webView.addSubview(popup)
+            popupWebView = popup
+            return popup
+        }
+
+        func webViewDidClose(_ webView: WKWebView) {
+            if webView === popupWebView {
+                webView.removeFromSuperview()
+                popupWebView = nil
+                if let main = self.webView {
+                    inspectCookies(in: main, isManualTrigger: false)
                 }
-                if let creds = HelioZeppAuthParser.parseCookieCredentials(cookies: map) {
-                    if self.lastDispatchedUid != creds.userId || self.lastManualCheckToken > 0 {
-                        self.lastDispatchedUid = creds.userId
-                        Task { @MainActor in
-                            self.onSessionCredentialsDetected(creds.userId, creds.appToken)
+            }
+        }
+
+        func inspectCookies(in webView: WKWebView, isManualTrigger: Bool) {
+            dataStore.httpCookieStore.getAllCookies { [weak self] cookies in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    var map: [String: String] = [:]
+                    for c in cookies where c.domain.lowercased().contains("zepp.com") || c.domain.lowercased().contains("huami.com") {
+                        let val = c.value.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !val.isEmpty else { continue }
+                        map[c.name] = val
+                    }
+                    if let creds = HelioZeppAuthParser.parseCookieCredentials(cookies: map) {
+                        if isManualTrigger || self.lastDispatchedUid != creds.userId {
+                            self.lastDispatchedUid = creds.userId
+                            self.onSessionCredentialsDetected(creds)
                         }
+                    } else if isManualTrigger {
+                        self.onManualCheckMissingCookies()
                     }
                 }
             }

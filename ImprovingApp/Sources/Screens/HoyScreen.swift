@@ -260,9 +260,16 @@ struct HoyScreen: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
-                // Actividad en vivo (Fuerza funcional / VBT) visible siempre que haya un entreno activo
+                // Actividad en vivo (Fuerza funcional / VBT o Cardio Helio BLE) visible siempre que haya un entreno activo
                 LiveWorkoutFloatingBanner(store: store) {
                     store.openLiveWorkout()
+                }
+
+                // Progreso compacto de descarga directa cifrada 0xFEE0 de Amazfit Helio Strap (aislado en subvista)
+                if store.dayOffset == 0 {
+                    HelioDirectSyncBanner(telemetry: store.helioTelemetry) {
+                        onNavigate(.settingsHelio)
+                    }
                 }
 
                 // Aviso directo de nueva actualización disponible en TestFlight
@@ -294,10 +301,10 @@ struct HoyScreen: View {
                                     .frame(width: 36, height: 36)
                                     .background(Circle().fill(BevelColors.emeraldEnd))
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("Conecta Apple Salud")
+                                    Text("Conecta Apple Salud, WHOOP o Helio Strap")
                                         .font(ImprovingFont.cardTitle(14))
                                         .foregroundColor(BevelColors.textPrimary)
-                                    Text("Sin datos inventados: conecta Apple Salud para ver tu sueño, recuperación y entrenamientos reales.")
+                                    Text("Sin datos inventados: conecta tu pulsera o Apple Salud para ver tu sueño, VFC, recuperación y entrenamientos reales.")
                                         .font(ImprovingFont.caption(11.5))
                                         .foregroundColor(BevelColors.textSecondary)
                                 }
@@ -1718,13 +1725,35 @@ private struct HelioLiveHeaderPill: View {
 
     var body: some View {
         let bpm = telemetry.liveHrBpm
+        let isCharging = (telemetry.directBatteryCharging == true)
         Button(action: onTap) {
             HStack(spacing: 4) {
-                Image(systemName: "waveform.path.ecg")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundColor(BevelColors.skyBlue)
+                if telemetry.isSyncingDirectHistory {
+                    ProgressView()
+                        .scaleEffect(0.55)
+                        .frame(width: 10, height: 10)
+                } else if isCharging {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundColor(BevelColors.emeraldEnd)
+                } else {
+                    Image(systemName: "waveform.path.ecg")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundColor(BevelColors.skyBlue)
+                }
 
-                if let bpm {
+                if telemetry.isSyncingDirectHistory {
+                    Text("Sync")
+                        .font(ImprovingFont.caption(10.5))
+                        .fontWeight(.semibold)
+                        .foregroundColor(BevelColors.skyBlue)
+                } else if isCharging {
+                    Text(telemetry.batteryPercent.map { "\($0)%" } ?? "Carg.")
+                        .font(ImprovingFont.caption(10.5))
+                        .fontWeight(.bold)
+                        .monospacedDigit()
+                        .foregroundColor(BevelColors.emeraldEnd)
+                } else if let bpm {
                     Image(systemName: "heart.fill")
                         .font(.system(size: 8.5, weight: .bold))
                         .foregroundColor(BevelColors.coralHigh)
@@ -1762,13 +1791,13 @@ private struct HelioLiveHeaderPill: View {
             }
             .padding(.horizontal, 7)
             .frame(height: 26)
-            .background(Capsule().fill(BevelColors.glassChromeFill))
-            .overlay(Capsule().strokeBorder(BevelColors.skyBlue.opacity(0.42), lineWidth: 0.8))
+            .background(Capsule().fill(isCharging ? BevelColors.emeraldEnd.opacity(0.14) : BevelColors.glassChromeFill))
+            .overlay(Capsule().strokeBorder((isCharging ? BevelColors.emeraldEnd : BevelColors.skyBlue).opacity(0.45), lineWidth: 0.8))
         }
         .buttonStyle(.plain)
         .layoutPriority(1)
         .accessibilityLabel(
-            "Amazfit Helio Strap conectada\(bpm.map { ", \($0) pulsaciones por minuto en tiempo real" } ?? "")"
+            "Amazfit Helio Strap conectada\(isCharging ? ", cargando" : "")\(bpm.map { ", \($0) pulsaciones por minuto en tiempo real" } ?? "")"
         )
         .onAppear {
             activeBeatBucket = beatBucket
@@ -1789,6 +1818,44 @@ private struct HelioLiveHeaderPill: View {
                     beatExpanded = false
                 }
             }
+        }
+    }
+}
+
+/// Isolated direct-history sync pill for Amazfit Helio Strap so progress updates never trigger full `HoyScreen` redraws.
+private struct HelioDirectSyncBanner: View {
+    var telemetry: HelioLiveTelemetryState
+    let onTap: () -> Void
+
+    var body: some View {
+        if telemetry.isSyncingDirectHistory {
+            Button(action: onTap) {
+                HStack(spacing: 9) {
+                    ProgressView()
+                        .scaleEffect(0.75)
+                        .tint(BevelColors.skyBlue)
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        Text("Sincronizando Amazfit Helio Strap")
+                            .font(ImprovingFont.caption(12))
+                            .fontWeight(.bold)
+                            .foregroundColor(BevelColors.textPrimary)
+                        Text(telemetry.directSyncStatusText ?? "Descargando sueño, VFC nocturna y actividad directa (0xFEE0)…")
+                            .font(ImprovingFont.caption(10.5))
+                            .foregroundColor(BevelColors.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(BevelColors.textMuted)
+                }
+                .padding(.horizontal, 13)
+                .padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(BevelColors.card))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(BevelColors.skyBlue.opacity(0.32), lineWidth: 0.8))
+            }
+            .buttonStyle(.plain)
+            .transition(.opacity.combined(with: .move(edge: .top)))
         }
     }
 }

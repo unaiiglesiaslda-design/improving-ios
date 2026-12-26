@@ -1,7 +1,35 @@
 import Foundation
 
-/// Minimal `@MainActor` bounded FIFO async queue with deterministic timeout and clean cancellation.
-/// Guarantees zero dropped early CoreBluetooth replies and zero continuation leaks.
+/// Minimal `@MainActor` FIFO async lock serializing all TX writes on `0x0016` so `performPostAuthSetup`,
+/// `historySyncTask`, keep-alive PONG, live HR keep-alive, battery polls, and wrist vibration NEVER interleave
+/// chunks or corrupt `txCounter` / encrypted ACKs.
+@MainActor
+final class HelioAsyncLock {
+    private var locked: Bool = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func withLock<T>(_ body: () async throws -> T) async rethrows -> T {
+        if locked {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                waiters.append(cont)
+            }
+        } else {
+            locked = true
+        }
+        defer {
+            if !waiters.isEmpty {
+                let next = waiters.removeFirst()
+                next.resume()
+            } else {
+                locked = false
+            }
+        }
+        return try await body()
+    }
+}
+
+/// Minimal `@MainActor` bounded FIFO async queue with deterministic timeout and cancellation safety.
+/// Guarantees zero dropped early CoreBluetooth replies and zero dangling continuations.
 @MainActor
 final class HelioAsyncQueue<Element: Sendable> {
     private var buffer: [Element] = []
@@ -38,10 +66,18 @@ final class HelioAsyncQueue<Element: Sendable> {
         }
     }
 
+    private func cancelWaiterIfMatching(_ token: UInt64) {
+        guard waiterToken == token, let w = waiter else { return }
+        waiter = nil
+        waiterToken &+= 1
+        w.resume(returning: nil)
+    }
+
     func next(timeoutSeconds: Double) async -> Element? {
         if !buffer.isEmpty {
             return buffer.removeFirst()
         }
+        if Task.isCancelled { return nil }
         if let prev = waiter {
             waiter = nil
             waiterToken &+= 1
@@ -49,15 +85,22 @@ final class HelioAsyncQueue<Element: Sendable> {
         }
         waiterToken &+= 1
         let myToken = waiterToken
-        return await withCheckedContinuation { cont in
-            self.waiter = cont
-            let ns = UInt64(max(timeoutSeconds, 0.05) * 1_000_000_000)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                if Task.isCancelled {
+                    cont.resume(returning: nil)
+                    return
+                }
+                self.waiter = cont
+                let ns = UInt64(max(timeoutSeconds, 0.05) * 1_000_000_000)
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: ns)
+                    self?.cancelWaiterIfMatching(myToken)
+                }
+            }
+        } onCancel: {
             Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: ns)
-                guard let self, self.waiterToken == myToken, let w = self.waiter else { return }
-                self.waiter = nil
-                self.waiterToken &+= 1
-                w.resume(returning: nil)
+                self?.cancelWaiterIfMatching(myToken)
             }
         }
     }
@@ -72,10 +115,11 @@ final class HelioAsyncQueue<Element: Sendable> {
 ///
 /// Manages:
 /// - Version query (`0x01` → `0x02`), service list discovery (`0x0000`), NIST B-163 ECDH + AES-128 auth (`0x0082`)
+/// - Serialized TX via FIFO `HelioAsyncLock` (zero chunk interleaving or `txCounter` races)
 /// - Automatic keep-alive PONG (`0x0015`), MTU upgrade, Time Sync (`0x0047`), Battery (`0x0029`), Realtime Steps (`0x0016`)
 /// - Authenticated Live HR fallback (`0x001D` + `0x0048`) when standard `0x180D` is inactive
 /// - Direct physical wrist motor vibration (`0x0018` MotorVibrate / `0x001A` FindDevice)
-/// - Full GDSP historical data sync (`0x004B` + `0005`): Sleep Stages, dense HRV RMSSD/SDNN, SpO₂, Resp Rate, Skin Temp, RHR, Activity
+/// - Full GDSP historical data sync (`0x004B` + `0005`): Sleep Stages, dense HRV RMSSD/SDNN, Stress, SpO₂, Resp Rate, Skin Temp, RHR, Activity
 @MainActor
 final class HelioAuthenticatedSession {
     enum SessionError: Error, LocalizedError {
@@ -96,10 +140,12 @@ final class HelioAuthenticatedSession {
     var writeControl0016: (([UInt8]) -> Void)?
     var writeData0017: (([UInt8]) -> Void)?
     var maxBleWriteLength: (() -> Int)?
+    var isStandardHrNotifying: (() -> Bool)?
 
     // Outbound telemetry & sync callbacks
     var onAuthenticated: (() -> Void)?
-    var onAuthRejected: ((String) -> Void)?
+    var onAuthRejected: ((String, Bool) -> Void)? // (message, isPermanentKeyError)
+    var onSupportsMotorVibrateChanged: ((Bool) -> Void)?
     var onBattery: ((Int, Bool?) -> Void)?
     var onLiveHr: ((Int) -> Void)?
     var onRealtimeSteps: ((HelioStepTotals) -> Void)?
@@ -108,9 +154,11 @@ final class HelioAuthenticatedSession {
     var onLog: ((String) -> Void)?
 
     private(set) var isAuthenticated: Bool = false
+    private(set) var isPostAuthReady: Bool = false
     private(set) var isSyncingHistory: Bool = false
     private(set) var supportsMotorVibrate: Bool = false
     private(set) var lastDirectSyncDate: Date? = nil
+    private var channelLiveHrActive: Bool = false
 
     private var payloadMtu: Int = 20
     private var nextSessionId: UInt8 = 0
@@ -118,8 +166,11 @@ final class HelioAuthenticatedSession {
     private var serviceList = HelioServiceList(endpoints: [:])
     private var cipher: HelioChannelCipher? = nil
     private var awaitEncryptedAcks: Bool = true
+    private var consecutiveAckTimeouts: Int = 0
     private var stopped: Bool = false
+    private var hasGdspDataCharacteristic: Bool = true
 
+    private let txLock = HelioAsyncLock()
     private let control0016Queue = HelioAsyncQueue<[UInt8]>(maxBuffer: 128)
     private let gdspData0005Queue = HelioAsyncQueue<[UInt8]>(maxBuffer: 2048)
     private var endpointQueues: [UInt16: HelioAsyncQueue<[UInt8]>] = [:]
@@ -128,6 +179,7 @@ final class HelioAuthenticatedSession {
     private var handshakeTask: Task<Void, Never>?
     private var historySyncTask: Task<Void, Never>?
     private var liveHrKeepAliveTask: Task<Void, Never>?
+    private var findDeviceStopTask: Task<Void, Never>?
 
     init() {
         setupReassembler()
@@ -136,24 +188,32 @@ final class HelioAuthenticatedSession {
     private func setupReassembler() {
         let r = HelioChunkReassembler(
             isKnownEndpoint: { [weak self] ep in
-                guard let self else { return false }
-                return ep == HelioEndpoint.services
-                    || ep == HelioEndpoint.auth
-                    || ep == HelioEndpoint.connect
-                    || self.serviceList.has(ep)
+                MainActor.assumeIsolated {
+                    guard let self else { return false }
+                    return ep == HelioEndpoint.services
+                        || ep == HelioEndpoint.auth
+                        || ep == HelioEndpoint.connect
+                        || self.serviceList.has(ep)
+                }
             },
             decrypt: { [weak self] sid, raw, plainLen in
-                guard let self, let c = self.cipher else {
-                    throw SessionError.protocolError("Mensaje cifrado recibido antes de autenticar")
+                try MainActor.assumeIsolated {
+                    guard let self, let c = self.cipher else {
+                        throw SessionError.protocolError("Mensaje cifrado recibido antes de autenticar")
+                    }
+                    return try c.decrypt(sessionId: sid, cipher: raw, plainLength: plainLen)
                 }
-                return try c.decrypt(sessionId: sid, cipher: raw, plainLength: plainLen)
             },
             onMessage: { [weak self] msg in
-                self?.handleReassembledMessage(msg)
+                MainActor.assumeIsolated {
+                    self?.handleReassembledMessage(msg)
+                }
             }
         )
         r.onDecryptFailure = { [weak self] err in
-            self?.onLog?("⚠ Paquete cifrado Helio descartado: \(err.localizedDescription)")
+            MainActor.assumeIsolated {
+                self?.onLog?("⚠ Paquete cifrado Helio descartado: \(err.localizedDescription)")
+            }
         }
         self.reassembler = r
     }
@@ -185,7 +245,7 @@ final class HelioAuthenticatedSession {
     }
 
     private func handleReassembledMessage(_ msg: HelioChannelMessage) {
-        // Unsolicited strap keep-alive PING on 0x0015 -> immediate PONG without ACK
+        // Unsolicited strap keep-alive PING on 0x0015 -> immediate PONG serialized via txLock
         if msg.endpoint == HelioEndpoint.connect, msg.payload.first == HelioConnectCodec.ping.first {
             Task { @MainActor [weak self] in
                 try? await self?.send(endpoint: HelioEndpoint.connect, payload: HelioConnectCodec.pong, wantReply: false)
@@ -195,7 +255,11 @@ final class HelioAuthenticatedSession {
         // Unsolicited service list updates on 0x0000
         if msg.endpoint == HelioEndpoint.services, let updated = serviceList.applyingChange(msg.payload) {
             serviceList = updated
-            supportsMotorVibrate = serviceList.has(HelioEndpoint.motorVibrate) || serviceList.has(HelioEndpoint.findDevice)
+            let nowSupportsVib = serviceList.has(HelioEndpoint.motorVibrate) || serviceList.has(HelioEndpoint.findDevice)
+            if nowSupportsVib != supportsMotorVibrate {
+                supportsMotorVibrate = nowSupportsVib
+                onSupportsMotorVibrateChanged?(nowSupportsVib)
+            }
             return
         }
         // Unsolicited live HR push on 0x0048
@@ -206,7 +270,6 @@ final class HelioAuthenticatedSession {
         // Unsolicited battery push on 0x0029
         if msg.endpoint == HelioEndpoint.battery, let batt = HelioBatteryReading.parseChannel(msg.payload) {
             onBattery?(batt.level, batt.charging)
-            // Also forward to queue in case GET is waiting
         }
         // Unsolicited realtime steps push on 0x0016
         if msg.endpoint == HelioEndpoint.realtimeActivity, let st = HelioStepTotals.parseMessage(msg.payload) {
@@ -217,7 +280,12 @@ final class HelioAuthenticatedSession {
 
     // MARK: - Lifecycle
 
-    func start(authKey: Data, savedCursors: [UInt8: Int64], startChannelLiveHr: Bool) {
+    func start(
+        authKey: Data,
+        savedCursors: [UInt8: Int64],
+        startChannelLiveHr: Bool,
+        hasGdspDataChar: Bool = true
+    ) {
         stop()
         stopped = false
         payloadMtu = 20
@@ -226,8 +294,12 @@ final class HelioAuthenticatedSession {
         serviceList = HelioServiceList(endpoints: [:])
         cipher = nil
         isAuthenticated = false
+        isPostAuthReady = false
         awaitEncryptedAcks = true
+        consecutiveAckTimeouts = 0
         supportsMotorVibrate = false
+        channelLiveHrActive = false
+        hasGdspDataCharacteristic = hasGdspDataChar
         reassembler?.reset()
 
         let keyBytes = [UInt8](authKey)
@@ -236,15 +308,24 @@ final class HelioAuthenticatedSession {
             do {
                 try await self.performHandshake(authKey: keyBytes)
                 guard !self.stopped else { return }
-                await self.performPostAuthSetup(startChannelLiveHr: startChannelLiveHr)
+                let shouldStartHr = startChannelLiveHr && !(self.isStandardHrNotifying?() ?? false)
+                await self.performPostAuthSetup(startChannelLiveHr: shouldStartHr)
                 guard !self.stopped else { return }
-                self.triggerHistorySync(savedCursors: savedCursors, fullResync: false)
+                self.isPostAuthReady = true
+                // Notify listeners ONLY after MTU/Time/Battery/Steps post-auth setup finishes (zero TX collision!)
+                self.onAuthenticated?()
+                if self.hasGdspDataCharacteristic {
+                    self.triggerHistorySync(savedCursors: savedCursors, fullResync: false)
+                }
             } catch let authErr as HelioAuthError {
                 self.isAuthenticated = false
+                self.isPostAuthReady = false
+                let isPermanent = (authErr.status == 0x26 || authErr.status == 0x07 || authErr.status == 0x81)
                 self.onLog?("🔐 Autenticación Helio fallida: \(authErr.message)")
-                self.onAuthRejected?(authErr.message)
+                self.onAuthRejected?(authErr.message, isPermanent)
             } catch {
                 self.isAuthenticated = false
+                self.isPostAuthReady = false
                 if !self.stopped {
                     self.onLog?("⚠ Handshake canal cifrado Helio fallido: \(error.localizedDescription)")
                 }
@@ -260,7 +341,11 @@ final class HelioAuthenticatedSession {
         historySyncTask = nil
         liveHrKeepAliveTask?.cancel()
         liveHrKeepAliveTask = nil
+        findDeviceStopTask?.cancel()
+        findDeviceStopTask = nil
         isAuthenticated = false
+        isPostAuthReady = false
+        channelLiveHrActive = false
         if isSyncingHistory {
             isSyncingHistory = false
             onSyncStateChanged?(false, nil)
@@ -276,6 +361,40 @@ final class HelioAuthenticatedSession {
             q.cancelWaiter()
         }
         reassembler?.reset()
+    }
+
+    /// Queries battery & charging state on authenticated `0x0029` (serialized via txLock).
+    func pollBatteryOnce() {
+        guard isAuthenticated, isPostAuthReady, !stopped, !isSyncingHistory, serviceList.has(HelioEndpoint.battery) else { return }
+        Task { @MainActor [weak self] in
+            guard let self, !self.stopped, self.isAuthenticated else { return }
+            if let bReply = try? await self.request(
+                endpoint: HelioEndpoint.battery,
+                payload: HelioBatteryReading.getRequest,
+                timeoutSeconds: 3.0,
+                matches: { $0.first == 0x04 || $0.first == 0x05 }
+            ), let batt = HelioBatteryReading.parseChannel(bReply) {
+                self.onBattery?(batt.level, batt.charging)
+            }
+        }
+    }
+
+    /// Stops authenticated `0x0048` live HR if standard BLE `0x180D` (`0x2A37`) becomes active so both never double-stream.
+    func stopAuthenticatedLiveHrIfNeeded() {
+        guard channelLiveHrActive else { return }
+        channelLiveHrActive = false
+        liveHrKeepAliveTask?.cancel()
+        liveHrKeepAliveTask = nil
+        guard isAuthenticated, !stopped else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self.isAuthenticated, !self.stopped else { return }
+            if self.serviceList.has(HelioEndpoint.heartRate) {
+                try? await self.send(endpoint: HelioEndpoint.heartRate, payload: HelioChannelLiveHrCodec.unsubscribeHr, wantReply: false)
+            }
+            if self.serviceList.has(HelioEndpoint.openApp) {
+                try? await self.send(endpoint: HelioEndpoint.openApp, payload: HelioChannelLiveHrCodec.openAppClose, wantReply: false)
+            }
+        }
     }
 
     // MARK: - Handshake & Post-Auth Services
@@ -333,7 +452,6 @@ final class HelioAuthenticatedSession {
         self.cipher = try hs.handleStep2Reply(step2Reply)
         self.isAuthenticated = true
         onLog?("✓ Helio Strap autenticada (B-163 + AES-128 · \(list.endpoints.count) servicios).")
-        onAuthenticated?()
     }
 
     private func authRequest(command: UInt8, payload: [UInt8], timeoutSeconds: Double) async throws -> [UInt8] {
@@ -403,14 +521,15 @@ final class HelioAuthenticatedSession {
             try? await send(endpoint: HelioEndpoint.realtimeActivity, payload: HelioStepTotals.notifyOnRequest, wantReply: false)
         }
 
-        // 5. Start authenticated Live HR stream (0x001D + 0x0048) if standard 0x180D isn't active
-        if startChannelLiveHr && serviceList.has(HelioEndpoint.heartRate) {
+        // 5. Start authenticated Live HR stream (0x001D + 0x0048) ONLY if standard 0x180D is not already streaming
+        if startChannelLiveHr && !(isStandardHrNotifying?() ?? false) && serviceList.has(HelioEndpoint.heartRate) {
             await startAuthenticatedLiveHr()
         }
     }
 
     func startAuthenticatedLiveHr() async {
         guard isAuthenticated, !stopped, serviceList.has(HelioEndpoint.heartRate) else { return }
+        channelLiveHrActive = true
         if serviceList.has(HelioEndpoint.openApp) {
             try? await send(endpoint: HelioEndpoint.openApp, payload: HelioChannelLiveHrCodec.openAppStart, wantReply: false)
         }
@@ -420,7 +539,7 @@ final class HelioAuthenticatedSession {
         liveHrKeepAliveTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
-                guard let self, !self.stopped, self.isAuthenticated else { break }
+                guard let self, !self.stopped, self.isAuthenticated, self.channelLiveHrActive else { break }
                 if !self.isSyncingHistory, self.serviceList.has(HelioEndpoint.openApp) {
                     try? await self.send(endpoint: HelioEndpoint.openApp, payload: HelioChannelLiveHrCodec.openAppKeepAlive, wantReply: false)
                 }
@@ -443,11 +562,12 @@ final class HelioAuthenticatedSession {
         }
         if serviceList.has(HelioEndpoint.findDevice) {
             let buzzNs: UInt64 = high ? 1_400_000_000 : 750_000_000
-            Task { @MainActor [weak self] in
+            findDeviceStopTask?.cancel()
+            findDeviceStopTask = Task { @MainActor [weak self] in
                 guard let self else { return }
                 try? await self.send(endpoint: HelioEndpoint.findDevice, payload: HelioFindDeviceCodec.buzz, wantReply: false)
                 try? await Task.sleep(nanoseconds: buzzNs)
-                guard !self.stopped, self.isAuthenticated else { return }
+                guard !Task.isCancelled, !self.stopped, self.isAuthenticated else { return }
                 try? await self.send(endpoint: HelioEndpoint.findDevice, payload: HelioFindDeviceCodec.stop, wantReply: false)
             }
             return true
@@ -458,11 +578,18 @@ final class HelioAuthenticatedSession {
     // MARK: - GDSP Historical Sync (Endpoint 0x004B + HUAMI 0005)
 
     func triggerHistorySync(savedCursors: [UInt8: Int64], fullResync: Bool) {
-        guard isAuthenticated, !stopped, !isSyncingHistory else { return }
+        guard isAuthenticated, isPostAuthReady, !stopped, !isSyncingHistory else { return }
+        guard hasGdspDataCharacteristic else {
+            onLog?("⚠ Característica de datos GDSP (0005) no disponible en esta conexión.")
+            return
+        }
         guard serviceList.has(HelioEndpoint.history) else {
             onLog?("⚠ La pulsera no anunció el endpoint de histórico GDSP (0x004B).")
             return
         }
+        // Mark syncing SYNCHRONOUSLY before spawning Task so rapid double triggers are strictly coalesced!
+        isSyncingHistory = true
+        onSyncStateChanged?(true, "Consultando tipos de datos…")
         historySyncTask?.cancel()
         historySyncTask = Task { @MainActor [weak self] in
             await self?.runGdspHistorySync(savedCursors: savedCursors, fullResync: fullResync)
@@ -470,17 +597,21 @@ final class HelioAuthenticatedSession {
     }
 
     private func runGdspHistorySync(savedCursors: [UInt8: Int64], fullResync: Bool) async {
-        isSyncingHistory = true
-        onSyncStateChanged?(true, "Consultando tipos de datos…")
         defer {
             isSyncingHistory = false
             onSyncStateChanged?(false, nil)
+            // Refresh authenticated live HR subscription if it was active prior to a long GDSP sync
+            if channelLiveHrActive && !stopped && isAuthenticated && !(isStandardHrNotifying?() ?? false) {
+                Task { @MainActor [weak self] in
+                    await self?.startAuthenticatedLiveHr()
+                }
+            }
         }
 
         // 1. Query GDSP version & advertised supported types
         var advertisedTypes: Set<UInt8>? = nil
         if let vMsg = await sendGdspCommand(HelioGdspCodec.queryVersion(), expectedOp: HelioGdspOp.queryVersion, timeoutSeconds: 15.0) {
-            if case .versionReply(_, _, let supported) = vMsg {
+            if case .versionReply(let st, _, let supported) = vMsg, st == HelioGdspOp.statusSuccess {
                 advertisedTypes = supported
             }
         }
@@ -500,12 +631,16 @@ final class HelioAuthenticatedSession {
 
         onLog?("📥 Iniciando descarga directa Helio (\(plan.count) canales históricos)…")
 
+        var pausedForFastRecharge = false
         for hType in plan {
             guard !stopped, isAuthenticated, !Task.isCancelled else { break }
             onSyncStateChanged?(true, "Descargando \(hType.label)…")
 
             var cursor: Int64 = {
-                if !fullResync, let saved = bundle.updatedCursorsByType[hType.rawValue], saved > nowSec - (45 * 86_400) {
+                if !fullResync,
+                   let saved = bundle.updatedCursorsByType[hType.rawValue],
+                   saved > nowSec - (45 * 86_400),
+                   saved <= nowSec + 300 {
                     // Re-read last 20 minutes to never miss an in-progress sleep or boundary sample
                     return max(saved - 1200, nowSec - defaultLookbackSec)
                 }
@@ -514,6 +649,7 @@ final class HelioAuthenticatedSession {
 
             var prevCursor: Int64? = nil
             var prevHeaderTime: Int64? = nil
+            var retriesForChannel = 0
             let maxChunks = 48
 
             for _ in 0..<maxChunks {
@@ -529,12 +665,20 @@ final class HelioAuthenticatedSession {
                 case .empty:
                     break
                 case .fastRecharge:
-                    onLog?("⚡ Helio en modo carga rápida: sincronización pausada.")
-                    return
+                    onLog?("⚡ Helio en modo carga rápida: sincronización pausada (guardando datos ya descargados).")
+                    pausedForFastRecharge = true
+                    break
                 case .failed(let reason):
+                    if retriesForChannel < 1 && !stopped && isAuthenticated {
+                        retriesForChannel += 1
+                        onLog?("↻ \(hType.label): \(reason) — reintentando 1 vez…")
+                        try? await Task.sleep(nanoseconds: 250_000_000)
+                        continue
+                    }
                     onLog?("ℹ \(hType.label): \(reason)")
                     break
                 case .chunk(let payload, let headerTime, let sizeField):
+                    retriesForChannel = 0
                     prevCursor = cursor
                     prevHeaderTime = headerTime
                     let nextCur = decodeAndAppend(
@@ -544,7 +688,7 @@ final class HelioAuthenticatedSession {
                         sizeField: sizeField,
                         into: &bundle
                     )
-                    if let nextCur, nextCur > cursor {
+                    if let nextCur, nextCur > cursor, nextCur <= nowSec + 300 {
                         cursor = nextCur
                         bundle.updatedCursorsByType[hType.rawValue] = nextCur
                         continue
@@ -552,11 +696,12 @@ final class HelioAuthenticatedSession {
                 }
                 break
             }
+            if pausedForFastRecharge { break }
         }
 
         guard !stopped else { return }
         lastDirectSyncDate = Date()
-        onLog?("✓ Sync directa Helio completada: \(bundle.sleepResults.count) sueños · \(bundle.hrvRmssd.count) VFC RMSSD · \(bundle.spo2.count) SpO₂ · \(bundle.skinTemp.count) temp · \(bundle.activity.count) min FC.")
+        onLog?("✓ Sync directa Helio: \(bundle.sleepResults.count) sueños · \(bundle.hrvRmssd.count) RMSSD · \(bundle.hrvSdnn.count) SDNN · \(bundle.stress.count) estrés · \(bundle.spo2.count) SpO₂ · \(bundle.breathRate.count) FR · \(bundle.skinTemp.count) temp · \(bundle.restingHr.count) FCR · \(bundle.activity.count) min FC.")
         if bundle.totalRecords > 0 || !bundle.updatedCursorsByType.isEmpty {
             onHistoryBundleReady?(bundle)
         }
@@ -624,14 +769,21 @@ final class HelioAuthenticatedSession {
         var completeMsg: (status: UInt8, crc: UInt32?, extraCount: Int)? = nil
         var packetError: String? = nil
 
-        let deadline = Date().addingTimeInterval(20.0)
-        while completeMsg == nil && packetError == nil && Date() < deadline && !stopped {
+        // Rolling 6s inactivity deadline (extended on every 0005 packet!) with 90s overall cap for big 14d activity chunks
+        let hardDeadline = Date().addingTimeInterval(90.0)
+        var idleDeadline = Date().addingTimeInterval(8.0)
+        while completeMsg == nil && packetError == nil && Date() < idleDeadline && Date() < hardDeadline && !stopped {
             // Drain any buffered 0005 data packets first
+            var gotPacket = false
             while let pkt = gdspData0005Queue.popBuffered() {
+                gotPacket = true
                 if !ingestData0005Packet(pkt, wire: &wire, lastIdx: &lastIdx, lastPkt: &lastPkt) {
                     packetError = "salto de índice en paquete 0005"
                     break
                 }
+            }
+            if gotPacket {
+                idleDeadline = Date().addingTimeInterval(6.0)
             }
             if packetError != nil { break }
 
@@ -647,6 +799,7 @@ final class HelioAuthenticatedSession {
 
             // Wait briefly for next 0005 packet or control reply
             if let pkt = await gdspData0005Queue.next(timeoutSeconds: 0.08) {
+                idleDeadline = Date().addingTimeInterval(6.0)
                 if !ingestData0005Packet(pkt, wire: &wire, lastIdx: &lastIdx, lastPkt: &lastPkt) {
                     packetError = "salto de índice en paquete 0005"
                     break
@@ -667,7 +820,10 @@ final class HelioAuthenticatedSession {
         let trailEnd = Date().addingTimeInterval(0.25)
         while Date() < trailEnd && !stopped {
             if let pkt = await gdspData0005Queue.next(timeoutSeconds: 0.06) {
-                _ = ingestData0005Packet(pkt, wire: &wire, lastIdx: &lastIdx, lastPkt: &lastPkt)
+                if !ingestData0005Packet(pkt, wire: &wire, lastIdx: &lastIdx, lastPkt: &lastPkt) {
+                    await sendGdspAck(status: 6)
+                    return .failed("salto de índice en paquete final 0005")
+                }
             } else {
                 break
             }
@@ -678,7 +834,7 @@ final class HelioAuthenticatedSession {
             await sendGdspAck(status: 4)
             return .failed("transferencia fallida (\(done.status))")
         }
-        if let expectedCrc = done.crc, done.extraCount == 4 {
+        if let expectedCrc = done.crc, done.extraCount >= 4 {
             let computed = HelioCryptoPrimitives.crc32(wire)
             if computed != expectedCrc {
                 await sendGdspAck(status: 8)
@@ -812,22 +968,23 @@ final class HelioAuthenticatedSession {
             let r = HelioHistoryParsers.parseTodayActivityExtended(payload: payload, headerTime: headerTime)
             bundle.todayExt.append(contentsOf: r.records)
             return r.nextCursor
-        case .recoveryHr:
-            return nil
         }
     }
 
-    // MARK: - Chunked Channel Send & Request
+    // MARK: - Serialized Chunked Channel Send & Request
 
     private func send(endpoint: UInt16, payload: [UInt8], wantReply: Bool) async throws {
         guard !stopped else { throw SessionError.disconnected }
-        let status = try await sendOnce(endpoint: endpoint, payload: payload, wantReply: wantReply)
-        if status == HelioAckStatus.packetLost {
-            _ = try await sendOnce(endpoint: endpoint, payload: payload, wantReply: wantReply)
+        try await txLock.withLock {
+            let status = try await self.sendOnceLocked(endpoint: endpoint, payload: payload, wantReply: wantReply)
+            if status == HelioAckStatus.packetLost {
+                _ = try await self.sendOnceLocked(endpoint: endpoint, payload: payload, wantReply: wantReply)
+            }
         }
     }
 
-    private func sendOnce(endpoint: UInt16, payload: [UInt8], wantReply: Bool) async throws -> UInt8? {
+    private func sendOnceLocked(endpoint: UInt16, payload: [UInt8], wantReply: Bool) async throws -> UInt8? {
+        guard !stopped else { throw SessionError.disconnected }
         let sid = nextSessionId
         nextSessionId = sid &+ 1
         let shouldEncrypt = (cipher != nil)
@@ -839,6 +996,7 @@ final class HelioAuthenticatedSession {
         } else {
             body = payload
         }
+        let needsAck = wantReply || shouldEncrypt
         let chunks = HelioChunkCodec.buildChunks(
             endpoint: endpoint,
             sessionId: sid,
@@ -846,7 +1004,7 @@ final class HelioAuthenticatedSession {
             plainLength: payload.count,
             encrypted: shouldEncrypt,
             payloadMtu: payloadMtu,
-            wantReply: wantReply || shouldEncrypt
+            wantReply: needsAck
         )
 
         if shouldEncrypt && awaitEncryptedAcks {
@@ -866,10 +1024,14 @@ final class HelioAuthenticatedSession {
             let rem = max(deadline.timeIntervalSinceNow, 0.05)
             guard let pkt = await control0016Queue.next(timeoutSeconds: rem) else { break }
             if let ack = HelioChunkCodec.parseDeviceAck(pkt), ack.sessionId == sid {
+                consecutiveAckTimeouts = 0
                 return ack.status
             }
         }
-        awaitEncryptedAcks = false
+        consecutiveAckTimeouts += 1
+        if consecutiveAckTimeouts >= 3 {
+            awaitEncryptedAcks = false
+        }
         return nil
     }
 

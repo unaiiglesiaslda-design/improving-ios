@@ -33,9 +33,62 @@ extension ImprovingStore {
     func applyImportedResult(_ result: ExportParseResult, navigateToLatest: Bool) {
         self.hasImportedOrPairedRealData = true
         self.clearPreviewSeededArtifactsOnRealData()
+
+        // Seed imported Zepp / Helio days non-regressively into `watchRawByDate` so subsequent
+        // `reconcileAllHistoryFromRawLayers()` NEVER wipes them AND computes full Recovery %, Sleep Debt,
+        // Strain, Stress, and isolated Helio baselines!
+        var seededAnyZeppRaw = false
+        let nowEp = Date().timeIntervalSince1970
+        for (iso, day) in result.days {
+            let isZeppDay = (day.sleepSourceLabel?.lowercased().contains("zepp") == true)
+                || (day.dualSensorFusionLabel?.lowercased().contains("zepp") == true)
+                || (day.hrvMethodLabel?.lowercased().contains("zepp") == true)
+                || day.workouts.contains(where: { $0.id.hasPrefix("zepp_exp_wk_") })
+            guard isZeppDay else { continue }
+            seededAnyZeppRaw = true
+            let incoming = WatchRawDaySnapshot(
+                dateIso: iso,
+                capturedAtEpoch: nowEp,
+                asleepMinutes: day.asleepMinutes,
+                inBedMinutes: day.inBedMinutes,
+                deepMinutes: day.deepMinutes,
+                remMinutes: day.remMinutes,
+                coreMinutes: day.coreMinutes,
+                awakeMinutes: day.awakeMinutes,
+                sleepSession: day.sleepSession,
+                hrvMs: day.hrvMs,
+                hrvMethodLabel: day.hrvMethodLabel,
+                hrvSampleCount: day.hrvSampleCount,
+                restingHrBpm: day.restingHrBpm,
+                respRateRpm: day.respRateRpm,
+                spo2Percent: day.spo2Percent,
+                wristTempAbsoluteC: day.wristTempAbsoluteC,
+                stepsCount: day.stepsCount,
+                activeKcal: day.activeKcal,
+                hrRecoveryBpm: day.hrRecoveryBpm,
+                bodyWeightKg: day.bodyWeightKg,
+                bodyFatPct: day.bodyFatPct,
+                leanMassKg: day.leanMassKg,
+                workouts: day.workouts,
+                hrZoneMinutes: day.hrZoneMinutes,
+                hrZone0Minutes: day.hrZone0Minutes,
+                latestHelioHealthKitEpoch: nowEp,
+                primaryWearableSourceLabel: "Amazfit Helio Strap",
+                wristTempSourceIsHelio: day.wristTempAbsoluteC != nil ? true : nil
+            )
+            self.watchRawByDate[iso] = WatchRawDaySnapshot.mergeNonRegressively(
+                existing: self.watchRawByDate[iso],
+                incoming: incoming,
+                allowExplicitClear: false
+            )
+        }
+
         var merged = WhoopExportImporter.mergeDays(existing: self.realHistory, imported: result.days)
         self.recomputeContinuousEnergy(in: &merged)
         self.realHistory = merged
+        if seededAnyZeppRaw {
+            self.reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: false)
+        }
         for (iso, map) in result.journalByDate {
             var dayJournal = self.journalCheckinsByDate[iso] ?? [:]
             for (k, v) in map { dayJournal[k] = v }
@@ -131,6 +184,9 @@ extension ImprovingStore {
             helioBleReader.connectToSavedStrapIfAvailable(allowFallbackScan: true)
         } else if helioConnected {
             helioBleReader.refreshBatteryIfAvailable()
+            if helioTelemetry.isChannelAuthenticated && !helioTelemetry.isSyncingDirectHistory {
+                syncHelioDirectHistoryNow(fullResync: false)
+            }
         }
         #if os(iOS)
         if healthKitAuthorized && !healthKitSyncing {
@@ -244,6 +300,7 @@ extension ImprovingStore {
         liveStrengthSession.ensureLiveActivityActiveIfRunning()
         whoopBleReader.setAppInBackground(false)
         helioBleReader.setAppInBackground(false)
+        LocalNotificationManager.shared.cancelPendingHelioFollowUpPulses()
         autoSyncHelioDirectIfNeeded(reason: "foreground")
         if whoopOffloadingHistory {
             updateWhoopOffloadSystemProtection(active: true)
@@ -1144,6 +1201,7 @@ extension ImprovingStore {
             autoNapDetectionEnabled: notificationSettings.autoNapDetectionEnabled,
             requireNapConfirmation: notificationSettings.requireNapConfirmation,
             autoWhoopWorkoutDetectionEnabled: notificationSettings.autoWhoopWorkoutDetectionEnabled,
+            autoHelioWorkoutDetectionEnabled: notificationSettings.autoHelioWorkoutDetectionEnabled,
             todayHeatStressLevel: weatherSnapshot?.heatStressLevel ?? 0,
             clockDriftSeconds: whoopClockDriftSeconds ?? 0,
             calendar: calendar,
@@ -2490,6 +2548,9 @@ extension ImprovingStore {
                         if self.liveStrengthSession.isSessionActive {
                             self.liveStrengthSession.ingestExternalLiveHr(bpm)
                         }
+                        if self.helioLiveWorkout.isActive {
+                            self.helioLiveWorkout.ingestLiveHeartRate(bpm: bpm, at: ts)
+                        }
                         self.ingestLiveHrIntoCardioCoach(bpm, now: ts)
                         self.evaluateCircadianDlmoHapticIfNeeded(now: ts)
                     }
@@ -2554,6 +2615,9 @@ extension ImprovingStore {
                             self.liveStrengthSession.ingestExternalLiveHr(realHr)
                         }
                         let frameDate = Date(timeIntervalSince1970: nowTs)
+                        if self.helioLiveWorkout.isActive {
+                            self.helioLiveWorkout.ingestLiveHeartRate(bpm: realHr, at: frameDate)
+                        }
                         self.ingestLiveHrIntoCardioCoach(realHr, now: frameDate)
                         self.evaluateCircadianDlmoHapticIfNeeded(now: frameDate)
                         if wasOff {
@@ -3152,6 +3216,9 @@ extension ImprovingStore {
                     if self.liveStrengthSession.isSessionActive {
                         self.liveStrengthSession.ingestExternalLiveHr(bpm)
                     }
+                    if self.helioLiveWorkout.isActive {
+                        self.helioLiveWorkout.ingestLiveHeartRate(bpm: bpm, at: ts)
+                    }
                     if self.liveBiofeedback.cardioActive {
                         self.ingestLiveHrIntoCardioCoach(bpm, now: ts)
                     }
@@ -3215,12 +3282,8 @@ extension ImprovingStore {
 
         helioBleReader.onChannelAuthStateChanged = { [weak self] authed, errMsg in
             guard let self else { return }
-            let wasAuthed = self.helioTelemetry.isChannelAuthenticated
             self.helioTelemetry.isChannelAuthenticated = authed
             self.helioTelemetry.authErrorMessage = errMsg
-            if authed && !wasAuthed {
-                self.autoSyncHelioDirectIfNeeded(reason: "auth_connected")
-            }
         }
 
         helioBleReader.onDirectSyncStateChanged = { [weak self] syncing, statusText in
@@ -3252,9 +3315,19 @@ extension ImprovingStore {
                 changed = true
             }
             if changed {
-                raw.latestHelioHealthKitEpoch = Date().timeIntervalSince1970
+                let now = Date()
+                raw.latestHelioHealthKitEpoch = now.timeIntervalSince1970
                 self.watchRawByDate[todayIso] = raw
-                self.reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: false)
+                // Throttle full 60-day reconcile to >= 60 s in active foreground so live step pushes never hammer CPU/battery!
+                #if os(iOS)
+                let isForeground = (UIApplication.shared.applicationState == .active)
+                #else
+                let isForeground = true
+                #endif
+                if isForeground && now.timeIntervalSince(self.lastLiveHelioStepsReconcileAt) >= 60.0 {
+                    self.lastLiveHelioStepsReconcileAt = now
+                    self.reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: false)
+                }
             }
         }
 
@@ -3650,7 +3723,8 @@ extension ImprovingStore {
                 wakeHrBpm: bpm,
                 targetTimeText: targetTimeText,
                 pulseCount: pulseCount,
-                useCustomChime: backupSoundOn
+                useCustomChime: backupSoundOn,
+                targetDateIso: targetIso
             )
             self?.recordWatchSmartAlarmDismissed(record: wakeRec)
             #if os(iOS)
@@ -3658,7 +3732,7 @@ extension ImprovingStore {
             #endif
         }
 
-        let channelNote = sentDirectBle ? "BLE 0x1802 + ANCS" : "iPhone + ANCS Zepp"
+        let channelNote = sentDirectBle ? "motor Helio directo + ANCS" : "iPhone + ANCS Zepp"
         let earlyNote = minutesEarly > 0 ? " (\(minutesEarly) min antes del límite)" : " (hora límite)"
         appendHelioBleLog("⏰ Despertar Helio disparado · FC \(bpm) ppm\(earlyNote) · \(channelNote).")
     }
@@ -3673,21 +3747,23 @@ extension ImprovingStore {
             helioSmartAlarmPreWindowHrs = []
         }
         persistState()
+        // Single authoritative weekday-aware 7-day rolling scheduler (zero race or double-ring!)
         refreshSmartNotificationSchedules(promptPermission: enabled && smartAlarmEnabled)
         let cfgAlarm = currentWatchAlarmConfig
-        let backupSoundOn = notificationSettings.smartAlarmBackupSoundEnabled
-        let failSafeOn = enabled && smartAlarmEnabled
-        Task { @MainActor in
-            await LocalNotificationManager.shared.scheduleHelioFailSafeDeadlineAlarm(
-                hour: cfgAlarm.targetHour,
-                minute: cfgAlarm.targetMinute,
-                enabled: failSafeOn,
-                useCustomChime: backupSoundOn
-            )
-        }
         appendHelioBleLog(enabled
-            ? "⏰ Alarma inteligente por sueño ligero activada para Helio Strap (+ respaldo local \(String(format: "%02d:%02d", cfgAlarm.targetHour, cfgAlarm.targetMinute)))."
+            ? "⏰ Alarma inteligente por sueño ligero activada para Helio Strap (+ respaldo por días de semana a las \(String(format: "%02d:%02d", cfgAlarm.targetHour, cfgAlarm.targetMinute)))."
             : "Alarma inteligente para Helio Strap desactivada.")
+    }
+
+    func setAutoHelioWorkoutDetectionEnabled(_ enabled: Bool) {
+        var cfg = notificationSettings
+        cfg.autoHelioWorkoutDetectionEnabled = enabled
+        notificationSettings = cfg
+        persistState()
+        reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: false)
+        appendHelioBleLog(enabled
+            ? "🏃 Auto-detección de entrenamientos Helio activada."
+            : "Auto-detección de entrenamientos Helio desactivada.")
     }
 
     func testHelioAlarmVibration() {
@@ -3696,7 +3772,7 @@ extension ImprovingStore {
             let status = await LocalNotificationManager.shared.deliverHelioVibrationTestNotification()
             guard let self else { return }
             if sentDirectBle {
-                self.appendHelioBleLog("📳 Prueba enviada por BLE 0x1802 directo + ANCS. \(status)")
+                self.appendHelioBleLog("📳 Prueba enviada por vibración directa Helio + ANCS. \(status)")
             } else {
                 self.appendHelioBleLog(status)
             }
@@ -3800,8 +3876,8 @@ extension ImprovingStore {
         }
     }
 
-    /// Exports recent Helio-sourced days from `watchRawByDate` to Apple Health with strict deduplication
-    /// so Apple Watch and Zepp records are NEVER duplicated.
+    /// Exports recent Helio-sourced days (and live Helio workouts even on hybrid Watch+Helio days)
+    /// to Apple Health with strict deduplication so Apple Watch, Zepp, and prior exports are NEVER duplicated.
     func exportHelioDataToAppleHealthNow(daysBack: Int = 14) {
         guard !helioTelemetry.isExportingHealthKit else { return }
         helioTelemetry.isExportingHealthKit = true
@@ -3813,15 +3889,52 @@ extension ImprovingStore {
         for offset in 0..<max(daysBack, 1) {
             guard let dt = cal.date(byAdding: .day, value: -offset, to: today) else { continue }
             let iso = AppFormatters.isoDayString(from: dt, calendar: cal)
-            guard let raw = watchRawByDate[iso],
-                  raw.latestWatchWearEpoch == nil,
-                  (raw.primaryWearableSourceLabel?.lowercased().contains("helio") == true
-                    || raw.hrvMethodLabel?.contains("Helio BLE") == true
-                    || raw.sleepSession?.sourceName?.lowercased().contains("helio") == true) else {
-                continue
+            guard let raw = watchRawByDate[iso] else { continue }
+
+            let sleepSrcLower = (raw.sleepSession?.sourceName ?? "").lowercased()
+            let sleepIsFromHelio = sleepSrcLower.contains("helio") || sleepSrcLower.contains("amazfit")
+            let dayHasHelioBiometrics = raw.primaryWearableSourceLabel?.lowercased().contains("helio") == true
+                || raw.hrvMethodLabel?.contains("Helio BLE") == true
+                || sleepIsFromHelio
+            let exportOvernightBiometrics = dayHasHelioBiometrics && (raw.latestWatchWearEpoch == nil || sleepIsFromHelio)
+
+            let wkPayloads: [HelioHealthKitExportWorkout] = raw.workouts.compactMap { wk in
+                guard let sEp = wk.startEpochSec else { return nil }
+                let isLiveHelio = wk.id.hasPrefix("helio_live_wk_")
+                let isAutoHelio = wk.id.hasPrefix("helio_ble_wk_") && raw.latestWatchWearEpoch == nil
+                guard isLiveHelio || isAutoHelio else { return nil }
+                let dur = max(wk.totalDurationSec ?? (wk.durationMin * 60), 60)
+                let wkHrPts: [HelioHealthKitExportPoint] = (wk.hrSamples ?? []).compactMap { pt in
+                    guard let ep = pt.epochSec else { return nil }
+                    return HelioHealthKitExportPoint(date: Date(timeIntervalSince1970: TimeInterval(ep)), value: pt.value)
+                }
+                let wkRoutePts: [HelioHealthKitExportRoutePoint] = (wk.routePoints ?? []).map { rp in
+                    HelioHealthKitExportRoutePoint(
+                        latitude: rp.latitude,
+                        longitude: rp.longitude,
+                        altitudeMeters: rp.altitudeM,
+                        speedMps: rp.speedMps,
+                        date: Date(timeIntervalSince1970: TimeInterval(rp.epochSec))
+                    )
+                }
+                return HelioHealthKitExportWorkout(
+                    id: wk.id,
+                    categoryLabel: wk.categoryLabel,
+                    title: wk.title,
+                    startDate: Date(timeIntervalSince1970: TimeInterval(sEp)),
+                    endDate: Date(timeIntervalSince1970: TimeInterval(sEp + Int64(dur))),
+                    kcal: Double(wk.kcal),
+                    distanceMeters: wk.distanceKm.map { $0 * 1000.0 },
+                    elevationGainMeters: wk.elevationM,
+                    hrSamples: wkHrPts,
+                    routePoints: wkRoutePts,
+                    pauseIntervals: helioLiveWorkoutPauseIntervalsById[wk.id] ?? []
+                )
             }
 
-            let stages: [HelioHealthKitExportStage] = (raw.sleepSession?.stages ?? []).compactMap { st in
+            guard exportOvernightBiometrics || !wkPayloads.isEmpty else { continue }
+
+            let stages: [HelioHealthKitExportStage] = exportOvernightBiometrics ? (raw.sleepSession?.stages ?? []).compactMap { st in
                 guard st.endEpochSec > st.startEpochSec else { return nil }
                 let code: Int = switch st.stage {
                 case .awake: 0
@@ -3834,51 +3947,39 @@ extension ImprovingStore {
                     startDate: Date(timeIntervalSince1970: TimeInterval(st.startEpochSec)),
                     endDate: Date(timeIntervalSince1970: TimeInterval(st.endEpochSec))
                 )
-            }
-            let hrvSrc = !(raw.sleepSession?.sleepHrvSamples.isEmpty ?? true)
-                ? (raw.sleepSession?.sleepHrvSamples ?? [])
-                : raw.helioDirectNightHrv5m
+            } : []
+            let hrvSrc = exportOvernightBiometrics
+                ? (!(raw.sleepSession?.sleepHrvSamples.isEmpty ?? true) ? (raw.sleepSession?.sleepHrvSamples ?? []) : raw.helioDirectNightHrv5m)
+                : []
             let hrvPts: [HelioHealthKitExportPoint] = hrvSrc.compactMap { pt in
                 guard let ep = pt.epochSec else { return nil }
                 return HelioHealthKitExportPoint(date: Date(timeIntervalSince1970: TimeInterval(ep)), value: pt.value)
             }
-            let hrPts: [HelioHealthKitExportPoint] = raw.intradayHr5m.compactMap { pt in
+            let hrPts: [HelioHealthKitExportPoint] = (exportOvernightBiometrics && raw.latestWatchWearEpoch == nil) ? raw.intradayHr5m.compactMap { pt in
                 guard let ep = pt.epochSec else { return nil }
                 return HelioHealthKitExportPoint(date: Date(timeIntervalSince1970: TimeInterval(ep)), value: pt.value)
-            }
-            let spo2Pts: [HelioHealthKitExportPoint] = (raw.sleepSession?.sleepSpo2Samples ?? []).compactMap { pt in
+            } : []
+            let spo2Pts: [HelioHealthKitExportPoint] = exportOvernightBiometrics ? (raw.sleepSession?.sleepSpo2Samples ?? []).compactMap { pt in
                 guard let ep = pt.epochSec else { return nil }
                 return HelioHealthKitExportPoint(date: Date(timeIntervalSince1970: TimeInterval(ep)), value: pt.value)
-            }
-            let respPts: [HelioHealthKitExportPoint] = (raw.sleepSession?.sleepRespSamples ?? []).compactMap { pt in
+            } : []
+            let respPts: [HelioHealthKitExportPoint] = exportOvernightBiometrics ? (raw.sleepSession?.sleepRespSamples ?? []).compactMap { pt in
                 guard let ep = pt.epochSec else { return nil }
                 return HelioHealthKitExportPoint(date: Date(timeIntervalSince1970: TimeInterval(ep)), value: pt.value)
-            }
-            let rhrDate: Date? = raw.sleepSession?.endEpochSec.map { Date(timeIntervalSince1970: TimeInterval($0)) }
-                ?? AppFormatters.parseIsoDay(iso, calendar: cal)?.addingTimeInterval(7 * 3600)
-            let wkPayloads: [HelioHealthKitExportWorkout] = raw.workouts.compactMap { wk in
-                guard let sEp = wk.startEpochSec,
-                      wk.id.hasPrefix("helio_live_wk_") || wk.id.hasPrefix("helio_ble_wk_") else { return nil }
-                let dur = max(wk.totalDurationSec ?? (wk.durationMin * 60), 60)
-                return HelioHealthKitExportWorkout(
-                    id: wk.id,
-                    categoryLabel: wk.categoryLabel,
-                    title: wk.title,
-                    startDate: Date(timeIntervalSince1970: TimeInterval(sEp)),
-                    endDate: Date(timeIntervalSince1970: TimeInterval(sEp + Int64(dur))),
-                    kcal: Double(wk.kcal),
-                    distanceMeters: wk.distanceKm.map { $0 * 1000.0 }
-                )
-            }
+            } : []
+            let rhrDate: Date? = exportOvernightBiometrics
+                ? (raw.sleepSession?.endEpochSec.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+                    ?? AppFormatters.parseIsoDay(iso, calendar: cal)?.addingTimeInterval(7 * 3600))
+                : nil
 
             let payload = HelioHealthKitExportDayPayload(
                 dateIso: iso,
-                sleepStart: raw.sleepSession?.startEpochSec.map { Date(timeIntervalSince1970: TimeInterval($0)) },
-                sleepEnd: raw.sleepSession?.endEpochSec.map { Date(timeIntervalSince1970: TimeInterval($0)) },
+                sleepStart: exportOvernightBiometrics ? raw.sleepSession?.startEpochSec.map { Date(timeIntervalSince1970: TimeInterval($0)) } : nil,
+                sleepEnd: exportOvernightBiometrics ? raw.sleepSession?.endEpochSec.map { Date(timeIntervalSince1970: TimeInterval($0)) } : nil,
                 sleepStages: stages,
                 hrvSamples: hrvPts,
                 hrSamples: hrPts,
-                restingHrBpm: raw.restingHrBpm,
+                restingHrBpm: exportOvernightBiometrics ? raw.restingHrBpm : nil,
                 restingHrDate: rhrDate,
                 spo2Samples: spo2Pts,
                 respSamples: respPts,
@@ -3888,8 +3989,11 @@ extension ImprovingStore {
         }
 
         Task { @MainActor [weak self] in
-            let res = await HealthKitHelioExporter.shared.exportDays(payloads)
             guard let self else { return }
+            if HealthKitHelioExporter.shared.hasUndeterminedWriteAuthorization() || !HealthKitHelioExporter.shared.hasAnyWriteAuthorization() {
+                try? await HealthKitHelioExporter.shared.requestWriteAuthorization()
+            }
+            let res = await HealthKitHelioExporter.shared.exportDays(payloads)
             self.helioTelemetry.isExportingHealthKit = false
             self.helioTelemetry.healthKitExportStatus = res.message
             let now = Date()
@@ -3902,9 +4006,12 @@ extension ImprovingStore {
     }
 
     /// Persists a live workout recorded directly on iPhone using Helio Strap / WHOOP BLE HR + optional GPS.
-    func saveLiveHelioWorkout(_ workout: EffortEventItem) {
+    func saveLiveHelioWorkout(_ workout: EffortEventItem, pauseIntervals: [HelioHealthKitExportPauseInterval] = []) {
         let iso = workout.dateIso ?? isoFormatter.string(from: Date())
         let nowEp = Date().timeIntervalSince1970
+        if !pauseIntervals.isEmpty {
+            helioLiveWorkoutPauseIntervalsById[workout.id] = pauseIntervals
+        }
         var raw = watchRawByDate[iso] ?? WatchRawDaySnapshot(
             dateIso: iso,
             capturedAtEpoch: nowEp,
@@ -3912,7 +4019,31 @@ extension ImprovingStore {
         )
         raw.workouts.removeAll { $0.id == workout.id }
         raw.workouts.append(workout)
-        raw.activeKcal = (raw.activeKcal ?? 0) + workout.kcal
+
+        // Fold workout HR samples into 5-min intraday HR so Stress & Energy timelines reflect the session!
+        if let wkHrs = workout.hrSamples, !wkHrs.isEmpty {
+            var byBin = Dictionary(raw.intradayHr5m.map { ($0.minuteOfDay / 5, $0) }, uniquingKeysWith: { _, latest in latest })
+            var wkGrouped: [Int: [TimedBiometricPoint]] = [:]
+            for pt in wkHrs { wkGrouped[pt.minuteOfDay / 5, default: []].append(pt) }
+            for (bin, pts) in wkGrouped {
+                let mean = pts.map(\.value).reduce(0.0, +) / Double(pts.count)
+                byBin[bin] = TimedBiometricPoint(minuteOfDay: bin * 5, value: (mean * 10.0).rounded() / 10.0, epochSec: pts.last?.epochSec, isWorkout: true)
+            }
+            raw.intradayHr5m = byBin.keys.sorted().compactMap { byBin[$0] }
+        }
+
+        // Fold workout HR zones cleanly into raw daily zone totals
+        if let z6 = workout.hrZoneSeconds6, z6.count >= 6 {
+            let z0Min = Int((Double(z6[0]) / 60.0).rounded())
+            if z0Min > 0 { raw.hrZone0Minutes = (raw.hrZone0Minutes ?? 0) + z0Min }
+            var z5 = raw.hrZoneMinutes.count >= 5 ? Array(raw.hrZoneMinutes.prefix(5)) : [0, 0, 0, 0, 0]
+            for i in 0..<5 { z5[i] += Int((Double(z6[i + 1]) / 60.0).rounded()) }
+            raw.hrZoneMinutes = z5
+        }
+
+        // Avoid double-counting kcal if daily Helio Type 88 / live steps already include today's calories
+        let allWksKcal = raw.workouts.reduce(0) { $0 + max($1.kcal, 0) }
+        raw.activeKcal = max(raw.activeKcal ?? 0, allWksKcal)
         if let hrr = workout.hrRecovery1MinBpm {
             raw.hrRecoveryBpm = max(raw.hrRecoveryBpm ?? 0, hrr)
         }
@@ -4013,11 +4144,18 @@ extension ImprovingStore {
             saveHelioGdspCursors(bundle.updatedCursorsByType)
         }
         let nowEp = Date().timeIntervalSince1970
+        var knownSleepSpans: [String: ClosedRange<Int64>] = [:]
+        for (iso, raw) in watchRawByDate {
+            if let s = raw.sleepSession?.startEpochSec, let e = raw.sleepSession?.endEpochSec, e > s {
+                knownSleepSpans[iso] = s...e
+            }
+        }
         let snapshots = HelioHistoryDayAggregator.buildWatchRawSnapshots(
             from: bundle,
             profile: userProfile,
             placementIsBicep: helioTelemetry.placementIsBicep,
-            autoWorkoutDetectionEnabled: true,
+            autoWorkoutDetectionEnabled: notificationSettings.autoHelioWorkoutDetectionEnabled,
+            knownSleepSpansByDate: knownSleepSpans,
             nowEpoch: nowEp
         )
         guard !snapshots.isEmpty else {

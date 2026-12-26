@@ -397,7 +397,7 @@ struct HealthMetricDetailScreen: View {
             ]
         case .wristTemperature:
             return [
-                "La temperatura de la muñeca se muestra siempre como desviación (Δ °C) respecto a tu línea base nocturna, unificando Apple Watch y WHOOP en la misma escala.",
+                "La temperatura de la muñeca se muestra siempre como desviación (Δ °C) respecto a tu línea base nocturna, unificando Apple Watch, WHOOP y Helio Strap en la misma escala.",
                 "Valores cercanos o por debajo de 0,0 °C reflejan buena recuperación y termorregulación; subidas sostenidas (+0,5 °C o más) suelen avisar de estrés fisiológico, inicio de enfermedad o fase lútea."
             ]
         case .sleepDuration:

@@ -17,6 +17,7 @@ extension DualSensorFusionEngine {
         let autoNapDetectionEnabled: Bool
         let requireNapConfirmation: Bool
         let autoWhoopWorkoutDetectionEnabled: Bool
+        let autoHelioWorkoutDetectionEnabled: Bool
         let todayHeatStressLevel: Int
         let clockDriftSeconds: Int
         let calendar: Calendar
@@ -40,6 +41,7 @@ extension DualSensorFusionEngine {
             autoNapDetectionEnabled: Bool = true,
             requireNapConfirmation: Bool = true,
             autoWhoopWorkoutDetectionEnabled: Bool = false,
+            autoHelioWorkoutDetectionEnabled: Bool = true,
             todayHeatStressLevel: Int = 0,
             clockDriftSeconds: Int = 0,
             calendar: Calendar = .current,
@@ -62,6 +64,7 @@ extension DualSensorFusionEngine {
             self.autoNapDetectionEnabled = autoNapDetectionEnabled
             self.requireNapConfirmation = requireNapConfirmation
             self.autoWhoopWorkoutDetectionEnabled = autoWhoopWorkoutDetectionEnabled
+            self.autoHelioWorkoutDetectionEnabled = autoHelioWorkoutDetectionEnabled
             self.todayHeatStressLevel = todayHeatStressLevel
             self.clockDriftSeconds = clockDriftSeconds
             self.calendar = calendar
@@ -159,6 +162,7 @@ extension DualSensorFusionEngine {
         var priorWhoop5TempRaw: [Double] = []
         var priorDaytimeHr: [Double] = []
         var priorDaytimeLnRmssdWhoop: [Double] = []
+        var priorDaytimeLnRmssdHelio: [Double] = []
         var priorDaytimeLnHrvWatch: [Double] = []
         var priorSleepSchedules: [(startMinuteOfDay: Int, endMinuteOfDay: Int)] = []
 
@@ -217,9 +221,32 @@ extension DualSensorFusionEngine {
                     if let debt = legacy.sleepDebtMinutes { runningSleepDebtMin = Double(debt) }
                     if let s21 = legacy.strain21 { prevDayStrain21 = s21 }
                     if let sPct = legacy.strainPct { prevDayStrainPct = sPct }
-                    if let r = legacy.restingHrBpm { priorRhrWatch.append(r) }
+                    let legacyIsHelio = (legacy.sleepSourceLabel?.uppercased().contains("HELIO") == true)
+                        || (legacy.sleepSourceLabel?.uppercased().contains("ZEPP") == true)
+                        || (legacy.hrvMethodLabel?.uppercased().contains("HELIO") == true)
+                        || (legacy.hrvMethodLabel?.uppercased().contains("ZEPP") == true)
+                    if let h = legacy.hrvMs, h > 2.0 {
+                        if legacyIsHelio {
+                            priorLnHrvHelio.append(log(h))
+                        } else {
+                            priorLnHrvBevel.append(log(h))
+                        }
+                    }
+                    if let r = legacy.restingHrBpm {
+                        if legacyIsHelio {
+                            priorRhrHelio.append(r)
+                        } else {
+                            priorRhrWatch.append(r)
+                        }
+                    }
                     if let rr = legacy.respRateRpm { priorResp.append(rr) }
-                    if let t = legacy.wristTempAbsoluteC { priorTempWatch.append(t) }
+                    if let t = legacy.wristTempAbsoluteC {
+                        if legacyIsHelio {
+                            priorTempHelio.append(t)
+                        } else {
+                            priorTempWatch.append(t)
+                        }
+                    }
                     if let l = legacy.liveHrBpm, l > 35 { priorDaytimeHr.append(Double(l)) }
                     if legacy.hasRecordedSleep, let sc = sleepSched(legacy.sleepSession?.startEpochSec, legacy.sleepSession?.endEpochSec) {
                         priorSleepSchedules.append(sc)
@@ -266,8 +293,9 @@ extension DualSensorFusionEngine {
                 }
                 return hkDeviceLabel
             }()
-            let hkTempIsHelio: Bool = (hkSleepDeviceLabel.uppercased().contains("HELIO") || hkSleepDeviceLabel.uppercased().contains("AMAZFIT"))
-                || (watchRaw?.primaryWearableSourceLabel?.uppercased().contains("HELIO") == true)
+            let hkTempIsHelio: Bool = watchRaw?.wristTempSourceIsHelio
+                ?? ((hkSleepDeviceLabel.uppercased().contains("HELIO") || hkSleepDeviceLabel.uppercased().contains("AMAZFIT"))
+                    || (watchRaw?.primaryWearableSourceLabel?.uppercased().contains("HELIO") == true))
 
             if let wr = watchRaw {
                 d.liveHrBpm = wr.liveHrBpm
@@ -377,7 +405,13 @@ extension DualSensorFusionEngine {
                 // AND absorb any provisional `vbt_*` live-strength workout overlapping a real Watch HKWorkout (±15 min)
                 // so finishing from iPhone before HealthKit syncs NEVER leaves duplicate workouts!
                 var mergedWks: [EffortEventItem] = wr.workouts
-                    .filter { !config.deletedWorkoutIds.contains($0.id) }
+                    .filter { w in
+                        guard !config.deletedWorkoutIds.contains(w.id) else { return false }
+                        if !config.autoHelioWorkoutDetectionEnabled && w.id.hasPrefix("helio_ble_wk_") {
+                            return false
+                        }
+                        return true
+                    }
                     .map { w in
                         if let prev = existingById[w.id] {
                             return ImprovingStore.mergeWorkoutPreservingUserAnnotations(fresh: w, existing: prev)
@@ -491,12 +525,17 @@ extension DualSensorFusionEngine {
                 useEwmaDecay: activeMethod.usesEwmaBaselineDecay,
                 ewmaHalfLifeDays: activeMethod.ewmaHalfLifeDays
             )
-            // Personal 14-day daytime HRV baseline (WHOOP daytime RMSSD isolated from Watch daytime SDNN!)
+            // Personal 14-day daytime HRV baseline (WHOOP RMSSD, Helio RMSSD, and Watch SDNN strictly isolated!)
             let useWhoopDayHrvPool = !whoopDayBins.compactMap(\.rmssdMs).isEmpty
-            let dayHrvPrior = useWhoopDayHrvPool ? priorDaytimeLnRmssdWhoop : priorDaytimeLnHrvWatch
+            let useHelioDayHrvPool = !useWhoopDayHrvPool && dayIsHelioPrimary
+            let dayHrvPrior: [Double] = {
+                if useWhoopDayHrvPool { return priorDaytimeLnRmssdWhoop }
+                if useHelioDayHrvPool { return priorDaytimeLnRmssdHelio }
+                return priorDaytimeLnHrvWatch
+            }()
             let dayHrvBase = WhoopPhysiologyEngine.computeRollingBaseline(
                 priorValues: dayHrvPrior,
-                populationMean: log(max(norms.hrvExpectedMs * (useWhoopDayHrvPool ? 0.65 : 0.72), 14.0)),
+                populationMean: log(max(norms.hrvExpectedMs * ((useWhoopDayHrvPool || useHelioDayHrvPool) ? 0.65 : 0.72), 14.0)),
                 populationSigma: 0.34,
                 floorSigma: 0.28,
                 windowDays: 14,
@@ -567,6 +606,40 @@ extension DualSensorFusionEngine {
                     if !sess.sleepHrvSamples.isEmpty { sess.sleepHrvSourceLabel = hkDeviceLabel }
                     if !sess.sleepRespSamples.isEmpty { sess.sleepRespSourceLabel = hkDeviceLabel }
                     if !sess.sleepSpo2Samples.isEmpty { sess.sleepSpo2SourceLabel = hkDeviceLabel }
+                    // Backfill missing `hrDipPct` & nocturnal recovery slope BEFORE sealing `MorningBiometricLock`
+                    // so early morning Helio/Watch syncs seal complete dip & slope telemetry!
+                    if let sEp = sess.startEpochSec, let eEp = sess.endEpochSec, eEp > sEp {
+                        if sess.hrDipPct == nil {
+                            let sleepHrMean: Double? = {
+                                if let sm = watchRaw?.sleepingMeanHrBpm, sm > 25.0 { return sm }
+                                if !sess.sleepHrSamples.isEmpty {
+                                    return sess.sleepHrSamples.map(\.value).reduce(0.0, +) / Double(sess.sleepHrSamples.count)
+                                }
+                                return nil
+                            }()
+                            if let sleepHr = sleepHrMean {
+                                let awakeHrs: [Double] = watchHrTuples.compactMap { ep, _, bpm in
+                                    guard ep > eEp + 1800 || ep < sEp - 1800, (42.0...135.0).contains(bpm) else { return nil }
+                                    return bpm
+                                }
+                                let refDayHr: Double? = (awakeHrs.count >= 6 ? WhoopPhysiologyEngine.robustMedian(awakeHrs) : nil) ?? dayHrRef7d
+                                if let dayHr = refDayHr, dayHr > 35.0 {
+                                    sess.hrDipPct = AppleHealthExportImporter.round1(max(-10.0, min(40.0, (dayHr - sleepHr) / dayHr * 100.0)))
+                                }
+                            }
+                        }
+                        if sess.recoverySlopeBpmPerHour == nil, !sess.sleepHrSamples.isEmpty {
+                            if let slopeRes = WhoopPhysiologyEngine.computeNocturnalRecoverySlope(
+                                hrSamples: sess.sleepHrSamples,
+                                sleepStartEpoch: sEp,
+                                sleepEndEpoch: eEp,
+                                calendar: cal
+                            ) {
+                                sess.recoverySlopeBpmPerHour = slopeRes.slopeBpmPerHour
+                                sess.nadirMinuteOfDay = slopeRes.nadirMinuteOfDay
+                            }
+                        }
+                    }
                     d.sleepSession = sess
                 }
                 var watchAuditTrail = existing?.hrvAuditEvents ?? []
@@ -720,18 +793,23 @@ extension DualSensorFusionEngine {
                         daytimeLnHrvSigma: dayHrvBase.sigma
                     )
                     if !stress5m.isEmpty {
-                        // On Helio-only days without Watch/WHOOP daytime HRV, blend native on-chip PPG stress (type 19)
-                        // cleanly into each matching 5-min bin so autonomic load reflects Helio's direct PPG stress!
+                        // On Helio-primary days, blend native on-chip PPG stress (Type 19) per 5-min bin wherever
+                        // no direct daytime HRV reading exists in that bin (so 1 stray daytime HRV sample never wipes out 24h native stress!).
                         let finalStress5m: [TimedBiometricPoint]
-                        if dayIsHelioPrimary && watchDayHrvTuples.isEmpty,
+                        if dayIsHelioPrimary,
                            let nativeHelioStress = watchRaw?.helioDirectStress5m,
                            !nativeHelioStress.isEmpty {
                             let nativeByBin = Dictionary(
                                 nativeHelioStress.map { ($0.minuteOfDay / 5, $0.value) },
                                 uniquingKeysWith: { _, latest in latest }
                             )
+                            let dayHrvBins: Set<Int> = Set(watchDayHrvTuples.map { ep, _ in
+                                let c = cal.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(ep)))
+                                return min(max(((c.hour ?? 0) * 60 + (c.minute ?? 0)) / 5, 0), 287)
+                            })
                             finalStress5m = stress5m.map { pt in
-                                if let ns = nativeByBin[pt.minuteOfDay / 5], (1.0...100.0).contains(ns) {
+                                let b = pt.minuteOfDay / 5
+                                if !dayHrvBins.contains(b), let ns = nativeByBin[b], (1.0...100.0).contains(ns) {
                                     let blended = min(max((pt.value * 0.45 + ns * 0.55).rounded(), 1.0), 100.0)
                                     return TimedBiometricPoint(minuteOfDay: pt.minuteOfDay, value: blended, epochSec: pt.epochSec, isWorkout: pt.isWorkout)
                                 }
@@ -748,8 +826,9 @@ extension DualSensorFusionEngine {
                             sleepEndEpoch: d.sleepSession?.endEpochSec
                         )
                     }
-                    // Derive awake Z0..Z5 zones from 5-min intraday bins and take element-wise max with pre-computed daily zones
-                    // so live afternoon Helio BLE HR keeps incrementing Effort % even after a morning sync populated 1+ zone minute!
+
+                    // Derive awake Z0..Z5 zones from 5-min intraday bins PLUS all workout zone seconds so Helio/Watch
+                    // workout minutes ALWAYS appear in Fitness Zones, Cardio Focus, Longevity & BioAge!
                     let slpSpan: ClosedRange<Int64>? = {
                         guard let s = d.sleepSession?.startEpochSec, let e = d.sleepSession?.endEpochSec, e > s else { return nil }
                         return s...e
@@ -760,12 +839,19 @@ extension DualSensorFusionEngine {
                         if wkSpans.contains(where: { $0.contains(ep) }) { return nil }
                         return (min(max(mod / 5, 0), 287), bpm)
                     }
-                    let sec6 = integrateFiveMinWatchResidualZoneSeconds6(
+                    var combinedSec6 = integrateFiveMinWatchResidualZoneSeconds6(
                         watchBins: awakeBins,
                         rhrRef: rhrRef,
                         maxHr: maxHr
                     )
-                    let min6 = sec6.map { Int((Double($0) / 60.0).rounded()) }
+                    for wk in d.workouts {
+                        if let z6 = wk.hrZoneSeconds6, z6.count >= 6 {
+                            for idx in 0..<6 { combinedSec6[idx] += z6[idx] }
+                        } else if let m6 = wk.hrZoneMinutes6, m6.count >= 6 {
+                            for idx in 0..<6 { combinedSec6[idx] += m6[idx] * 60 }
+                        }
+                    }
+                    let min6 = combinedSec6.map { Int((Double($0) / 60.0).rounded()) }
                     if min6.reduce(0, +) > 0 {
                         if min6[0] > 0 {
                             d.hrZone0Minutes = max(d.hrZone0Minutes ?? 0, min6[0])
@@ -1307,7 +1393,11 @@ extension DualSensorFusionEngine {
                 if !awakeWatchDayHrv.isEmpty {
                     let meanWatchDayHrv = awakeWatchDayHrv.reduce(0, +) / Double(awakeWatchDayHrv.count)
                     if meanWatchDayHrv > 2.0 {
-                        priorDaytimeLnHrvWatch.append(log(meanWatchDayHrv))
+                        if dayIsHelioPrimary {
+                            priorDaytimeLnRmssdHelio.append(log(meanWatchDayHrv))
+                        } else {
+                            priorDaytimeLnHrvWatch.append(log(meanWatchDayHrv))
+                        }
                     }
                 }
             }
