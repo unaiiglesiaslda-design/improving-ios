@@ -7396,4 +7396,97 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(protected.sleepSession?.sleepHrvSamples.count, 20)
         XCTAssertEqual(protected.hrvMethodLabel, "RMSSD · Helio BLE (Histórico directo)")
     }
+
+    func testV1141WhoopAlarmReadbackHrBroadcasterAndBanisterFemaleMultiplier() throws {
+        // 1. Block 2: GET_ALARM_TIME (cmd 67) readback decoder — WHOOP 4.0 fw 41.17.6.0 11-byte shape
+        //    Layout: [0x01][storedFlag=0x01][u32 LE epoch]@2[00 00][04 00 20]
+        //    Verifies offset 2 is decoded (and offset 1 is NEVER misread into a 256x-shifted 2045 date!).
+        let targetEpoch: UInt32 = 1_798_272_000 // 2026-12-26 08:00:00 UTC
+        let epBytes: [UInt8] = [
+            UInt8(targetEpoch & 0xFF),
+            UInt8((targetEpoch >> 8) & 0xFF),
+            UInt8((targetEpoch >> 16) & 0xFF),
+            UInt8((targetEpoch >> 24) & 0xFF)
+        ]
+        let whoop4ReadbackPayload: [UInt8] = [0x01, 0x01] + epBytes + [0x00, 0x00, 0x04, 0x00, 0x20]
+        XCTAssertEqual(whoop4ReadbackPayload.count, 11)
+        XCTAssertEqual(
+            WhoopAlarmReadback.decodePayload(whoop4ReadbackPayload, family: .whoop4),
+            .armed(epoch: targetEpoch)
+        )
+        XCTAssertTrue(WhoopAlarmReadback.matchesTarget(readbackEpoch: targetEpoch, targetEpoch: Int(targetEpoch) + 15))
+
+        // WHOOP 4.0 explicit cleared slot (`storedFlag = 0x00`, epoch = 0)
+        let whoop4ClearedPayload: [UInt8] = [0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x20]
+        XCTAssertEqual(WhoopAlarmReadback.decodePayload(whoop4ClearedPayload, family: .whoop4), .cleared)
+
+        // WHOOP 5.0 / MG Rev-4 GET_ALARM_TIME request & 21-byte reply (`[0x04][alarmId=1][u32 LE epoch]@2...`)
+        XCTAssertEqual(AlarmPayload.getAlarmRev4(alarmId: 1), [0x04, 0x01])
+        let whoop5ArmedPayload: [UInt8] = [0x04, 0x01] + epBytes + [UInt8](repeating: 0, count: 15)
+        XCTAssertEqual(
+            WhoopAlarmReadback.decodePayload(whoop5ArmedPayload, family: .whoop5),
+            .armed(epoch: targetEpoch)
+        )
+        let whoop5ClearedPayload: [UInt8] = [0x04, 0x01, 0, 0, 0, 0] + [UInt8](repeating: 0, count: 15)
+        XCTAssertEqual(WhoopAlarmReadback.decodePayload(whoop5ClearedPayload, family: .whoop5), .cleared)
+
+        // 2. Block 2: Phone-side BLE HR Broadcaster (0x2A37 SIG Heart Rate Measurement encoder)
+        XCTAssertEqual(WhoopHrBroadcaster.measurement(bpm: 72), [0x00, 72])
+        XCTAssertEqual(WhoopHrBroadcaster.measurement(bpm: 185), [0x00, 185])
+        XCTAssertEqual(WhoopHrBroadcaster.measurement(bpm: 260), [0x01, 0x04, 0x01]) // 260 = 0x0104 LE
+        XCTAssertEqual(WhoopHrBroadcaster.measurement(bpm: -5), [0x00, 0])
+
+        // 3. Block 3: Published Morton, Fitz-Clarke & Banister (1990) female multiplier (0.86 * e^(1.67x))
+        XCTAssertEqual(BiologicalSexOption.male.banisterCoefficients, BanisterCoefficients(scale: 0.64, b: 1.92))
+        XCTAssertEqual(BiologicalSexOption.female.banisterCoefficients, BanisterCoefficients(scale: 0.86, b: 1.67))
+        XCTAssertEqual(BanisterCoefficients.forExponent(1.67).scale, 0.86, accuracy: 0.0001)
+        XCTAssertEqual(BanisterCoefficients.forExponent(1.92).scale, 0.64, accuracy: 0.0001)
+
+        // At moderate aerobic intensity (frac ~ 0.60), published female TRIMP (0.86 * e^(1.67*0.6))
+        // must exceed men's TRIMP (0.64 * e^(1.92*0.6)) because 0.86*2.724=2.34 > 0.64*3.164=2.02!
+        let femaleProfile = UserPhysiologyProfile(ageYears: 28, sex: .female)
+        let maleProfile = UserPhysiologyProfile(ageYears: 28, sex: .male)
+        let sampleWorkout = EffortEventItem(
+            id: UUID().uuidString,
+            title: "Carrera Z2",
+            timeRange: "08:00 - 08:45",
+            durationMin: 45,
+            avgHrBpm: 138,
+            strainScore: 11.5,
+            strainPct: 50,
+            categoryLabel: "Cardio",
+            kcal: 380
+        )
+        let femaleTrimp = WhoopPhysiologyEngine.computeRawCardioTrimpForTrainingLoad(
+            workout: sampleWorkout,
+            profile: femaleProfile,
+            rhrBpm: 55.0,
+            maxHrBpm: 192.0
+        )
+        let maleTrimp = WhoopPhysiologyEngine.computeRawCardioTrimpForTrainingLoad(
+            workout: sampleWorkout,
+            profile: maleProfile,
+            rhrBpm: 55.0,
+            maxHrBpm: 192.0
+        )
+        XCTAssertGreaterThan(femaleTrimp, maleTrimp, "Published Banister pair (0.86*e^1.67x) must exceed (0.64*e^1.92x) at moderate aerobic intensity")
+
+        let femaleStrain = WhoopPhysiologyEngine.computeWorkoutStrain(
+            durationMin: 45,
+            kcal: 380,
+            avgHrBpm: 138,
+            rhrBpm: 55.0,
+            maxHrBpm: 192.0,
+            banisterB: BiologicalSexOption.female.banisterB
+        )
+        let maleStrain = WhoopPhysiologyEngine.computeWorkoutStrain(
+            durationMin: 45,
+            kcal: 380,
+            avgHrBpm: 138,
+            rhrBpm: 55.0,
+            maxHrBpm: 192.0,
+            banisterB: BiologicalSexOption.male.banisterB
+        )
+        XCTAssertGreaterThan(femaleStrain.strain21, maleStrain.strain21)
+    }
 }

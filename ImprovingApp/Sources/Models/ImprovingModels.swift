@@ -2117,18 +2117,44 @@ struct MetricFloatingAiInsight: Equatable {
     let variationSeed: Int
 }
 
+/// Published Morton, Fitz-Clarke & Banister (1990) TRIMP coefficients paired together so the sex-specific
+/// exponential weight `b` and leading multiplier `scale` can never be mixed across sexes:
+/// - Men: `0.64 · e^(1.92 · x)`
+/// - Women: `0.86 · e^(1.67 · x)`
+/// - Non-binary / unspecified: midpoint `0.75 · e^(1.795 · x)`
+struct BanisterCoefficients: Equatable, Hashable, Sendable {
+    let scale: Double
+    let b: Double
+
+    static let male = BanisterCoefficients(scale: 0.64, b: 1.92)
+    static let female = BanisterCoefficients(scale: 0.86, b: 1.67)
+    static let neutral = BanisterCoefficients(scale: 0.75, b: 1.795)
+
+    /// Deterministic pairing from an exponent `b` so call sites passing `banisterB` automatically
+    /// obtain the matching published leading scale (0.64 for men 1.92, 0.86 for women 1.67).
+    static func forExponent(_ b: Double) -> BanisterCoefficients {
+        if b <= 1.72 { return .female }
+        if b >= 1.88 { return .male }
+        let t = min(max((b - 1.67) / (1.92 - 1.67), 0.0), 1.0)
+        return BanisterCoefficients(scale: 0.86 - t * (0.86 - 0.64), b: b)
+    }
+}
+
 enum BiologicalSexOption: String, CaseIterable, Codable {
     case male = "Hombre"
     case female = "Mujer"
     case nonBinary = "No binario"
 
-    var banisterB: Double {
+    var banisterCoefficients: BanisterCoefficients {
         switch self {
-        case .male: return 1.92
-        case .female: return 1.67
-        case .nonBinary: return 1.795
+        case .male: return .male
+        case .female: return .female
+        case .nonBinary: return .neutral
         }
     }
+
+    var banisterScale: Double { banisterCoefficients.scale }
+    var banisterB: Double { banisterCoefficients.b }
 }
 
 struct UserPhysiologyProfile: Codable, Equatable, Hashable {

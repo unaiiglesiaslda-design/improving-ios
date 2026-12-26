@@ -71,11 +71,11 @@ enum SettingsSearchCatalog {
         SettingsSearchItem(
             id: "sensor_whoop",
             title: "WHOOP BLE (4.0 / 5.0 / MG)",
-            subtitle: "Conexión directa, batería, PPG 437 Hz, hápticos y offload",
+            subtitle: "Conexión directa, batería/pack, alarma, PPG 437 Hz, re-emisor FC y reinicio",
             sectionLabel: "Dispositivos y Fuentes",
             icon: "dot.radiowaves.left.and.right",
             iconHex: 0x22C55E,
-            keywords: ["whoop", "ble", "bluetooth", "bateria", "ppg", "437", "haptico", "vibracion", "biceps", "muñeca", "offload", "broadcast"],
+            keywords: ["whoop", "ble", "bluetooth", "bateria", "pack", "voltaje", "ppg", "437", "haptico", "vibracion", "biceps", "muñeca", "offload", "broadcast", "zwift", "peloton", "cinta", "reemitir", "alarma", "reiniciar", "reboot", "cmd 29", "cmd 67", "cmd 98"],
             route: .settingsWhoop
         ),
         SettingsSearchItem(

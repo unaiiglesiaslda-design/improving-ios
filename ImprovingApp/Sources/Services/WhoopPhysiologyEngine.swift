@@ -1923,6 +1923,7 @@ enum WhoopPhysiologyEngine {
         ageZoneFactor: Double = 1.0
     ) -> Double {
         let hrr = max(maxHrBpm - rhrBpm, 40.0)
+        let banisterScale = BanisterCoefficients.forExponent(banisterB).scale
 
         // 1. Highest fidelity: exact sample-by-sample TRIMP integration over real Watch HR samples
         if let pts = hrSamples, pts.count >= 4 {
@@ -1945,7 +1946,7 @@ enum WhoopPhysiologyEngine {
                     dtSec = 10.0
                 }
                 let frac = min(max((bpm - rhrBpm) / hrr, 0.08), 1.00)
-                let rate = frac * 0.64 * exp(banisterB * frac)
+                let rate = frac * banisterScale * exp(banisterB * frac)
                 trimp += (dtSec / 60.0) * rate * 1.15
                 integratedSec += dtSec
             }
@@ -1970,7 +1971,7 @@ enum WhoopPhysiologyEngine {
         // 3. Fallback: mean HR Banister TRIMP -> active kcal -> duration
         if avgHrBpm > 40 {
             let frac = min(max((Double(avgHrBpm) - rhrBpm) / hrr, 0.22), 0.98)
-            return Double(durationMin) * frac * 0.64 * exp(banisterB * frac) * 1.15 * ageZoneFactor
+            return Double(durationMin) * frac * banisterScale * exp(banisterB * frac) * 1.15 * ageZoneFactor
         } else if kcal > 0 {
             if let bmr = bmrKcal {
                 return (Double(kcal) / max(bmr, 1100.0)) * 165.0

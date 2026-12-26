@@ -81,6 +81,19 @@ final class LiveBleTelemetryState {
     var liveOpticalPacketsCount: Int = 0
     /// Latest decoded response to `GET_BODY_LOCATION_AND_STATUS` (cmd 84).
     var latestBodyLocation: WhoopBodyLocationReading? = nil
+    /// Block 1 & 2 BLE reliability, alarm readback, extended battery & iPhone BLE HR broadcaster telemetry.
+    var encryptedBondVerified: Bool = false
+    var helloSuppressedForStrap: Bool = false
+    var stuckStrapDetected: Bool = false
+    var lastSyncAttributionText: String? = nil
+    var pendingSyncDiagnosticText: String? = nil
+    var verifiedAlarmEpochSec: Int? = nil
+    var alarmReadbackStatusText: String? = nil
+    var extendedBatteryVoltageV: Double? = nil
+    var extendedBatteryReport: String? = nil
+    var phoneHrBroadcasterAdvertising: Bool = false
+    var phoneHrBroadcasterSubscribers: Int = 0
+    var phoneHrBroadcasterStatusNote: String? = nil
     var bleLogs: [String] = [
         "Conecta tu WHOOP por Bluetooth para fusionarla automáticamente con Apple Watch (sin suscripción)."
     ]
@@ -687,8 +700,10 @@ final class ImprovingStore {
     @ObservationIgnored var manualFusionOverrideCombinationKey: String? = nil
     @ObservationIgnored var lastWearEvaluationAtEpoch: Double = 0
     var whoopBroadcastHrEnabled: Bool = false
+    var phoneBleHrBroadcasterEnabled: Bool = UserDefaults.standard.bool(forKey: WhoopHrBroadcaster.defaultsKey)
     var whoopFirmwareAlarmSyncEnabled: Bool = true
     var whoopWorkoutHapticsEnabled: Bool = true
+    @ObservationIgnored let phoneHrBroadcaster = WhoopHrBroadcaster.shared
     var whoopCircadianDlmoHapticEnabled: Bool = true
     var whoopWearPlacementMode: WhoopWearPlacementMode = .auto
     var whoopAutoDetectedPlacement: WhoopEffectivePlacement = .wrist

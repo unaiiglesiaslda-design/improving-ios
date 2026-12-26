@@ -1088,7 +1088,9 @@ extension WhoopPhysiologyEngine {
             return pTss * 0.55
         }
         let hrr = max(maxHrBpm - rhrBpm, 40.0)
-        let b = profile.sex.banisterB
+        let coeffs = profile.sex.banisterCoefficients
+        let scale = coeffs.scale
+        let b = coeffs.b
         if let pts = workout.hrSamples, pts.count >= 4 {
             let sorted = pts.sorted { ($0.epochSec ?? Int64($0.minuteOfDay * 60)) < ($1.epochSec ?? Int64($1.minuteOfDay * 60)) }
             var trimp = 0.0
@@ -1105,7 +1107,7 @@ extension WhoopPhysiologyEngine {
                     dtSec = 10.0
                 }
                 let frac = min(max((bpm - rhrBpm) / hrr, 0.08), 1.0)
-                trimp += (dtSec / 60.0) * frac * 0.64 * exp(b * frac)
+                trimp += (dtSec / 60.0) * frac * scale * exp(b * frac)
                 integratedSec += dtSec
             }
             if integratedSec >= 60.0 {
@@ -1122,7 +1124,7 @@ extension WhoopPhysiologyEngine {
         }
         if workout.avgHrBpm > 40 {
             let frac = min(max((Double(workout.avgHrBpm) - rhrBpm) / hrr, 0.20), 0.98)
-            return Double(workout.durationMin) * frac * 0.64 * exp(b * frac) * 0.52
+            return Double(workout.durationMin) * frac * scale * exp(b * frac) * 0.52
         }
         return Double(workout.strainPct) * 0.44
     }

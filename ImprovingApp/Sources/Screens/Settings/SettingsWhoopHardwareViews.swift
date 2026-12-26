@@ -538,7 +538,9 @@ struct WhoopDualSensorHubCard: View {
             }
             .tint(BevelColors.emeraldEnd)
 
+            WhoopAlarmReadbackRow(store: store, telemetry: store.liveBleTelemetry)
             WhoopBleClockDriftBanner(telemetry: store.liveBleTelemetry)
+            WhoopBleHealthDiagnosticsBanner(store: store, telemetry: store.liveBleTelemetry)
 
             Toggle(isOn: Binding(
                 get: { store.whoopBroadcastHrEnabled },
@@ -555,6 +557,8 @@ struct WhoopDualSensorHubCard: View {
                 }
             }
             .tint(BevelColors.skyBlue)
+
+            PhoneBleHrBroadcasterRow(store: store, telemetry: store.liveBleTelemetry)
 
             Toggle(isOn: Binding(
                 get: { store.whoopWorkoutHapticsEnabled },
@@ -1021,6 +1025,230 @@ private struct WhoopBleClockDriftBanner: View {
     }
 }
 
+private struct WhoopAlarmReadbackRow: View {
+    var store: ImprovingStore
+    var telemetry: LiveBleTelemetryState
+
+    private var canRunCommand: Bool {
+        store.whoopConnected && !telemetry.isOffloadingHistory && !telemetry.helloSuppressedForStrap
+    }
+
+    var body: some View {
+        if store.whoopFirmwareAlarmSyncEnabled && (store.whoopConnected || telemetry.alarmReadbackStatusText != nil) {
+            VStack(alignment: .leading, spacing: 6) {
+                if let status = telemetry.alarmReadbackStatusText {
+                    HStack(spacing: 6) {
+                        Image(systemName: telemetry.verifiedAlarmEpochSec != nil ? "checkmark.seal.fill" : "bell.badge")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(telemetry.verifiedAlarmEpochSec != nil ? BevelColors.emeraldEnd : BevelColors.skyBlue)
+                        Text(status)
+                            .font(ImprovingFont.caption(10.5))
+                            .fontWeight(.semibold)
+                            .foregroundColor(telemetry.verifiedAlarmEpochSec != nil ? BevelColors.emeraldEnd : BevelColors.textSecondary)
+                        Spacer()
+                    }
+                }
+                if store.whoopConnected {
+                    HStack(spacing: 8) {
+                        Button {
+                            AppHaptics.lightImpact()
+                            store.verifyWhoopStrapAlarm()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "checkmark.circle")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text("Verificar (cmd 67)")
+                                    .font(ImprovingFont.caption(10.5))
+                                    .fontWeight(.semibold)
+                            }
+                            .foregroundColor(BevelColors.skyBlue)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(BevelColors.skySoftBg))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canRunCommand)
+                        .opacity(canRunCommand ? 1.0 : 0.45)
+
+                        Button {
+                            AppHaptics.lightImpact()
+                            store.testWhoopStrapAlarmNow()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "alarm.waves.left.and.right")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text("Probar alarma (cmd 68)")
+                                    .font(ImprovingFont.caption(10.5))
+                                    .fontWeight(.semibold)
+                            }
+                            .foregroundColor(BevelColors.periwinkleStart)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(BevelColors.periwinkleStart.opacity(0.12)))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canRunCommand)
+                        .opacity(canRunCommand ? 1.0 : 0.45)
+                    }
+                }
+            }
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.cardSubtle))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.6))
+        }
+    }
+}
+
+private struct WhoopBleHealthDiagnosticsBanner: View {
+    var store: ImprovingStore
+    var telemetry: LiveBleTelemetryState
+    @State private var showRebootConfirm = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if store.whoopConnected {
+                HStack(spacing: 6) {
+                    Image(systemName: telemetry.encryptedBondVerified ? "lock.shield.fill" : "dot.radiowaves.left.and.right")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(telemetry.encryptedBondVerified ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                    Text(telemetry.encryptedBondVerified ? "Enlace cifrado verificado" : (telemetry.helloSuppressedForStrap ? "Modo FC en directo (sin bond cifrado)" : "Verificando enlace cifrado…"))
+                        .font(ImprovingFont.caption(10.5))
+                        .fontWeight(.semibold)
+                        .foregroundColor(telemetry.encryptedBondVerified ? BevelColors.emeraldEnd : BevelColors.textSecondary)
+                    Spacer()
+                    if let syncTxt = telemetry.lastSyncAttributionText {
+                        Text(syncTxt)
+                            .font(ImprovingFont.caption(10))
+                            .foregroundColor(BevelColors.textMuted)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(BevelColors.cardSubtle))
+            }
+
+            if telemetry.helloSuppressedForStrap {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "info.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundColor(BevelColors.skyBlue)
+                        .padding(.top, 1)
+                    Text("WHOOP 5/MG en modo FC estable: CLIENT_HELLO pausado para evitar desconexiones continuas. Pon la pulsera en modo emparejamiento y pulsa Conectar para reintentar.")
+                        .font(ImprovingFont.caption(10))
+                        .foregroundColor(BevelColors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.skySoftBg))
+            }
+
+            if telemetry.stuckStrapDetected {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(BevelColors.amberStart)
+                            .padding(.top, 1)
+                        Text("Tu WHOOP indica registros nuevos pero lleva varios intentos sin enviar datos. Un reinicio remoto suele desbloquear el reloj interno.")
+                            .font(ImprovingFont.caption(10.5))
+                            .foregroundColor(BevelColors.amberStart)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if store.whoopConnected && telemetry.encryptedBondVerified {
+                        Button {
+                            AppHaptics.warning()
+                            showRebootConfirm = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.clockwise.circle.fill")
+                                    .font(.system(size: 11))
+                                Text("Reiniciar pulsera WHOOP (cmd 29)")
+                                    .font(ImprovingFont.caption(11))
+                                    .fontWeight(.semibold)
+                            }
+                            .foregroundColor(BevelColors.coralHigh)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(BevelColors.coralHigh.opacity(0.12)))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(9)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.amberStart.opacity(0.10)))
+                .confirmationDialog(
+                    "¿Reiniciar tu pulsera WHOOP?",
+                    isPresented: $showRebootConfirm,
+                    titleVisibility: .visible
+                ) {
+                    Button("Reiniciar pulsera (cmd 29)", role: .destructive) {
+                        store.rebootConnectedWhoopStrap()
+                    }
+                    Button("Cancelar", role: .cancel) {}
+                } message: {
+                    Text("No se borrarán tus datos guardados. La pulsera se desconectará unos 15 segundos y volverá a enlazar automáticamente (Apple Watch seguirá cubriendo tu FC mientras tanto).")
+                }
+            }
+        }
+    }
+}
+
+private struct PhoneBleHrBroadcasterRow: View {
+    var store: ImprovingStore
+    var telemetry: LiveBleTelemetryState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: Binding(
+                get: { store.phoneBleHrBroadcasterEnabled },
+                set: { store.setPhoneBleHrBroadcaster($0) }
+            )) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Re-emitir FC desde este iPhone (BLE 0x180D)")
+                        .font(ImprovingFont.caption(12))
+                        .fontWeight(.semibold)
+                        .foregroundColor(BevelColors.textPrimary)
+                    Text("Convierte tu iPhone en sensor de pulso «Improving HR» para cintas, Zwift, Peloton o ciclocomputadores (funciona con WHOOP 4.0, 5.0/MG y Helio).")
+                        .font(ImprovingFont.caption(10.5))
+                        .foregroundColor(BevelColors.textMuted)
+                }
+            }
+            .tint(BevelColors.skyBlue)
+
+            if store.phoneBleHrBroadcasterEnabled {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(telemetry.phoneHrBroadcasterAdvertising ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                        .frame(width: 7, height: 7)
+                    if let note = telemetry.phoneHrBroadcasterStatusNote {
+                        Text(note)
+                            .font(ImprovingFont.caption(10.5))
+                            .foregroundColor(BevelColors.amberStart)
+                    } else if telemetry.phoneHrBroadcasterAdvertising {
+                        Text(
+                            telemetry.phoneHrBroadcasterSubscribers > 0
+                                ? "Emitiendo «Improving HR» · \(telemetry.phoneHrBroadcasterSubscribers) receptor\(telemetry.phoneHrBroadcasterSubscribers == 1 ? "" : "es") conectado\(telemetry.phoneHrBroadcasterSubscribers == 1 ? "" : "s")"
+                                : "Emitiendo «Improving HR» · esperando cinta/app BLE…"
+                        )
+                        .font(ImprovingFont.caption(10.5))
+                        .fontWeight(.semibold)
+                        .foregroundColor(BevelColors.emeraldEnd)
+                    } else {
+                        Text("Activando periférico BLE en el iPhone…")
+                            .font(ImprovingFont.caption(10.5))
+                            .foregroundColor(BevelColors.textSecondary)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(BevelColors.cardSubtle))
+            }
+        }
+    }
+}
+
 private struct WhoopBleLogsIsolatedBox: View {
     var telemetry: LiveBleTelemetryState
 
@@ -1160,6 +1388,8 @@ private struct WhoopHardwareToolsPanel: View {
     let onOpenOrthostatic: () -> Void
     let onOpenRename: () -> Void
     @State private var showRawLocationReport = false
+    @State private var showExtendedBatteryReport = false
+    @State private var showRebootConfirm = false
 
     private var canRunBleCommand: Bool {
         store.whoopConnected && !telemetry.isOffloadingHistory
@@ -1497,6 +1727,103 @@ private struct WhoopHardwareToolsPanel: View {
                     }
                     if showRawLocationReport {
                         Text(loc.rawReport)
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundColor(BevelColors.textSecondary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(9)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.cardSubtle))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.6))
+            }
+
+            // 4. Extended Battery / Pack Voltage Probe (cmd 98) & Remote Strap Reboot (cmd 29)
+            HStack(spacing: 8) {
+                Button {
+                    AppHaptics.lightImpact()
+                    store.probeWhoopExtendedBattery()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "battery.100.bolt")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Batería / Pack (cmd 98)")
+                            .font(ImprovingFont.caption(11.5))
+                            .fontWeight(.semibold)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                    }
+                    .foregroundColor(BevelColors.emeraldEnd)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.greenSoftBg))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canRunBleCommand || telemetry.helloSuppressedForStrap)
+                .opacity((canRunBleCommand && !telemetry.helloSuppressedForStrap) ? 1.0 : 0.5)
+
+                Button {
+                    AppHaptics.warning()
+                    showRebootConfirm = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.clockwise.circle")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Reiniciar (cmd 29)")
+                            .font(ImprovingFont.caption(11.5))
+                            .fontWeight(.semibold)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                    }
+                    .foregroundColor(BevelColors.coralHigh)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.coralHigh.opacity(0.11)))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canRunBleCommand || telemetry.helloSuppressedForStrap)
+                .opacity((canRunBleCommand && !telemetry.helloSuppressedForStrap) ? 1.0 : 0.5)
+            }
+            .confirmationDialog(
+                "¿Reiniciar tu pulsera WHOOP?",
+                isPresented: $showRebootConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Reiniciar pulsera (cmd 29)", role: .destructive) {
+                    store.rebootConnectedWhoopStrap()
+                }
+                Button("Cancelar", role: .cancel) {}
+            } message: {
+                Text("Útil si la pulsera se queda sin descargar datos o con el reloj desfasado. No borra datos; se reconectará en ~15 s.")
+            }
+
+            if let rep = telemetry.extendedBatteryReport {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "bolt.batteryblock.fill")
+                            .font(.system(size: 11))
+                            .foregroundColor(BevelColors.emeraldEnd)
+                        if let v = telemetry.extendedBatteryVoltageV {
+                            Text(String(format: "Voltaje pack/celda: %.2f V", locale: Locale(identifier: "es_ES"), v))
+                                .font(ImprovingFont.caption(11))
+                                .fontWeight(.semibold)
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textPrimary)
+                        } else {
+                            Text("Diagnóstico batería (cmd 98)")
+                                .font(ImprovingFont.caption(11))
+                                .fontWeight(.semibold)
+                                .foregroundColor(BevelColors.textPrimary)
+                        }
+                        Spacer()
+                        Button(showExtendedBatteryReport ? "Ocultar" : "Detalle") {
+                            showExtendedBatteryReport.toggle()
+                        }
+                        .font(ImprovingFont.caption(10))
+                        .foregroundColor(BevelColors.skyBlue)
+                    }
+                    if showExtendedBatteryReport {
+                        Text(rep)
                             .font(.system(size: 9.5, design: .monospaced))
                             .foregroundColor(BevelColors.textSecondary)
                             .textSelection(.enabled)

@@ -22,6 +22,12 @@ public enum WhoopReading: @unchecked Sendable {
     case rawOptical(batch: WhoopOpticalBatch, timestamp: Date)
     /// Decoded response to read-only `GET_BODY_LOCATION_AND_STATUS` (cmd 84 / 0x54).
     case bodyLocation(WhoopBodyLocationReading)
+    /// Decoded response to `GET_ALARM_TIME` (cmd 67) confirming what wake epoch is stored in strap firmware.
+    case alarmReadback(WhoopAlarmReadbackOutcome, targetEpochSec: Int?, timestamp: Date)
+    /// Decoded response to read-only `GET_EXTENDED_BATTERY_INFO` (cmd 98) with optional WHOOP 4.0 voltage.
+    case extendedBattery(voltageV: Double?, report: String, timestamp: Date)
+    /// Remote strap reboot command (`REBOOT_STRAP` cmd 29) dispatched by user.
+    case rebootRequested(family: DeviceFamily, timestamp: Date)
     /// One historical offload chunk collected between `HISTORY_START` and `HISTORY_END`.
     /// When `persistedRowId != nil`, the chunk has ALREADY been durably journaled to SQLite WAL off the main thread
     /// and ACKed (`HISTORICAL_DATA_RESULT`) immediately so the strap streams at maximum BLE speed.
@@ -113,6 +119,15 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
     @Published public private(set) var lastDisconnectReasonText: String? = nil
     @Published public private(set) var pairingGuideHint: String? = nil
     @Published public private(set) var rapidReconnectPaused: Bool = false
+    @Published public private(set) var encryptedBondVerified: Bool = false
+    @Published public private(set) var helloSuppressedForStrap: Bool = false
+    @Published public private(set) var stuckStrapDetected: Bool = false
+    @Published public private(set) var lastSyncAttributionText: String? = nil
+    @Published public private(set) var pendingSyncDiagnosticText: String? = nil
+    @Published public private(set) var verifiedAlarmEpochSec: Int? = nil
+    @Published public private(set) var alarmReadbackStatusText: String? = nil
+    @Published public private(set) var extendedBatteryVoltageV: Double? = nil
+    @Published public private(set) var extendedBatteryReport: String? = nil
 
     private static let lastStrapUUIDKey      = "improving_last_whoop_peripheral_uuid_v1"
     private static let lastStrapNameKey      = "improving_last_whoop_peripheral_name_v1"
@@ -176,6 +191,26 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         self.connectedModel = savedUUID != nil ? savedModel : nil
         self.autoReconnectEnabled = savedAuto
         self.lastSyncedChunkUnix = (savedUUID != nil && savedSyncedUnix > 1_700_000_000 && savedSyncedUnix <= maxPlausibleUnix) ? savedSyncedUnix : nil
+        self.helloSuppressedForStrap = HelloSuppressionStore.suppressed(savedUUID)
+        if let fwKey = FirmwareAttribution.prefKey(peripheralId: savedUUID) {
+            self.firmwareVersion = FirmwareAttribution.resolve(
+                live: nil,
+                perDevice: UserDefaults.standard.string(forKey: fwKey),
+                legacyGlobal: nil,
+                pairedCount: savedUUID != nil ? 1 : 0
+            )
+        }
+        if let syncKey = LastSyncAttribution.prefKey(peripheralId: savedUUID) {
+            let perDev = UserDefaults.standard.double(forKey: syncKey)
+            let legacy = UserDefaults.standard.double(forKey: "improving_whoop_last_backfill_epoch_v1")
+            if let resolved = LastSyncAttribution.resolve(
+                perDevice: perDev > 0 ? perDev : nil,
+                legacyGlobal: legacy > 0 ? legacy : nil,
+                pairedCount: savedUUID != nil ? 1 : 0
+            ) {
+                self.lastSyncAttributionText = Self.formatSyncAttribution(epoch: resolved)
+            }
+        }
 
         let bleCore = BleCore(
             continuation: cont,
@@ -391,6 +426,37 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         core.disableStrapAlarm()
     }
 
+    /// Read back the currently stored firmware alarm slot (`GET_ALARM_TIME` cmd 67) to verify persistence.
+    public func verifyStrapAlarm() {
+        guard connectionState == .ready else { return }
+        core.verifyStrapAlarm()
+    }
+
+    /// Trigger the stored firmware alarm immediately (`RUN_ALARM` cmd 68) as a wake-motor test.
+    public func runStrapAlarmNow() {
+        guard connectionState == .ready else { return }
+        core.runStrapAlarmNow()
+    }
+
+    /// Query read-only extended battery & pack diagnostics (`GET_EXTENDED_BATTERY_INFO` cmd 98).
+    public func probeExtendedBatteryAndPack() {
+        guard connectionState == .ready else { return }
+        core.probeExtendedBatteryAndPack()
+    }
+
+    /// Request a user-confirmed remote strap reboot (`REBOOT_STRAP` cmd 29) to recover a stuck clock/firmware.
+    public func rebootStrap() {
+        guard connectionState == .ready else { return }
+        core.rebootStrap()
+    }
+
+    private nonisolated static func formatSyncAttribution(epoch: Double) -> String {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "es_ES")
+        fmt.dateFormat = "d MMM · HH:mm"
+        return "Último sync: \(fmt.string(from: Date(timeIntervalSince1970: epoch)))"
+    }
+
     // MARK: - MainActor State Diff Application (Zero Redundant @Published Fires!)
 
     private func applyStateDiff(_ diff: BleStateDiff) {
@@ -425,6 +491,19 @@ public final class WhoopBLEReader: NSObject, ObservableObject {
         if diff.updateLastDisconnectReason, diff.lastDisconnectReasonText != lastDisconnectReasonText { lastDisconnectReasonText = diff.lastDisconnectReasonText }
         if diff.updatePairingGuideHint, diff.pairingGuideHint != pairingGuideHint { pairingGuideHint = diff.pairingGuideHint }
         if let v = diff.rapidReconnectPaused, v != rapidReconnectPaused { rapidReconnectPaused = v }
+        if let v = diff.encryptedBondVerified, v != encryptedBondVerified { encryptedBondVerified = v }
+        if let v = diff.helloSuppressedForStrap, v != helloSuppressedForStrap { helloSuppressedForStrap = v }
+        if let v = diff.stuckStrapDetected, v != stuckStrapDetected { stuckStrapDetected = v }
+        if diff.updateLastSyncAttribution, diff.lastSyncAttributionText != lastSyncAttributionText { lastSyncAttributionText = diff.lastSyncAttributionText }
+        if diff.updatePendingSyncDiagnostic, diff.pendingSyncDiagnosticText != pendingSyncDiagnosticText { pendingSyncDiagnosticText = diff.pendingSyncDiagnosticText }
+        if diff.updateVerifiedAlarm {
+            if diff.verifiedAlarmEpochSec != verifiedAlarmEpochSec { verifiedAlarmEpochSec = diff.verifiedAlarmEpochSec }
+            if diff.alarmReadbackStatusText != alarmReadbackStatusText { alarmReadbackStatusText = diff.alarmReadbackStatusText }
+        }
+        if diff.updateExtendedBattery {
+            if diff.extendedBatteryVoltageV != extendedBatteryVoltageV { extendedBatteryVoltageV = diff.extendedBatteryVoltageV }
+            if diff.extendedBatteryReport != extendedBatteryReport { extendedBatteryReport = diff.extendedBatteryReport }
+        }
     }
 }
 
@@ -477,6 +556,19 @@ private struct BleStateDiff: Sendable {
     var updatePairingGuideHint: Bool = false
     var pairingGuideHint: String? = nil
     var rapidReconnectPaused: Bool? = nil
+    var encryptedBondVerified: Bool? = nil
+    var helloSuppressedForStrap: Bool? = nil
+    var stuckStrapDetected: Bool? = nil
+    var updateLastSyncAttribution: Bool = false
+    var lastSyncAttributionText: String? = nil
+    var updatePendingSyncDiagnostic: Bool = false
+    var pendingSyncDiagnosticText: String? = nil
+    var updateVerifiedAlarm: Bool = false
+    var verifiedAlarmEpochSec: Int? = nil
+    var alarmReadbackStatusText: String? = nil
+    var updateExtendedBattery: Bool = false
+    var extendedBatteryVoltageV: Double? = nil
+    var extendedBatteryReport: String? = nil
 }
 
 // MARK: - Dedicated Background-Queue CoreBluetooth Engine (100% Off-Main-Thread!)
@@ -503,6 +595,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private static let lastBackfillAtKey = "improving_whoop_last_backfill_epoch_v1"
     private static let lastSyncedChunkUnixKey = "improving_whoop_last_synced_chunk_unix_v1"
     private static let lastSyncedTrimCursorKey = "improving_whoop_last_synced_trim_v1"
+    private static let extendedBatteryPrevPayloadKey = "improving_whoop_ext_batt_prev_hex_v1"
     private static let selectedModelKey  = "selectedWhoopModel"
     private static let restoreIdentifier = "com.improving.whoop.ble.central.v1"
 
@@ -651,7 +744,25 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private var rapidReconnectPaused: Bool = false
     private var postBondLoop = WhoopPostBondLoopDetector()
     private var marginalRadio = WhoopMarginalRadioDetector()
+    private var stuckStrapDetector = StuckStrapDetector(stuckAfterSeconds: 3600, behindGapSeconds: 300)
     private var deferredPostBondReadCharacteristics: [CBCharacteristic] = []
+
+    // Bond re-proving, hello suppression, IMU fail-safe, alarm readback & extended battery probe state (all on `bleQueue`)
+    private var didBond: Bool = false
+    private var encryptedBond: Bool = false
+    private var lastBondedPeripheralUUID: UUID? = nil
+    private var helloOutstanding: Bool = false
+    private var helloSentAtEpoch: TimeInterval? = nil
+    private var consecutiveHelloRefusals: Int = 0
+    private var isUserInitiatedConnect: Bool = false
+    private var lastLiveImuStoppedAt: TimeInterval = 0
+    private var lastUnexpectedImuStopAt: TimeInterval = 0
+    private var lastArmedAlarmTargetEpoch: Int? = nil
+    private var extendedBatteryTimeoutWorkItem: DispatchWorkItem? = nil
+    private var rebootWatchdogWorkItem: DispatchWorkItem? = nil
+    private var rebootPendingAt: TimeInterval? = nil
+    private var lastPendingSyncFlag: Bool? = nil
+    private var gattTreeLoggedThisLink: Bool = false
 
     private let countLock = NSLock()
     private var _queuedCommandCount: Int = 0
@@ -732,6 +843,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             self.userRequestedDisconnect = false
             self.autoReconnectEnabled = true
             self.isManualFreshScan = true
+            self.isUserInitiatedConnect = true
             self.failToConnectAttempts = 0
             self.rapidDropStreak = 0
             self.rapidReconnectPaused = false
@@ -782,11 +894,14 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             if let model { self.targetModel = model }
             self.userRequestedDisconnect = false
             self.autoReconnectEnabled = true
+            self.isUserInitiatedConnect = true
             self.rapidReconnectPaused = false
             self.rapidDropStreak = 0
             self.failToConnectAttempts = 0
             self.standardHRFallback = false
             self.lastOffloadInterruptedByDisconnect = false
+            self.consecutiveHelloRefusals = 0
+            HelloSuppressionStore.setSuppressed(self.lastKnownStrapUUID, false)
             self.postBondLoop.reset()
             self.marginalRadio.reset()
             self.failReconnectWorkItem?.cancel()
@@ -796,6 +911,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             var diff = BleStateDiff()
             diff.autoReconnectEnabled = true
             diff.rapidReconnectPaused = false
+            diff.helloSuppressedForStrap = false
+            diff.stuckStrapDetected = false
             diff.updatePairingGuideHint = true
             diff.pairingGuideHint = nil
             self.pushDiff(diff)
@@ -907,6 +1024,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             UserDefaults.standard.set(false, forKey: Self.autoReconnectKey)
 
             if forgetUUID {
+                HelloSuppressionStore.setSuppressed(self.lastKnownStrapUUID, false)
                 UserDefaults.standard.removeObject(forKey: Self.lastStrapUUIDKey)
                 UserDefaults.standard.removeObject(forKey: Self.lastStrapNameKey)
                 UserDefaults.standard.removeObject(forKey: Self.lastSyncedChunkUnixKey)
@@ -916,18 +1034,29 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 self.connectedModel = nil
                 self.lastSyncedChunkUnixValue = nil
                 self.lastSyncedTrimCursorValue = nil
+                self.lastBondedPeripheralUUID = nil
+                self.consecutiveHelloRefusals = 0
+                self.stuckStrapDetector = StuckStrapDetector(stuckAfterSeconds: 3600, behindGapSeconds: 300)
             }
 
             self.central?.stopScan()
             if let p = self.peripheral {
                 self.central?.cancelPeripheralConnection(p)
             }
+            self.didBond = false
+            self.encryptedBond = false
+            self.helloOutstanding = false
+            self.helloSentAtEpoch = nil
+            self.isUserInitiatedConnect = false
             self.resetTransientLinkState(clearPeripheral: true)
             self.setConnectionState(.disconnected)
 
             var diff = BleStateDiff()
             diff.autoReconnectEnabled = false
+            diff.encryptedBondVerified = false
             if forgetUUID {
+                diff.helloSuppressedForStrap = false
+                diff.stuckStrapDetected = false
                 diff.updateLastKnownStrapUUID = true
                 diff.lastKnownStrapUUID = nil
                 diff.updateStrapName = true
@@ -936,6 +1065,14 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 diff.connectedModel = nil
                 diff.updateLastSyncedChunkUnix = true
                 diff.lastSyncedChunkUnix = nil
+                diff.updateLastSyncAttribution = true
+                diff.lastSyncAttributionText = nil
+                diff.updateVerifiedAlarm = true
+                diff.verifiedAlarmEpochSec = nil
+                diff.alarmReadbackStatusText = nil
+                diff.updateExtendedBattery = true
+                diff.extendedBatteryVoltageV = nil
+                diff.extendedBatteryReport = nil
             }
             self.pushDiff(diff)
         }
@@ -999,6 +1136,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             } else {
                 let wasEnabled = self.liveImuStreamingEnabled
                 self.liveImuStreamingEnabled = false
+                self.lastLiveImuStoppedAt = Date().timeIntervalSince1970
                 var diff = BleStateDiff()
                 diff.isLiveImuStreaming = false
                 self.pushDiff(diff)
@@ -1215,6 +1353,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private func stopLiveOpticalStreamOnQueue(restoreRealtimeHr: Bool) {
         let wasEnabled = self.liveOpticalStreamingEnabled
         self.liveOpticalStreamingEnabled = false
+        self.lastLiveImuStoppedAt = Date().timeIntervalSince1970
         var diff = BleStateDiff()
         diff.isLiveOpticalStreaming = false
         self.pushDiff(diff)
@@ -1242,6 +1381,10 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             guard let self else { return }
             guard self.peripheral != nil, self.commandCharacteristic != nil else {
                 self.emit(.log("No se pudo vibrar: WHOOP no conectada"))
+                return
+            }
+            guard self.connectHandshakeDone else {
+                self.emit(.log("Vibración omitida: enlace cifrado WHOOP aún no verificado"))
                 return
             }
             guard !self.isOffloadingHistory else {
@@ -1359,7 +1502,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
 
     func setBroadcastHR(enabled: Bool) {
         bleQueue.async { [weak self] in
-            guard let self else { return }
+            guard let self, self.connectHandshakeDone, self.commandCharacteristic != nil else { return }
             switch self.activeFamily {
             case .whoop4:
                 self.sendCommandOnQueue(.toggleGenericHRProfile, payload: [enabled ? 0x01 : 0x00], withResponse: true)
@@ -1377,8 +1520,15 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
 
     func armStrapAlarm(wakeDate: Date) {
         bleQueue.async { [weak self] in
-            guard let self, self.connectionState == .ready, self.commandCharacteristic != nil else { return }
+            guard let self, self.connectionState == .ready, self.connectHandshakeDone, self.commandCharacteristic != nil else { return }
             let targetSec = wakeDate.timeIntervalSince1970
+            let targetEpoch = Int(targetSec.rounded())
+            self.lastArmedAlarmTargetEpoch = targetEpoch
+            var diff = BleStateDiff()
+            diff.updateVerifiedAlarm = true
+            diff.verifiedAlarmEpochSec = nil
+            diff.alarmReadbackStatusText = "Verificando alarma en firmware…"
+            self.pushDiff(diff)
             switch self.activeFamily {
             case .whoop4:
                 if self.strapClockDriftSeconds == nil || abs(self.strapClockDriftSeconds ?? 0) > 5 {
@@ -1388,25 +1538,144 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 }
                 let epochU32 = UInt32(clamping: Int64(targetSec.rounded()))
                 self.sendCommandOnQueue(.setAlarmTime, payload: WhoopCommand.setAlarmPayload(epochSec: epochU32), withResponse: true)
-                self.emit(.log("Alarma háptica armada en firmware WHOOP 4.0 (reloj sincronizado)"))
+                // Field-proven readback (cmd 67): SET ACK alone does not prove persistence on WHOOP 4.0.
+                self.sendCommandOnQueue(.getAlarmTime, payload: [0x01], withResponse: true)
+                self.emit(.log("Alarma háptica enviada a WHOOP 4.0 · leyendo confirmación (cmd 67)…"))
             case .whoop5:
                 let wakeMs = Int64((targetSec * 1000.0).rounded())
                 self.sendCommandOnQueue(.setAlarmTime, payload: AlarmPayload.setAlarmRev4(wakeEpochMs: wakeMs), withResponse: true)
-                self.emit(.log("Alarma háptica armada en firmware WHOOP 5.0 / MG"))
+                self.sendCommandOnQueue(.getAlarmTime, payload: AlarmPayload.getAlarmRev4(alarmId: 1), withResponse: true)
+                self.emit(.log("Alarma háptica enviada a WHOOP 5.0 / MG · leyendo confirmación (cmd 67)…"))
             }
         }
     }
 
     func disableStrapAlarm() {
         bleQueue.async { [weak self] in
-            guard let self, self.connectionState == .ready, self.commandCharacteristic != nil else { return }
+            guard let self, self.connectionState == .ready, self.connectHandshakeDone, self.commandCharacteristic != nil else { return }
+            self.lastArmedAlarmTargetEpoch = nil
             switch self.activeFamily {
             case .whoop4:
                 self.sendCommandOnQueue(.disableAlarm, payload: [0x01], withResponse: true)
+                self.sendCommandOnQueue(.getAlarmTime, payload: [0x01], withResponse: true)
             case .whoop5:
                 self.sendCommandOnQueue(.disableAlarm, payload: AlarmPayload.disableRev2(), withResponse: true)
+                self.sendCommandOnQueue(.getAlarmTime, payload: AlarmPayload.getAlarmRev4(alarmId: 1), withResponse: true)
             }
+            var diff = BleStateDiff()
+            diff.updateVerifiedAlarm = true
+            diff.verifiedAlarmEpochSec = nil
+            diff.alarmReadbackStatusText = "Sin alarma armada en pulsera"
+            self.pushDiff(diff)
             self.emit(.log("Alarma háptica desactivada en WHOOP"))
+        }
+    }
+
+    func verifyStrapAlarm() {
+        bleQueue.async { [weak self] in
+            guard let self else { return }
+            guard self.connectionState == .ready, self.connectHandshakeDone, self.commandCharacteristic != nil else {
+                self.emit(.log("No se pudo verificar alarma: WHOOP no lista"))
+                return
+            }
+            guard !self.isOffloadingHistory else {
+                self.emit(.log("Verificación de alarma pospuesta durante descarga histórica"))
+                return
+            }
+            switch self.activeFamily {
+            case .whoop4:
+                self.sendCommandOnQueue(.getAlarmTime, payload: [0x01], withResponse: true)
+            case .whoop5:
+                self.sendCommandOnQueue(.getAlarmTime, payload: AlarmPayload.getAlarmRev4(alarmId: 1), withResponse: true)
+            }
+            self.emit(.log("Consultando alarma guardada en firmware WHOOP (cmd 67)…"))
+        }
+    }
+
+    func runStrapAlarmNow() {
+        bleQueue.async { [weak self] in
+            guard let self else { return }
+            guard self.connectionState == .ready, self.connectHandshakeDone, self.commandCharacteristic != nil else {
+                self.emit(.log("No se pudo probar alarma: WHOOP no lista"))
+                return
+            }
+            guard !self.isOffloadingHistory else {
+                self.emit(.log("Espera a que termine la sincronización para probar la alarma"))
+                return
+            }
+            switch self.activeFamily {
+            case .whoop4:
+                self.sendCommandOnQueue(.runHapticsPattern, payload: [0x02, 0x02, 0x00, 0x00, 0x00], withResponse: true)
+                self.sendCommandOnQueue(.runAlarm, payload: [0x01], withResponse: true)
+                self.emit(.log("Prueba de motor de alarma (cmd 68 + 79) enviada a WHOOP 4.0"))
+            case .whoop5:
+                self.sendCommandOnQueue(.runAlarm, payload: AlarmPayload.runAlarmRev2(alarmId: 1), withResponse: true)
+                self.emit(.log("Prueba de alarma almacenada (cmd 68 rev 2) enviada a WHOOP 5.0 / MG"))
+            }
+        }
+    }
+
+    func probeExtendedBatteryAndPack() {
+        bleQueue.async { [weak self] in
+            guard let self else { return }
+            guard self.connectionState == .ready, self.connectHandshakeDone, self.commandCharacteristic != nil else {
+                self.emit(.log("No se pudo consultar batería extendida: WHOOP no lista"))
+                return
+            }
+            guard !self.isOffloadingHistory else {
+                self.emit(.log("Consulta de batería extendida pospuesta durante descarga histórica"))
+                return
+            }
+            self.extendedBatteryTimeoutWorkItem?.cancel()
+            var waitDiff = BleStateDiff()
+            waitDiff.updateExtendedBattery = true
+            waitDiff.extendedBatteryVoltageV = nil
+            waitDiff.extendedBatteryReport = "Consultando batería extendida y pack (cmd 98)…"
+            self.pushDiff(waitDiff)
+            self.sendCommandOnQueue(.getExtendedBatteryInfo, payload: [0x00], withResponse: true)
+            self.emit(.log("Consultando batería extendida / voltaje del pack (cmd 98)…"))
+
+            let timeout = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                let msg = "Sin respuesta de cmd 98 tras 8 s (este firmware puede no exponer batería extendida o estaba ocupado)."
+                var tDiff = BleStateDiff()
+                tDiff.updateExtendedBattery = true
+                tDiff.extendedBatteryVoltageV = nil
+                tDiff.extendedBatteryReport = msg
+                self.pushDiff(tDiff)
+                self.emit(.log(msg))
+            }
+            self.extendedBatteryTimeoutWorkItem = timeout
+            self.bleQueue.asyncAfter(deadline: .now() + 8.0, execute: timeout)
+        }
+    }
+
+    func rebootStrap() {
+        bleQueue.async { [weak self] in
+            guard let self else { return }
+            guard self.connectionState == .ready, self.connectHandshakeDone, self.commandCharacteristic != nil else {
+                self.emit(.log("No se pudo reiniciar: WHOOP no lista"))
+                return
+            }
+            if self.isOffloadingHistory {
+                self.sendCommandOnQueue(.abortHistoricalTransmits, payload: [0x00], withResponse: false)
+                self.isOffloadingHistory = false
+            }
+            let family = self.activeFamily
+            let payload: [UInt8] = (family == .whoop5) ? [] : [0x00]
+            self.rebootPendingAt = Date().timeIntervalSince1970
+            self.sendCommandOnQueue(.rebootStrap, payload: payload, withResponse: true)
+            self.emit(.rebootRequested(family: family, timestamp: Date()))
+            self.emit(.log("↻ Reinicio remoto (cmd 29) enviado a \(self.connectedModel?.displayName ?? "WHOOP") · esperando reinicio…"))
+
+            self.rebootWatchdogWorkItem?.cancel()
+            let wd = DispatchWorkItem { [weak self] in
+                guard let self, self.rebootPendingAt != nil else { return }
+                self.rebootPendingAt = nil
+                self.emit(.log("Reinicio remoto (cmd 29): sin desconexión tras 12 s (algunos firmwares 4.0 ignoran cmd 29 por BLE)"))
+            }
+            self.rebootWatchdogWorkItem = wd
+            self.bleQueue.asyncAfter(deadline: .now() + 12.0, execute: wd)
         }
     }
 
@@ -1650,12 +1919,31 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
 
     private func sendInitialBondOrHello() {
         guard commandCharacteristic != nil, !bondProbeSent, !connectHandshakeDone else { return }
-        bondProbeSent = true
         switch activeFamily {
         case .whoop4:
+            bondProbeSent = true
             let bondProbe = WhoopCommand.getBatteryLevel.frame(seq: nextSeq(), payload: [0x00])
             enqueueWrite(bondProbe, withResponse: true, label: "WHOOP 4.0 Bond Probe")
         case .whoop5:
+            let periphId = peripheral?.identifier.uuidString ?? lastKnownStrapUUID
+            let suppressed = HelloSuppressionStore.suppressed(periphId)
+            if !shouldSendClientHello(suppressedForDevice: suppressed, userInitiated: isUserInitiatedConnect) {
+                bondProbeSent = true
+                helloOutstanding = false
+                helloSentAtEpoch = nil
+                setConnectionState(.ready)
+                var sDiff = BleStateDiff()
+                sDiff.encryptedBondVerified = false
+                sDiff.helloSuppressedForStrap = true
+                sDiff.updatePairingGuideHint = true
+                sDiff.pairingGuideHint = "WHOOP 5/MG en modo FC en directo: CLIENT_HELLO pausado para evitar desconexiones continuas. Pon la pulsera en modo emparejamiento y pulsa Conectar para reintentar."
+                pushDiff(sDiff)
+                emit(.log("WHOOP 5/MG: CLIENT_HELLO silenciado (FC estándar 0x2A37 activa sin caídas)"))
+                return
+            }
+            bondProbeSent = true
+            helloOutstanding = true
+            helloSentAtEpoch = Date().timeIntervalSince1970
             enqueueWrite(DeviceFamily.whoop5ClientHello, withResponse: true, label: "WHOOP 5 CLIENT_HELLO")
         }
     }
@@ -2039,8 +2327,81 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         let nowTs = Date().timeIntervalSince1970
         lastBackfillAt = nowTs
         UserDefaults.standard.set(nowTs, forKey: Self.lastBackfillAtKey)
+        if currentOffloadReceivedRecords, let syncKey = LastSyncAttribution.prefKey(peripheralId: lastKnownStrapUUID) {
+            UserDefaults.standard.set(nowTs, forKey: syncKey)
+            let resolved = LastSyncAttribution.resolve(perDevice: nowTs, legacyGlobal: nowTs, pairedCount: 1)
+            if let resolved {
+                var syncDiff = BleStateDiff()
+                syncDiff.updateLastSyncAttribution = true
+                syncDiff.lastSyncAttributionText = Self.formatSyncAttributionOnQueue(epoch: resolved)
+                syncDiff.stuckStrapDetected = false
+                pushDiff(syncDiff)
+            }
+        }
+        evaluatePendingSyncAndStuckOnQueue(site: PendingSyncDiagnostic.sitePostOffload, persistedRows: currentOffloadReceivedRecords)
         armRealtimeHrIfIdle()
         emit(.historicalComplete)
+    }
+
+    private static func formatSyncAttributionOnQueue(epoch: Double) -> String {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "es_ES")
+        fmt.dateFormat = "d MMM · HH:mm"
+        return "Último sync: \(fmt.string(from: Date(timeIntervalSince1970: epoch)))"
+    }
+
+    private func evaluatePendingSyncAndStuckOnQueue(site: String, persistedRows: Bool?) {
+        let now = Date().timeIntervalSince1970
+        let futureDated = (strapClockDriftSeconds.map { $0 < -48 * 3600 } ?? false)
+        let thresholdSec = 300
+        let gap: Int?
+        if let newest = sessionNewestUnix, let frontier = lastSyncedChunkUnixValue {
+            gap = newest - frontier
+        } else {
+            gap = nil
+        }
+        let pendingNow: Bool
+        if futureDated || persistedRows == false {
+            pendingNow = false
+        } else if let gap {
+            pendingNow = gap > thresholdSec
+        } else {
+            pendingNow = (lastKnownBacklogPages ?? 0) > 64
+        }
+        let stuckByFrontier = stuckStrapDetector.observe(
+            strapNewestTs: sessionNewestUnix,
+            ourFrontierTs: lastSyncedChunkUnixValue,
+            now: now
+        )
+        let stuckByEmptyStreak = (emptySyncStreak >= 3) && ((lastKnownBacklogPages ?? 0) > 64)
+        let isStuck = stuckByFrontier || stuckByEmptyStreak
+
+        var diff = BleStateDiff()
+        var needsPush = false
+        if lastPendingSyncFlag != pendingNow {
+            lastPendingSyncFlag = pendingNow
+            let diagLine = PendingSyncDiagnostic.line(
+                pending: pendingNow,
+                site: site,
+                newestUnix: sessionNewestUnix,
+                frontierUnix: lastSyncedChunkUnixValue,
+                futureDated: futureDated,
+                persistedRows: persistedRows,
+                thresholdSec: thresholdSec
+            )
+            diff.updatePendingSyncDiagnostic = true
+            diff.pendingSyncDiagnosticText = diagLine
+            needsPush = true
+            emit(.log(diagLine))
+        }
+        diff.stuckStrapDetected = isStuck
+        needsPush = true
+        if isStuck {
+            emit(.log("⚠️ Pulsera WHOOP posiblemente atascada (sin avance tras múltiples descargas · prueba «Reiniciar WHOOP» en Ajustes)"))
+        }
+        if needsPush {
+            pushDiff(diff)
+        }
     }
 
     private func setOffloadingHistory(_ active: Bool) {
@@ -2121,6 +2482,10 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         autoContinueWorkItem = nil
         liveHrStaleWorkItem?.cancel()
         liveHrStaleWorkItem = nil
+        extendedBatteryTimeoutWorkItem?.cancel()
+        extendedBatteryTimeoutWorkItem = nil
+        rebootWatchdogWorkItem?.cancel()
+        rebootWatchdogWorkItem = nil
         periodicBackfillTimer?.cancel()
         periodicBackfillTimer = nil
     }
@@ -2142,6 +2507,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         bondProbeSent = false
         bondRetryCount = 0
         connectHandshakeDone = false
+        gattTreeLoggedThisLink = false
         gotClockReplyThisLink = false
         gotDataRangeReplyThisLink = false
         autoOffloadDispatchedThisLink = false
@@ -2357,6 +2723,36 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
            let opticalBatch = Whoop4RawOptical.decode(raw) {
             emit(.rawOptical(batch: opticalBatch, timestamp: Date()))
             return
+        }
+
+        // Orphaned raw-IMU fail-safe (matches upstream #2846 / commit 5fabbed):
+        // If raw realtime IMU packets (type 43 or 51) keep arriving while no VBT/optical session is active
+        // (e.g. after an app crash mid-set), automatically send STOP_RAW_DATA + TOGGLE_IMU_MODE off with a
+        // 30s cooldown to protect strap battery — while strictly exempting live WHOOP MG R17 ECG frames!
+        if !isOffloadingHistory && !liveImuStreamingEnabled && !liveOpticalStreamingEnabled {
+            let nowWall = Date().timeIntervalSince1970
+            let pktType: UInt8?
+            switch activeFamily {
+            case .whoop5: pktType = raw.count > 8 ? raw[8] : nil
+            case .whoop4: pktType = raw.count > 4 ? raw[4] : nil
+            }
+            if let pktType, (pktType == 43 || pktType == 51),
+               nowWall - lastLiveImuStoppedAt >= 3.0,
+               nowWall - lastUnexpectedImuStopAt >= 30.0,
+               (activeFamily != .whoop5 || Whoop5Ecg.r17FromFrame(raw) == nil) {
+                lastUnexpectedImuStopAt = nowWall
+                switch activeFamily {
+                case .whoop5:
+                    sendCommandOnQueue(.stopRawData, payload: [0x01], withResponse: true)
+                    sendCommandOnQueue(.toggleIMUMode, payload: [0x01, 0x00], withResponse: true)
+                case .whoop4:
+                    sendCommandOnQueue(.sendR10R11Realtime, payload: [0x00], withResponse: true)
+                    sendCommandOnQueue(.toggleIMUMode, payload: [0x00], withResponse: true)
+                    sendCommandOnQueue(.stopRawData, payload: [0x00], withResponse: true)
+                }
+                emit(.log("⚠️ Fail-safe IMU: detenido flujo crudo huérfano (tipo \(pktType)) para ahorrar batería"))
+                return
+            }
         }
 
         let nowUnix = Int(Date().timeIntervalSince1970)
@@ -2639,8 +3035,17 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 triggerGatedHistoricalOffloadIfReady()
             }
             if let fw = parsed.parsed["fw_harvard"]?.stringValue ?? parsed.parsed["fw_version"]?.stringValue {
+                if let fwKey = FirmwareAttribution.prefKey(peripheralId: lastKnownStrapUUID) {
+                    UserDefaults.standard.set(fw, forKey: fwKey)
+                }
+                let resolvedFw = FirmwareAttribution.resolve(
+                    live: fw,
+                    perDevice: nil,
+                    legacyGlobal: nil,
+                    pairedCount: 1
+                ) ?? fw
                 diff.updateFirmwareVersion = true
-                diff.firmwareVersion = fw
+                diff.firmwareVersion = resolvedFw
                 hasDiff = true
             }
             let cmdOff = (activeFamily == .whoop5) ? 10 : 6
@@ -2659,6 +3064,59 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 hasDiff = true
                 emit(.bodyLocation(locReading))
                 emit(.log("Ubicación WHOOP (cmd 84): \(locReading.spanishLabel)\(locReading.confidenceRaw.map { " (conf \($0))" } ?? "")"))
+            } else if raw.count > cmdOff, raw[cmdOff] == WhoopCommand.getAlarmTime.rawValue {
+                let outcome = WhoopAlarmReadback.decode(frame: raw, family: activeFamily)
+                diff.updateVerifiedAlarm = true
+                switch outcome {
+                case .armed(let ep):
+                    let hhmm = WhoopAlarmReadback.formatLocalTime(epoch: ep)
+                    let matches = WhoopAlarmReadback.matchesTarget(readbackEpoch: ep, targetEpoch: lastArmedAlarmTargetEpoch)
+                    diff.verifiedAlarmEpochSec = Int(ep)
+                    diff.alarmReadbackStatusText = matches
+                        ? "✓ Alarma verificada en pulsera (\(hhmm))"
+                        : "Alarma en pulsera: \(hhmm) (hora distinta)"
+                    emit(.log(matches ? "✓ Alarma verificada en firmware WHOOP (\(hhmm))" : "⚠️ Alarma en firmware WHOOP lee \(hhmm)"))
+                case .cleared:
+                    diff.verifiedAlarmEpochSec = nil
+                    diff.alarmReadbackStatusText = "Sin alarma armada en pulsera"
+                    emit(.log("Lectura alarma WHOOP (cmd 67): ninguna alarma guardada"))
+                case .unparsed(let hex):
+                    diff.verifiedAlarmEpochSec = nil
+                    diff.alarmReadbackStatusText = hex.isEmpty ? "Respuesta alarma vacía (cmd 67)" : "Respuesta alarma cruda: \(hex.prefix(24))"
+                    emit(.log("Lectura alarma WHOOP (cmd 67): formato no estándar (\(hex.prefix(32)))"))
+                }
+                hasDiff = true
+                emit(.alarmReadback(outcome, targetEpochSec: lastArmedAlarmTargetEpoch, timestamp: Date()))
+            } else if raw.count > cmdOff, raw[cmdOff] == WhoopCommand.getExtendedBatteryInfo.rawValue {
+                extendedBatteryTimeoutWorkItem?.cancel()
+                extendedBatteryTimeoutWorkItem = nil
+                let prevHex = UserDefaults.standard.string(forKey: Self.extendedBatteryPrevPayloadKey)
+                let isW5 = (activeFamily == .whoop5)
+                let (reportText, payHex) = ExtendedBatteryProbe.format(
+                    frame: raw,
+                    cmdOff: cmdOff,
+                    isWhoop5: isW5,
+                    prevPayloadHex: prevHex
+                )
+                if let payHex {
+                    UserDefaults.standard.set(payHex, forKey: Self.extendedBatteryPrevPayloadKey)
+                }
+                let payStart = cmdOff + 1
+                let payEnd = raw.count - 4
+                var voltageV: Double? = nil
+                if !isW5, payEnd - payStart >= 9 {
+                    let mv = Int(raw[payStart + 7]) | (Int(raw[payStart + 8]) << 8)
+                    if (2500...5000).contains(mv) {
+                        voltageV = Double(mv) / 1000.0
+                    }
+                }
+                diff.updateExtendedBattery = true
+                diff.extendedBatteryVoltageV = voltageV
+                diff.extendedBatteryReport = reportText
+                hasDiff = true
+                emit(.extendedBattery(voltageV: voltageV, report: reportText, timestamp: Date()))
+                let voltTag = voltageV.map { String(format: "%.2f V", locale: Locale(identifier: "es_ES"), $0) } ?? "sin voltaje"
+                emit(.log("✓ Batería extendida WHOOP (cmd 98): \(voltTag)"))
             } else if raw.count > cmdOff, raw[cmdOff] == WhoopCommand.setAdvertisingNameHarvard.rawValue {
                 emit(.log("✓ Nombre BLE aceptado por WHOOP 4.0 · reconectando tras reinicio"))
             }
@@ -2705,6 +3163,9 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                     hasDiff = true
                 }
                 gotDataRangeReplyThisLink = true
+                if !autoContinuePending {
+                    evaluatePendingSyncAndStuckOnQueue(site: PendingSyncDiagnostic.siteConnect, persistedRows: nil)
+                }
                 if autoContinuePending {
                     autoContinueWorkItem?.cancel()
                     autoContinueWorkItem = nil
@@ -2977,13 +3438,27 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
 
         self.peripheral = peripheral
         peripheral.delegate = self
+        // Each link must re-prove its encrypted bond via confirmed-write ack (`Whoop4BondAck` / `ClientHelloOutcome`),
+        // while preserving `didBond` across radio-off re-entry with no disconnect callback in between!
+        encryptedBond = false
+        helloOutstanding = false
+        helloSentAtEpoch = nil
         bondProbeSent = false
         bondRetryCount = 0
         connectHandshakeDone = false
+        gattTreeLoggedThisLink = false
         linkUpSince = Date().timeIntervalSince1970
+        if rebootPendingAt != nil {
+            rebootPendingAt = nil
+            rebootWatchdogWorkItem?.cancel()
+            rebootWatchdogWorkItem = nil
+            emit(.log("✓ WHOOP reconectada correctamente tras reinicio remoto"))
+        }
         setConnectionState(.discovering)
 
         var diff = BleStateDiff()
+        diff.encryptedBondVerified = false
+        diff.helloSuppressedForStrap = HelloSuppressionStore.suppressed(idStr)
         diff.updateLastKnownStrapUUID = true
         diff.lastKnownStrapUUID = idStr
         diff.updateStrapName = true
@@ -3083,11 +3558,38 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
 
         let isTimeoutOrReset = WhoopConnectionDiagnostics.isTimeoutOrPairingError(error)
         let isPeerReset = WhoopConnectionDiagnostics.isPeerRemovedPairingError(error)
-        let trippedBondLoop = isPeerReset || postBondLoop.connectionEnded(
+        let wasHelloUnacked = helloOutstanding
+        let helloElapsedMs = helloSentAtEpoch.map { max(0, Int(((now - $0) * 1000.0).rounded())) } ?? 0
+        var trippedHelloSuppression = false
+        if countsAsBondRefusal(
+            isAuthRefusalStatus: isPeerReset,
+            helloUnacked: wasHelloUnacked,
+            alreadyBonded: didBond,
+            family: activeFamily
+        ) {
+            if wasHelloUnacked {
+                emit(.log(ClientHelloOutcome.line(isHelloChar: false, charUuid: nil, elapsedMs: helloElapsedMs, status: nil)))
+            }
+            consecutiveHelloRefusals += 1
+            let threshold = giveUpThresholdFor(authRefusal: isPeerReset, pauseThreshold: 5)
+            if consecutiveHelloRefusals >= threshold && giveUpSuppressesHello(authRefusal: isPeerReset) {
+                HelloSuppressionStore.setSuppressed(peripheral.identifier.uuidString, true)
+                trippedHelloSuppression = true
+            }
+        }
+
+        if rebootPendingAt != nil {
+            rebootPendingAt = nil
+            rebootWatchdogWorkItem?.cancel()
+            rebootWatchdogWorkItem = nil
+            emit(.log("✓ Pulsera WHOOP reiniciada (enlace cerrado tras cmd 29) · esperando reconexión…"))
+        }
+
+        let trippedBondLoop = isPeerReset || (!trippedHelloSuppression && postBondLoop.connectionEnded(
             wasBonded: bondedAt != nil,
             secondsSinceBond: sinceBond,
             isTimeoutOrPairingReset: involuntaryDrop && isTimeoutOrReset
-        )
+        ))
 
         if involuntaryDrop && !systemIsReconnecting {
             if let up = upSeconds, up < 18.0 {
@@ -3100,6 +3602,12 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             lastOffloadInterruptedByDisconnect = true
         }
 
+        didBond = false
+        encryptedBond = false
+        helloOutstanding = false
+        helloSentAtEpoch = nil
+        isUserInitiatedConnect = false
+
         let shouldPersistReconnect = autoReconnectEnabled && !userRequestedDisconnect && central.state == .poweredOn && !trippedBondLoop
         resetTransientLinkState(clearPeripheral: !shouldPersistReconnect)
 
@@ -3108,8 +3616,14 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         let reasonSummary = "\(errDesc) (enlace \(upStr)\(chunkSuffix))"
 
         var statusDiff = BleStateDiff()
+        statusDiff.encryptedBondVerified = false
         statusDiff.updateLastDisconnectReason = true
         statusDiff.lastDisconnectReasonText = reasonSummary
+        if trippedHelloSuppression {
+            statusDiff.helloSuppressedForStrap = true
+            statusDiff.updatePairingGuideHint = true
+            statusDiff.pairingGuideHint = "WHOOP 5/MG no respondió a CLIENT_HELLO (\(consecutiveHelloRefusals) intentos): handshake silenciado para mantener FC en directo estable."
+        }
         if trippedBondLoop {
             rapidReconnectPaused = true
             statusDiff.rapidReconnectPaused = true
@@ -3195,6 +3709,16 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             }
         }
 
+        if commandCharacteristic != nil, !gattTreeLoggedThisLink, let svcs = peripheral.services {
+            gattTreeLoggedThisLink = true
+            let summary = svcs.map { svc in
+                (svc.uuid.uuidString, (svc.characteristics ?? []).map { ($0.uuid.uuidString, $0.properties.rawValue) })
+            }
+            if let header = GattCapability.treeLines(summary).first {
+                emit(.log("GATT \(activeFamily == .whoop5 ? "WHOOP 5/MG" : "WHOOP 4.0"): \(header)"))
+            }
+        }
+
         if commandCharacteristic != nil, !bondProbeSent, !connectHandshakeDone {
             sendInitialBondOrHello()
         }
@@ -3205,7 +3729,16 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         didWriteValueFor characteristic: CBCharacteristic,
         error: Error?
     ) {
+        let cmdUUID = CBUUID(string: activeFamily.commandCharacteristicUUIDString)
+        let isCmdChar = (characteristic.uuid == cmdUUID)
+
         if let errText = error?.localizedDescription {
+            if activeFamily == .whoop5 && helloOutstanding {
+                let elapsed = helloSentAtEpoch.map { max(0, Int(((Date().timeIntervalSince1970 - $0) * 1000.0).rounded())) } ?? 0
+                emit(.log(ClientHelloOutcome.line(isHelloChar: isCmdChar, charUuid: characteristic.uuid.uuidString, elapsedMs: elapsed, status: errText)))
+                helloOutstanding = false
+                helloSentAtEpoch = nil
+            }
             emit(.log("Write error en \(characteristic.uuid.uuidString): \(errText)"))
             completeInFlightWrite()
             // If initial bond/hello write failed transiently (e.g. lock-screen encryption pause), retry once cleanly!
@@ -3223,12 +3756,90 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             return
         }
 
-        if characteristic.uuid == CBUUID(string: activeFamily.commandCharacteristicUUIDString) {
-            if !connectHandshakeDone {
-                completeInFlightWrite()
+        if isCmdChar {
+            completeInFlightWrite()
+        }
+
+        let samePeripheral = (lastBondedPeripheralUUID == peripheral.identifier)
+        switch activeFamily {
+        case .whoop4:
+            guard isCmdChar else { return }
+            switch Whoop4BondAck.classify(
+                didBond: didBond,
+                encryptedBond: encryptedBond,
+                samePeripheralAsBond: samePeripheral
+            ) {
+            case .firstBond:
+                didBond = true
+                encryptedBond = true
+                lastBondedPeripheralUUID = peripheral.identifier
+                consecutiveHelloRefusals = 0
+                isUserInitiatedConnect = false
+                var bDiff = BleStateDiff()
+                bDiff.encryptedBondVerified = true
+                pushDiff(bDiff)
                 runPostBondHandshake()
-            } else {
-                completeInFlightWrite()
+            case .reprove:
+                // CoreBluetooth re-entered didConnect without a disconnect (e.g. radio power cycle):
+                // restore verified encrypted bond without resetting the bond-loop stopwatch!
+                encryptedBond = true
+                lastBondedPeripheralUUID = peripheral.identifier
+                var bDiff = BleStateDiff()
+                bDiff.encryptedBondVerified = true
+                pushDiff(bDiff)
+                emit(.log("✓ Enlace cifrado WHOOP 4.0 re-verificado tras reconexión"))
+                if !connectHandshakeDone {
+                    runPostBondHandshake()
+                }
+            case .alreadyProven:
+                if !connectHandshakeDone {
+                    runPostBondHandshake()
+                }
+            }
+        case .whoop5:
+            let wasHelloOutstanding = helloOutstanding
+            let helloElapsedMs = helloSentAtEpoch.map { max(0, Int(((Date().timeIntervalSince1970 - $0) * 1000.0).rounded())) }
+            if isCmdChar && wasHelloOutstanding {
+                helloOutstanding = false
+                helloSentAtEpoch = nil
+            } else if !wasHelloOutstanding && !didBond {
+                emit(.log(ClientHelloOutcome.declinedLine(charUuid: characteristic.uuid.uuidString, status: nil)))
+            }
+            switch ClientHelloOutcome.classify(
+                isHelloChar: isCmdChar,
+                helloOutstanding: wasHelloOutstanding,
+                alreadyBonded: didBond,
+                encryptedBond: encryptedBond,
+                samePeripheralAsBond: samePeripheral,
+                isWhoop5: true
+            ) {
+            case .firstBond:
+                didBond = true
+                encryptedBond = true
+                lastBondedPeripheralUUID = peripheral.identifier
+                consecutiveHelloRefusals = 0
+                isUserInitiatedConnect = false
+                HelloSuppressionStore.setSuppressed(peripheral.identifier.uuidString, false)
+                var bDiff = BleStateDiff()
+                bDiff.encryptedBondVerified = true
+                bDiff.helloSuppressedForStrap = false
+                pushDiff(bDiff)
+                if let ms = helloElapsedMs, let warn = ClientHelloOutcome.unverifiedBondTimingLine(elapsedMs: ms) {
+                    emit(.log(warn))
+                }
+                runPostBondHandshake()
+            case .reprove:
+                encryptedBond = true
+                lastBondedPeripheralUUID = peripheral.identifier
+                var bDiff = BleStateDiff()
+                bDiff.encryptedBondVerified = true
+                pushDiff(bDiff)
+                emit(.log("✓ Enlace cifrado WHOOP 5/MG re-verificado tras reconexión"))
+                if !connectHandshakeDone {
+                    runPostBondHandshake()
+                }
+            case .alreadyProven, .notAnAck:
+                break
             }
         }
     }

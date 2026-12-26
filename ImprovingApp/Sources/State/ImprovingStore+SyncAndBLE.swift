@@ -1864,6 +1864,58 @@ extension ImprovingStore {
         persistState()
     }
 
+    func setPhoneBleHrBroadcaster(_ enabled: Bool) {
+        phoneBleHrBroadcasterEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: WhoopHrBroadcaster.defaultsKey)
+        if enabled {
+            phoneHrBroadcaster.onLog = { [weak self] line in
+                self?.appendBleLog(line)
+            }
+            phoneHrBroadcaster.start()
+            if let liveHr = liveBleTelemetry.liveHrBpm ?? helioTelemetry.liveHrBpm {
+                phoneHrBroadcaster.update(heartRate: liveHr)
+            }
+        } else {
+            phoneHrBroadcaster.stop()
+            liveBleTelemetry.phoneHrBroadcasterAdvertising = false
+            liveBleTelemetry.phoneHrBroadcasterSubscribers = 0
+            liveBleTelemetry.phoneHrBroadcasterStatusNote = nil
+        }
+    }
+
+    func verifyWhoopStrapAlarm() {
+        guard whoopConnected else {
+            appendBleLog("Conecta tu WHOOP antes de verificar la alarma en firmware")
+            return
+        }
+        whoopBleReader.verifyStrapAlarm()
+    }
+
+    func testWhoopStrapAlarmNow() {
+        guard whoopConnected else {
+            appendBleLog("Conecta tu WHOOP antes de probar el motor de alarma")
+            return
+        }
+        whoopBleReader.runStrapAlarmNow()
+    }
+
+    func probeWhoopExtendedBattery() {
+        guard whoopConnected else {
+            appendBleLog("Conecta tu WHOOP antes de consultar batería extendida")
+            return
+        }
+        whoopBleReader.probeExtendedBatteryAndPack()
+    }
+
+    func rebootConnectedWhoopStrap() {
+        guard whoopConnected else {
+            appendBleLog("Conecta tu WHOOP antes de solicitar un reinicio remoto")
+            return
+        }
+        whoopBleReader.rebootStrap()
+        presentSyncBanner(.notice("Reiniciando WHOOP (cmd 29)…"), autoDismissAfter: 3.0)
+    }
+
     func setWhoopFirmwareAlarmSync(_ enabled: Bool) {
         if !enabled && whoopFirmwareAlarmSyncEnabled { whoopAlarmDisarmPending = true }
         whoopFirmwareAlarmSyncEnabled = enabled
@@ -2132,6 +2184,9 @@ extension ImprovingStore {
                 guard let self else { return }
                 // Authoritative sanitized live HR from WhoopBLEReader (RR cross-checked, spike-filtered, 20s stale expiry)
                 self.whoopLiveHrBpm = hr
+                if self.phoneBleHrBroadcasterEnabled, let hr {
+                    self.phoneHrBroadcaster.update(heartRate: hr)
+                }
             }
             .store(in: &cancellables)
 
@@ -2315,6 +2370,85 @@ extension ImprovingStore {
                 }
             }
             .store(in: &cancellables)
+
+        whoopBleReader.$encryptedBondVerified
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] ok in self?.liveBleTelemetry.encryptedBondVerified = ok }
+            .store(in: &cancellables)
+
+        whoopBleReader.$helloSuppressedForStrap
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] sup in self?.liveBleTelemetry.helloSuppressedForStrap = sup }
+            .store(in: &cancellables)
+
+        whoopBleReader.$stuckStrapDetected
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] stuck in self?.liveBleTelemetry.stuckStrapDetected = stuck }
+            .store(in: &cancellables)
+
+        whoopBleReader.$lastSyncAttributionText
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] txt in self?.liveBleTelemetry.lastSyncAttributionText = txt }
+            .store(in: &cancellables)
+
+        whoopBleReader.$pendingSyncDiagnosticText
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] txt in self?.liveBleTelemetry.pendingSyncDiagnosticText = txt }
+            .store(in: &cancellables)
+
+        whoopBleReader.$verifiedAlarmEpochSec
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] ep in self?.liveBleTelemetry.verifiedAlarmEpochSec = ep }
+            .store(in: &cancellables)
+
+        whoopBleReader.$alarmReadbackStatusText
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] txt in self?.liveBleTelemetry.alarmReadbackStatusText = txt }
+            .store(in: &cancellables)
+
+        whoopBleReader.$extendedBatteryVoltageV
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] v in self?.liveBleTelemetry.extendedBatteryVoltageV = v }
+            .store(in: &cancellables)
+
+        whoopBleReader.$extendedBatteryReport
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] rep in self?.liveBleTelemetry.extendedBatteryReport = rep }
+            .store(in: &cancellables)
+
+        phoneHrBroadcaster.$isAdvertising
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] adv in self?.liveBleTelemetry.phoneHrBroadcasterAdvertising = adv }
+            .store(in: &cancellables)
+
+        phoneHrBroadcaster.$subscriberCount
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] cnt in self?.liveBleTelemetry.phoneHrBroadcasterSubscribers = cnt }
+            .store(in: &cancellables)
+
+        phoneHrBroadcaster.$statusNote
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] note in self?.liveBleTelemetry.phoneHrBroadcasterStatusNote = note }
+            .store(in: &cancellables)
+
+        if customPersistenceURL == nil && phoneBleHrBroadcasterEnabled {
+            phoneHrBroadcaster.onLog = { [weak self] line in
+                self?.appendBleLog(line)
+            }
+            phoneHrBroadcaster.start()
+        }
 
         let reader = whoopBleReader
         bleStreamTask = Task { [weak self] in
@@ -3008,6 +3142,9 @@ extension ImprovingStore {
                 }
 
                 if !whoopActivelyWorn {
+                    if self.phoneBleHrBroadcasterEnabled {
+                        self.phoneHrBroadcaster.update(heartRate: bpm)
+                    }
                     if self.liveStrengthSession.isSessionActive {
                         self.liveStrengthSession.ingestExternalLiveHr(bpm)
                     }
