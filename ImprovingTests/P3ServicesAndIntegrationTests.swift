@@ -7489,4 +7489,156 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         )
         XCTAssertGreaterThan(femaleStrain.strain21, maleStrain.strain21)
     }
+
+    func testV1142WhoopSleepStagerV2PsgHighRes30sAndLegacyFallback() throws {
+        // 1. RSA spectral peakedness: regular 0.25 Hz (15 brpm) sinusoid MUST score strictly higher than irregular jitter
+        var regularBeats: [(Double, Double)] = []
+        var irregularBeats: [(Double, Double)] = []
+        var t = 0.0
+        for i in 0..<180 {
+            let regRr = 1000.0 + 45.0 * sin(2.0 * Double.pi * 0.25 * t)
+            regularBeats.append((t, regRr))
+            let irrRr = 920.0 + 35.0 * sin(2.0 * Double.pi * 0.17 * t) + 45.0 * cos(2.0 * Double.pi * 0.37 * t) + Double((i * 37) % 53 - 26)
+            irregularBeats.append((t, irrRr))
+            t += 1.0
+        }
+        let regPeaked = try XCTUnwrap(WhoopSleepStagerV2.computeRsaRegularity(regularBeats))
+        let irrPeaked = try XCTUnwrap(WhoopSleepStagerV2.computeRsaRegularity(irregularBeats))
+        XCTAssertGreaterThan(regPeaked, irrPeaked, "Regular sinusoidal breathing must have higher RSA spectral peakedness than irregular REM-like breathing")
+
+        // 2. Build a realistic 7-hour synthetic WHOOP 4.0 night (23:00 -> 06:00 UTC) and ingest via `ingestStreamsIntoCache`:
+        //    - 23:00..23:10: light restlessness / wake onset
+        //    - 23:10..00:45: ultra-flat low HR (48 bpm), very low jerk, regular 0.25 Hz RSA -> Deep sleep
+        //    - 00:45..02:00: calm core sleep (52 bpm)
+        //    - 02:00..02:10: brief genuine wake burst (high jerk + elevated HR) -> WASO
+        //    - 02:10..04:00: core + moderate sleep
+        //    - 04:00..05:30: elevated variable HR (57..66 bpm), motionless wrist, irregular RSA -> REM sleep
+        //    - 05:30..06:00: light morning core sleep
+        let tz = TimeZone(secondsFromGMT: 0)!
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+        let startEp: Int64 = 1_766_703_600 // 2025-12-25 23:00:00 UTC
+        let endEp: Int64 = startEp + 7 * 3600 // 2025-12-26 06:00:00 UTC
+        let wakeIso = "2025-12-26"
+
+        var hrSamples: [HRSample] = []
+        var rrSamples: [RRInterval] = []
+        var gravSamples: [GravitySample] = []
+        hrSamples.reserveCapacity(7 * 3600)
+        rrSamples.reserveCapacity(7 * 3600)
+        gravSamples.reserveCapacity(7 * 3600)
+
+        for secOff in 0..<(7 * 3600) {
+            let ts = Int(startEp) + secOff
+            let minOff = Double(secOff) / 60.0
+            let bpm: Int
+            let jerkAmp: Double
+            let rrMs: Int
+            if minOff < 10 {
+                // Onset restless
+                bpm = 64 + Int(4.0 * sin(Double(secOff) * 0.2))
+                jerkAmp = (secOff % 4 == 0) ? 0.14 : 0.002
+                rrMs = 930
+            } else if minOff < 105 {
+                // Deep SWS: flat 48 bpm, quiescent wrist, crisp 0.25 Hz RSA
+                bpm = 48 + ((secOff % 90 == 0) ? 1 : 0)
+                jerkAmp = 0.0008
+                rrMs = Int((1250.0 + 48.0 * sin(2.0 * Double.pi * 0.25 * Double(secOff))).rounded())
+            } else if minOff < 180 {
+                // Core
+                bpm = 52 + Int(2.0 * sin(Double(secOff) * 0.04))
+                jerkAmp = 0.0012
+                rrMs = Int((1150.0 + 25.0 * sin(2.0 * Double.pi * 0.22 * Double(secOff))).rounded())
+            } else if minOff < 190 {
+                // Brief mid-night wake burst (must transition wake -> light, NEVER wake -> deep/rem!)
+                bpm = 72 + Int(5.0 * sin(Double(secOff) * 0.3))
+                jerkAmp = (secOff % 3 == 0) ? 0.18 : 0.015
+                rrMs = 830
+            } else if minOff < 300 {
+                // Core
+                bpm = 53 + Int(2.5 * sin(Double(secOff) * 0.05))
+                jerkAmp = 0.0011
+                rrMs = Int((1130.0 + 22.0 * sin(2.0 * Double.pi * 0.24 * Double(secOff))).rounded())
+            } else if minOff < 390 {
+                // REM: variable elevated HR, motionless wrist, irregular RSA
+                bpm = 59 + Int(6.0 * sin(Double(secOff) * 0.09) + 3.0 * cos(Double(secOff) * 0.23))
+                jerkAmp = 0.0009
+                rrMs = Int((1010.0 + 30.0 * sin(2.0 * Double.pi * 0.16 * Double(secOff)) + 35.0 * cos(2.0 * Double.pi * 0.36 * Double(secOff))).rounded())
+            } else {
+                // Pre-wake Core
+                bpm = 54 + Int(2.0 * sin(Double(secOff) * 0.05))
+                jerkAmp = 0.0014
+                rrMs = 1110
+            }
+            hrSamples.append(HRSample(ts: ts, bpm: bpm))
+            rrSamples.append(RRInterval(ts: ts, rrMs: rrMs, srcChannel: .whoop4Historical))
+            let sign = (secOff % 2 == 0) ? 1.0 : -1.0
+            gravSamples.append(GravitySample(ts: ts, x: 0.0 + sign * jerkAmp, y: 0.0, z: 1.0))
+        }
+
+        let streams = Streams(hr: hrSamples, rr: rrSamples, gravity: gravSamples)
+        var cache: [String: WhoopBleDailySensorCache] = [:]
+        _ = DualSensorFusionEngine.ingestStreamsIntoCache(
+            streams,
+            family: .whoop4,
+            cache: &cache,
+            isHistoricalOffload: true,
+            calendar: cal,
+            nowEpoch: endEp + 7200
+        )
+
+        // Verify 30-second nocturnal epochs were captured on both evening & wake dates
+        let padded = DualSensorFusionEngine.overnightSleepEpochs30s(
+            forWakeDateIso: wakeIso,
+            cache: cache,
+            startEp: startEp,
+            endEp: endEp,
+            calendar: cal
+        )
+        XCTAssertGreaterThanOrEqual(padded.count, 750, "7-hour historical WHOOP offload must populate ~840 30-second nocturnal epochs")
+
+        let highRes = try XCTUnwrap(WhoopSleepStagerV2.stageHighRes30s(
+            paddedEpochs: padded,
+            startEp: startEp,
+            endEp: endEp,
+            wakeDateIso: wakeIso
+        ))
+        XCTAssertTrue(highRes.usedHighRes30s)
+        XCTAssertGreaterThan(highRes.deepMinutes, 30, "Flat low-HR 1st-half SWS block must be classified as Deep")
+        XCTAssertGreaterThan(highRes.remMinutes, 30, "Variable HR irregular-RSA 2nd-half block must be classified as REM")
+        XCTAssertGreaterThan(highRes.coreMinutes, 60)
+
+        // Verify PSG forbidden transitions: NEVER awake -> deep or awake -> rem
+        for idx in 1..<highRes.stages.count {
+            let prev = highRes.stages[idx - 1].stage
+            let cur = highRes.stages[idx].stage
+            if prev == .awake {
+                XCTAssertNotEqual(cur, .deep, "PSG rule violation: direct awake -> deep transition must not occur")
+                XCTAssertNotEqual(cur, .rem, "PSG rule violation: direct awake -> rem transition must not occur")
+            }
+        }
+
+        // Verify 60-minute REM-latency guard prevents premature REM in first 45 minutes of sleep
+        let earlyRem = highRes.stages.filter { $0.stage == .rem && $0.startEpochSec < startEp + 45 * 60 }
+        XCTAssertTrue(earlyRem.isEmpty, "REM-latency guard must suppress premature REM in first 45 minutes")
+
+        // 3. Verify `detectStandaloneWhoopSleep` automatically uses 30s high-res epochs & `pruneOldCache` compacts >21d epochs
+        let standalone = try XCTUnwrap(DualSensorFusionEngine.detectStandaloneWhoopSleep(
+            wakeDateIso: wakeIso,
+            cache: cache,
+            restingHrHint: 49.0,
+            daytimeHrRef: 72.0,
+            calendar: cal,
+            nowEpoch: Double(endEp + 7200)
+        ))
+        XCTAssertGreaterThan(standalone.deepMinutes ?? 0, 25)
+        XCTAssertGreaterThan(standalone.remMinutes ?? 0, 25)
+        XCTAssertTrue(standalone.stages.first?.id.hasPrefix("wh4_v2_") == true, "Standalone WHOOP sleep must use high-res 30s SleepStagerV2 when epochs are present")
+
+        // Prune 30 days later: 5-min bins retained (within 90d), 30s epochs pruned (>21d)
+        let thirtyDaysLater = Date(timeIntervalSince1970: TimeInterval(endEp + 30 * 86_400))
+        _ = DualSensorFusionEngine.pruneOldCache(&cache, keepDays: 90, referenceDate: thirtyDaysLater, calendar: cal)
+        XCTAssertNotNil(cache[wakeIso], "5-min bins must survive 90-day retention")
+        XCTAssertNil(cache[wakeIso]?.sleepEpochs30s, "30-second high-res epochs older than 21 days must be pruned to cap storage")
+    }
 }

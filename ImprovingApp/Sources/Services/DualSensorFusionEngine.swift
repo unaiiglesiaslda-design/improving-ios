@@ -301,6 +301,19 @@ enum DualSensorFusionEngine {
             sigQualByKey[info.iso] = dayMap
         }
 
+        // Capture compact 30-second nocturnal epochs strictly on historical offloads for PSG-calibrated
+        // standalone WHOOP sleep staging (`WhoopSleepStagerV2`: 11-min HR flatness, night-relative jerk floor, RSA DFT).
+        let nocturnalEpochsByIso: [String: [WhoopBleSleepEpoch30s]] = isHistoricalOffload
+            ? WhoopSleepStagerV2.extractNocturnalEpochs30s(
+                sortedHr: sortedHr,
+                sortedRR: sortedRR,
+                sortedGrav: sortedGrav,
+                isOffWrist: isOffWristTimestamp,
+                isPlausibleTs: isPlausibleTs,
+                calendar: calendar
+            )
+            : [:]
+
         // Union all affected dates and merge cleanly into persisted `cache`
         var allDates = Set<String>()
         allDates.formUnion(hrByKey.keys)
@@ -310,6 +323,7 @@ enum DualSensorFusionEngine {
         allDates.formUnion(stepsByKey.keys)
         allDates.formUnion(offWristByKey.keys)
         allDates.formUnion(sigQualByKey.keys)
+        allDates.formUnion(nocturnalEpochsByIso.keys)
 
         for iso in allDates {
             var dayCache = cache[iso] ?? WhoopBleDailySensorCache(
@@ -682,7 +696,14 @@ enum DualSensorFusionEngine {
                 }
             }
 
-            if !dayCache.binsByMinute.isEmpty {
+            if let incEpochs = nocturnalEpochsByIso[iso], !incEpochs.isEmpty {
+                dayCache.sleepEpochs30s = WhoopSleepStagerV2.mergeEpochs30s(
+                    existing: dayCache.sleepEpochs30s,
+                    incoming: incEpochs
+                )
+            }
+
+            if !dayCache.binsByMinute.isEmpty || !(dayCache.sleepEpochs30s?.isEmpty ?? true) {
                 cache[iso] = dayCache
                 touchedDates.insert(iso)
             }
@@ -722,6 +743,15 @@ enum DualSensorFusionEngine {
         let staleKeys = cache.keys.filter { $0 < cutoffIso }
         for k in staleKeys {
             cache.removeValue(forKey: k)
+        }
+        // Compact storage: drop 30-second high-res nocturnal epochs older than 21 days while preserving 90d of 5-min bins
+        if let hrCutoffDate = calendar.date(byAdding: .day, value: -min(keepDays, 21), to: calendar.startOfDay(for: referenceDate)) {
+            let hrCutoffIso = AppFormatters.isoDayString(from: hrCutoffDate, calendar: calendar)
+            for k in cache.keys where k < hrCutoffIso {
+                if cache[k]?.sleepEpochs30s != nil {
+                    cache[k]?.sleepEpochs30s = nil
+                }
+            }
         }
         return staleKeys.count
     }
@@ -858,6 +888,31 @@ enum DualSensorFusionEngine {
             bins.append(contentsOf: todayCache.sortedBins.filter { $0.minuteOfDay <= 13 * 60 })
         }
         return bins.sorted { $0.epochSec < $1.epochSec }
+    }
+
+    /// Gathers padded 30-second nocturnal epochs (`[startEp - 330, endEp + 390]`) across previous evening and wake morning
+    /// so `WhoopSleepStagerV2`'s 11-minute HR-flatness window has full edge coverage.
+    static func overnightSleepEpochs30s(
+        forWakeDateIso dateIso: String,
+        cache: [String: WhoopBleDailySensorCache],
+        startEp: Int64,
+        endEp: Int64,
+        calendar: Calendar = .current
+    ) -> [WhoopBleSleepEpoch30s] {
+        let lo = startEp - 330
+        let hi = endEp + 390
+        var epochs: [WhoopBleSleepEpoch30s] = []
+        if let dt = AppFormatters.parseIsoDay(dateIso, calendar: calendar),
+           let prevDt = calendar.date(byAdding: .day, value: -1, to: dt) {
+            let prevIso = AppFormatters.isoDayString(from: prevDt, calendar: calendar)
+            if let prevEps = cache[prevIso]?.sleepEpochs30s {
+                epochs.append(contentsOf: prevEps.filter { $0.epochSec >= lo && $0.epochSec <= hi })
+            }
+        }
+        if let todayEps = cache[dateIso]?.sleepEpochs30s {
+            epochs.append(contentsOf: todayEps.filter { $0.epochSec >= lo && $0.epochSec <= hi })
+        }
+        return epochs.sorted { $0.epochSec < $1.epochSec }
     }
 
     // MARK: - 5. Standalone WHOOP 4.0 Sleep & Daytime Nap Detection (Watch-Off Fallback)
@@ -1019,61 +1074,50 @@ enum DualSensorFusionEngine {
             }
         }
 
-        let awakeMin = max(inBedMin - asleepMin, 0)
-        let effPct = min(100, max(1, Int((Double(asleepMin) / Double(max(inBedMin, 1)) * 100.0).rounded())))
-
-        let binKinds: [SleepStageKind] = classifyWhoopFourStages(
-            sliceBins: sliceBins,
-            isAsleep: { isAsleepCandidate($0) },
+        // PSG-calibrated 4-stage classification (`WhoopSleepStagerV2`):
+        // - Path A: exact 30-second epochs (11-min HR-flatness gate, night-relative jerk floor, 4 Hz RSA DFT,
+        //   forbidden `awake -> deep/rem` transitions, 2-pass 60-min onset-anchored REM guard) when >= 60% covered.
+        // - Path B: PSG-calibrated 5-minute fallback for legacy caches without 30s epochs.
+        let padded30s = overnightSleepEpochs30s(
+            forWakeDateIso: wakeDateIso,
+            cache: cache,
             startEp: startEp,
-            endEp: endEp
+            endEp: endEp,
+            calendar: calendar
         )
-
-        var deepMin = 0
-        var remMin = 0
-        var coreMin = 0
-        for kind in binKinds {
-            switch kind {
-            case .deep: deepMin += 5
-            case .rem: remMin += 5
-            case .core: coreMin += 5
-            case .awake: break
-            }
+        let inWindow30sCount = padded30s.filter { $0.epochSec >= startEp && $0.epochSec < endEp }.count
+        let expected30sCount = max(Int((endEp - startEp) / 30), 1)
+        let staged: WhoopSleepStagerV2.StagedSleepOutput
+        if inWindow30sCount >= 144,
+           Double(inWindow30sCount) / Double(expected30sCount) >= 0.60,
+           let highRes = WhoopSleepStagerV2.stageHighRes30s(
+               paddedEpochs: padded30s,
+               startEp: startEp,
+               endEp: endEp,
+               wakeDateIso: wakeDateIso
+           ) {
+            staged = highRes
+        } else {
+            staged = WhoopSleepStagerV2.stageFiveMinFallback(
+                sliceBins: sliceBins,
+                isAsleep: { isAsleepCandidate($0) },
+                startEp: startEp,
+                endEp: endEp,
+                wakeDateIso: wakeDateIso
+            )
         }
 
-        var stages: [SleepStageBlock] = []
-        var blockKind: SleepStageKind? = nil
-        var blockStart: Int64 = startEp
-        var blockEnd: Int64 = startEp
-        for (offset, b) in sliceBins.enumerated() {
-            let kind = binKinds[offset]
-            if blockKind == kind && b.epochSec <= blockEnd + 300 {
-                blockEnd = b.epochSec + 300
-            } else {
-                if let k = blockKind, blockEnd > blockStart {
-                    stages.append(SleepStageBlock(
-                        id: "wh4_st_\(wakeDateIso)_\(stages.count)",
-                        stage: k,
-                        startEpochSec: blockStart,
-                        endEpochSec: blockEnd
-                    ))
-                }
-                blockKind = kind
-                blockStart = b.epochSec
-                blockEnd = b.epochSec + 300
-            }
-        }
-        if let k = blockKind, blockEnd > blockStart {
-            stages.append(SleepStageBlock(
-                id: "wh4_st_\(wakeDateIso)_\(stages.count)",
-                stage: k,
-                startEpochSec: blockStart,
-                endEpochSec: blockEnd
-            ))
-        }
+        let stages = staged.stages
+        let deepMin = staged.deepMinutes
+        let remMin = staged.remMinutes
+        let coreMin = staged.coreMinutes
+        let stagedAsleepSum = deepMin + remMin + coreMin
+        let finalAsleepMin = stagedAsleepSum >= RealBiometricDaySummary.minimumPrimarySleepMinutes ? stagedAsleepSum : asleepMin
+        let finalAwakeMin = max(inBedMin - finalAsleepMin, 0)
+        let effPct = min(100, max(1, Int((Double(finalAsleepMin) / Double(max(inBedMin, 1)) * 100.0).rounded())))
 
         let awakeBlocks = stages.filter { $0.stage == .awake }.count
-        let continuityPct = max(25, min(100, 100 - awakeBlocks * 7 - Int(Double(awakeMin) * 0.8)))
+        let continuityPct = max(25, min(100, 100 - awakeBlocks * 7 - Int(Double(finalAwakeMin) * 0.8)))
 
         let asleepMeanHr: Double = {
             let src = asleepSlice.isEmpty ? sliceBins : asleepSlice
@@ -1113,9 +1157,9 @@ enum DualSensorFusionEngine {
         return StandaloneWhoopSleepResult(
             startEpochSec: startEp,
             endEpochSec: endEp,
-            asleepMinutes: asleepMin,
+            asleepMinutes: finalAsleepMin,
             inBedMinutes: inBedMin,
-            awakeMinutes: awakeMin,
+            awakeMinutes: finalAwakeMin,
             efficiencyPct: effPct,
             continuityPct: continuityPct,
             hrDipPct: hrDipPct,
@@ -1124,151 +1168,10 @@ enum DualSensorFusionEngine {
             sleepHrvSamples: sleepHrvPts,
             deepMinutes: hasEstimatedStages ? deepMin : nil,
             remMinutes: hasEstimatedStages ? remMin : nil,
-            coreMinutes: coreMin > 0 ? coreMin : asleepMin,
+            coreMinutes: coreMin > 0 ? coreMin : finalAsleepMin,
             recoverySlopeBpmPerHour: slopeRes?.slopeBpmPerHour,
             nadirMinuteOfDay: slopeRes?.nadirMinuteOfDay
         )
-    }
-
-    /// 4-Stage Markov/Viterbi sleep classifier (`Deep`, `REM`, `Core`, `Awake`) for Watch-off WHOOP 4.0 nights
-    /// combining normalized HR, beat-to-beat RMSSD / HF power, RSA stability, wrist stillness (`motionDeltaG`/`dynAccelG`),
-    /// and ultradian 90-minute phase priors (Deep concentrated in 1st half; REM in 2nd half, prohibited in first 45 min).
-    private static func classifyWhoopFourStages(
-        sliceBins: [WhoopBleFiveMinBin],
-        isAsleep: (WhoopBleFiveMinBin) -> Bool,
-        startEp: Int64,
-        endEp: Int64
-    ) -> [SleepStageKind] {
-        guard !sliceBins.isEmpty else { return [] }
-        let asleepMask = sliceBins.map { isAsleep($0) }
-        let asleepBins = sliceBins.enumerated().compactMap { asleepMask[$0.offset] ? $0.element : nil }
-        guard asleepBins.count >= 24 else {
-            return asleepMask.map { $0 ? .core : .awake }
-        }
-
-        let hrs = asleepBins.map(\.avgHrBpm).sorted()
-        let p20Hr = hrs[max(Int(Double(hrs.count - 1) * 0.20), 0)]
-        let p80Hr = hrs[min(Int(Double(hrs.count - 1) * 0.80), hrs.count - 1)]
-        let hrSpan = max(p80Hr - p20Hr, 3.0)
-
-        let rmssds = asleepBins.compactMap(\.rmssdMs)
-        let medRmssd = WhoopPhysiologyEngine.robustMedian(rmssds)
-        let rmssdSpread: Double = {
-            guard let med = medRmssd, rmssds.count >= 6 else { return 12.0 }
-            let mad = WhoopPhysiologyEngine.robustMedian(rmssds.map { abs($0 - med) }) ?? 8.0
-            return max(1.4826 * mad, 8.0)
-        }()
-
-        let spanSec = Double(max(endEp - startEp, 3600))
-        // State indices for Viterbi among asleep bins: 0 = deep, 1 = core, 2 = rem
-        let transition: [[Double]] = [
-            // to:  deep   core   rem
-            /*deep*/ [ 0.72, -0.35, -2.20],
-            /*core*/ [-0.45,  0.55, -0.45],
-            /*rem*/  [-2.00, -0.35,  0.68]
-        ]
-
-        var dp = [[Double]](repeating: [-1e9, -1e9, -1e9], count: sliceBins.count)
-        var back = [[Int]](repeating: [1, 1, 1], count: sliceBins.count)
-
-        for i in 0..<sliceBins.count {
-            guard asleepMask[i] else {
-                dp[i] = [-2.0, 0.0, -2.0]
-                back[i] = [1, 1, 1]
-                continue
-            }
-            let b = sliceBins[i]
-            let nightFrac = min(max(Double(b.epochSec - startEp) / spanSec, 0.0), 1.0)
-            let elapsedMin = Double(b.epochSec - startEp) / 60.0
-            let hrNorm = (b.avgHrBpm - p20Hr) / hrSpan // ~0 at nadir, ~1 at upper asleep HR
-            let hrVar = max(b.maxHrBpm - b.minHrBpm, 0.0)
-            let motion = b.dynAccelG ?? b.motionDeltaG ?? 0.012
-            let isStill = motion <= 0.018
-
-            let rmZ: Double = {
-                guard let rm = b.rmssdMs, let med = medRmssd else { return 0.0 }
-                return min(max((rm - med) / rmssdSpread, -2.0), 2.0)
-            }()
-            let lfhf = b.lfHfRatio ?? 1.2
-
-            // Emission log-scores for [deep, core, rem]
-            var eDeep = 0.0
-            var eCore = 0.85
-            var eRem = 0.0
-
-            // Deep (SWS): lowest HR, high parasympathetic RMSSD, low LF/HF, steady HR, very still, strongest in 1st half
-            eDeep += (0.45 - hrNorm) * 1.35
-            eDeep += rmZ * 0.55
-            if lfhf < 1.1 { eDeep += 0.35 } else if lfhf > 2.2 { eDeep -= 0.45 }
-            if hrVar <= 4.5 { eDeep += 0.30 } else if hrVar >= 9.0 { eDeep -= 0.55 }
-            if isStill { eDeep += 0.25 } else { eDeep -= 0.65 }
-            if nightFrac <= 0.50 { eDeep += 0.50 } else if nightFrac >= 0.72 { eDeep -= 0.65 }
-
-            // REM: elevated/variable HR relative to nadir, lower vagal RMSSD or higher LF/HF, still body, 2nd half of night
-            eRem += (hrNorm - 0.35) * 1.15
-            eRem -= rmZ * 0.35
-            if lfhf >= 1.6 { eRem += 0.50 }
-            if hrVar >= 5.5 { eRem += 0.60 } else if hrVar <= 2.5 { eRem -= 0.30 }
-            if isStill { eRem += 0.20 } else { eRem -= 0.50 }
-            if elapsedMin < 45.0 {
-                eRem -= 4.0 // physiological REM onset latency gate
-            } else if nightFrac >= 0.42 {
-                eRem += 0.50
-            } else {
-                eRem -= 0.35
-            }
-
-            // Core (Light): primary physiological baseline state (~45–55% of night)
-            eCore += (1.0 - abs(hrNorm - 0.50)) * 0.40
-            if !isStill { eCore += 0.35 }
-
-            let emit = [eDeep, eCore, eRem]
-            if i == 0 || !asleepMask[i - 1] {
-                dp[i] = emit
-                back[i] = [1, 1, 1]
-            } else {
-                for cur in 0..<3 {
-                    var bestPrev = 1
-                    var bestScore = -1e12
-                    for prev in 0..<3 {
-                        let sc = dp[i - 1][prev] + transition[prev][cur] + emit[cur]
-                        if sc > bestScore {
-                            bestScore = sc
-                            bestPrev = prev
-                        }
-                    }
-                    dp[i][cur] = bestScore
-                    back[i][cur] = bestPrev
-                }
-            }
-        }
-
-        // Backtrack optimal Viterbi stage sequence per asleep segment
-        var decoded = [SleepStageKind](repeating: .core, count: sliceBins.count)
-        var i = sliceBins.count - 1
-        while i >= 0 {
-            if !asleepMask[i] {
-                decoded[i] = .awake
-                i -= 1
-                continue
-            }
-            var segEnd = i
-            while segEnd >= 0 && !asleepMask[segEnd] { segEnd -= 1 }
-            var curState = 1
-            var bestVal = -1e12
-            for st in 0..<3 where dp[segEnd][st] > bestVal {
-                bestVal = dp[segEnd][st]
-                curState = st
-            }
-            var j = segEnd
-            while j >= 0 && asleepMask[j] {
-                decoded[j] = (curState == 0) ? .deep : ((curState == 2) ? .rem : .core)
-                curState = back[j][curState]
-                j -= 1
-            }
-            i = j
-        }
-        return decoded
     }
 
     /// Detects consolidated daytime naps (20–120 min between 11:00 and 20:00) from WHOOP 4.0

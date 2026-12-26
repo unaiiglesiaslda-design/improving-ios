@@ -570,12 +570,40 @@ enum WhoopEffectivePlacement: String, Codable, Equatable, Sendable {
     }
 }
 
+/// Compact 30-second nocturnal WHOOP epoch captured during historical offloads (local hours 20:00–13:00)
+/// for PSG-calibrated 4-stage sleep classification (`WhoopSleepStagerV2`):
+/// - `(hrSum, hrSqSum, hrCount)` provides exact O(1) prefix-sum population HR std across 5-min & 11-min windows.
+/// - `(jerkMedianG, jerkMaxG, jerkCount, jerkAboveBins)` provides night-relative quiescent jerk floor & `moveFrac`.
+/// - `rsaRespReg` stores RSA spectral peakedness (`0.15–0.40 Hz`) from beat-to-beat R-R intervals.
+struct WhoopBleSleepEpoch30s: Codable, Equatable, Hashable, Sendable {
+    var epochSec: Int64
+    var hrSum: Double
+    var hrSqSum: Double
+    var hrCount: Int
+    var jerkMedianG: Double
+    var jerkMaxG: Double
+    var jerkCount: Int
+    /// Counts of per-second jerks exceeding `[0.010, 0.020, 0.035, 0.060, 0.100, 0.180]` g.
+    /// Omitted (`nil`) on motionless epochs (~85% of sleep) to keep persisted cache compact.
+    var jerkAboveBins: [Int]? = nil
+    /// RSA spectral peakedness (`peak / sum` in `0.15–0.40 Hz`) over `[e-90, e+120)` R-R beats.
+    var rsaRespReg: Double? = nil
+
+    var meanHrBpm: Double? {
+        guard hrCount > 0 else { return nil }
+        return hrSum / Double(hrCount)
+    }
+}
+
 /// Durable per-day WHOOP BLE sensor cache stored alongside `realHistory` in its own partitioned JSON file.
 struct WhoopBleDailySensorCache: Codable, Equatable {
     var dateIso: String
     var deviceFamilyRaw: String // "whoop4" or "whoop5"
     var binsByMinute: [Int: WhoopBleFiveMinBin]
     var lastUpdatedEpoch: Int64
+    /// Optional 30-second nocturnal epochs for PSG-calibrated standalone WHOOP sleep staging (`WhoopSleepStagerV2`).
+    /// Pruned automatically beyond 21 days to keep storage tiny; `nil` on legacy caches (falls back cleanly to 5-min PSG stager).
+    var sleepEpochs30s: [WhoopBleSleepEpoch30s]? = nil
 
     var sortedBins: [WhoopBleFiveMinBin] {
         binsByMinute.keys.sorted().compactMap { binsByMinute[$0] }
