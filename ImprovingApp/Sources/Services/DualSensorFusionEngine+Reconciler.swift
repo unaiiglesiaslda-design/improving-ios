@@ -1371,12 +1371,6 @@ extension DualSensorFusionEngine {
                     }
                 }
             }
-            let nextIsoForDay: String? = curDate
-                .flatMap { cal.date(byAdding: .day, value: 1, to: $0) }
-                .map { AppFormatters.isoDayString(from: $0, calendar: cal) }
-            let nextSleepStartEp: Int64? = nextIsoForDay.flatMap {
-                watchRawByDate[$0]?.sleepSession?.startEpochSec ?? existingHistory[$0]?.sleepSession?.startEpochSec
-            }
             if !whoopDayBins.isEmpty {
                 let sEp = d.sleepSession?.startEpochSec
                 let eEp = d.sleepSession?.endEpochSec
