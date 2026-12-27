@@ -9,6 +9,7 @@ struct TrendMetricDetailScreen: View {
 
     @State private var selectedRange: String = "30 d"
     @State private var windowPageOffset: Int = 0
+    @State private var inspectedIndex: Int? = nil
     @State private var inspectedFloat: Double? = nil
     @State private var inspectedDate: String? = nil
 
@@ -42,7 +43,7 @@ struct TrendMetricDetailScreen: View {
 
     private func formatValue(_ val: Double) -> String {
         if isDurationMinutesTrend {
-            let m = Int(val.rounded())
+            let m = max(0, Int(val.rounded()))
             return "\(m / 60) h \(String(format: "%02d", m % 60)) min"
         }
         if trend.id == "r_temp" {
@@ -92,6 +93,20 @@ struct TrendMetricDetailScreen: View {
         avgVal: Double?,
         accent: Color
     ) -> some View {
+        let trendUpperBound: Double? = (trend.unitText == "%" && trend.id != "t_perf" && trend.bandHigh <= 100.0) ? 100.0 : nil
+        let rollingBand = RollingTrendBandEngine.compute(
+            priorValues: window.priorValues,
+            windowValues: window.values,
+            anchorLow: trend.bandLow,
+            anchorHigh: trend.bandHigh,
+            upperBound: trendUpperBound
+        )
+        let hasRealPoints = !window.realPoints.isEmpty
+        let activeBandLow: Double = inspectedIndex.flatMap { rollingBand.lows.indices.contains($0) ? rollingBand.lows[$0] : nil }
+            ?? (hasRealPoints ? rollingBand.lows.last : nil) ?? trend.bandLow
+        let activeBandHigh: Double = inspectedIndex.flatMap { rollingBand.highs.indices.contains($0) ? rollingBand.highs[$0] : nil }
+            ?? (hasRealPoints ? rollingBand.highs.last : nil) ?? trend.bandHigh
+
         VStack(alignment: .leading, spacing: 14) {
             DetailSheetHeader(title: trend.title, onBack: onBack)
 
@@ -113,10 +128,19 @@ struct TrendMetricDetailScreen: View {
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 3) {
-                    Text("Rango habitual")
-                        .font(ImprovingFont.cardTitle(13))
-                        .foregroundColor(accent)
-                    Text("\(formatValue(trend.bandLow)) – \(formatValue(trend.bandHigh))")
+                    HStack(spacing: 5) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 2).fill(accent.opacity(0.24)).frame(width: 11, height: 11)
+                            VStack(spacing: 5) {
+                                Rectangle().fill(accent.opacity(0.75)).frame(width: 11, height: 1.5)
+                                Rectangle().fill(accent.opacity(0.65)).frame(width: 11, height: 1.5)
+                            }
+                        }
+                        Text("Zona tendencia")
+                            .font(ImprovingFont.cardTitle(13))
+                            .foregroundColor(accent)
+                    }
+                    Text("\(formatValue(activeBandLow)) – \(formatValue(activeBandHigh))")
                         .font(ImprovingFont.caption(12))
                         .fontWeight(.semibold)
                         .monospacedDigit()
@@ -130,11 +154,15 @@ struct TrendMetricDetailScreen: View {
                 dates: window.dates,
                 bandLow: trend.bandLow,
                 bandHigh: trend.bandHigh,
+                priorPoints: window.priorValues,
+                rollingBandLow: rollingBand.lows,
+                rollingBandHigh: rollingBand.highs,
                 averageText: avgVal.map { "Prom. \(formatValue($0))" } ?? "",
                 accentColor: accent,
                 valueFormatter: { formatValue($0) },
-                onPointSelected: { _, v, d in
+                onPointSelected: { idx, v, d in
                     withAnimation(.easeOut(duration: 0.18)) {
+                        inspectedIndex = idx
                         inspectedFloat = v
                         inspectedDate = d
                     }
@@ -154,6 +182,7 @@ struct TrendMetricDetailScreen: View {
         HStack(spacing: 6) {
             Button {
                 if window.canStepBackward {
+                    inspectedIndex = nil
                     inspectedFloat = nil
                     inspectedDate = nil
                     windowPageOffset += 1
@@ -171,6 +200,7 @@ struct TrendMetricDetailScreen: View {
                 ForEach(["7 d", "30 d", "3 M", "6 M", "1 A"], id: \.self) { r in
                     let active = selectedRange == r
                     Button {
+                        inspectedIndex = nil
                         inspectedFloat = nil
                         inspectedDate = nil
                         windowPageOffset = 0
@@ -191,6 +221,7 @@ struct TrendMetricDetailScreen: View {
 
             Button {
                 if window.canStepForward {
+                    inspectedIndex = nil
                     inspectedFloat = nil
                     inspectedDate = nil
                     windowPageOffset = max(0, windowPageOffset - 1)
@@ -338,6 +369,7 @@ struct HealthMetricDetailScreen: View {
     var store: ImprovingStore
     let onBack: () -> Void
 
+    @State private var inspectedIndex: Int? = nil
     @State private var inspectedFloat: Double? = nil
     @State private var inspectedDate: String? = nil
     @State private var windowPageOffset: Int = 0
@@ -415,6 +447,18 @@ struct HealthMetricDetailScreen: View {
         let realPoints = window.realPoints
         let bandLow = personalBand.low
         let bandHigh = personalBand.high
+        let vitalUpperBound: Double? = (kind == .oxygenSaturation) ? 100.0 : nil
+        let rollingBand = RollingTrendBandEngine.compute(
+            priorValues: window.priorValues,
+            windowValues: window.values,
+            anchorLow: bandLow,
+            anchorHigh: bandHigh,
+            upperBound: vitalUpperBound
+        )
+        let activeBandLow: Double = inspectedIndex.flatMap { rollingBand.lows.indices.contains($0) ? rollingBand.lows[$0] : nil }
+            ?? (realPoints.isEmpty ? nil : rollingBand.lows.last) ?? bandLow
+        let activeBandHigh: Double = inspectedIndex.flatMap { rollingBand.highs.indices.contains($0) ? rollingBand.highs[$0] : nil }
+            ?? (realPoints.isEmpty ? nil : rollingBand.highs.last) ?? bandHigh
         let currentNumeric: Double? = switch kind {
         case .respiratoryRate: store.dataAvailability.hasRespData ? store.respRateRpm : nil
         case .restingHeartRate: store.dataAvailability.hasRestingHrData ? store.restingHrBpm : nil
@@ -497,18 +541,27 @@ struct HealthMetricDetailScreen: View {
                             }
                             Spacer()
                             VStack(alignment: .trailing, spacing: 3) {
-                                Text("Rango referencia")
-                                    .font(ImprovingFont.cardTitle(13.5))
-                                    .foregroundColor(BevelColors.greenPrimary)
+                                HStack(spacing: 5) {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 2).fill(BevelColors.greenPrimary.opacity(0.24)).frame(width: 11, height: 11)
+                                        VStack(spacing: 5) {
+                                            Rectangle().fill(BevelColors.greenPrimary.opacity(0.8)).frame(width: 11, height: 1.5)
+                                            Rectangle().fill(BevelColors.greenPrimary.opacity(0.65)).frame(width: 11, height: 1.5)
+                                        }
+                                    }
+                                    Text("Zona tendencia")
+                                        .font(ImprovingFont.cardTitle(13.5))
+                                        .foregroundColor(BevelColors.greenPrimary)
+                                }
                                 Text({
                                     if kind == .sleepDuration {
-                                        let lowMin = Int((bandLow * 60.0).rounded())
-                                        let highMin = Int((bandHigh * 60.0).rounded())
+                                        let lowMin = max(0, Int((activeBandLow * 60.0).rounded()))
+                                        let highMin = max(0, Int((activeBandHigh * 60.0).rounded()))
                                         return "\(lowMin / 60) h \(String(format: "%02d", lowMin % 60)) min – \(highMin / 60) h \(String(format: "%02d", highMin % 60)) min"
                                     } else if kind == .wristTemperature {
-                                        return "\(ImprovingStore.formatTempDelta(bandLow, includeUnit: false)) a \(ImprovingStore.formatTempDelta(bandHigh, includeUnit: true))"
+                                        return "\(ImprovingStore.formatTempDelta(activeBandLow, includeUnit: false)) a \(ImprovingStore.formatTempDelta(activeBandHigh, includeUnit: true))"
                                     } else {
-                                        return String(format: "%.1f – %.1f %@", locale: Locale(identifier: "es_ES"), bandLow, bandHigh, kind.unit)
+                                        return String(format: "%.1f – %.1f %@", locale: Locale(identifier: "es_ES"), activeBandLow, activeBandHigh, kind.unit)
                                     }
                                 }())
                                     .font(ImprovingFont.caption(12.5))
@@ -525,6 +578,7 @@ struct HealthMetricDetailScreen: View {
                                 ForEach(HealthMetricKind.allCases) { item in
                                     let active = item == kind
                                     Button {
+                                        inspectedIndex = nil
                                         inspectedFloat = nil
                                         inspectedDate = nil
                                         windowPageOffset = 0
@@ -543,12 +597,15 @@ struct HealthMetricDetailScreen: View {
                             .padding(.horizontal, 16)
                         }
 
-                        // Sparse Interactive Baseline Chart
+                        // Sparse Interactive Baseline Chart with Curved Rolling Trend Zone
                         HealthMetricBaselineChart(
                             optionalPoints: window.values,
                             dates: window.dates,
                             bandLow: bandLow,
                             bandHigh: bandHigh,
+                            priorPoints: window.priorValues,
+                            rollingBandLow: rollingBand.lows,
+                            rollingBandHigh: rollingBand.highs,
                             averageText: avgVal.map { a in
                                 if kind == .sleepDuration {
                                     let totMin = max(0, Int((a * 60.0).rounded()))
@@ -570,8 +627,9 @@ struct HealthMetricDetailScreen: View {
                                     return String(format: "%.1f %@", locale: Locale(identifier: "es_ES"), v, kind.unit)
                                 }
                             },
-                            onPointSelected: { _, v, d in
+                            onPointSelected: { idx, v, d in
                                 withAnimation(.easeOut(duration: 0.18)) {
+                                    inspectedIndex = idx
                                     inspectedFloat = v
                                     inspectedDate = d
                                 }
@@ -584,6 +642,7 @@ struct HealthMetricDetailScreen: View {
                             Button {
                                 if window.canStepBackward {
                                     UISelectionFeedbackGenerator().selectionChanged()
+                                    inspectedIndex = nil
                                     inspectedFloat = nil
                                     inspectedDate = nil
                                     windowPageOffset += 1
@@ -602,6 +661,7 @@ struct HealthMetricDetailScreen: View {
                                     let active = store.selectedHealthRange == r
                                     Button {
                                         UISelectionFeedbackGenerator().selectionChanged()
+                                        inspectedIndex = nil
                                         inspectedFloat = nil
                                         inspectedDate = nil
                                         windowPageOffset = 0
@@ -625,6 +685,7 @@ struct HealthMetricDetailScreen: View {
                                 preferredTab: kind == .sleepDuration ? .sleep : .recovery,
                                 onDateSelected: { _ in
                                     windowPageOffset = 0
+                                    inspectedIndex = nil
                                     inspectedFloat = nil
                                     inspectedDate = nil
                                 }
@@ -639,6 +700,7 @@ struct HealthMetricDetailScreen: View {
                             Button {
                                 if window.canStepForward {
                                     UISelectionFeedbackGenerator().selectionChanged()
+                                    inspectedIndex = nil
                                     inspectedFloat = nil
                                     inspectedDate = nil
                                     windowPageOffset = max(0, windowPageOffset - 1)

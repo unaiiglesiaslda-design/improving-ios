@@ -14,6 +14,7 @@ struct MetricWindowSeries {
     let windowRangeLabel: String
     let canStepForward: Bool
     let canStepBackward: Bool
+    var priorValues: [Double?] = []
 }
 
 enum SyncBannerState: Equatable {

@@ -1026,11 +1026,22 @@ struct BioLongevityMetricDetailScreen: View {
                     }
                     .padding(.horizontal, 16)
 
+                    let bioRollingBand = RollingTrendBandEngine.compute(
+                        priorValues: window.priorValues,
+                        windowValues: window.values,
+                        anchorLow: bandLow,
+                        anchorHigh: bandHigh,
+                        upperBound: kind == .sleepConsistency ? 100.0 : nil
+                    )
+
                     HealthMetricBaselineChart(
                         optionalPoints: window.values,
                         dates: window.dates,
                         bandLow: bandLow,
                         bandHigh: bandHigh,
+                        priorPoints: window.priorValues,
+                        rollingBandLow: bioRollingBand.lows,
+                        rollingBandHigh: bioRollingBand.highs,
                         averageText: avgVal.map { "Prom. \(formatValue($0))" } ?? "",
                         accentColor: accent,
                         valueFormatter: { formatValue($0) },

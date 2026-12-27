@@ -1001,6 +1001,8 @@ struct HoyScreen: View {
                                         optionalPoints: cardioSeries,
                                         bandLow: Double(cardioAnalysis.optimalLow),
                                         bandHigh: Double(cardioAnalysis.optimalHigh),
+                                        rollingBandLow: cardioAnalysis.points.map(\.optLow),
+                                        rollingBandHigh: cardioAnalysis.points.map(\.optHigh),
                                         lineColor: BevelColors.periwinkleStart,
                                         showBand: true,
                                         showGlowDot: true

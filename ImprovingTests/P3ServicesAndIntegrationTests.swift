@@ -8656,4 +8656,90 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(hrSummary.maxBpm, 178, "True workout peak BPM must be preserved in card Max")
         XCTAssertEqual(hrSummary.restingHrBpm, 51)
     }
+
+    // MARK: - v1.16.2: Curved Rolling Personal Trend Zone Ribbon (Health Monitor, Trends, Biology & Home Sparklines)
+
+    @MainActor
+    func testV1162RollingTrendRibbonEngineAndPriorWindowSeries() throws {
+        // 1. Upward physiological trend (HRV climbing 55 -> 85 ms) bends the ribbon upward instead of staying flat
+        let prior: [Double?] = (0..<14).map { _ in 56.0 }
+        let rising: [Double?] = (0..<20).map { i in 56.0 + Double(i) * 1.6 }
+        let band = RollingTrendBandEngine.compute(
+            priorValues: prior,
+            windowValues: rising,
+            anchorLow: 52.0,
+            anchorHigh: 72.0
+        )
+        XCTAssertEqual(band.lows.count, 20)
+        XCTAssertEqual(band.highs.count, 20)
+        for i in 0..<20 {
+            XCTAssertGreaterThan(band.highs[i], band.lows[i], "Upper contour must stay strictly above lower contour")
+        }
+        let startMid = (band.lows[0] + band.highs[0]) * 0.5
+        let endMid = (band.lows[19] + band.highs[19]) * 0.5
+        XCTAssertGreaterThan(endMid - startMid, 8.0, "Rolling trend zone must follow genuine multi-day trend drift")
+
+        // 2. Single extreme outlier night must NOT drag the trend zone up to swallow the anomaly
+        var withSpike: [Double?] = Array(repeating: 62.0, count: 14)
+        withSpike[10] = 145.0
+        let spikeBand = RollingTrendBandEngine.compute(
+            priorValues: Array(repeating: 62.0, count: 10),
+            windowValues: withSpike,
+            anchorLow: 54.0,
+            anchorHigh: 70.0
+        )
+        XCTAssertLessThan(spikeBand.highs[10], 95.0, "Outlier spike must break visibly outside the trend zone")
+
+        // 2b. Non-negative domain clamping & upperBound (SpO₂ <= 100%, steps/sleep >= 0, Δ°C negative allowed)
+        let spo2Band = RollingTrendBandEngine.compute(
+            priorValues: Array(repeating: 99.0, count: 10),
+            windowValues: Array(repeating: 99.2, count: 10),
+            anchorLow: 95.0,
+            anchorHigh: 100.0,
+            upperBound: 100.0
+        )
+        XCTAssertTrue(spo2Band.highs.allSatisfy { $0 <= 100.0 }, "SpO₂ upper contour must stay clamped <= 100%")
+        let lowDeepBand = RollingTrendBandEngine.compute(
+            priorValues: Array(repeating: 15.0, count: 10),
+            windowValues: Array(repeating: 12.0, count: 10),
+            anchorLow: 55.0,
+            anchorHigh: 115.0
+        )
+        XCTAssertTrue(lowDeepBand.lows.allSatisfy { $0 >= 0.0 }, "Non-negative metrics must never produce negative lower contour")
+        let tempBand = RollingTrendBandEngine.compute(
+            priorValues: Array(repeating: -0.3, count: 10),
+            windowValues: Array(repeating: -0.4, count: 10),
+            anchorLow: -0.5,
+            anchorHigh: 0.5
+        )
+        XCTAssertTrue(tempBand.lows.allSatisfy { $0 < 0.0 }, "Signed temperature delta band must remain unconstrained below zero")
+
+        // 3. metricWindowSeries populates 28-day priorValues for warm-starting day 0
+        let tmpUrl = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_v1162_ribbon_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmpUrl) }
+        let store = ImprovingStore(persistenceURL: tmpUrl)
+        let cal = Calendar(identifier: .gregorian)
+        let today = cal.startOfDay(for: store.selectedDate)
+        for offset in 0..<40 {
+            if let dt = cal.date(byAdding: .day, value: -offset, to: today) {
+                let iso = store.isoFormatter.string(from: dt)
+                store.realHistory[iso] = RealBiometricDaySummary(
+                    dateIso: iso,
+                    hrvMs: 70.0 + Double(40 - offset) * 0.4,
+                    hrZoneMinutes: [0, 0, 0, 0, 0],
+                    stressSeries24h: [],
+                    energySeries24h: [],
+                    stressSamples5m: [],
+                    energySamples5m: [],
+                    strengthMinutes: 0,
+                    workouts: []
+                )
+            }
+        }
+        let win = store.metricWindowSeries(for: .hrv, spanDays: 14, windowPageOffset: 0)
+        XCTAssertEqual(win.values.count, 14)
+        XCTAssertEqual(win.priorValues.count, 28)
+        XCTAssertGreaterThanOrEqual(win.priorValues.compactMap { $0 }.count, 20)
+    }
 }

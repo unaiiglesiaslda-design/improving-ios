@@ -1,12 +1,201 @@
 import SwiftUI
 
-// MARK: - Interactive Sparse Baseline Chart (Zero Fabricated Points, Reset-Safe on Window Switch)
+// MARK: - Rolling Personal Trend Ribbon Engine (Curved Zone Matching Training Load Ribbon)
+
+enum RollingTrendBandEngine {
+    /// Computes a smooth, causal per-day personal trend corridor `(lows, highs)` seeded by `priorValues`
+    /// and anchored around `(anchorLow, anchorHigh)`. Uses winsorized EWMA mean + EWMA dispersion so genuine
+    /// multi-day physiological drift bends the zone organically while single-day anomalies visibly break out.
+    static func compute(
+        priorValues: [Double?],
+        windowValues: [Double?],
+        anchorLow: Double,
+        anchorHigh: Double,
+        lowerBound: Double? = nil,
+        upperBound: Double? = nil
+    ) -> (lows: [Double], highs: [Double]) {
+        let count = windowValues.count
+        guard count > 0 else { return ([], []) }
+
+        let priorReal = priorValues.compactMap { $0 }.filter(\.isFinite)
+        let windowReal = windowValues.compactMap { $0 }.filter(\.isFinite)
+        let fb = windowReal.first ?? priorReal.first ?? 0.0
+        let aLo = anchorLow.isFinite ? anchorLow : (anchorHigh.isFinite ? anchorHigh - 1.0 : fb - 0.5)
+        let aHi = anchorHigh.isFinite ? anchorHigh : (anchorLow.isFinite ? anchorLow + 1.0 : fb + 0.5)
+        let safeLo = min(aLo, aHi)
+        let safeHi = max(aLo, aHi)
+        let anchorMid = (safeLo + safeHi) * 0.5
+        let anchorHalf = max((safeHi - safeLo) * 0.5, 0.05)
+
+        // Seed starting center from earliest available history (blended gently with anchor when sparse)
+        let seedPool: [Double] = !priorReal.isEmpty
+            ? Array(priorReal.prefix(10))
+            : Array(windowReal.prefix(4))
+        var ewmaMean: Double = {
+            guard !seedPool.isEmpty else { return anchorMid }
+            let sorted = seedPool.sorted()
+            let med = sorted[sorted.count / 2]
+            if seedPool.count >= 4 { return med }
+            return med * 0.72 + anchorMid * 0.28
+        }()
+        // Exact identity at zero-data: 0.55 * anchorHalf + 0.45 * ((anchorHalf / 1.45) * 1.45) == anchorHalf
+        var ewmaDev: Double = anchorHalf / 1.45
+
+        let alphaMean: Double = count <= 14 ? 0.24 : (count <= 45 ? 0.16 : 0.09)
+        let alphaDev: Double = alphaMean * 0.65
+        let minHalf = anchorHalf * 0.65
+        let maxHalf = anchorHalf * 1.38
+
+        func step(with raw: Double?) -> Double {
+            if let v = raw, v.isFinite {
+                let currentHalf = min(max(0.55 * anchorHalf + 0.45 * (ewmaDev * 1.45), minHalf), maxHalf)
+                let spikeCap = currentHalf * 2.4
+                let clamped = min(max(v, ewmaMean - spikeCap), ewmaMean + spikeCap)
+                ewmaMean = ewmaMean * (1.0 - alphaMean) + clamped * alphaMean
+                let absDev = abs(clamped - ewmaMean)
+                ewmaDev = ewmaDev * (1.0 - alphaDev) + absDev * alphaDev
+            }
+            return min(max(0.55 * anchorHalf + 0.45 * (ewmaDev * 1.45), minHalf), maxHalf)
+        }
+
+        for pv in priorValues {
+            _ = step(with: pv)
+        }
+
+        var lows: [Double] = []
+        var highs: [Double] = []
+        lows.reserveCapacity(count)
+        highs.reserveCapacity(count)
+        for wv in windowValues {
+            let halfW = step(with: wv)
+            lows.append(ewmaMean - halfW)
+            highs.append(ewmaMean + halfW)
+        }
+
+        // Two light zero-phase smoothing passes so the upper/lower ribbon contours flow organically
+        func smoothOnce(_ arr: [Double]) -> [Double] {
+            guard arr.count >= 3 else { return arr }
+            var out = arr
+            for i in 1..<(arr.count - 1) {
+                out[i] = arr[i - 1] * 0.25 + arr[i] * 0.50 + arr[i + 1] * 0.25
+            }
+            return out
+        }
+        lows = smoothOnce(smoothOnce(lows))
+        highs = smoothOnce(smoothOnce(highs))
+
+        // Auto-infer non-negative lower bound for strictly non-negative metrics (keeps signed metrics like Δ°C unconstrained)
+        let effLower: Double? = {
+            if let lb = lowerBound, lb.isFinite { return lb }
+            let allNonNeg = safeLo >= 0 && (priorReal.min() ?? 0) >= 0 && (windowReal.min() ?? 0) >= 0
+            return allNonNeg ? 0.0 : nil
+        }()
+        let effUpper: Double? = upperBound.flatMap { $0.isFinite ? $0 : nil }
+
+        let minGap = max(anchorHalf * 0.4, 0.05)
+        for i in 0..<count {
+            var lo = lows[i]
+            var hi = highs[i]
+            if hi < lo + minGap {
+                let mid = (lo + hi) * 0.5
+                lo = mid - minGap * 0.5
+                hi = mid + minGap * 0.5
+            }
+            if let ub = effUpper, hi > ub {
+                hi = ub
+                if lo > hi - minGap { lo = hi - minGap }
+            }
+            if let lb = effLower, lo < lb {
+                lo = lb
+                if hi < lo + minGap { hi = lo + minGap }
+                if let ub = effUpper, hi > ub { hi = ub }
+            }
+            lows[i] = lo
+            highs[i] = max(hi, lo)
+        }
+        return (lows, highs)
+    }
+
+    /// Draws an organic curved trend zone polygon with soft vertical shading + top/bottom contour edges,
+    /// matching `TrainingLoadOptimalBandChart`'s signature ribbon visual language.
+    static func drawCurvedTrendRibbon(
+        in ctx: inout GraphicsContext,
+        lows: [Double],
+        highs: [Double],
+        xFor: (Int) -> CGFloat,
+        yFor: (Double) -> CGFloat,
+        color: Color,
+        fillTopOpacity: Double = 0.24,
+        fillBottomOpacity: Double = 0.13,
+        topStrokeOpacity: Double = 0.55,
+        bottomStrokeOpacity: Double = 0.44,
+        strokeWidth: CGFloat = 1.2
+    ) {
+        let n = min(lows.count, highs.count)
+        guard n >= 2, lows.prefix(n).allSatisfy(\.isFinite), highs.prefix(n).allSatisfy(\.isFinite) else { return }
+
+        var ribbon = Path()
+        var topEdge = Path()
+        var botEdge = Path()
+
+        var prevTop = CGPoint(x: xFor(0), y: yFor(highs[0]))
+        ribbon.move(to: prevTop)
+        topEdge.move(to: prevTop)
+
+        for i in 1..<n {
+            let pt = CGPoint(x: xFor(i), y: yFor(highs[i]))
+            let midX = (prevTop.x + pt.x) * 0.5
+            let c1 = CGPoint(x: midX, y: prevTop.y)
+            let c2 = CGPoint(x: midX, y: pt.y)
+            ribbon.addCurve(to: pt, control1: c1, control2: c2)
+            topEdge.addCurve(to: pt, control1: c1, control2: c2)
+            prevTop = pt
+        }
+
+        var prevBot = CGPoint(x: xFor(n - 1), y: yFor(lows[n - 1]))
+        ribbon.addLine(to: prevBot)
+        for i in stride(from: n - 2, through: 0, by: -1) {
+            let pt = CGPoint(x: xFor(i), y: yFor(lows[i]))
+            let midX = (prevBot.x + pt.x) * 0.5
+            ribbon.addCurve(to: pt, control1: CGPoint(x: midX, y: prevBot.y), control2: CGPoint(x: midX, y: pt.y))
+            prevBot = pt
+        }
+        ribbon.closeSubpath()
+
+        var prevBotFwd = CGPoint(x: xFor(0), y: yFor(lows[0]))
+        botEdge.move(to: prevBotFwd)
+        for i in 1..<n {
+            let pt = CGPoint(x: xFor(i), y: yFor(lows[i]))
+            let midX = (prevBotFwd.x + pt.x) * 0.5
+            botEdge.addCurve(to: pt, control1: CGPoint(x: midX, y: prevBotFwd.y), control2: CGPoint(x: midX, y: pt.y))
+            prevBotFwd = pt
+        }
+
+        let topMinY = (0..<n).map { yFor(highs[$0]) }.min() ?? 0
+        let botMaxY = (0..<n).map { yFor(lows[$0]) }.max() ?? 100
+        ctx.fill(
+            ribbon,
+            with: .linearGradient(
+                Gradient(colors: [color.opacity(fillTopOpacity), color.opacity(fillBottomOpacity)]),
+                startPoint: CGPoint(x: 0, y: topMinY),
+                endPoint: CGPoint(x: 0, y: max(botMaxY, topMinY + 1))
+            )
+        )
+        ctx.stroke(topEdge, with: .color(color.opacity(topStrokeOpacity)), style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round))
+        ctx.stroke(botEdge, with: .color(color.opacity(bottomStrokeOpacity)), style: StrokeStyle(lineWidth: max(strokeWidth - 0.1, 0.8), lineCap: .round, lineJoin: .round))
+    }
+}
+
+// MARK: - Interactive Sparse Baseline Chart (Zero Fabricated Points, Curved Rolling Trend Zone)
 
 struct HealthMetricBaselineChart: View {
     let optionalPoints: [Double?]
     let dates: [String]
     let bandLow: Double
     let bandHigh: Double
+    var priorPoints: [Double?] = []
+    var rollingBandLow: [Double]? = nil
+    var rollingBandHigh: [Double]? = nil
     let averageText: String
     let accentColor: Color
     let valueFormatter: (Double) -> String
@@ -17,6 +206,9 @@ struct HealthMetricBaselineChart: View {
         dates: [String],
         bandLow: Double,
         bandHigh: Double,
+        priorPoints: [Double?] = [],
+        rollingBandLow: [Double]? = nil,
+        rollingBandHigh: [Double]? = nil,
         averageText: String,
         accentColor: Color,
         valueFormatter: @escaping (Double) -> String,
@@ -26,6 +218,9 @@ struct HealthMetricBaselineChart: View {
         self.dates = dates
         self.bandLow = bandLow
         self.bandHigh = bandHigh
+        self.priorPoints = priorPoints
+        self.rollingBandLow = rollingBandLow
+        self.rollingBandHigh = rollingBandHigh
         self.averageText = averageText
         self.accentColor = accentColor
         self.valueFormatter = valueFormatter
@@ -37,6 +232,9 @@ struct HealthMetricBaselineChart: View {
         dates: [String],
         bandLow: Double,
         bandHigh: Double,
+        priorPoints: [Double?] = [],
+        rollingBandLow: [Double]? = nil,
+        rollingBandHigh: [Double]? = nil,
         averageText: String,
         accentColor: Color,
         valueFormatter: @escaping (Double) -> String,
@@ -46,6 +244,9 @@ struct HealthMetricBaselineChart: View {
         self.dates = dates
         self.bandLow = bandLow
         self.bandHigh = bandHigh
+        self.priorPoints = priorPoints
+        self.rollingBandLow = rollingBandLow
+        self.rollingBandHigh = rollingBandHigh
         self.averageText = averageText
         self.accentColor = accentColor
         self.valueFormatter = valueFormatter
@@ -57,7 +258,7 @@ struct HealthMetricBaselineChart: View {
 
     var body: some View {
         let validPairs: [(idx: Int, val: Double)] = optionalPoints.enumerated().compactMap { idx, opt in
-            guard let v = opt else { return nil }
+            guard let v = opt, v.isFinite else { return nil }
             return (idx, v)
         }
         let realVals = validPairs.map(\.val)
@@ -75,10 +276,25 @@ struct HealthMetricBaselineChart: View {
             .frame(height: 186)
             .background(RoundedRectangle(cornerRadius: 16).fill(BevelColors.chartTrackSubtle.opacity(0.45)))
         } else {
-            let minVal = min(realVals.min() ?? bandLow, bandLow)
-            let maxVal = max(realVals.max() ?? bandHigh, bandHigh)
+            let resolvedBand: (lows: [Double], highs: [Double]) = {
+                if let lo = rollingBandLow, let hi = rollingBandHigh,
+                   lo.count == optionalPoints.count, hi.count == optionalPoints.count, lo.count >= 1,
+                   lo.allSatisfy(\.isFinite), hi.allSatisfy(\.isFinite) {
+                    return (lo, hi)
+                }
+                return RollingTrendBandEngine.compute(
+                    priorValues: priorPoints,
+                    windowValues: optionalPoints,
+                    anchorLow: bandLow,
+                    anchorHigh: bandHigh
+                )
+            }()
+            let bandMinVal = resolvedBand.lows.min() ?? bandLow
+            let bandMaxVal = resolvedBand.highs.max() ?? bandHigh
+            let minVal = min(realVals.min() ?? bandMinVal, bandMinVal)
+            let maxVal = max(realVals.max() ?? bandMaxVal, bandMaxVal)
             let span = max(maxVal - minVal, 0.5)
-            let pad = max(span * 0.24, 0.3)
+            let pad = max(span * 0.22, 0.3)
             let chartMin = minVal - pad
             let chartMax = maxVal + pad
             let chartSpan = max(chartMax - chartMin, 0.5)
@@ -108,11 +324,26 @@ struct HealthMetricBaselineChart: View {
                                     ctx.stroke(gPath, with: .color(BevelColors.chartGridLine), lineWidth: 1)
                                 }
 
-                                // Normal target range band
-                                let topBandY = yFor(bandHigh)
-                                let botBandY = yFor(bandLow)
-                                let bandRect = CGRect(x: 0, y: min(topBandY, botBandY), width: size.width, height: max(abs(botBandY - topBandY), 8))
-                                ctx.fill(Path(roundedRect: bandRect, cornerRadius: 4), with: .color(accentColor.opacity(0.14)))
+                                // Organic curved rolling personal trend zone ribbon (matching Training Load ribbon)
+                                if resolvedBand.lows.count == 1 && resolvedBand.highs.count == 1 {
+                                    RollingTrendBandEngine.drawCurvedTrendRibbon(
+                                        in: &ctx,
+                                        lows: [resolvedBand.lows[0], resolvedBand.lows[0]],
+                                        highs: [resolvedBand.highs[0], resolvedBand.highs[0]],
+                                        xFor: { $0 == 0 ? 0 : size.width },
+                                        yFor: yFor,
+                                        color: accentColor
+                                    )
+                                } else {
+                                    RollingTrendBandEngine.drawCurvedTrendRibbon(
+                                        in: &ctx,
+                                        lows: resolvedBand.lows,
+                                        highs: resolvedBand.highs,
+                                        xFor: xFor,
+                                        yFor: yFor,
+                                        color: accentColor
+                                    )
+                                }
 
                                 // Dotted average line
                                 let avgY = yFor(avgVal)
@@ -288,6 +519,8 @@ struct TrendSparklineWithBand: View {
     let optionalPoints: [Double?]
     var bandLow: Double = 40
     var bandHigh: Double = 80
+    var rollingBandLow: [Double]? = nil
+    var rollingBandHigh: [Double]? = nil
     let lineColor: Color
     var fillUnder: Bool = true
     var showBand: Bool = false
@@ -297,6 +530,8 @@ struct TrendSparklineWithBand: View {
         optionalPoints: [Double?],
         bandLow: Double = 40,
         bandHigh: Double = 80,
+        rollingBandLow: [Double]? = nil,
+        rollingBandHigh: [Double]? = nil,
         lineColor: Color,
         fillUnder: Bool = true,
         showBand: Bool = false,
@@ -305,6 +540,8 @@ struct TrendSparklineWithBand: View {
         self.optionalPoints = optionalPoints
         self.bandLow = bandLow
         self.bandHigh = bandHigh
+        self.rollingBandLow = rollingBandLow
+        self.rollingBandHigh = rollingBandHigh
         self.lineColor = lineColor
         self.fillUnder = fillUnder
         self.showBand = showBand
@@ -315,6 +552,8 @@ struct TrendSparklineWithBand: View {
         points: [Double],
         bandLow: Double = 40,
         bandHigh: Double = 80,
+        rollingBandLow: [Double]? = nil,
+        rollingBandHigh: [Double]? = nil,
         lineColor: Color,
         fillUnder: Bool = true,
         showBand: Bool = false,
@@ -323,6 +562,8 @@ struct TrendSparklineWithBand: View {
         self.optionalPoints = points.map { Optional($0) }
         self.bandLow = bandLow
         self.bandHigh = bandHigh
+        self.rollingBandLow = rollingBandLow
+        self.rollingBandHigh = rollingBandHigh
         self.lineColor = lineColor
         self.fillUnder = fillUnder
         self.showBand = showBand
@@ -331,16 +572,30 @@ struct TrendSparklineWithBand: View {
 
     var body: some View {
         let validPairs: [(idx: Int, val: Double)] = optionalPoints.enumerated().compactMap { idx, opt in
-            guard let v = opt else { return nil }
+            guard let v = opt, v.isFinite else { return nil }
             return (idx, v)
         }
         let realVals = validPairs.map(\.val)
 
         if realVals.count >= 2 {
+            let resolvedBand: (lows: [Double], highs: [Double]) = {
+                guard showBand else { return ([], []) }
+                if let lo = rollingBandLow, let hi = rollingBandHigh,
+                   lo.count == optionalPoints.count, hi.count == optionalPoints.count, lo.count >= 2,
+                   lo.allSatisfy(\.isFinite), hi.allSatisfy(\.isFinite) {
+                    return (lo, hi)
+                }
+                return RollingTrendBandEngine.compute(
+                    priorValues: [],
+                    windowValues: optionalPoints,
+                    anchorLow: bandLow,
+                    anchorHigh: bandHigh
+                )
+            }()
             let rawMin = realVals.min() ?? 0
             let rawMax = realVals.max() ?? 1
-            let minV = showBand ? min(rawMin, bandLow) : rawMin
-            let maxV = showBand ? max(rawMax, bandHigh) : rawMax
+            let minV = showBand ? min(rawMin, resolvedBand.lows.min() ?? bandLow) : rawMin
+            let maxV = showBand ? max(rawMax, resolvedBand.highs.max() ?? bandHigh) : rawMax
             let span = max(maxV - minV, 1)
             let count = max(optionalPoints.count, 2)
 
@@ -353,10 +608,19 @@ struct TrendSparklineWithBand: View {
                 }
 
                 if showBand {
-                    let topY = yFor(bandHigh)
-                    let botY = yFor(bandLow)
-                    let bandRect = CGRect(x: 0, y: min(topY, botY), width: drawW, height: max(abs(botY - topY), 10))
-                    ctx.fill(Path(roundedRect: bandRect, cornerRadius: 3), with: .color(lineColor.opacity(0.18)))
+                    RollingTrendBandEngine.drawCurvedTrendRibbon(
+                        in: &ctx,
+                        lows: resolvedBand.lows,
+                        highs: resolvedBand.highs,
+                        xFor: xFor,
+                        yFor: yFor,
+                        color: lineColor,
+                        fillTopOpacity: 0.24,
+                        fillBottomOpacity: 0.14,
+                        topStrokeOpacity: 0.50,
+                        bottomStrokeOpacity: 0.38,
+                        strokeWidth: 0.95
+                    )
                 }
 
                 let maxGap = count > 90 ? 12 : (count > 25 ? 5 : 3)

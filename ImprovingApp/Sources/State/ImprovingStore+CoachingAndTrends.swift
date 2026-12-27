@@ -1020,6 +1020,27 @@ extension ImprovingStore {
         let outFmt = spanDays >= 180 ? AppFormatters.shortMonthYYEs : AppFormatters.dMMM
         let rangeFmt = spanDays >= 180 ? AppFormatters.dMMMyyyy : AppFormatters.dMMM
 
+        let extractForKind: (RealBiometricDaySummary?) -> Double? = { [weak self] summary in
+            switch kind {
+            case .respiratoryRate: return summary?.respRateRpm
+            case .restingHeartRate: return summary?.restingHrBpm
+            case .hrv: return summary?.hrvMs
+            case .oxygenSaturation: return summary?.spo2Percent
+            case .wristTemperature: return self?.resolvedWristTempDeltaC(for: summary)
+            case .sleepDuration: return (summary?.hasRecordedSleep == true) ? summary?.asleepMinutes.map { Double($0) / 60.0 } : nil
+            }
+        }
+
+        let priorLookback = 28
+        var priorVals: [Double?] = []
+        priorVals.reserveCapacity(priorLookback)
+        for back in stride(from: priorLookback, through: 1, by: -1) {
+            if let pd = cal.date(byAdding: .day, value: -back, to: startDate) {
+                let pIso = isoFormatter.string(from: pd)
+                priorVals.append(extractForKind(activeHistory[pIso]))
+            }
+        }
+
         var labels: [String] = []
         var values: [Double?] = []
         var realPts: [Double] = []
@@ -1031,15 +1052,7 @@ extension ImprovingStore {
             let iso = isoFormatter.string(from: d)
             let lbl = outFmt.string(from: d).replacingOccurrences(of: ".", with: "")
             labels.append(lbl)
-            let summary = activeHistory[iso]
-            let v: Double? = switch kind {
-            case .respiratoryRate: summary?.respRateRpm
-            case .restingHeartRate: summary?.restingHrBpm
-            case .hrv: summary?.hrvMs
-            case .oxygenSaturation: summary?.spo2Percent
-            case .wristTemperature: resolvedWristTempDeltaC(for: summary)
-            case .sleepDuration: (summary?.hasRecordedSleep == true) ? summary?.asleepMinutes.map { Double($0) / 60.0 } : nil
-            }
+            let v = extractForKind(activeHistory[iso])
             values.append(v)
             if let v { realPts.append(v) }
         }
@@ -1055,7 +1068,8 @@ extension ImprovingStore {
             realPoints: realPts,
             windowRangeLabel: rangeLabel,
             canStepForward: windowPageOffset > 0,
-            canStepBackward: canBack
+            canStepBackward: canBack,
+            priorValues: priorVals
         )
     }
 
@@ -1071,6 +1085,16 @@ extension ImprovingStore {
 
         let outFmt = spanDays >= 180 ? AppFormatters.shortMonthYYEs : AppFormatters.dMMM
         let rangeFmt = spanDays >= 180 ? AppFormatters.dMMMyyyy : AppFormatters.dMMM
+
+        let priorLookback = 28
+        var priorVals: [Double?] = []
+        priorVals.reserveCapacity(priorLookback)
+        for back in stride(from: priorLookback, through: 1, by: -1) {
+            if let pd = cal.date(byAdding: .day, value: -back, to: startDate) {
+                let pIso = isoFormatter.string(from: pd)
+                priorVals.append(activeHistory[pIso].flatMap(extractor))
+            }
+        }
 
         var labels: [String] = []
         var values: [Double?] = []
@@ -1094,7 +1118,8 @@ extension ImprovingStore {
             realPoints: realPts,
             windowRangeLabel: rangeLabel,
             canStepForward: windowPageOffset > 0,
-            canStepBackward: startDate > earliestDt
+            canStepBackward: startDate > earliestDt,
+            priorValues: priorVals
         )
     }
 
