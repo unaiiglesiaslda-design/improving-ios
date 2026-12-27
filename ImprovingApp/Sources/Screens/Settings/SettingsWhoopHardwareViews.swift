@@ -2090,7 +2090,7 @@ private struct WhoopRenameStrapSheet: View {
                         .autocorrectionDisabled()
 
                     HStack {
-                        Text("Máximo 24 bytes UTF-8 (límite BLE 4.0).")
+                        Text("Máximo \(WhoopCommand.maxAdvertisingNameBytes) bytes UTF-8.")
                             .font(ImprovingFont.caption(10.5))
                             .foregroundColor(BevelColors.textMuted)
                         Spacer()
@@ -2252,6 +2252,7 @@ struct HelioStrapHubCard: View {
     @State private var authKeyFeedbackError: Bool = false
     @State private var showZeppLoginSheet: Bool = false
     @State private var showZeppImporter: Bool = false
+    @State private var showRebootConfirm: Bool = false
 
     private var statusBadgeColor: Color {
         switch telemetry.connectionState {
@@ -2398,7 +2399,7 @@ struct HelioStrapHubCard: View {
                     }
                 }
 
-                if telemetry.modelNumber != nil || telemetry.firmwareRevision != nil || telemetry.manufacturerName != nil {
+                if telemetry.modelNumber != nil || telemetry.firmwareRevision != nil || telemetry.serialNumber != nil || telemetry.manufacturerName != nil {
                     HStack(spacing: 8) {
                         if let m = telemetry.modelNumber {
                             Text("Modelo: \(m)")
@@ -2406,12 +2407,17 @@ struct HelioStrapHubCard: View {
                         if let fw = telemetry.firmwareRevision {
                             Text("FW: \(fw)")
                         }
+                        if let sn = telemetry.serialNumber {
+                            Text("S/N: \(sn)")
+                        }
                         if let mfg = telemetry.manufacturerName {
                             Text(mfg)
                         }
                     }
                     .font(ImprovingFont.caption(10.5))
                     .foregroundColor(BevelColors.textMuted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 }
 
                 // Action Buttons
@@ -2604,6 +2610,19 @@ struct HelioStrapHubCard: View {
                         }
                         .buttonStyle(.plain)
                         Spacer()
+                    }
+
+                    if let nativeAlarm = telemetry.nativeAlarms.first(where: { $0.index == 0 && $0.enabled }) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "checkmark.seal.fill")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundColor(BevelColors.emeraldEnd)
+                            Text(String(format: "Alarma nativa guardada en firmware Helio · %02d:%02d%@", nativeAlarm.hour, nativeAlarm.minute, nativeAlarm.smart ? " (Smart Wake)" : ""))
+                                .font(ImprovingFont.caption(10.5))
+                                .fontWeight(.semibold)
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.emeraldEnd)
+                        }
                     }
 
                     Text("Para que vibre en la muñeca al detectar sueño ligero, activa Improving en Zepp → Amazfit Helio Strap → Notificaciones → Alertas de apps. Improving además programa automáticamente una alarma local de respaldo en tu iPhone a la hora límite por si se pierde el Bluetooth.")
@@ -2927,6 +2946,132 @@ struct HelioStrapHubCard: View {
                 }
                 .padding(10)
                 .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.cardSubtle.opacity(0.75)))
+
+                // Direct Firmware Sensor Settings & Native Readiness/PAI Telemetry (0x000A / 0x0049 / 0x0022)
+                if telemetry.isChannelAuthenticated {
+                    let ns = telemetry.nativeHealthSettings
+                    let hasAnySetting = ns.hrPushEnabled != nil || ns.hrContinuous != nil || ns.stressEnabled != nil || ns.smartSpo2Enabled != nil || ns.supportsRestart
+                    if hasAnySetting || telemetry.latestStrapReadiness != nil || telemetry.latestPaiRecord != nil {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "slider.horizontal.3")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(BevelColors.emeraldEnd)
+                                Text("CONTROL DIRECTO DEL HARDWARE (0x000A)")
+                                    .font(ImprovingFont.microLabel(9.5))
+                                    .foregroundColor(BevelColors.textMuted)
+                                Spacer()
+                                if let worn = ns.wearStatus {
+                                    Text(worn ? "En muñeca" : "Sin llevar")
+                                        .font(ImprovingFont.microLabel(9))
+                                        .foregroundColor(worn ? BevelColors.emeraldEnd : BevelColors.amberStart)
+                                }
+                            }
+
+                            if telemetry.latestStrapReadiness?.score != nil || telemetry.latestPaiRecord != nil {
+                                HStack(spacing: 8) {
+                                    if let rScore = telemetry.latestStrapReadiness?.score {
+                                        helioStatPill(
+                                            title: "READINESS HELIO",
+                                            value: "\(rScore)/100",
+                                            icon: "bolt.shield.fill",
+                                            tint: BevelColors.emeraldEnd
+                                        )
+                                    }
+                                    if let pai = telemetry.latestPaiRecord {
+                                        helioStatPill(
+                                            title: "PAI 7D",
+                                            value: String(format: "%.0f", pai.totalPai),
+                                            icon: "flame.fill",
+                                            tint: BevelColors.amberStart
+                                        )
+                                    }
+                                }
+                            }
+
+                            if let hrPush = ns.hrPushEnabled {
+                                Toggle(isOn: Binding(
+                                    get: { hrPush },
+                                    set: { store.setHelioNativeHealthBoolSetting(key: HelioSettingsCodec.keyHrPush, enabled: $0) }
+                                )) {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text("Empuje de FC BLE (0x180D)")
+                                            .font(ImprovingFont.caption(12))
+                                            .fontWeight(.semibold)
+                                            .foregroundColor(BevelColors.textPrimary)
+                                        Text("Activa o desactiva la emisión de FC sin abrir Zepp.")
+                                            .font(ImprovingFont.caption(10))
+                                            .foregroundColor(BevelColors.textMuted)
+                                    }
+                                }
+                                .tint(BevelColors.emeraldEnd)
+                            }
+
+                            if let hrCont = ns.hrContinuous {
+                                Toggle(isOn: Binding(
+                                    get: { hrCont },
+                                    set: { store.setHelioNativeContinuousHr($0) }
+                                )) {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text("Medición FC continua 24h")
+                                            .font(ImprovingFont.caption(12))
+                                            .fontWeight(.semibold)
+                                            .foregroundColor(BevelColors.textPrimary)
+                                        Text("Mantiene muestreo continuo + detección de actividad.")
+                                            .font(ImprovingFont.caption(10))
+                                            .foregroundColor(BevelColors.textMuted)
+                                    }
+                                }
+                                .tint(BevelColors.emeraldEnd)
+                            }
+
+                            if let stressOn = ns.stressEnabled {
+                                Toggle(isOn: Binding(
+                                    get: { stressOn },
+                                    set: { store.setHelioNativeHealthBoolSetting(key: HelioSettingsCodec.keyStress, enabled: $0) }
+                                )) {
+                                    Text("Monitorización de estrés 24h")
+                                        .font(ImprovingFont.caption(12))
+                                        .fontWeight(.semibold)
+                                        .foregroundColor(BevelColors.textPrimary)
+                                }
+                                .tint(BevelColors.emeraldEnd)
+                            }
+
+                            if let spo2On = ns.smartSpo2Enabled {
+                                Toggle(isOn: Binding(
+                                    get: { spo2On },
+                                    set: { store.setHelioNativeHealthBoolSetting(key: HelioSettingsCodec.keySmartSpo2, enabled: $0) }
+                                )) {
+                                    Text("SpO₂ automático nocturno")
+                                        .font(ImprovingFont.caption(12))
+                                        .fontWeight(.semibold)
+                                        .foregroundColor(BevelColors.textPrimary)
+                                }
+                                .tint(BevelColors.emeraldEnd)
+                            }
+
+                            if ns.supportsRestart {
+                                Button {
+                                    AppHaptics.lightImpact()
+                                    showRebootConfirm = true
+                                } label: {
+                                    Label("Reiniciar Amazfit Helio Strap", systemImage: "arrow.clockwise.circle")
+                                        .font(ImprovingFont.caption(11.5))
+                                        .fontWeight(.semibold)
+                                        .foregroundColor(BevelColors.amberStart)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 7.5)
+                                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(BevelColors.amberSoftBg))
+                                }
+                                .buttonStyle(.plain)
+                                .padding(.top, 2)
+                            }
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.cardSubtle.opacity(0.75)))
+                    }
+                }
 
                 // Apple Health Deduplicated Export + Official Zepp Historical ZIP/CSV Importer
                 VStack(alignment: .leading, spacing: 8) {
@@ -3256,6 +3401,18 @@ struct HelioStrapHubCard: View {
             if case .success(let urls) = result {
                 store.importExportFiles(urls: urls)
             }
+        }
+        .confirmationDialog(
+            "¿Reiniciar tu Amazfit Helio Strap?",
+            isPresented: $showRebootConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Reiniciar pulsera", role: .destructive) {
+                store.rebootHelioStrap()
+            }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text("No se borrarán tus datos almacenados. La conexión Bluetooth se restablecerá en unos segundos.")
         }
     }
 

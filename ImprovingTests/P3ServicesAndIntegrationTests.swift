@@ -8240,4 +8240,282 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(NapDetectionSource.helioStrap.badgeLabel, "Helio Strap")
         XCTAssertEqual(NapDetectionSource.helioInferred.badgeLabel, "Helio BLE")
     }
+
+    // MARK: - v1.16.0: Deep Protocol Audit — Bloque A (WHOOP 4.0 + 5.0/MG) & Bloque B/C (Helio Strap A2445)
+
+    func testV1160Whoop4And5ProtocolAuditFixesAndFusionStreamWiring() throws {
+        // 1. WHOOP MG ECG Labrador wire fixes (upstream ryanbr/noop): 100 samples, WristSelection 1/2, ControlSignal 1/2
+        XCTAssertEqual(Whoop5Ecg.samplesPerRawRecord, 100)
+        XCTAssertEqual(Whoop5Ecg.rawWaveformEnd, 234)
+        XCTAssertEqual(Whoop5Ecg.WristSelection.right.rawValue, 1)
+        XCTAssertEqual(Whoop5Ecg.WristSelection.left.rawValue, 2)
+        XCTAssertEqual(Whoop5Ecg.ControlSignal.stop.rawValue, 1)
+        XCTAssertEqual(Whoop5Ecg.ControlSignal.start.rawValue, 2)
+
+        // 2. WHOOP 5/MG 50.42.1.0 64-byte namedConfigBody64 + polarity-safe enableR22Sequence5042
+        let cfg64 = Whoop5Config.namedConfigBody64(name: "whoop_live_hr_in_adv_ind_pkt", value: 0x31)
+        XCTAssertEqual(cfg64.count, 64)
+        XCTAssertEqual(cfg64[32], 0x31)
+        XCTAssertEqual(cfg64[33], 0x00)
+        XCTAssertTrue(Whoop5Config.enableR22Sequence5042.contains(Whoop5Config.Flag("enable_r22_packets", 0x31)))
+        XCTAssertTrue(Whoop5Config.enableR22Sequence5042.contains(Whoop5Config.Flag("disable_pip_r26_packets", 0x30)))
+        XCTAssertFalse(Whoop5Config.enableR22Sequence5042.contains { $0.name == "enable_sig11_during_sleep" })
+        XCTAssertFalse(Whoop5Config.enableR22Sequence5042.contains { $0.name == "enable_sig12" })
+
+        // 3. BodyLocationProbe: WHOOP 4.0 6-byte [origin_seq, result, rev, loc, conf, status] AND WHOOP 5/MG [1,0,255,on_body]
+        let w4Inner: [UInt8] = [36, 0x01, 84, 0x07, 0x01, 0x01, 0x01, 0x64, 0x02]
+        let w4Frame: [UInt8] = [0xAA, 0x0D, 0x00, 0x00] + w4Inner + [0, 0, 0, 0]
+        let w4Probe = BodyLocationProbe.format(frame: w4Frame, cmdOff: 6, isWhoop5: false, prevPayloadHex: nil)
+        XCTAssertTrue(w4Probe.text.contains("origin_seq: 7"))
+        XCTAssertTrue(w4Probe.text.contains("location:   1"))
+
+        let w5Puffin = puffinCommandFrame(cmd: 84, seq: 1, payload: [0x03, 0x01, 0x01, 0x00, 0xFF, 0x01], type: 36)
+        let w5Probe = BodyLocationProbe.format(frame: w5Puffin, cmdOff: 10, isWhoop5: true, prevPayloadHex: nil)
+        XCTAssertTrue(w5Probe.text.contains("ON_BODY"))
+
+        // 4. WHOOP 5/MG Commands 108/140/141/146/147 + 15-byte advertising name cap
+        XCTAssertEqual(WhoopCommand.toggleOpticalMode.rawValue, 108)
+        XCTAssertEqual(WhoopCommand.setAdvertisingName5.rawValue, 140)
+        XCTAssertEqual(WhoopCommand.getAdvertisingName5.rawValue, 141)
+        XCTAssertEqual(WhoopCommand.setClock5.rawValue, 146)
+        XCTAssertEqual(WhoopCommand.getClock5.rawValue, 147)
+        XCTAssertEqual(WhoopCommand.maxAdvertisingNameBytes, 15)
+        let namePay = WhoopCommand.advertisingName5Payload("12345678901234567890")
+        XCTAssertEqual(namePay[0], 0x01)
+        XCTAssertEqual(namePay[1], 15)
+        XCTAssertEqual(namePay.count, 17)
+        let clk5Pay = WhoopCommand.setClock5Payload(epochSec: 1_766_800_000)
+        XCTAssertEqual(clk5Pay.count, 7)
+        XCTAssertEqual(clk5Pay[0], 0x01)
+
+        // 5. WHOOP 5/MG COMMAND_RESPONSE decoding for GET_BATTERY_LEVEL (26), GET_CLOCK (147), GET_ADVERTISING_NAME (141)
+        let battFrame = puffinCommandFrame(cmd: 26, seq: 2, payload: [0x02, 0x01, 0x52, 0x00, 0x00, 0x00], type: 36) // 82%
+        let battDecoded = parseFrame(battFrame, family: .whoop5)
+        XCTAssertEqual(battDecoded.parsed["battery_pct"]?.doubleValue, 82.0)
+        let battFailFrame = puffinCommandFrame(cmd: 26, seq: 3, payload: [0x03, 0x00, 0x52, 0x00, 0x00, 0x00], type: 36) // FAILURE
+        let battFailDecoded = parseFrame(battFailFrame, family: .whoop5)
+        XCTAssertNil(battFailDecoded.parsed["battery_pct"])
+
+        let clkVal: UInt32 = 1_766_800_123
+        let clkResp = puffinCommandFrame(cmd: 147, seq: 4, payload: [
+            0x04, 0x01, 0x01,
+            UInt8(clkVal & 0xFF), UInt8((clkVal >> 8) & 0xFF), UInt8((clkVal >> 16) & 0xFF), UInt8((clkVal >> 24) & 0xFF),
+            0x00, 0x00
+        ], type: 36)
+        let clkDecoded = parseFrame(clkResp, family: .whoop5)
+        XCTAssertEqual(clkDecoded.parsed["clock"]?.intValue, Int(clkVal))
+
+        var nameBuf = [UInt8](repeating: 0, count: 16)
+        let rawNameBytes = Array("WHOOP".utf8)
+        for i in 0..<rawNameBytes.count { nameBuf[i] = rawNameBytes[i] }
+        let nameResp = puffinCommandFrame(cmd: 141, seq: 5, payload: [0x05, 0x01, 0x01, 0x00, UInt8(rawNameBytes.count)] + nameBuf, type: 36)
+        let nameDecoded = parseFrame(nameResp, family: .whoop5)
+        XCTAssertEqual(nameDecoded.parsed["device_name"]?.stringValue, "WHOOP")
+
+        // 6. DualSensorFusionEngine.ingestStreamsIntoCache: WHOOP 5 sleepState, v18Aux quality gate, steps activityClass, ppgHr fallback, WHOOP 4 ambientLight
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let baseTs = 1_766_793_600 // 2025-12-27 00:00:00 UTC
+
+        // Bin 0 (00:00): off-wrist via v18Aux opticalBaselineA == 0 && opticalBaselineB == 0 -> HR must be excluded!
+        // Bin 1 (00:05): on-wrist asleep (state=2) + v18Aux bad quality (20 samples, bit7=0 & amp 128/128) -> HR/bandAsleepSec kept, R-R gated!
+        // Bin 2 (00:10): no measured HR, only ppgHr (conf=0.82) + step activityClass=2 (run) -> fallback HR & activityClass populated!
+        var streams = Streams()
+        streams.hr = [
+            HRSample(ts: baseTs + 10, bpm: 95),
+            HRSample(ts: baseTs + 310, bpm: 52)
+        ]
+        streams.sleepState = [
+            SleepStateSample(ts: baseTs + 10, state: 0, rawByte: 0x00),
+            SleepStateSample(ts: baseTs + 310, state: 2, rawByte: 0x20),
+            SleepStateSample(ts: baseTs + 311, state: 2, rawByte: 0x20)
+        ]
+        streams.rr = (0..<20).map { i in
+            RRInterval(ts: baseTs + 305 + i, rrMs: 950 + (i % 2) * 40, srcChannel: .whoop5Historical)
+        }
+        streams.v18Aux = [
+            V18AuxSample(ts: baseTs + 10, opticalBaselineA: 0, opticalBaselineB: 0)
+        ] + (0..<20).map { i in
+            V18AuxSample(ts: baseTs + 305 + i, hrQualityFlags: 0x00, opticalBaselineA: 100, opticalBaselineB: 100, opticalAmpA: 128, opticalAmpB: 128)
+        }
+        streams.ppgHr = [PpgHrSample(ts: baseTs + 610, bpm: 64, conf: 0.82)]
+        streams.steps = [
+            StepSample(ts: baseTs + 605, counter: 100, activityClass: 2),
+            StepSample(ts: baseTs + 610, counter: 112, activityClass: 2)
+        ]
+        streams.ambientLight = [
+            AmbientLightSample(ts: baseTs + 310, raw: 12),
+            AmbientLightSample(ts: baseTs + 311, raw: 28)
+        ]
+
+        var cache: [String: WhoopBleDailySensorCache] = [:]
+        DualSensorFusionEngine.ingestStreamsIntoCache(
+            streams,
+            family: .whoop5,
+            cache: &cache,
+            isHistoricalOffload: true,
+            calendar: utcCal,
+            nowEpoch: Int64(baseTs + 3600)
+        )
+        let dayCache = try XCTUnwrap(cache["2025-12-27"])
+        // Bin 0 off-wrist: HR rejected (`hrSampleCount == 0`, `avgHrBpm == 0`), `offWristSec == 1`
+        let bin0 = try XCTUnwrap(dayCache.binsByMinute[0])
+        XCTAssertEqual(bin0.hrSampleCount, 0)
+        XCTAssertEqual(bin0.avgHrBpm, 0.0)
+        XCTAssertEqual(bin0.offWristSec, 1)
+        // Bin 1: bandAsleepSec = 2, ambientLight populated, R-R gated by v18Aux bad optical quality (>= 15 samples)
+        let bin1 = try XCTUnwrap(dayCache.binsByMinute[5])
+        XCTAssertEqual(bin1.bandAsleepSec, 2)
+        XCTAssertEqual(bin1.ambientLightMax, 28)
+        XCTAssertNil(bin1.rmssdMs, "v18Aux optical quality dropout must gate RMSSD")
+        // Bin 2: ppgHr fallback filled HR and activityClass = 2 (run)
+        let bin2 = try XCTUnwrap(dayCache.binsByMinute[10])
+        XCTAssertEqual(bin2.avgHrBpm, 64.0)
+        XCTAssertEqual(bin2.dominantActivityClass, 2)
+    }
+
+    func testV1160HelioProtocolAuditFixesAndAdvancedServices() throws {
+        // 1. Both Helio Strap Zepp deviceSource IDs recognized
+        XCTAssertTrue(ZeppDiscoveredDevice.knownHelioDeviceSources.contains(10_289_410))
+        XCTAssertTrue(ZeppDiscoveredDevice.knownHelioDeviceSources.contains(10_289_411))
+
+        // 2. TimeSync 0x0047: Sunday=0, DST=0x08 when active, nextDstRequest 7 bytes
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let sundayUtc = utcCal.date(from: DateComponents(year: 2025, month: 12, day: 28, hour: 10, minute: 30, second: 0))!
+        let tsReq = HelioTimeSyncCodec.setRequest(date: sundayUtc, timeZone: TimeZone(secondsFromGMT: 0)!)
+        XCTAssertEqual(tsReq.count, 12)
+        XCTAssertEqual(tsReq[8], 0, "Sunday must map to DOW=0 in Zepp OS 0x0047")
+        XCTAssertEqual(tsReq[10], 0x00, "UTC has no DST -> dst byte must be 0x00")
+        let madridSummer = utcCal.date(from: DateComponents(year: 2025, month: 7, day: 15, hour: 10, minute: 0, second: 0))!
+        if let madridTz = TimeZone(identifier: "Europe/Madrid") {
+            let summerReq = HelioTimeSyncCodec.setRequest(date: madridSummer, timeZone: madridTz)
+            XCTAssertEqual(summerReq[10], 0x08, "Summer DST must set 0x08 flag")
+            let nextDst = HelioTimeSyncCodec.nextDstRequest(date: madridSummer, timeZone: madridTz)
+            XCTAssertEqual(nextDst.count, 7)
+            XCTAssertEqual(nextDst[0], 0x07)
+        }
+
+        // 3. UserInfo 0x0017 bitmask & encoding (bits 0,1,2,3,5 -> mask 0x2F)
+        let profilePay = try XCTUnwrap(HelioUserProfileCodec.channelPayload(
+            birthYear: 1996, birthMonth: 5, birthDay: 20, genderCode: 0, heightCm: 178, weightKg: 74.5, wearLocationByte: 0x02
+        ))
+        XCTAssertEqual(profilePay[0], 0x01)
+        XCTAssertEqual(HelioByteCodec.readU32LE(profilePay, at: 1), 0x2F)
+
+        // 4. Unsolicited 0x001D sleep state & health alerts + StepTotals plausibility
+        XCTAssertEqual(HelioSleepStatePushCodec.parse([0x06, 0x01]), true)
+        XCTAssertEqual(HelioSleepStatePushCodec.parse([0x06, 0x00]), false)
+        let alertBytes: [UInt8] = [0x0D, 0x01] + HelioByteCodec.u32LE(1_766_800_000) + HelioByteCodec.u32LE(185)
+        let alert = try XCTUnwrap(HelioHealthAlert.parse(alertBytes))
+        XCTAssertEqual(alert.type, .highHeartRate)
+        XCTAssertEqual(alert.value, 185)
+        XCTAssertTrue(HelioStepTotals(steps: 5000, distanceMeters: 3600, calories: 210).isPlausible)
+        XCTAssertFalse(HelioStepTotals(steps: 50000, distanceMeters: 10, calories: 0).isPlausible)
+
+        // 5. DeviceFeatures 0x0028: activityRecordSize (8B) + SpO2 versioned bit 25 + Group-2 bits
+        var g2 = [UInt8](repeating: 0, count: 9)
+        g2[25 / 8] |= (1 << (25 % 8)) // isSpo2Versioned
+        g2[66 / 8] |= (1 << (66 % 8)) // HRV
+        let featPayload: [UInt8] = [0x02, 0x01, 0x0A, 9] + g2 + [2, 0x08, 0x00]
+        let feats = try XCTUnwrap(HelioDeviceFeatures.parseMessage(featPayload))
+        XCTAssertEqual(feats.activityRecordSize, 8)
+        XCTAssertEqual(feats.isSpo2Versioned, true)
+        XCTAssertEqual(feats.group2(bit: HelioDeviceFeatures.g2Hrv), true)
+
+        // 6. Native Alarms 0x000F: Apple weekdays -> Monday-first mask + roundtrip encode/parseList
+        XCTAssertEqual(HelioAlarm.daysMask(fromAppleWeekdays: [2, 3, 4, 5, 6]), HelioAlarm.weekdays)
+        XCTAssertEqual(HelioAlarm.daysMask(fromAppleWeekdays: [1]), 0x40) // Sun
+        let alarmCaps = try XCTUnwrap(HelioAlarmCodec.parseVersion([0x02, 0x03, 0x0A, 0x01, 0x01, 0x01]))
+        XCTAssertEqual(alarmCaps.maxCount, 10)
+        XCTAssertTrue(alarmCaps.titles)
+        XCTAssertTrue(alarmCaps.smartSupported)
+        let a0 = HelioAlarm(index: 0, hour: 7, minute: 15, days: HelioAlarm.weekdays, enabled: true, smart: true, title: "Improving")
+        let addBytes = HelioAlarmCodec.add(a0, titles: true, workdays: true)
+        let listReply = [HelioAlarmCodec.opList + 1, 0x01] + Array(addBytes.dropFirst(2))
+        let parsedAlarms = try XCTUnwrap(HelioAlarmCodec.parseList(listReply, titles: true))
+        XCTAssertEqual(parsedAlarms.count, 1)
+        XCTAssertEqual(parsedAlarms[0].hour, 7)
+        XCTAssertEqual(parsedAlarms[0].minute, 15)
+        XCTAssertEqual(parsedAlarms[0].title, "Improving")
+        XCTAssertTrue(parsedAlarms[0].enabled && parsedAlarms[0].smart)
+
+        // 7. Settings 0x000A: parse Health group + write bool & enum
+        let setProto = try XCTUnwrap(HelioSettingsCodec.parseVersion([0x02, 0x03, 0x02, 0x08, 0x0A]))
+        XCTAssertEqual(setProto.version, 3)
+        XCTAssertEqual(setProto.groups, [0x08, 0x0A])
+        // Reply with 2 settings (no options, v3 -> 0 flag trailer bytes): keyHrPush=true, keyHrInterval=0xFE
+        let setReply: [UInt8] = [0x04, 0x01, 0x08, 0x01, 0x00, 0x02,
+                                 HelioSettingsCodec.keyHrPush, HelioSettingsCodec.typeBool, 0x01,
+                                 HelioSettingsCodec.keyHrInterval, HelioSettingsCodec.typeEnum, HelioSettingsCodec.hrContinuousValue]
+        let grp = try XCTUnwrap(HelioSettingsCodec.parse(setReply, protocolVersion: 3))
+        XCTAssertEqual(grp[HelioSettingsCodec.keyHrPush]?.boolValue, true)
+        XCTAssertEqual(grp[HelioSettingsCodec.keyHrInterval]?.number, Int64(HelioSettingsCodec.hrContinuousValue))
+        let wrPay = HelioSettingsCodec.write(group: 0x08, version: 1, settings: [
+            HelioSettingsCodec.boolSetting(key: HelioSettingsCodec.keyHrPush, on: true)
+        ])
+        XCTAssertEqual(wrPay, [0x05, 0x08, 0x01, 0x00, 0x01, HelioSettingsCodec.keyHrPush, HelioSettingsCodec.typeBool, 0x01])
+
+        // 8. SportSession 0x0019: capabilities, config, state & HR_NORMAL push
+        let scCaps = try XCTUnwrap(HelioSportSessionCodec.parseVersion([0x10, 0x01, 0x01, 0x03, 0x01, 0x01, 0x01, 0, 0, 0, 0]))
+        XCTAssertEqual(scCaps.version, 3)
+        XCTAssertTrue(scCaps.supportsRecoveryHr)
+        let scCfg = HelioSportSessionCodec.config(sportType: 1, caps: scCaps, recoveryHr: true)
+        XCTAssertEqual(scCfg, [0x02, 0x01, 0x00, 0x00, 0x01])
+        XCTAssertEqual(HelioSportSessionCodec.parsePush([0x13, 0x00]), .status(0))
+        XCTAssertEqual(HelioSportSessionCodec.parsePush([0x11, 0x02]), .stateChanged(.pause))
+
+        // 9. Readiness 0x0049 & PAI 0x0022
+        var r44 = [UInt8](repeating: 0, count: 44)
+        let rTs = HelioByteCodec.u32LE(1_766_793_600)
+        for i in 0..<4 { r44[i] = rTs[i]; r44[4 + i] = rTs[i] }
+        r44[10] = 68; r44[11] = 49; r44[13] = 2; r44[14] = 1
+        r44[15] = 86; r44[16] = 88; r44[17] = 84; r44[18] = 90; r44[19] = 80; r44[20] = 85; r44[21] = 92
+        let readyList = try XCTUnwrap(HelioReadinessCodec.parseScores([0x09, 0x00, 0x01] + r44))
+        XCTAssertEqual(readyList.first?.score, 86)
+        XCTAssertEqual(readyList.first?.sleepHrvMs, 68)
+        XCTAssertEqual(readyList.first?.algorithmVersion, "2.1")
+
+        // 10. Extended GDSP Parsers (SEC_HR_V2 trailing 0xFF strip, RECOVERY_HR, DAILY_MAX_HR) & SleepResult inclusive +1
+        let secHrV2Pay = HelioByteCodec.u32LE(1_766_800_000) + HelioByteCodec.u16LE(5) + [140, 145, 150, 0xFF, 0xFF]
+        let secParsed = HelioExtendedGdspParsers.parseSecondHrV2(payload: secHrV2Pay)
+        XCTAssertEqual(secParsed.records.count, 3)
+        XCTAssertEqual(secParsed.records.last?.bpm, 150)
+        XCTAssertEqual(secParsed.nextCursor, 1_766_800_003)
+
+        let recHrPay = HelioByteCodec.u32LE(1_766_800_000) + HelioByteCodec.u32LE(3) + [168, 150, 134]
+        let recHrParsed = HelioExtendedGdspParsers.parseRecoveryHr(payload: recHrPay)
+        XCTAssertEqual(recHrParsed.records.first?.hrSamplesBpm, [168, 150, 134])
+
+        // 11. Aggregator builds native Type 5+6 workout with peak-anchored HRR from 180s recovery tail & filters overlapping naps
+        let wkStart: Int64 = 1_766_836_800 // 2025-12-27 12:00:00 UTC
+        var detailSamples: [(epochSec: Int64, bpm: Int)] = []
+        for s in 0..<1800 {
+            let bpm = (s == 1500) ? 176 : 152
+            detailSamples.append((wkStart + Int64(s), bpm))
+        }
+        for s in 1...120 {
+            detailSamples.append((wkStart + 1800 + Int64(s), max(118, 174 - s / 2)))
+        }
+        var bundle = HelioDirectSyncBundle()
+        bundle.workoutSummaries = [HelioWorkoutSummaryRecord(
+            timestamp: wkStart, sportType: 1, subtype: nil, totalTimeSec: 1800, exerciseTimeSec: 1800,
+            calories: 320, averageHr: 153, maxHr: 176, minHr: 120, aerobicTE: 3.4, anaerobicTE: 1.2,
+            trainingLoad: 78, vo2max: 54, steps: 2600
+        )]
+        bundle.workoutDetails = [HelioWorkoutDetailRecord(trackId: wkStart, heartRateSamples: detailSamples)]
+        let maleProf = UserPhysiologyProfile(ageYears: 28, sex: .male, weightKg: 76, heightCm: 180, restingHrCalibrationBpm: 50)
+        let snaps = HelioHistoryDayAggregator.buildWatchRawSnapshots(
+            from: bundle,
+            profile: maleProf,
+            timeZone: utcCal.timeZone,
+            nowEpoch: Double(wkStart + 3600)
+        )
+        let daySnap = try XCTUnwrap(snaps["2025-12-27"])
+        XCTAssertEqual(daySnap.vo2MaxMlKgMin, 54.0)
+        let nativeWk = try XCTUnwrap(daySnap.workouts.first { $0.id.hasPrefix("helio_gdsp_wk_") })
+        XCTAssertEqual(nativeWk.maxHrBpm, 176)
+        XCTAssertGreaterThan(nativeWk.strainScore, 0)
+        XCTAssertNotNil(nativeWk.hrRecovery1MinBpm, "180s SportDetail tail must yield peak-anchored 1-min HRR")
+    }
 }

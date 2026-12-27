@@ -121,6 +121,13 @@ public func rejectedHistoricalRecords(_ rawFrames: [[UInt8]], family: DeviceFami
             let p = parseFrame(f, family: family)
             return !(p.ok && p.crcOK != false)
         }
+        // v16 ECG (#2847): skip intact R16 records because `extractHistoricalStreams` persists them
+        // durably in `Streams.ecgWaveform`. Malformed or wrong-length v16 frames remain archived.
+        if family == .whoop5, f.count > versionIndex, Int(f[versionIndex]) == 16 {
+            guard Whoop5Ecg.isR16Record(f) else { return true }
+            let p = parseFrame(f, family: family)
+            return !(p.ok && p.crcOK != false)
+        }
         // UNMAPPED LAYOUT (5/MG) — archive UNCONDITIONALLY, whatever it decoded.
         //
         // The decode-outcome test below is the wrong question for a layout NOOP has no field map for.
@@ -296,6 +303,13 @@ public func extractHistoricalStreams(_ parsed: [ParsedFrame],
                 out.ppgWaveform.append(PpgWaveformSample(ts: ts, samples: samples,
                                                          burstIndex: p["burst_index"]?.intValue,
                                                          baseCode: p["ppg_base_code"]?.intValue))
+            }
+            if let bytes = p["ecg_record"]?.intArrayValue, let seq = p["ecg_sequence"]?.intValue,
+               bytes.count == Whoop5Ecg.r16InnerLength {
+                let record = bytes.compactMap { UInt8(exactly: $0) }
+                if record.count == bytes.count {
+                    out.ecgWaveform.append(EcgWaveformSample(ts: ts, sequence: seq, record: record))
+                }
             }
             if let bpm = p["heart_rate"]?.intValue, bpm != 0 {  // skip startup hr=0
                 out.hr.append(HRSample(ts: ts, bpm: bpm))

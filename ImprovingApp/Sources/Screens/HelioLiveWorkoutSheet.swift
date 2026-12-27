@@ -758,6 +758,37 @@ struct HelioLiveWorkoutSheet: View {
                                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.coralSoftBg))
                             }
 
+                            // Strap SportSession 0x0019 status 13 00 ("heart rate back to normal") prompt
+                            if controller.isActive && helioTelemetry.sportSessionHrNormalAlert {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "heart.circle.fill")
+                                        .font(.system(size: 14, weight: .bold))
+                                        .foregroundColor(BevelColors.emeraldEnd)
+                                    Text("Tu Helio detectó FC en reposo. ¿Finalizar entreno?")
+                                        .font(ImprovingFont.caption(11))
+                                        .foregroundColor(BevelColors.textPrimary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Spacer(minLength: 4)
+                                    Button("Seguir") {
+                                        helioTelemetry.sportSessionHrNormalAlert = false
+                                    }
+                                    .font(ImprovingFont.caption(11))
+                                    .foregroundColor(BevelColors.textSecondary)
+                                    Button("Finalizar") {
+                                        if elapsedSec < 60 {
+                                            showShortFinishConfirm = true
+                                        } else {
+                                            commitFinishWorkout()
+                                        }
+                                    }
+                                    .font(ImprovingFont.caption(11))
+                                    .fontWeight(.bold)
+                                    .foregroundColor(BevelColors.coralHigh)
+                                }
+                                .padding(10)
+                                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.greenSoftBg))
+                            }
+
                             // Live HR + Timer Hero Card
                             VStack(spacing: 10) {
                                 HStack {
@@ -948,6 +979,7 @@ struct HelioLiveWorkoutSheet: View {
                             if !controller.isActive {
                                 Button {
                                     AppHaptics.mediumImpact()
+                                    let nowEpoch = Int64(Date().timeIntervalSince1970)
                                     controller.start(
                                         sport: controller.selectedSport,
                                         enableGps: controller.enableGps,
@@ -957,6 +989,12 @@ struct HelioLiveWorkoutSheet: View {
                                         sourceName: hasConnectedHrSensor ? activeSourceLabel : "Amazfit Helio Strap",
                                         initialHr: currentLiveHr
                                     )
+                                    if helioTelemetry.isChannelAuthenticated {
+                                        store.startHelioNativeSportSession(
+                                            sportRawName: controller.selectedSport.rawValue,
+                                            startEpoch: nowEpoch
+                                        )
+                                    }
                                 } label: {
                                     Label("Iniciar \(controller.selectedSport.rawValue)", systemImage: "play.fill")
                                         .font(ImprovingFont.caption(14))
@@ -971,7 +1009,16 @@ struct HelioLiveWorkoutSheet: View {
                                 HStack(spacing: 10) {
                                     Button {
                                         AppHaptics.lightImpact()
+                                        let wasPaused = controller.isPaused
                                         controller.togglePause()
+                                        if helioTelemetry.isChannelAuthenticated {
+                                            let el = controller.activeElapsedSeconds()
+                                            if wasPaused {
+                                                store.resumeHelioNativeSportSession(elapsedSec: el)
+                                            } else {
+                                                store.pauseHelioNativeSportSession(elapsedSec: el)
+                                            }
+                                        }
                                     } label: {
                                         Label(controller.isPaused ? "Reanudar" : "Pausar", systemImage: controller.isPaused ? "play.fill" : "pause.fill")
                                             .font(ImprovingFont.caption(13.5))
@@ -1038,6 +1085,9 @@ struct HelioLiveWorkoutSheet: View {
                 titleVisibility: .visible
             ) {
                 Button("Descartar y borrar", role: .destructive) {
+                    if helioTelemetry.isChannelAuthenticated {
+                        store.stopHelioNativeSportSession(elapsedSec: controller.activeElapsedSeconds(), abandon: true)
+                    }
                     controller.discard()
                     dismiss()
                 }
@@ -1054,6 +1104,9 @@ struct HelioLiveWorkoutSheet: View {
                     commitFinishWorkout()
                 }
                 Button("Descartar", role: .destructive) {
+                    if helioTelemetry.isChannelAuthenticated {
+                        store.stopHelioNativeSportSession(elapsedSec: controller.activeElapsedSeconds(), abandon: true)
+                    }
                     controller.discard()
                     dismiss()
                 }
@@ -1064,6 +1117,10 @@ struct HelioLiveWorkoutSheet: View {
 
     private func commitFinishWorkout() {
         AppHaptics.success()
+        let el = controller.activeElapsedSeconds()
+        if helioTelemetry.isChannelAuthenticated {
+            store.stopHelioNativeSportSession(elapsedSec: el, abandon: false)
+        }
         let res = controller.finishAndBuildWorkout()
         store.saveLiveHelioWorkout(res.workout, pauseIntervals: res.pauseIntervals)
     }

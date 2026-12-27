@@ -80,11 +80,13 @@ enum DualSensorFusionEngine {
             return (iso, binMod, offset, binEpoch)
         }
 
-        // Build historical off-wrist mask from WHOOP 4.0 `skin_contact@55` (`0 = off-wrist`) AND
-        // `WRIST_OFF(10)` -> `WRIST_ON(9)` event intervals so off-wrist seconds NEVER inject bogus HR/HRV/temp or sleep!
+        // Build historical off-wrist mask from WHOOP 4.0 `skin_contact@55` (`0 = off-wrist`),
+        // WHOOP 5/MG `v18Aux` (`opticalBaselineA == 0 && opticalBaselineB == 0` — hardware-verified over 18,602 real records),
+        // AND `WRIST_OFF(10)` -> `WRIST_ON(9)` event intervals so off-wrist seconds NEVER inject bogus HR/HRV/temp or sleep!
         var explicitOnWristSec = Set<Int>()
         var explicitOffWristSec = Set<Int>()
         var offWristByKey: [String: [Int: (count: Int, binEpoch: Int64)]] = [:]
+        var bandAsleepByKey: [String: [Int: (sec: Int, binEpoch: Int64)]] = [:]
         for sc in streams.skinContact where isPlausibleTs(sc.ts) {
             if sc.onWrist {
                 explicitOnWristSec.insert(sc.ts)
@@ -96,6 +98,31 @@ enum DualSensorFusionEngine {
                 entry.count += 1
                 dayMap[info.minuteOfDay] = entry
                 offWristByKey[info.iso] = dayMap
+            }
+        }
+        for aux in streams.v18Aux where isPlausibleTs(aux.ts) {
+            if let a = aux.opticalBaselineA, let b = aux.opticalBaselineB {
+                if a == 0 && b == 0 {
+                    explicitOffWristSec.insert(aux.ts)
+                    let info = dayAndBin(for: aux.ts)
+                    var dayMap = offWristByKey[info.iso] ?? [:]
+                    var entry = dayMap[info.minuteOfDay] ?? (0, info.binEpoch)
+                    entry.count += 1
+                    dayMap[info.minuteOfDay] = entry
+                    offWristByKey[info.iso] = dayMap
+                } else if a > 0 && b > 0 {
+                    explicitOnWristSec.insert(aux.ts)
+                }
+            }
+        }
+        for ss in streams.sleepState where isPlausibleTs(ss.ts) {
+            if ss.state == 2 && !explicitOffWristSec.contains(ss.ts) {
+                let info = dayAndBin(for: ss.ts)
+                var dayMap = bandAsleepByKey[info.iso] ?? [:]
+                var entry = dayMap[info.minuteOfDay] ?? (0, info.binEpoch)
+                entry.sec += 1
+                dayMap[info.minuteOfDay] = entry
+                bandAsleepByKey[info.iso] = dayMap
             }
         }
 
@@ -167,6 +194,15 @@ enum DualSensorFusionEngine {
             }
             // Deduplicate exact same-second re-offload collisions inside a single batch
             hrByTs[sample.ts] = sample
+        }
+        // WHOOP 5/MG v26 PPG-derived HR fallback strictly for timestamps without measured v18 HR
+        for ppg in streams.ppgHr where isPlausibleTs(ppg.ts) && hrByTs[ppg.ts] == nil {
+            guard (28...235).contains(ppg.bpm) else { continue }
+            if isOffWristTimestamp(ppg.ts) {
+                recordEventOffWristSecond(ppg.ts)
+                continue
+            }
+            hrByTs[ppg.ts] = HRSample(ts: ppg.ts, bpm: ppg.bpm)
         }
         let sortedHr = hrByTs.values.sorted { $0.ts < $1.ts }
 
@@ -271,9 +307,22 @@ enum DualSensorFusionEngine {
             tempByKey[info.iso] = dayMap
         }
 
-        // Accumulate step counter deltas (WHOOP 5 / future firmware, UInt16 wraparound-safe)
+        // Accumulate step counter deltas + WHOOP 5/MG activity_class@63 (0=still, 1=walk, 2=run)
         let sortedSteps = streams.steps.filter { isPlausibleTs($0.ts) }.sorted { $0.ts < $1.ts }
         var stepsByKey: [String: [Int: (delta: Int, binEpoch: Int64)]] = [:]
+        var actClassByKey: [String: [Int: (still: Int, walk: Int, run: Int, binEpoch: Int64)]] = [:]
+        for st in sortedSteps {
+            if let cls = st.activityClass, (0...2).contains(cls) {
+                let info = dayAndBin(for: st.ts)
+                var dayMap = actClassByKey[info.iso] ?? [:]
+                var entry = dayMap[info.minuteOfDay] ?? (0, 0, 0, info.binEpoch)
+                if cls == 0 { entry.still += 1 }
+                else if cls == 1 { entry.walk += 1 }
+                else if cls == 2 { entry.run += 1 }
+                dayMap[info.minuteOfDay] = entry
+                actClassByKey[info.iso] = dayMap
+            }
+        }
         if sortedSteps.count >= 2 {
             for i in 1..<sortedSteps.count {
                 let prevC = sortedSteps[i - 1].counter
@@ -301,6 +350,35 @@ enum DualSensorFusionEngine {
             sigQualByKey[info.iso] = dayMap
         }
 
+        // Accumulate WHOOP 5/MG v18 optical quality dropouts (`hrQualityFlags@36 bit7 == 0` OR saturated amp 128/128)
+        var v18QualByKey: [String: [Int: (bad: Int, total: Int, binEpoch: Int64)]] = [:]
+        for aux in streams.v18Aux where isPlausibleTs(aux.ts) && !isOffWristTimestamp(aux.ts) {
+            let hasFlags = (aux.hrQualityFlags != nil)
+            let hasAmps = (aux.opticalAmpA != nil && aux.opticalAmpB != nil)
+            guard hasFlags || hasAmps else { continue }
+            let flagBad = aux.hrQualityFlags.map { ($0 & 0x80) == 0 } ?? false
+            let ampSaturated = (aux.opticalAmpA == 128 && aux.opticalAmpB == 128)
+            let info = dayAndBin(for: aux.ts)
+            var dayMap = v18QualByKey[info.iso] ?? [:]
+            var entry = dayMap[info.minuteOfDay] ?? (0, 0, info.binEpoch)
+            if flagBad || ampSaturated { entry.bad += 1 }
+            entry.total += 1
+            dayMap[info.minuteOfDay] = entry
+            v18QualByKey[info.iso] = dayMap
+        }
+
+        // Accumulate WHOOP 4.0 v24 ambient light (`ambient@74`) for bedroom darkness & daylight exposure analytics
+        var ambLightByKey: [String: [Int: (vals: [Int], maxV: Int, binEpoch: Int64)]] = [:]
+        for amb in streams.ambientLight where isPlausibleTs(amb.ts) && amb.raw >= 0 {
+            let info = dayAndBin(for: amb.ts)
+            var dayMap = ambLightByKey[info.iso] ?? [:]
+            var entry = dayMap[info.minuteOfDay] ?? ([], 0, info.binEpoch)
+            entry.vals.append(amb.raw)
+            if amb.raw > entry.maxV { entry.maxV = amb.raw }
+            dayMap[info.minuteOfDay] = entry
+            ambLightByKey[info.iso] = dayMap
+        }
+
         // Capture compact 30-second nocturnal epochs strictly on historical offloads for PSG-calibrated
         // standalone WHOOP sleep staging (`WhoopSleepStagerV2`: 11-min HR flatness, night-relative jerk floor, RSA DFT).
         let nocturnalEpochsByIso: [String: [WhoopBleSleepEpoch30s]] = isHistoricalOffload
@@ -323,6 +401,10 @@ enum DualSensorFusionEngine {
         allDates.formUnion(stepsByKey.keys)
         allDates.formUnion(offWristByKey.keys)
         allDates.formUnion(sigQualByKey.keys)
+        allDates.formUnion(v18QualByKey.keys)
+        allDates.formUnion(ambLightByKey.keys)
+        allDates.formUnion(bandAsleepByKey.keys)
+        allDates.formUnion(actClassByKey.keys)
         allDates.formUnion(nocturnalEpochsByIso.keys)
 
         for iso in allDates {
@@ -343,6 +425,10 @@ enum DualSensorFusionEngine {
             if let m = stepsByKey[iso] { binMods.formUnion(m.keys) }
             if let m = offWristByKey[iso] { binMods.formUnion(m.keys) }
             if let m = sigQualByKey[iso] { binMods.formUnion(m.keys) }
+            if let m = v18QualByKey[iso] { binMods.formUnion(m.keys) }
+            if let m = ambLightByKey[iso] { binMods.formUnion(m.keys) }
+            if let m = bandAsleepByKey[iso] { binMods.formUnion(m.keys) }
+            if let m = actClassByKey[iso] { binMods.formUnion(m.keys) }
 
             for mod in binMods {
                 let hrAcc = hrByKey[iso]?[mod]
@@ -352,14 +438,35 @@ enum DualSensorFusionEngine {
                 let stepEntry = stepsByKey[iso]?[mod]
                 let offWristEntry = offWristByKey[iso]?[mod]
                 let sigQualEntry = sigQualByKey[iso]?[mod]
+                let v18QualEntry = v18QualByKey[iso]?[mod]
+                let ambLightEntry = ambLightByKey[iso]?[mod]
+                let bandAsleepEntry = bandAsleepByKey[iso]?[mod]
+                let actClassEntry = actClassByKey[iso]?[mod]
 
                 let incomingOffWristSec: Int? = offWristEntry.map { min($0.count, 300) }
                 let incomingMeanSigQual: Int? = sigQualEntry.flatMap { e in
                     e.count > 0 ? Int((Double(e.sum) / Double(e.count)).rounded()) : nil
                 }
+                let incomingAmbMedian: Int? = ambLightEntry.flatMap { e in
+                    guard !e.vals.isEmpty else { return nil }
+                    let s = e.vals.sorted()
+                    return s[s.count / 2]
+                }
+                let incomingAmbMax: Int? = ambLightEntry.flatMap { $0.vals.isEmpty ? nil : $0.maxV }
+                let incomingBandAsleepSec: Int? = bandAsleepEntry.map { min($0.sec, 300) }
+                let incomingDominantActClass: Int? = actClassEntry.flatMap { e in
+                    let total = e.still + e.walk + e.run
+                    guard total > 0 else { return nil }
+                    if e.run >= e.walk && e.run >= e.still { return 2 }
+                    if e.walk >= e.still { return 1 }
+                    return 0
+                }
                 let opticalQualityDropout: Bool = {
                     if let ow = incomingOffWristSec, ow >= 180 { return true }
                     if let sq = incomingMeanSigQual, sq <= 50 { return true }
+                    if let v18 = v18QualEntry, v18.total >= 15, Double(v18.bad) / Double(v18.total) >= 0.55 {
+                        return true
+                    }
                     return false
                 }()
 
@@ -417,7 +524,12 @@ enum DualSensorFusionEngine {
                     return map.isEmpty ? nil : map
                 }()
 
-                let binEpoch = hrAcc?.binEpoch ?? rrEntry?.binEpoch ?? gravEntry?.binEpoch ?? tempEntry?.binEpoch ?? stepEntry?.binEpoch ?? offWristEntry?.binEpoch ?? sigQualEntry?.binEpoch ?? nowEpoch
+                let binEpoch: Int64 = [
+                    hrAcc?.binEpoch, rrEntry?.binEpoch, gravEntry?.binEpoch, tempEntry?.binEpoch,
+                    stepEntry?.binEpoch, offWristEntry?.binEpoch, sigQualEntry?.binEpoch,
+                    v18QualEntry?.binEpoch, ambLightEntry?.binEpoch, bandAsleepEntry?.binEpoch,
+                    actClassEntry?.binEpoch
+                ].compactMap { $0 }.first ?? nowEpoch
 
                 var bin: WhoopBleFiveMinBin
                 if var existing = dayCache.binsByMinute[mod] {
@@ -467,7 +579,11 @@ enum DualSensorFusionEngine {
                             rrSpanStartSec: isOverCountRejected ? nil : (incomingRrSpanStart ?? existing.rrSpanStartSec),
                             rrSpanEndSec: isOverCountRejected ? nil : (incomingRrSpanEnd ?? existing.rrSpanEndSec),
                             offWristSec: incomingOffWristSec ?? existing.offWristSec,
-                            meanSignalQuality: incomingMeanSigQual ?? existing.meanSignalQuality
+                            meanSignalQuality: incomingMeanSigQual ?? existing.meanSignalQuality,
+                            ambientLightMedian: incomingAmbMedian ?? existing.ambientLightMedian,
+                            ambientLightMax: incomingAmbMax ?? existing.ambientLightMax,
+                            bandAsleepSec: incomingBandAsleepSec ?? existing.bandAsleepSec,
+                            dominantActivityClass: incomingDominantActClass ?? existing.dominantActivityClass
                         )
                     } else {
                         // Same-authority merge (e.g. chunk-boundary split across two historical chunks OR two live packets!)
@@ -640,6 +756,18 @@ enum DualSensorFusionEngine {
                                 existing.meanSignalQuality = sq
                             }
                         }
+                        if let am = incomingAmbMedian {
+                            existing.ambientLightMedian = existing.ambientLightMedian.map { ($0 + am) / 2 } ?? am
+                        }
+                        if let ax = incomingAmbMax {
+                            existing.ambientLightMax = max(existing.ambientLightMax ?? 0, ax)
+                        }
+                        if let ba = incomingBandAsleepSec {
+                            existing.bandAsleepSec = min(300, max(existing.bandAsleepSec ?? 0, ba))
+                        }
+                        if let ac = incomingDominantActClass {
+                            existing.dominantActivityClass = ac
+                        }
                         if opticalQualityDropout {
                             let existingWasTrustedClean = existing.rmssdMs != nil
                                 && existing.rrBeatCount >= 10
@@ -686,7 +814,11 @@ enum DualSensorFusionEngine {
                         rrSpanStartSec: incomingRrSpanStart,
                         rrSpanEndSec: incomingRrSpanEnd,
                         offWristSec: incomingOffWristSec,
-                        meanSignalQuality: incomingMeanSigQual
+                        meanSignalQuality: incomingMeanSigQual,
+                        ambientLightMedian: incomingAmbMedian,
+                        ambientLightMax: incomingAmbMax,
+                        bandAsleepSec: incomingBandAsleepSec,
+                        dominantActivityClass: incomingDominantActClass
                     )
                 }
 

@@ -172,6 +172,16 @@ public enum WhoopCommand: UInt8, CaseIterable {
     case getFeatureFlagValue = 128
     case toggleIMUMode         = 106
     case enableOpticalData     = 107
+    /// TOGGLE_OPTICAL_MODE (108 / 0x6C) — WHOOP 5/MG 50.42.1.0 live optical transport toggle (`[0x01, state]`).
+    case toggleOpticalMode     = 108
+    /// SET_ADVERTISING_NAME (140 / 0x8C) — WHOOP 5/MG 50.42.1.0 custom BLE advertising name (`[0x01, len, name...]`).
+    case setAdvertisingName5   = 140
+    /// GET_ADVERTISING_NAME (141 / 0x8D) — WHOOP 5/MG 50.42.1.0 advertising name readback (`[0x01]`).
+    case getAdvertisingName5   = 141
+    /// SET_CLOCK (146 / 0x92) — WHOOP 5/MG 50.42.1.0 revision-1 clock write (`[0x01, secs:u32le, ticks:u16le]`).
+    case setClock5             = 146
+    /// GET_CLOCK (147 / 0x93) — WHOOP 5/MG 50.42.1.0 revision-1 clock read (`[0x01]`).
+    case getClock5             = 147
     /// SET_CONFIG / SET_FF_VALUE (0x78) — write one persistent device feature-flag. Used by the
     /// WHOOP 5.0/MG "enable R22 packets" sequence that switches on the deep biometric streams the
     /// strap otherwise withholds from third-party apps (documented independently by judes.club and
@@ -250,6 +260,11 @@ public enum WhoopCommand: UInt8, CaseIterable {
         case .getFeatureFlagValue:   return "Get Feature Flag Value"
         case .toggleIMUMode:         return "Toggle IMU Mode"
         case .enableOpticalData:     return "Enable Optical Data"
+        case .toggleOpticalMode:     return "Toggle Optical Mode (5/MG)"
+        case .setAdvertisingName5:   return "Set Advertising Name (5/MG)"
+        case .getAdvertisingName5:   return "Get Advertising Name (5/MG)"
+        case .setClock5:             return "Set Clock (5/MG)"
+        case .getClock5:             return "Get Clock (5/MG)"
         case .setConfig:             return "Set Config (R22 feature flag)"
         case .setDeviceConfig:       return "Set Device Config (broadcast HR)"
         case .runHapticsPattern:     return "Run Haptics Pattern"
@@ -282,6 +297,20 @@ public enum WhoopCommand: UInt8, CaseIterable {
          0x00, 0x00, 0x00, 0x00, 0x00]
     }
 
+    /// WHOOP 5/MG 50.42.1.0 SET_CLOCK (146) payload: `[0x01, secs:u32le, ticks:u16le]` (ticks in 0...32767).
+    public static func setClock5Payload(epochSec: UInt32, subsecTicks: UInt16 = 0) -> [UInt8] {
+        let clampedTicks = min(subsecTicks, 32_767)
+        return [
+            0x01,
+            UInt8(epochSec & 0xFF),
+            UInt8((epochSec >> 8) & 0xFF),
+            UInt8((epochSec >> 16) & 0xFF),
+            UInt8((epochSec >> 24) & 0xFF),
+            UInt8(clampedTicks & 0xFF),
+            UInt8((clampedTicks >> 8) & 0xFF)
+        ]
+    }
+
     /// SET_ALARM_TIME (66) payload: Rev1 form.
     /// Layout: `[0x01] + <epoch u32 LE> + [0x00, 0x00] + [0x00, 0x00]` = 9 bytes total.
     /// The leading 0x01 is the sub-command / form byte; bytes 5-6 are subseconds (always 0 — this is a
@@ -308,19 +337,24 @@ public enum WhoopCommand: UInt8, CaseIterable {
          0x00, 0x00] // haptic-mode field (from @ujix's official-app wire capture, #535)
     }
 
-    /// Max UTF-8 byte length for a strap advertising name. BLE caps the whole advertising payload at
-    /// 31 bytes; keeping the name ≤ 24 leaves room for the rest of the AD structure (flags + service
-    /// UUID) the strap still has to broadcast.
-    public static let maxAdvertisingNameBytes = 24
+    /// Max UTF-8 byte length for a strap advertising name. Both WHOOP 4.0 (fw 41.17.6.0, 16-byte field with
+    /// forced trailing NUL) and WHOOP 5/MG (cmd 140, 0–15 bytes) cap the custom name at 15 bytes.
+    public static let maxAdvertisingNameBytes = 15
 
     /// SET_ADVERTISING_NAME_HARVARD (77) payload: `[0x00, 0x00] + <UTF-8 name> + [0x00]`.
-    /// The 2-byte header + trailing NUL is the `h2z` layout verified against the whoop-rename prototype
-    /// on WHOOP 4.0 firmware. The name is clamped to `maxAdvertisingNameBytes` on a Unicode-scalar
-    /// boundary (never splitting a multibyte character) so it can't overflow the BLE advertising packet.
+    /// The name is clamped to `maxAdvertisingNameBytes` (15 bytes) on a Unicode-scalar boundary.
     public static func advertisingNamePayload(_ name: String) -> [UInt8] {
         var clamped = name
         while clamped.utf8.count > maxAdvertisingNameBytes { clamped.removeLast() }
         return [0x00, 0x00] + Array(clamped.utf8) + [0x00]
+    }
+
+    /// WHOOP 5/MG 50.42.1.0 SET_ADVERTISING_NAME (140) payload: `[0x01, length, nameBytes...]` (0–15 bytes).
+    public static func advertisingName5Payload(_ name: String) -> [UInt8] {
+        var clamped = name
+        while clamped.utf8.count > maxAdvertisingNameBytes { clamped.removeLast() }
+        let bytes = Array(clamped.utf8)
+        return [0x01, UInt8(bytes.count)] + bytes
     }
 
     /// COMMAND packet type byte (PacketType.COMMAND).

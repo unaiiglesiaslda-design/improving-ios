@@ -3171,6 +3171,7 @@ extension ImprovingStore {
                 self.helioTelemetry.isHrNotifying = false
                 self.helioTelemetry.hrServiceMissing = false
                 self.helioTelemetry.supportsDirectBleAlert = false
+                self.helioTelemetry.sportSessionHrNormalAlert = false
                 if !self.whoopConnected {
                     if self.liveBiofeedback.vagalActive { self.stopVagalResonanceSession() }
                     if self.liveBiofeedback.orthoActive { self.cancelOrthostaticTest() }
@@ -3258,6 +3259,14 @@ extension ImprovingStore {
             self.helioTelemetry.manufacturerName = mfg
         }
 
+        helioBleReader.onSerialNumber = { [weak self] serial in
+            self?.helioTelemetry.serialNumber = serial
+        }
+
+        helioBleReader.userProfilePayloadProvider = { [weak self] in
+            self?.buildHelioUserProfilePayload()
+        }
+
         helioBleReader.onHrServiceMissing = { [weak self] missing in
             if self?.helioTelemetry.hrServiceMissing != missing {
                 self?.helioTelemetry.hrServiceMissing = missing
@@ -3284,6 +3293,44 @@ extension ImprovingStore {
             guard let self else { return }
             self.helioTelemetry.isChannelAuthenticated = authed
             self.helioTelemetry.authErrorMessage = errMsg
+            if authed {
+                self.syncHelioNativeWakeAlarmIfConnected()
+            }
+        }
+
+        helioBleReader.onHealthSettingsChanged = { [weak self] snap in
+            self?.helioTelemetry.nativeHealthSettings = snap
+        }
+
+        helioBleReader.onNativeAlarmsChanged = { [weak self] alarms in
+            self?.helioTelemetry.nativeAlarms = alarms
+        }
+
+        helioBleReader.onSleepStateChanged = { [weak self] asleep in
+            self?.helioTelemetry.liveSleepStateAsleep = asleep
+        }
+
+        helioBleReader.onHealthAlert = { [weak self] alert in
+            self?.helioTelemetry.latestHealthAlert = alert
+        }
+
+        helioBleReader.onStrapReadiness = { [weak self] scores in
+            if let latest = scores.max(by: { $0.dayEpoch < $1.dayEpoch }) {
+                self?.helioTelemetry.latestStrapReadiness = latest
+            }
+        }
+
+        helioBleReader.onPaiRecords = { [weak self] recs in
+            if let latest = recs.max(by: { $0.timestamp < $1.timestamp }) {
+                self?.helioTelemetry.latestPaiRecord = latest
+            }
+        }
+
+        helioBleReader.onSportSessionPush = { [weak self] push in
+            guard let self else { return }
+            if case .status(let code) = push, code == HelioSportSessionCodec.statusHrNormal {
+                self.helioTelemetry.sportSessionHrNormalAlert = true
+            }
         }
 
         helioBleReader.onDirectSyncStateChanged = { [weak self] syncing, statusText in
@@ -3811,6 +3858,14 @@ extension ImprovingStore {
         helioTelemetry.hrServiceMissing = false
         helioTelemetry.isHrNotifying = false
         helioTelemetry.supportsDirectBleAlert = false
+        helioTelemetry.serialNumber = nil
+        helioTelemetry.nativeHealthSettings = HelioHealthSettingsSnapshot()
+        helioTelemetry.nativeAlarms = []
+        helioTelemetry.latestStrapReadiness = nil
+        helioTelemetry.latestPaiRecord = nil
+        helioTelemetry.liveSleepStateAsleep = nil
+        helioTelemetry.latestHealthAlert = nil
+        helioTelemetry.sportSessionHrNormalAlert = false
         helioTelemetry.lastDisconnectReason = nil
         helioTelemetry.deviceName = "Amazfit Helio Strap"
         helioSmartAlarmDetector = nil
@@ -3848,7 +3903,74 @@ extension ImprovingStore {
         if customPersistenceURL == nil {
             UserDefaults.standard.set(isBicep, forKey: Self.helioPlacementBicepDefaultsKey)
         }
+        if let payload = buildHelioUserProfilePayload() {
+            helioBleReader.pushUserProfileNow(payload)
+        }
         appendHelioBleLog("📍 Colocación Helio ajustada a \(isBicep ? "Bíceps / Brazo" : "Muñeca").")
+    }
+
+    func buildHelioUserProfilePayload() -> [UInt8]? {
+        let cal = Calendar(identifier: .gregorian)
+        let currentYear = cal.component(.year, from: Date())
+        let ageYearsInt = max(Int(userProfile.ageYears.rounded()), 12)
+        let birthYear = max(1930, min(currentYear - ageYearsInt, 2020))
+        let genderCode: UInt8 = (userProfile.sex == .female) ? 1 : 0
+        // Bit 5 wear location: bits 0-6 = place (2 = wrist, 0 = other/bicep), bit 7 = side (0 = left)
+        let wearByte: UInt8 = helioTelemetry.placementIsBicep ? 0x00 : 0x02
+        return HelioUserProfileCodec.channelPayload(
+            birthYear: birthYear,
+            birthMonth: 1,
+            birthDay: 1,
+            genderCode: genderCode,
+            heightCm: Int(userProfile.heightCm.rounded()),
+            weightKg: userProfile.weightKg,
+            wearLocationByte: wearByte
+        )
+    }
+
+    /// Programs or disarms slot 0 inside the Helio Strap's own firmware alarm table (`0x000F`)
+    /// whenever the authenticated `0xFEE0` channel is active.
+    func syncHelioNativeWakeAlarmIfConnected() {
+        guard customPersistenceURL == nil, helioConnected, helioTelemetry.isChannelAuthenticated else { return }
+        let shouldEnable = smartAlarmEnabled && notificationSettings.helioSmartAlarmEnabled
+        let cfg = currentWatchAlarmConfig
+        helioBleReader.syncNativeWakeAlarm(
+            enabled: shouldEnable,
+            hour: cfg.targetHour,
+            minute: cfg.targetMinute,
+            appleWeekdays: cfg.weekdays,
+            smartWake: cfg.mode != .exactTime
+        )
+    }
+
+    func setHelioNativeHealthBoolSetting(key: UInt8, enabled: Bool) {
+        helioBleReader.setNativeHealthBoolSetting(key: key, enabled: enabled)
+    }
+
+    func setHelioNativeContinuousHr(_ enabled: Bool) {
+        helioBleReader.setNativeContinuousHrEnabled(enabled)
+    }
+
+    func rebootHelioStrap() {
+        helioBleReader.rebootAuthenticatedStrap()
+    }
+
+    func startHelioNativeSportSession(sportRawName: String, startEpoch: Int64) {
+        helioTelemetry.sportSessionHrNormalAlert = false
+        helioBleReader.startNativeSportSession(sportRawName: sportRawName, startEpoch: startEpoch)
+    }
+
+    func pauseHelioNativeSportSession(elapsedSec: Int) {
+        helioBleReader.pauseNativeSportSession(elapsedSeconds: Int64(max(elapsedSec, 0)))
+    }
+
+    func resumeHelioNativeSportSession(elapsedSec: Int) {
+        helioBleReader.resumeNativeSportSession(elapsedSeconds: Int64(max(elapsedSec, 0)))
+    }
+
+    func stopHelioNativeSportSession(elapsedSec: Int, abandon: Bool = false) {
+        helioTelemetry.sportSessionHrNormalAlert = false
+        helioBleReader.stopNativeSportSession(elapsedSeconds: Int64(max(elapsedSec, 0)), abandon: abandon)
     }
 
     func setHelioAutoExportHealthKitEnabled(_ enabled: Bool) {
@@ -3901,8 +4023,9 @@ extension ImprovingStore {
             let wkPayloads: [HelioHealthKitExportWorkout] = raw.workouts.compactMap { wk in
                 guard let sEp = wk.startEpochSec else { return nil }
                 let isLiveHelio = wk.id.hasPrefix("helio_live_wk_")
+                let isNativeHelio = wk.id.hasPrefix("helio_gdsp_wk_")
                 let isAutoHelio = wk.id.hasPrefix("helio_ble_wk_") && raw.latestWatchWearEpoch == nil
-                guard isLiveHelio || isAutoHelio else { return nil }
+                guard isLiveHelio || isNativeHelio || isAutoHelio else { return nil }
                 let dur = max(wk.totalDurationSec ?? (wk.durationMin * 60), 60)
                 let wkHrPts: [HelioHealthKitExportPoint] = (wk.hrSamples ?? []).compactMap { pt in
                     guard let ep = pt.epochSec else { return nil }
@@ -4130,6 +4253,13 @@ extension ImprovingStore {
         helioTelemetry.isSyncingDirectHistory = false
         helioTelemetry.directSyncStatusText = nil
         helioTelemetry.authErrorMessage = nil
+        helioTelemetry.nativeHealthSettings = HelioHealthSettingsSnapshot()
+        helioTelemetry.nativeAlarms = []
+        helioTelemetry.latestStrapReadiness = nil
+        helioTelemetry.latestPaiRecord = nil
+        helioTelemetry.liveSleepStateAsleep = nil
+        helioTelemetry.latestHealthAlert = nil
+        helioTelemetry.sportSessionHrNormalAlert = false
         helioBleReader.stopAuthenticatedSession()
     }
 

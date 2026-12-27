@@ -14,8 +14,8 @@ struct ZeppDiscoveredDevice: Identifiable, Equatable, Sendable {
     let productName: String?
     let authKeyHex: String
 
-    /// Known Huami / Zepp `deviceSource` IDs for Amazfit Helio Strap (model A2445).
-    nonisolated static let knownHelioDeviceSources: Set<Int> = [10_289_411]
+    /// Known Huami / Zepp `deviceSource` IDs for Amazfit Helio Strap (model A2445 — both regional SKUs).
+    nonisolated static let knownHelioDeviceSources: Set<Int> = [10_289_410, 10_289_411]
 
     var isActive: Bool { activeStatus == 1 }
 

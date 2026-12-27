@@ -23,10 +23,11 @@ final class Whoop5EcgRawRecordTests: XCTestCase {
         return f
     }
 
-    func testTheRecordCarriesExactly101Samples() {
-        // Load-bearing beyond arithmetic: this is the lag the BPM estimator has to refuse.
-        XCTAssertEqual(Whoop5Ecg.samplesPerRawRecord, 101)
-        XCTAssertEqual(Whoop5Ecg.realtimeRawSamples(rawRecord())?.count, 101)
+    func testTheRecordCarriesExactly100Samples() {
+        // Load-bearing beyond arithmetic: bytes 234..235 are the alignment word, not a 101st sample.
+        XCTAssertEqual(Whoop5Ecg.samplesPerRawRecord, 100)
+        XCTAssertEqual(Whoop5Ecg.rawWaveformEnd, Whoop5Ecg.rawWaveformStart + Whoop5Ecg.r17MaxSamples * 2)
+        XCTAssertEqual(Whoop5Ecg.realtimeRawSamples(rawRecord())?.count, 100)
     }
 
     func testOnlyA240ByteType43FrameIsARawRecord() {
@@ -48,7 +49,7 @@ final class Whoop5EcgRawRecordTests: XCTestCase {
 
     func testZeroSamplesAreKeptNotTrimmed() {
         let got = Whoop5Ecg.realtimeRawSamples(rawRecord(samples: [50, 0, 0, 0]))!
-        XCTAssertEqual(got.count, 101)
+        XCTAssertEqual(got.count, 100)
         XCTAssertEqual(got[0], 50)
         XCTAssertTrue(got.dropFirst().allSatisfy { $0 == 0 })
     }

@@ -190,6 +190,37 @@ public struct WhoopBodyLocationReading: Equatable, Sendable {
         let payEnd = max(payStart, frame.count - 4)
         let payload = payEnd > payStart ? Array(frame[payStart..<payEnd]) : []
 
+        // Real WHOOP 4.0 COMMAND_RESPONSE (type 36) carries `[origin_seq@7, result@8, rev@9, loc@10, conf@11, status@12]`
+        // (`payload.count >= 6`). Retain 4-byte legacy synthetic fallback only when `payload.count == 4...5`.
+        if !isWhoop5 && payload.count >= 6 {
+            guard payload[1] == 1 else {
+                return WhoopBodyLocationReading(
+                    locationCode: nil,
+                    locationRawLabel: "RESULT_\(payload[1])",
+                    spanishLabel: "Sin ubicación (resultado \(payload[1]))",
+                    confidenceRaw: nil,
+                    statusRaw: Int(payload[1]),
+                    rawReport: report,
+                    payloadHex: payHex,
+                    timestamp: timestamp
+                )
+            }
+            let locCode = Int(payload[3])
+            let conf = Int(payload[4])
+            let status = Int(payload[5])
+            let names = spanishName(forRawLocation: locCode)
+            return WhoopBodyLocationReading(
+                locationCode: locCode,
+                locationRawLabel: names.rawLabel,
+                spanishLabel: names.spanish,
+                confidenceRaw: conf,
+                statusRaw: status,
+                rawReport: report,
+                payloadHex: payHex,
+                timestamp: timestamp
+            )
+        }
+
         if !isWhoop5 && payload.count >= 4 {
             let locCode = Int(payload[1])
             let conf = Int(payload[2])
@@ -201,6 +232,21 @@ public struct WhoopBodyLocationReading: Equatable, Sendable {
                 spanishLabel: names.spanish,
                 confidenceRaw: conf,
                 statusRaw: status,
+                rawReport: report,
+                payloadHex: payHex,
+                timestamp: timestamp
+            )
+        }
+
+        // WHOOP 5/MG 50.42.1.0: `[origin_seq@11, result@12, rev=1@13, 0@14, 255@15, on_body@16]`.
+        if isWhoop5 && payload.count >= 6 && payload[1] == 1 && payload[2] == 1 && payload[3] == 0 && payload[4] == 255 && payload[5] <= 1 {
+            let onBody = Int(payload[5])
+            return WhoopBodyLocationReading(
+                locationCode: nil,
+                locationRawLabel: onBody != 0 ? "ON_BODY" : "OFF_BODY",
+                spanishLabel: onBody != 0 ? "Colocada en cuerpo (WHOOP 5/MG)" : "Fuera del cuerpo (WHOOP 5/MG)",
+                confidenceRaw: nil,
+                statusRaw: onBody,
                 rawReport: report,
                 payloadHex: payHex,
                 timestamp: timestamp

@@ -62,12 +62,25 @@ public enum BodyLocationProbe {
             payloadHex = pay.map { String(format: "%02x", $0) }.joined()
             sb += "\nPayload (\(pay.count) B, CRC excluded):\n"
             sb += hexGrid(pay)
-            // GetBodyLocationResponsePacket layout: revision, location, confidence, status (4 bytes) — but
-            // only at cmdOff+1 on WHOOP4, where the inner payload starts right after the command byte. On
-            // 5/MG the puffin envelope inserts a result code @12 (= pay[1] here), so decoding these offsets
-            // would mislabel the RESULT CODE as the location. Until a real 5/MG capture maps the record's
-            // true offset, only WHOOP4 is decoded; 5/MG shows the raw grid, never a guessed field.
-            if !isWhoop5, pay.count >= 4 {
+            // Real COMMAND_RESPONSE replies on BOTH families carry `[origin_seq, result]` before the
+            // 4-byte semantic body (so WHOOP 4.0 has origin_seq@7, result@8, body@9..12 -> pay.count >= 6;
+            // WHOOP 5/MG has origin_seq@11, result@12, body@13..16 = [1, 0, 255, on_body]).
+            // Retain 4-byte legacy synthetic fixture decoding when pay.count == 4..5 on WHOOP 4.0.
+            if !isWhoop5, pay.count >= 6 {
+                let originSeq = Int(pay[0])
+                let res = Int(pay[1])
+                let revision = Int(pay[2])
+                let location = Int(pay[3])
+                let confidence = Int(pay[4])
+                let status = Int(pay[5])
+                sb += "\nDecoded:\n"
+                sb += "  origin_seq: \(originSeq)\n"
+                sb += "  result:     \(res)\n"
+                sb += "  revision:   \(revision)\n"
+                sb += "  location:   \(location)  (\(locationLabel(location)))\n"
+                sb += "  confidence: \(confidence)  (raw)\n"
+                sb += "  status:     \(status)  (raw)\n"
+            } else if !isWhoop5, pay.count >= 4 {
                 let revision = Int(pay[0])
                 let location = Int(pay[1])
                 let confidence = Int(pay[2])
@@ -79,8 +92,13 @@ public enum BodyLocationProbe {
                 sb += "  status:     \(status)  (raw)\n"
             } else if !isWhoop5 {
                 sb += "\nPayload shorter than the 4-byte body-location record — fields kept raw only\n"
+            } else if isWhoop5, pay.count >= 6, pay[1] == 1, pay[2] == 1, pay[3] == 0, pay[4] == 255, pay[5] <= 1 {
+                let onBody = Int(pay[5])
+                sb += "\nDecoded (WHOOP 5/MG 50.42.1.0):\n"
+                sb += "  revision:   \(Int(pay[2]))\n"
+                sb += "  on_body:    \(onBody)  (\(onBody != 0 ? "ON_BODY" : "OFF_BODY"))\n"
             } else {
-                sb += "\n5/MG: the record's offset inside the puffin envelope is unconfirmed — NOT decoded (the raw grid above stands); a real capture is needed to map the fields\n"
+                sb += "\n5/MG: the record's offset inside the puffin envelope is unconfirmed — NOT decoded (the raw grid above stands)\n"
             }
             // Per-byte diff vs the previous capture — helps map confidence/status as they move with wear.
             sb += "\n"

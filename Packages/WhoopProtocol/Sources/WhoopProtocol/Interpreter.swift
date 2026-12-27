@@ -421,7 +421,7 @@ private func parseFrameWhoop5(_ frame: [UInt8], collectFields: Bool) -> ParsedFr
 /// this replaced was a record from an unmapped layout that happened to decode a plausible `unix` and
 /// `gravity_x`/`heart_rate` slipping past the archive filter, so its bytes were kept nowhere at all.
 /// `Whoop5HistoricalLayoutMapTests` pins the set against the decoder's actual behaviour.
-public let mappedWhoop5HistoricalVersions: Set<Int> = [18, 20, 21, 26]
+public let mappedWhoop5HistoricalVersions: Set<Int> = [16, 18, 20, 21, 26]
 
 /// True when `frame` is a WHOOP 5/MG type-47 record whose layout version has NO field map — the
 /// records that reach the unmapped branch of `decodeWhoop5Historical` and are therefore never
@@ -458,6 +458,9 @@ private func decodeWhoop5Historical(_ frame: [UInt8], fb: FieldBuilder, payloadE
     // vice versa, because that set is what decides whether a record gets archived raw. A `switch`
     // rather than the old if-chain so the mapped versions are readable in one place.
     switch version {
+    case 16:
+        decodeWhoop5HistoricalV16(frame, fb: fb, limit: limit)
+        return
     case 26:
         decodeWhoop5HistoricalV26(frame, fb: fb, limit: limit)
         return
@@ -701,6 +704,38 @@ private func decodeWhoop5Historical(_ frame: [UInt8], fb: FieldBuilder, payloadE
     }
 }
 
+/// Decode a WHOOP 5/MG type-47 **version-16** flash-banked raw ECG record (`LabradorR16`).
+private func decodeWhoop5HistoricalV16(_ frame: [UInt8], fb: FieldBuilder, limit: Int) {
+    if let unix = readDType(frame, 15, "u32", limit) {
+        fb.add(15, 4, "unix", "time", value: .int(unix), note: "real unix seconds (strapSeconds)")
+    }
+    let base = Whoop5Ecg.rawTypeOffset
+    guard Whoop5Ecg.isR16Record(frame), base + Whoop5Ecg.r16InnerLength <= frame.count else { return }
+    if let p = Whoop5Ecg.r16FromFrame(frame) {
+        fb.parsed["ecg_record"] = .intArray(
+            frame[base..<(base + Whoop5Ecg.r16InnerLength)].map { Int($0) })
+        fb.add(base + 3, 4, "ecg_sequence", "ecg", value: .int(Int(p.sequence)),
+               note: "the strap's own record index")
+        fb.add(base + 24, 2, "ecg_sample_count", "ecg", value: .int(Int(p.sampleCount)),
+               note: "declared samples, capacity \(Whoop5Ecg.r16MaxSamples)")
+        fb.add(base + 13, 1, "ecg_signal_quality", "ecg", value: .int(Int(p.signalQualityRaw)))
+        fb.add(base + 17, 1, "ecg_progress", "ecg", value: .int(Int(p.progress.raw)),
+               note: "HeartKey progress; 100 = complete, 255 = invalid")
+        fb.add(base + 19, 1, "ecg_avg_hr", "ecg", value: .int(Int(p.averageHR)),
+               note: "the strap's own session average, NOT a per-second wrist rate")
+        fb.add(base + Whoop5Ecg.r16LeadsOffCountOffset, 1, "ecg_leads_off_count", "ecg",
+               value: .int(Int(p.leadsOffCountRaw)),
+               note: p.leadsOffCountWithinCapacity ? nil
+                   : "above the \(Whoop5Ecg.r16LeadsOffSlots) slots carried")
+    }
+    fb.region(base + Whoop5Ecg.r16SampleStart,
+              base + Whoop5Ecg.r16LeadsOffCountOffset,
+              "ECG waveform (\(Whoop5Ecg.r16MaxSamples) x \(Whoop5Ecg.r16SampleSlotBytes)-byte slots, "
+                  + "signed 18-bit big-endian under a tag byte)", "unknown")
+    fb.region(base + Whoop5Ecg.r16LeadsOffIStart, base + Whoop5Ecg.r16AlignmentOffset,
+              "lead-off diagnostic halfwords (11 I + 11 Q; byte order unattested)", "unknown")
+}
+
 /// Decode a WHOOP 5.0 type-47 **version-26** record — the high-rate optical PPG buffer.
 ///
 /// Unlike the v18 per-second summary, v26 is a 24 Hz waveform: **24 little-endian i16 samples at bytes
@@ -923,8 +958,34 @@ private func decodeWhoop5CommandResponse(_ frame: [UInt8], fb: FieldBuilder, sch
         fb.add(12, 1, "result", "cmd", value: .string(schema.enumName("CommandResult", Int(pay[1]))))
     }
     if name.hasPrefix("GET_BATTERY_LEVEL"), pay.count >= 3 {
-        // Direct percent at pay[2] (47% confirmed against the app) — the 4.0 deci-percent ÷10 is gone.
-        fb.add(11 + 2, 1, "battery_pct", "battery", value: .double(Double(pay[2])), note: "%")
+        // Gate on SUCCESS result (pay[1] == 1) so FAILURE error replies (`[seq, 0, 0, 0, 0, 0]`) never emit 0%!
+        // On 50.42.1.0 the final body is 4-byte u32le whole percent at pay[2...5]; older 1-byte replies sit at pay[2].
+        let isSuccess = (pay[1] == 1)
+        if isSuccess {
+            if pay.count >= 6 {
+                let pctU32 = UInt32(pay[2]) | (UInt32(pay[3]) << 8) | (UInt32(pay[4]) << 16) | (UInt32(pay[5]) << 24)
+                if pctU32 <= 100 {
+                    fb.add(11 + 2, 4, "battery_pct", "battery", value: .double(Double(pctU32)), note: "%")
+                }
+            } else if pay[2] <= 100 {
+                fb.add(11 + 2, 1, "battery_pct", "battery", value: .double(Double(pay[2])), note: "%")
+            }
+        }
+    } else if respCmd == 147, pay.count >= 9, pay[1] == 1, pay[2] == 1 {
+        // WHOOP 5/MG GET_CLOCK (147): [origin_seq, result=1, rev=1, secs:u32le, ticks:u16le]
+        let secs = UInt32(pay[3]) | (UInt32(pay[4]) << 8) | (UInt32(pay[5]) << 16) | (UInt32(pay[6]) << 24)
+        if secs > 0 {
+            fb.add(11 + 3, 4, "clock", "time", value: .int(Int(secs)), note: "WHOOP 5/MG UTC unix seconds")
+        }
+    } else if respCmd == 141, pay.count >= 21, pay[1] == 1, pay[2] == 1 {
+        // WHOOP 5/MG GET_ADVERTISING_NAME (141): [origin_seq, result=1, rev=1, status, len(1..16), name[16]]
+        let rawLen = Int(pay[4])
+        let maxBytes = min(max(rawLen, 0), 16)
+        let slice = Array(pay[5..<(5 + maxBytes)].prefix { $0 != 0 })
+        if !slice.isEmpty {
+            let decoded = String(decoding: slice, as: UTF8.self)
+            fb.parsed["device_name"] = .string(decoded)
+        }
     } else if name.hasPrefix("GET_DATA_RANGE"), pay.count >= 7 {
         // The long response carries record cursors + real-unix timestamps as 4-byte-aligned u32s from
         // pay[3]; the history window is their min/max. (A short ack response also exists — no

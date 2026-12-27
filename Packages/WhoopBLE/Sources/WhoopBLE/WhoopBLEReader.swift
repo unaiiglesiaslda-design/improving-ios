@@ -1120,13 +1120,11 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 self.pushDiff(diff)
                 switch self.activeFamily {
                 case .whoop4:
-                    // WHOOP 4.0 requires enabling the master type-43 R10/R11 realtime raw stream (cmd 63)
-                    // alongside START_RAW_DATA (81) + TOGGLE_IMU_MODE (106), because cmd 63=[0x00] is
-                    // persisted across reconnects during normal connect quiesce!
+                    // WHOOP 4.0 fw 41.17.6.0: cmd 106 (SET_IMU_DATA_STREAM) takes `[0x01, 0x01]`;
+                    // cmd 107 is GET_IMU_DATA_STREAM (read-only), NOT an optical toggle!
                     self.sendCommandOnQueue(.toggleRealtimeHR, payload: [0x00], withResponse: true)
-                    self.sendCommandOnQueue(.enableOpticalData, payload: [0x00], withResponse: true)
                     self.sendCommandOnQueue(.startRawData, payload: [0x01], withResponse: true)
-                    self.sendCommandOnQueue(.toggleIMUMode, payload: [0x01], withResponse: true)
+                    self.sendCommandOnQueue(.toggleIMUMode, payload: [0x01, 0x01], withResponse: true)
                     self.sendCommandOnQueue(.sendR10R11Realtime, payload: [0x01], withResponse: true)
                 case .whoop5:
                     self.sendCommandOnQueue(.startRawData, payload: [0x01], withResponse: true)
@@ -1144,11 +1142,11 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 switch self.activeFamily {
                 case .whoop4:
                     self.sendCommandOnQueue(.sendR10R11Realtime, payload: [0x00], withResponse: true)
-                    self.sendCommandOnQueue(.toggleIMUMode, payload: [0x00], withResponse: true)
-                    self.sendCommandOnQueue(.stopRawData, payload: [0x00], withResponse: true)
+                    self.sendCommandOnQueue(.toggleIMUMode, payload: [0x01, 0x00], withResponse: true)
+                    self.sendCommandOnQueue(.stopRawData, payload: [0x01], withResponse: true)
                 case .whoop5:
-                    self.sendCommandOnQueue(.toggleIMUMode, payload: [0x00, 0x00], withResponse: true)
-                    self.sendCommandOnQueue(.stopRawData, payload: [0x00], withResponse: true)
+                    self.sendCommandOnQueue(.toggleIMUMode, payload: [0x01, 0x00], withResponse: true)
+                    self.sendCommandOnQueue(.stopRawData, payload: [0x01], withResponse: true)
                 }
                 if !self.isAppInBackground {
                     self.sendCommandOnQueue(.toggleRealtimeHR, payload: [0x01], withResponse: true)
@@ -1340,8 +1338,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 var diff = BleStateDiff()
                 diff.isLiveOpticalStreaming = true
                 self.pushDiff(diff)
+                self.sendCommandOnQueue(.toggleIMUMode, payload: [0x01, 0x00], withResponse: true)
                 self.sendCommandOnQueue(.startRawData, payload: [0x01], withResponse: true)
-                self.sendCommandOnQueue(.enableOpticalData, payload: [0x01], withResponse: true)
                 self.sendCommandOnQueue(.sendR10R11Realtime, payload: [0x01], withResponse: true)
                 self.emit(.log("Monitor óptico PPG (~437 Hz) activado en WHOOP 4.0"))
             } else {
@@ -1359,9 +1357,11 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         self.pushDiff(diff)
         guard wasEnabled, self.peripheral != nil, self.commandCharacteristic != nil else { return }
         if self.activeFamily == .whoop4 {
-            self.sendCommandOnQueue(.enableOpticalData, payload: [0x00], withResponse: true)
             self.sendCommandOnQueue(.sendR10R11Realtime, payload: [0x00], withResponse: true)
-            self.sendCommandOnQueue(.stopRawData, payload: [0x00], withResponse: true)
+            self.sendCommandOnQueue(.stopRawData, payload: [0x01], withResponse: true)
+        } else {
+            self.sendCommandOnQueue(.toggleOpticalMode, payload: [0x01, 0x00], withResponse: true)
+            self.sendCommandOnQueue(.stopRawData, payload: [0x01], withResponse: true)
         }
         if restoreRealtimeHr && !self.isOffloadingHistory && !self.liveImuStreamingEnabled {
             self.sendCommandOnQueue(.toggleRealtimeHR, payload: [0x01], withResponse: true)
@@ -1456,7 +1456,9 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             guard let self else { return }
             self.cancelPendingHapticSequenceOnQueue()
             guard self.peripheral != nil, self.commandCharacteristic != nil, !self.isOffloadingHistory else { return }
-            self.sendCommandOnQueue(.stopHaptics, payload: [0x00], withResponse: true)
+            // WHOOP 5/MG 50.42.1.0 requires revision 1 (`[0x01]`); WHOOP 4.0 takes `[0x00]`.
+            let stopPayload: [UInt8] = (self.activeFamily == .whoop5) ? [0x01] : [0x00]
+            self.sendCommandOnQueue(.stopHaptics, payload: stopPayload, withResponse: true)
         }
     }
 
@@ -1471,7 +1473,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 self.emit(.log("Consulta de ubicación pospuesta durante descarga histórica"))
                 return
             }
-            self.sendCommandOnQueue(.getBodyLocationAndStatus, payload: [0x00], withResponse: true)
+            let locPayload: [UInt8] = (self.activeFamily == .whoop5) ? [0x01] : [0x00]
+            self.sendCommandOnQueue(.getBodyLocationAndStatus, payload: locPayload, withResponse: true)
             self.emit(.log("Consultando ubicación corporal (cmd 84)…"))
         }
     }
@@ -1483,10 +1486,6 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 self.emit(.log("No se pudo renombrar: WHOOP no conectada"))
                 return
             }
-            guard self.activeFamily == .whoop4 else {
-                self.emit(.log("Renombrado BLE (cmd 77) disponible solo para WHOOP 4.0"))
-                return
-            }
             guard !self.isOffloadingHistory else {
                 self.emit(.log("Espera a que finalice la sincronización para renombrar la pulsera"))
                 return
@@ -1494,9 +1493,17 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             if self.liveOpticalStreamingEnabled {
                 self.stopLiveOpticalStreamOnQueue(restoreRealtimeHr: false)
             }
-            let payload = WhoopCommand.advertisingNamePayload(name)
-            self.sendCommandOnQueue(.setAdvertisingNameHarvard, payload: payload, withResponse: true)
-            self.emit(.log("Nuevo nombre BLE «\(name)» enviado a WHOOP 4.0 (la pulsera se reiniciará para aplicarlo)"))
+            switch self.activeFamily {
+            case .whoop4:
+                let payload = WhoopCommand.advertisingNamePayload(name)
+                self.sendCommandOnQueue(.setAdvertisingNameHarvard, payload: payload, withResponse: true)
+                self.emit(.log("Nuevo nombre BLE «\(name)» enviado a WHOOP 4.0 (la pulsera se reiniciará para aplicarlo)"))
+            case .whoop5:
+                let payload = WhoopCommand.advertisingName5Payload(name)
+                self.sendCommandOnQueue(.setAdvertisingName5, payload: payload, withResponse: true)
+                self.sendCommandOnQueue(.getAdvertisingName5, payload: [0x01], withResponse: true)
+                self.emit(.log("Nuevo nombre BLE «\(name)» enviado a WHOOP 5.0 / MG (cmd 140)"))
+            }
         }
     }
 
@@ -1508,7 +1515,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 self.sendCommandOnQueue(.toggleGenericHRProfile, payload: [enabled ? 0x01 : 0x00], withResponse: true)
                 self.emit(.log("Emisión FC BLE estándar \(enabled ? "activada" : "desactivada") en WHOOP 4.0"))
             case .whoop5:
-                let payload: [UInt8] = [0x01] + Whoop5Config.deviceConfigBody(
+                let payload: [UInt8] = [0x01] + Whoop5Config.namedConfigBody64(
                     name: "whoop_live_hr_in_adv_ind_pkt",
                     value: enabled ? 0x31 : 0x30
                 )
@@ -1630,14 +1637,23 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             var waitDiff = BleStateDiff()
             waitDiff.updateExtendedBattery = true
             waitDiff.extendedBatteryVoltageV = nil
-            waitDiff.extendedBatteryReport = "Consultando batería extendida y pack (cmd 98)…"
+            let isW5 = (self.activeFamily == .whoop5)
+            waitDiff.extendedBatteryReport = isW5
+                ? "Consultando pack de batería WHOOP 5/MG (cmd 151)…"
+                : "Consultando batería extendida y pack (cmd 98)…"
             self.pushDiff(waitDiff)
-            self.sendCommandOnQueue(.getExtendedBatteryInfo, payload: [0x00], withResponse: true)
-            self.emit(.log("Consultando batería extendida / voltaje del pack (cmd 98)…"))
+            if isW5 {
+                self.sendCommandOnQueue(.getBatteryPackInfo, payload: [0x01], withResponse: true)
+                self.emit(.log("Consultando pack de batería WHOOP 5/MG (cmd 151)…"))
+            } else {
+                self.sendCommandOnQueue(.getExtendedBatteryInfo, payload: [0x00], withResponse: true)
+                self.emit(.log("Consultando batería extendida / voltaje del pack (cmd 98)…"))
+            }
 
             let timeout = DispatchWorkItem { [weak self] in
                 guard let self else { return }
-                let msg = "Sin respuesta de cmd 98 tras 8 s (este firmware puede no exponer batería extendida o estaba ocupado)."
+                let cmdLabel = isW5 ? "cmd 151" : "cmd 98"
+                let msg = "Sin respuesta de \(cmdLabel) tras 8 s (este firmware puede no exponer pack o estaba ocupado)."
                 var tDiff = BleStateDiff()
                 tDiff.updateExtendedBattery = true
                 tDiff.extendedBatteryVoltageV = nil
@@ -1981,6 +1997,7 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             sendCommandOnQueue(.getClock, payload: [0x00], withResponse: true)
             sendCommandOnQueue(.getDataRange, payload: [0x00], withResponse: true)
         case .whoop5:
+            sendCommandOnQueue(.getClock5, payload: [0x01], withResponse: true)
             sendCommandOnQueue(.getBatteryLevel, payload: [0x00], withResponse: true)
             sendCommandOnQueue(.getDataRange, payload: [0x00], withResponse: true)
         }
@@ -1998,14 +2015,21 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private func sendSetClockNow(reasonDrift: Int) {
         guard peripheral != nil, commandCharacteristic != nil else { return }
         clockCorrectionAttemptedThisLink = true
-        let nowU32 = UInt32(clamping: Int64(Date().timeIntervalSince1970.rounded()))
-        sendCommandOnQueue(.setClock, payload: WhoopCommand.setClockPayload(epochSec: nowU32), withResponse: true)
-        if activeFamily == .whoop4 {
+        let nowSec = Date().timeIntervalSince1970
+        let nowU32 = UInt32(clamping: Int64(floor(nowSec)))
+        if activeFamily == .whoop5 {
+            let frac = nowSec - floor(nowSec)
+            let ticks = UInt16(clamping: Int((frac * 32_768.0).rounded(.down)))
+            sendCommandOnQueue(.setClock5, payload: WhoopCommand.setClock5Payload(epochSec: nowU32, subsecTicks: ticks), withResponse: true)
+            emit(.log("↻ Corrigiendo reloj interno WHOOP 5/MG (cmd 146 · desfase \(reasonDrift)s)"))
+            sendCommandOnQueue(.getClock5, payload: [0x01], withResponse: true)
+        } else {
+            sendCommandOnQueue(.setClock, payload: WhoopCommand.setClockPayload(epochSec: nowU32), withResponse: true)
             // WHOOP 4.0 fw 41.17.x latches only the legacy 9-byte SET_CLOCK form; newer firmware latches 8-byte.
             sendCommandOnQueue(.setClock, payload: WhoopCommand.setClockPayloadLegacy(epochSec: nowU32), withResponse: true)
+            emit(.log("↻ Corrigiendo reloj interno WHOOP (desfase \(reasonDrift)s)"))
+            sendCommandOnQueue(.getClock, payload: [0x00], withResponse: true)
         }
-        emit(.log("↻ Corrigiendo reloj interno WHOOP (desfase \(reasonDrift)s)"))
-        sendCommandOnQueue(.getClock, payload: [0x00], withResponse: true)
     }
 
     private func triggerGatedHistoricalOffloadIfReady() {
@@ -2747,8 +2771,8 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                     sendCommandOnQueue(.toggleIMUMode, payload: [0x01, 0x00], withResponse: true)
                 case .whoop4:
                     sendCommandOnQueue(.sendR10R11Realtime, payload: [0x00], withResponse: true)
-                    sendCommandOnQueue(.toggleIMUMode, payload: [0x00], withResponse: true)
-                    sendCommandOnQueue(.stopRawData, payload: [0x00], withResponse: true)
+                    sendCommandOnQueue(.toggleIMUMode, payload: [0x01, 0x00], withResponse: true)
+                    sendCommandOnQueue(.stopRawData, payload: [0x01], withResponse: true)
                 }
                 emit(.log("⚠️ Fail-safe IMU: detenido flujo crudo huérfano (tipo \(pktType)) para ahorrar batería"))
                 return
@@ -3117,8 +3141,38 @@ private final class BleCore: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                 emit(.extendedBattery(voltageV: voltageV, report: reportText, timestamp: Date()))
                 let voltTag = voltageV.map { String(format: "%.2f V", locale: Locale(identifier: "es_ES"), $0) } ?? "sin voltaje"
                 emit(.log("✓ Batería extendida WHOOP (cmd 98): \(voltTag)"))
+            } else if raw.count > cmdOff, raw[cmdOff] == WhoopCommand.getBatteryPackInfo.rawValue {
+                extendedBatteryTimeoutWorkItem?.cancel()
+                extendedBatteryTimeoutWorkItem = nil
+                if let pack = BatteryPackInfo.decode(frame: raw, cmdOff: cmdOff) {
+                    let report: String
+                    if pack.displayable, let soc = pack.socPct {
+                        let serPart = pack.serial.map { " · S/N \($0)" } ?? ""
+                        report = String(format: "Pack WHOOP 5/MG conectado: %.1f%%%@", locale: Locale(identifier: "es_ES"), soc, serPart)
+                    } else if !pack.present {
+                        report = "Sin pack de batería acoplado (WHOOP 5/MG cmd 151)"
+                    } else {
+                        report = "Pack WHOOP 5/MG detectado (lectura sin % válido)"
+                    }
+                    diff.updateExtendedBattery = true
+                    diff.extendedBatteryVoltageV = nil
+                    diff.extendedBatteryReport = report
+                    hasDiff = true
+                    emit(.extendedBattery(voltageV: nil, report: report, timestamp: Date()))
+                    emit(.log("✓ \(report)"))
+                } else {
+                    let report = "WHOOP 5/MG rechazó consulta manual de pack (cmd 151); el estado del pack se recibe por evento 109 al acoplarlo."
+                    diff.updateExtendedBattery = true
+                    diff.extendedBatteryVoltageV = nil
+                    diff.extendedBatteryReport = report
+                    hasDiff = true
+                    emit(.extendedBattery(voltageV: nil, report: report, timestamp: Date()))
+                    emit(.log("ℹ \(report)"))
+                }
             } else if raw.count > cmdOff, raw[cmdOff] == WhoopCommand.setAdvertisingNameHarvard.rawValue {
                 emit(.log("✓ Nombre BLE aceptado por WHOOP 4.0 · reconectando tras reinicio"))
+            } else if raw.count > cmdOff, raw[cmdOff] == WhoopCommand.setAdvertisingName5.rawValue {
+                emit(.log("✓ Nombre BLE actualizado en WHOOP 5/MG (cmd 140)"))
             }
             if DataRange.acceptsReply(raw, cmdOff: cmdOff, opcode: WhoopCommand.getDataRange.rawValue, verdictOK: parsed.ok),
                !DataRange.isPendingResponse(raw, cmdOff: cmdOff) {

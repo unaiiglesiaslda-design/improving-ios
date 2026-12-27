@@ -123,6 +123,7 @@ final class HelioLiveTelemetryState {
     var deviceName: String = "Amazfit Helio Strap"
     var modelNumber: String? = nil
     var firmwareRevision: String? = nil
+    var serialNumber: String? = nil
     var hardwareRevision: String? = nil
     var manufacturerName: String? = nil
     var discoveredDevices: [HelioDiscoveredPeripheral] = []
@@ -147,6 +148,13 @@ final class HelioLiveTelemetryState {
     var isExportingHealthKit: Bool = false
     var healthKitExportStatus: String? = nil
     var lastHealthKitExportDate: Date? = nil
+    var nativeHealthSettings: HelioHealthSettingsSnapshot = HelioHealthSettingsSnapshot()
+    var nativeAlarms: [HelioAlarm] = []
+    var latestStrapReadiness: HelioStrapReadiness? = nil
+    var latestPaiRecord: HelioPaiRecord? = nil
+    var liveSleepStateAsleep: Bool? = nil
+    var latestHealthAlert: HelioHealthAlert? = nil
+    var sportSessionHrNormalAlert: Bool = false
     var bleLogs: [String] = [
         "Activa «Empuje de FC» (Heart Rate Push) en Zepp y pulsa Buscar para enlazar tu Amazfit Helio Strap."
     ]
@@ -179,8 +187,11 @@ final class HelioStrapBLEReader: NSObject {
     nonisolated static let alertLevelCharUUID        = CBUUID(string: "2A06")
     nonisolated static let deviceInfoServiceUUID     = CBUUID(string: "180A")
     nonisolated static let disModelNumberUUID        = CBUUID(string: "2A24")
+    nonisolated static let disSerialNumberUUID       = CBUUID(string: "2A25")
     nonisolated static let disFirmwareRevUUID        = CBUUID(string: "2A26")
     nonisolated static let disHardwareRevUUID        = CBUUID(string: "2A27")
+    /// Amazfit Helio Strap reports its Zepp OS firmware version in Software Revision (`0x2A28`) rather than `0x2A26`.
+    nonisolated static let disSoftwareRevUUID        = CBUUID(string: "2A28")
     nonisolated static let disManufacturerUUID       = CBUUID(string: "2A29")
 
     nonisolated static let systemConnectedLookupServices: [CBUUID] = [
@@ -242,15 +253,26 @@ final class HelioStrapBLEReader: NSObject {
     var onDirectHistoryBundleReady: ((HelioDirectSyncBundle) -> Void)?
     var onDirectRealtimeSteps: ((HelioStepTotals) -> Void)?
     var onDirectBatteryChargingChanged: ((Bool?) -> Void)?
+    var onHealthSettingsChanged: ((HelioHealthSettingsSnapshot) -> Void)?
+    var onNativeAlarmsChanged: (([HelioAlarm]) -> Void)?
+    var onSleepStateChanged: ((Bool) -> Void)?
+    var onHealthAlert: ((HelioHealthAlert) -> Void)?
+    var onStrapReadiness: (([HelioStrapReadiness]) -> Void)?
+    var onPaiRecords: (([HelioPaiRecord]) -> Void)?
+    var onSportSessionPush: ((HelioSportSessionCodec.Push) -> Void)?
+    var userProfilePayloadProvider: (() -> [UInt8]?)?
     var savedCursorsProvider: (() -> [UInt8: Int64])?
     var onDisconnectReason: ((String?) -> Void)?
     var onLog: ((String) -> Void)?
 
     private var discoveredById: [UUID: HelioDiscoveredPeripheral] = [:]
     private var currentModelNumber: String?
+    private var currentSerialNumber: String?
     private var currentFirmwareRev: String?
+    private var currentSoftwareRev: String?
     private var currentHardwareRev: String?
     private var currentManufacturer: String?
+    var onSerialNumber: ((String?) -> Void)?
 
     var isConnected: Bool {
         activePeripheral?.state == .connected
@@ -301,8 +323,11 @@ final class HelioStrapBLEReader: NSObject {
         default:
             setConnectionState(lastConnectionState)
         }
-        if currentModelNumber != nil || currentFirmwareRev != nil || currentHardwareRev != nil || currentManufacturer != nil {
-            onHardwareMetadata?(currentModelNumber, currentFirmwareRev, currentHardwareRev, currentManufacturer)
+        if currentModelNumber != nil || currentSoftwareRev != nil || currentFirmwareRev != nil || currentHardwareRev != nil || currentManufacturer != nil {
+            onHardwareMetadata?(currentModelNumber, currentSoftwareRev ?? currentFirmwareRev, currentHardwareRev, currentManufacturer)
+        }
+        if currentSerialNumber != nil {
+            onSerialNumber?(currentSerialNumber)
         }
     }
 
@@ -453,10 +478,13 @@ final class HelioStrapBLEReader: NSObject {
         discoveredNamesById.removeAll()
         onDiscoveredDevicesChanged?([])
         currentModelNumber = nil
+        currentSerialNumber = nil
         currentFirmwareRev = nil
+        currentSoftwareRev = nil
         currentHardwareRev = nil
         currentManufacturer = nil
         onHardwareMetadata?(nil, nil, nil, nil)
+        onSerialNumber?(nil)
         onDisconnectReason?(nil)
         emitLog("Helio Strap olvidada. Puedes enlazar otra pulsera cuando quieras.")
     }
@@ -522,6 +550,49 @@ final class HelioStrapBLEReader: NSObject {
         authSession.isAuthenticated
     }
 
+    func syncNativeWakeAlarm(enabled: Bool, hour: Int, minute: Int, appleWeekdays: [Int], smartWake: Bool) {
+        authSession.syncNativeWakeAlarm(
+            enabled: enabled,
+            hour: hour,
+            minute: minute,
+            appleWeekdays: appleWeekdays,
+            smartWake: smartWake
+        )
+    }
+
+    func setNativeHealthBoolSetting(key: UInt8, enabled: Bool) {
+        authSession.setHealthBoolSetting(key: key, enabled: enabled)
+    }
+
+    func setNativeContinuousHrEnabled(_ enabled: Bool) {
+        authSession.setContinuousHrEnabled(enabled)
+    }
+
+    func rebootAuthenticatedStrap() {
+        authSession.rebootStrap()
+    }
+
+    func pushUserProfileNow(_ payload: [UInt8]) {
+        authSession.sendUserProfileNow(payload)
+    }
+
+    func startNativeSportSession(sportRawName: String, startEpoch: Int64) {
+        let code = HelioSportSessionCodec.zeppSportTypeId(forSportRawName: sportRawName)
+        authSession.startSportSession(sportType: code, startEpoch: startEpoch)
+    }
+
+    func pauseNativeSportSession(elapsedSeconds: Int64) {
+        authSession.pauseSportSession(elapsedSeconds: elapsedSeconds)
+    }
+
+    func resumeNativeSportSession(elapsedSeconds: Int64) {
+        authSession.resumeSportSession(elapsedSeconds: elapsedSeconds)
+    }
+
+    func stopNativeSportSession(elapsedSeconds: Int64, abandon: Bool = false) {
+        authSession.stopSportSession(elapsedSeconds: elapsedSeconds, abandon: abandon)
+    }
+
     private func configureAuthSessionCallbacks() {
         authSession.writeControl0016 = { [weak self] bytes in
             guard let self, let p = self.activePeripheral, p.state == .connected, let ch = self.huamiControl0016Char else { return }
@@ -539,6 +610,12 @@ final class HelioStrapBLEReader: NSObject {
         }
         authSession.isStandardHrNotifying = { [weak self] in
             self?.standardHrNotifying ?? false
+        }
+        authSession.userProfilePayloadProvider = { [weak self] in
+            self?.userProfilePayloadProvider?()
+        }
+        authSession.savedCursorsProvider = { [weak self] in
+            self?.savedCursorsProvider?() ?? [:]
         }
         authSession.onAuthenticated = { [weak self] in
             guard let self else { return }
@@ -581,6 +658,27 @@ final class HelioStrapBLEReader: NSObject {
         authSession.onHistoryBundleReady = { [weak self] bundle in
             self?.onDirectHistoryBundleReady?(bundle)
         }
+        authSession.onHealthSettingsChanged = { [weak self] snap in
+            self?.onHealthSettingsChanged?(snap)
+        }
+        authSession.onNativeAlarmsChanged = { [weak self] alarms in
+            self?.onNativeAlarmsChanged?(alarms)
+        }
+        authSession.onSleepStateChanged = { [weak self] asleep in
+            self?.onSleepStateChanged?(asleep)
+        }
+        authSession.onHealthAlert = { [weak self] alert in
+            self?.onHealthAlert?(alert)
+        }
+        authSession.onStrapReadiness = { [weak self] scores in
+            self?.onStrapReadiness?(scores)
+        }
+        authSession.onPaiRecords = { [weak self] recs in
+            self?.onPaiRecords?(recs)
+        }
+        authSession.onSportSessionPush = { [weak self] push in
+            self?.onSportSessionPush?(push)
+        }
         authSession.onLog = { [weak self] text in
             self?.emitLog(text)
         }
@@ -598,6 +696,8 @@ final class HelioStrapBLEReader: NSObject {
             channel0005Notifying = false
         }
         onDirectBatteryChargingChanged?(nil)
+        onHealthSettingsChanged?(HelioHealthSettingsSnapshot())
+        onNativeAlarmsChanged?([])
         onImmediateAlertSupportChanged?(immediateAlertCharacteristic != nil)
         onChannelAuthStateChanged?(false, nil)
         onDirectSyncStateChanged?(false, nil)
@@ -743,10 +843,13 @@ final class HelioStrapBLEReader: NSObject {
             cm.cancelPeripheralConnection(prev)
             // Clear stale hardware metadata when switching to a different physical strap
             currentModelNumber = nil
+            currentSerialNumber = nil
             currentFirmwareRev = nil
+            currentSoftwareRev = nil
             currentHardwareRev = nil
             currentManufacturer = nil
             onHardwareMetadata?(nil, nil, nil, nil)
+            onSerialNumber?(nil)
         }
         activePeripheral = peripheral
         batteryCharacteristic = nil
@@ -902,8 +1005,10 @@ final class HelioStrapBLEReader: NSObject {
             } else if service.uuid == Self.deviceInfoServiceUUID {
                 peripheral.discoverCharacteristics([
                     Self.disModelNumberUUID,
+                    Self.disSerialNumberUUID,
                     Self.disFirmwareRevUUID,
                     Self.disHardwareRevUUID,
+                    Self.disSoftwareRevUUID,
                     Self.disManufacturerUUID
                 ], for: service)
             }
@@ -1245,8 +1350,10 @@ extension HelioStrapBLEReader: CBPeripheralDelegate {
                     self.onImmediateAlertSupportChanged?(true)
                     self.emitLog("✓ Servicio de alerta vibratoria directa (0x1802) disponible.")
                 } else if ch.uuid == Self.disModelNumberUUID
+                            || ch.uuid == Self.disSerialNumberUUID
                             || ch.uuid == Self.disFirmwareRevUUID
                             || ch.uuid == Self.disHardwareRevUUID
+                            || ch.uuid == Self.disSoftwareRevUUID
                             || ch.uuid == Self.disManufacturerUUID {
                     peripheral.readValue(for: ch)
                 }
@@ -1330,19 +1437,27 @@ extension HelioStrapBLEReader: CBPeripheralDelegate {
                 let clamped = min(max(Int(pct), 0), 100)
                 self.onBatteryPercent?(clamped)
             } else if uuid == Self.disModelNumberUUID
+                        || uuid == Self.disSerialNumberUUID
                         || uuid == Self.disFirmwareRevUUID
                         || uuid == Self.disHardwareRevUUID
+                        || uuid == Self.disSoftwareRevUUID
                         || uuid == Self.disManufacturerUUID {
                 let text = String(bytes: bytes, encoding: .utf8)?
                     .trimmingCharacters(in: CharacterSet.controlCharacters.union(.whitespacesAndNewlines))
                 guard let text, !text.isEmpty else { return }
                 if uuid == Self.disModelNumberUUID { self.currentModelNumber = text }
+                if uuid == Self.disSerialNumberUUID {
+                    self.currentSerialNumber = text
+                    self.onSerialNumber?(text)
+                }
                 if uuid == Self.disFirmwareRevUUID { self.currentFirmwareRev = text }
+                if uuid == Self.disSoftwareRevUUID { self.currentSoftwareRev = text }
                 if uuid == Self.disHardwareRevUUID { self.currentHardwareRev = text }
                 if uuid == Self.disManufacturerUUID { self.currentManufacturer = text }
+                // Prefer Software Revision (0x2A28) for Helio Strap Zepp OS version, with Firmware Revision (0x2A26) fallback.
                 self.onHardwareMetadata?(
                     self.currentModelNumber,
-                    self.currentFirmwareRev,
+                    self.currentSoftwareRev ?? self.currentFirmwareRev,
                     self.currentHardwareRev,
                     self.currentManufacturer
                 )

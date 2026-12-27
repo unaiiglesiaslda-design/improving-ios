@@ -4,6 +4,16 @@ import Foundation
 // Phase E and WhoopStore depend on these EXACT shapes. ts is wall-clock unix seconds
 // EXCEPT inside extractStreams' inputs; the structs themselves always carry wall-clock ts.
 
+/// Flash-banked WHOOP MG raw ECG record (type 47 / data revision 16, 1572-byte inner record).
+public struct EcgWaveformSample: Equatable, Codable, Sendable {
+    public let ts: Int
+    public let sequence: Int
+    public let record: [UInt8]
+    public init(ts: Int, sequence: Int, record: [UInt8]) {
+        self.ts = ts; self.sequence = sequence; self.record = record
+    }
+}
+
 public struct HRSample: Equatable, Codable {
     public let ts: Int          // wall-clock unix seconds
     public let bpm: Int
@@ -649,6 +659,8 @@ public struct Streams: Equatable, Codable {
     /// samples `ppgHr` is derived FROM. Kept separate so a consumer that only wants the HR estimate
     /// never pays for the 24x-larger raw stream, and so the two can be persisted/pruned independently.
     public var ppgWaveform: [PpgWaveformSample]
+    /// Flash-banked WHOOP MG raw ECG records (`LabradorR16`, type 47 rev 16). Empty on WHOOP 4.0 and 5.0.
+    public var ecgWaveform: [EcgWaveformSample] = []
     /// Every remaining 5/MG v18 per-second field the decoder produces and this funnel used to discard —
     /// carried verbatim for a later census. Empty on WHOOP 4.0 and on the live path. Nothing reads it.
     public var v18Aux: [V18AuxSample]
@@ -779,6 +791,7 @@ public struct Streams: Equatable, Codable {
                 resp: [RespSample] = [], gravity: [GravitySample] = [],
                 steps: [StepSample] = [], sleepState: [SleepStateSample] = [],
                 ppgHr: [PpgHrSample] = [], ppgWaveform: [PpgWaveformSample] = [],
+                ecgWaveform: [EcgWaveformSample] = [],
                 v18Aux: [V18AuxSample] = [],
                 events: [WhoopEvent] = [], battery: [BatterySample] = [],
                 skinContact: [SkinContactSample] = [],
@@ -788,6 +801,7 @@ public struct Streams: Equatable, Codable {
         self.spo2 = spo2; self.skinTemp = skinTemp; self.resp = resp; self.gravity = gravity
         self.steps = steps; self.sleepState = sleepState; self.ppgHr = ppgHr
         self.ppgWaveform = ppgWaveform
+        self.ecgWaveform = ecgWaveform
         self.v18Aux = v18Aux
         self.events = events; self.battery = battery
         self.skinContact = skinContact
@@ -801,7 +815,7 @@ public struct Streams: Equatable, Codable {
     public var isEmpty: Bool {
         hr.isEmpty && rr.isEmpty && spo2.isEmpty && skinTemp.isEmpty && resp.isEmpty
             && gravity.isEmpty && steps.isEmpty && sleepState.isEmpty && ppgHr.isEmpty
-            && ppgWaveform.isEmpty && v18Aux.isEmpty && events.isEmpty && battery.isEmpty
+            && ppgWaveform.isEmpty && ecgWaveform.isEmpty && v18Aux.isEmpty && events.isEmpty && battery.isEmpty
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -809,6 +823,7 @@ public struct Streams: Equatable, Codable {
         case sleepState = "sleep_state"
         case ppgHr = "ppg_hr"
         case ppgWaveform = "ppg_waveform"
+        case ecgWaveform = "ecg_waveform"
         case v18Aux = "v18_aux"
         case events, battery
         case skinContact = "skin_contact"
@@ -830,6 +845,7 @@ public struct Streams: Equatable, Codable {
         sleepState = try c.decodeIfPresent([SleepStateSample].self, forKey: .sleepState) ?? []
         ppgHr = try c.decodeIfPresent([PpgHrSample].self, forKey: .ppgHr) ?? []
         ppgWaveform = try c.decodeIfPresent([PpgWaveformSample].self, forKey: .ppgWaveform) ?? []
+        ecgWaveform = try c.decodeIfPresent([EcgWaveformSample].self, forKey: .ecgWaveform) ?? []
         v18Aux = try c.decodeIfPresent([V18AuxSample].self, forKey: .v18Aux) ?? []
         events = try c.decodeIfPresent([WhoopEvent].self, forKey: .events) ?? []
         battery = try c.decodeIfPresent([BatterySample].self, forKey: .battery) ?? []
@@ -850,6 +866,7 @@ public struct Streams: Equatable, Codable {
         try c.encode(sleepState, forKey: .sleepState)
         try c.encode(ppgHr, forKey: .ppgHr)
         try c.encode(ppgWaveform, forKey: .ppgWaveform)
+        if !ecgWaveform.isEmpty { try c.encode(ecgWaveform, forKey: .ecgWaveform) }
         try c.encode(v18Aux, forKey: .v18Aux)
         try c.encode(events, forKey: .events)
         try c.encode(battery, forKey: .battery)

@@ -433,6 +433,9 @@ struct WhoopBleFiveMinBin: Codable, Equatable, Hashable {
     var meanSignalQuality: Int? = nil
     var ambientLightMedian: Int? = nil
     var ambientLightMax: Int? = nil
+    /// WHOOP 5/MG v18 `sleep_state@81` seconds classified as asleep (`state == 2`) + `activity_class@63` (0=still, 1=walk, 2=run).
+    var bandAsleepSec: Int? = nil
+    var dominantActivityClass: Int? = nil
 
     enum CodingKeys: String, CodingKey {
         case minuteOfDay, epochSec, avgHrBpm, minHrBpm, maxHrBpm, hrSampleCount
@@ -441,6 +444,7 @@ struct WhoopBleFiveMinBin: Codable, Equatable, Hashable {
         case hfPowerMs2, lfHfRatio, baevskySi, dynAccelG, rrOverCountRejected
         case rrSpanStartSec, rrSpanEndSec
         case offWristSec, meanSignalQuality, ambientLightMedian, ambientLightMax
+        case bandAsleepSec, dominantActivityClass
     }
 
     init(
@@ -470,7 +474,9 @@ struct WhoopBleFiveMinBin: Codable, Equatable, Hashable {
         offWristSec: Int? = nil,
         meanSignalQuality: Int? = nil,
         ambientLightMedian: Int? = nil,
-        ambientLightMax: Int? = nil
+        ambientLightMax: Int? = nil,
+        bandAsleepSec: Int? = nil,
+        dominantActivityClass: Int? = nil
     ) {
         self.minuteOfDay = minuteOfDay
         self.epochSec = epochSec
@@ -499,6 +505,8 @@ struct WhoopBleFiveMinBin: Codable, Equatable, Hashable {
         self.meanSignalQuality = meanSignalQuality
         self.ambientLightMedian = ambientLightMedian
         self.ambientLightMax = ambientLightMax
+        self.bandAsleepSec = bandAsleepSec
+        self.dominantActivityClass = dominantActivityClass
     }
 
     init(from decoder: Decoder) throws {
@@ -530,6 +538,8 @@ struct WhoopBleFiveMinBin: Codable, Equatable, Hashable {
         meanSignalQuality = try c.decodeIfPresent(Int.self, forKey: .meanSignalQuality)
         ambientLightMedian = try c.decodeIfPresent(Int.self, forKey: .ambientLightMedian)
         ambientLightMax = try c.decodeIfPresent(Int.self, forKey: .ambientLightMax)
+        bandAsleepSec = try c.decodeIfPresent(Int.self, forKey: .bandAsleepSec)
+        dominantActivityClass = try c.decodeIfPresent(Int.self, forKey: .dominantActivityClass)
     }
 }
 

@@ -3296,6 +3296,19 @@ final class ImprovingStore {
         if let hb = helioBatteryPct { helioDiag["bateria_pct"] = hb }
         if let hm = helioTelemetry.modelNumber { helioDiag["modelo"] = hm }
         if let hf = helioTelemetry.firmwareRevision { helioDiag["firmware"] = hf }
+        if let sn = helioTelemetry.serialNumber { helioDiag["numero_serie"] = sn }
+        if !helioTelemetry.nativeAlarms.isEmpty {
+            helioDiag["alarmas_nativas_firmware"] = helioTelemetry.nativeAlarms.count
+        }
+        if let hrPush = helioTelemetry.nativeHealthSettings.hrPushEnabled {
+            helioDiag["empuje_fc_nativo"] = hrPush
+        }
+        if let ready = helioTelemetry.latestStrapReadiness?.score {
+            helioDiag["readiness_nativo_helio"] = ready
+        }
+        if let pai = helioTelemetry.latestPaiRecord?.totalPai {
+            helioDiag["pai_nativo_helio"] = (pai * 10.0).rounded() / 10.0
+        }
         if let lastHk = latestHelioHealthKitSyncDate { helioDiag["ultima_sync_zepp_utc"] = AppFormatters.iso8601UTCString(from: lastHk) }
 
         var report: [String: Any] = [

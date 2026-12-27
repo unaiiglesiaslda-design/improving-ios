@@ -96,6 +96,49 @@ public enum Whoop5Config {
         return p
     }
 
+    /// WHOOP 5/MG 50.42.1.0 full named-config body (64 bytes: 32B NUL-terminated key + 32B NUL-terminated ASCII value).
+    /// Prepended with revision `0x01` this produces the exact 65-byte SET_DEVICE_CONFIG_VALUE (119) /
+    /// SET_FF_VALUE (120) contract specified in PROTOCOL_CONFIGURATION.md.
+    public static func namedConfigBody64(name: String, valueString: String) -> [UInt8] {
+        var p = [UInt8](repeating: 0, count: 64)
+        let keyBytes = Array(name.utf8)
+        for i in 0..<min(31, keyBytes.count) { p[i] = keyBytes[i] }
+        let valBytes = Array(valueString.utf8)
+        for i in 0..<min(31, valBytes.count) { p[32 + i] = valBytes[i] }
+        return p
+    }
+
+    /// Convenience 64-byte named-config body for a single ASCII value byte (e.g. `'1'` = 0x31, `'0'` = 0x30).
+    public static func namedConfigBody64(name: String, value: UInt8) -> [UInt8] {
+        var p = [UInt8](repeating: 0, count: 64)
+        let keyBytes = Array(name.utf8)
+        for i in 0..<min(31, keyBytes.count) { p[i] = keyBytes[i] }
+        p[32] = value
+        return p
+    }
+
+    /// WHOOP 5/MG 50.42.1.0 verified eligible R22 feature-flag sequence:
+    /// `enable_r22_*` uses `'1'` (0x31) to permit (in 50.42.1.0 `'2'` disables R22!),
+    /// `disable_pip_r26_packets` uses `'0'` (0x30) to keep PIP R26 permitted,
+    /// and ineligible keys (`enable_sig11_during_sleep`, `enable_sig12`) are excluded.
+    public static let enableR22Sequence5042: [Flag] = [
+        Flag("enable_r22_packets", 0x31),
+        Flag("enable_r22_v2_packets", 0x31),
+        Flag("enable_r22_v3_packets", 0x31),
+        Flag("enable_r22_v4_packets", 0x31),
+        Flag("enable_r22_v5_packets", 0x31),
+        Flag("enable_r22_v6_packets", 0x31),
+        Flag("enable_r22_v9_packets", 0x31),
+        Flag("disable_pip_r26_packets", 0x30),
+        Flag("hr_ch_switching", 0x31),
+        Flag("enable_passive_strap_fit_gen5", 0x31),
+    ]
+
+    /// Full 65-byte-body puffin command frame for WHOOP 5/MG 50.42.1.0 `SET_FF_VALUE` (120).
+    public static func frame65(flag: Flag, seq: UInt8) -> [UInt8] {
+        puffinCommandFrame(cmd: setConfigCmd, seq: seq, payload: [0x01] + namedConfigBody64(name: flag.name, value: flag.value))
+    }
+
     /// The full puffin command-frame bytes for one feature-flag write, ready to send to the 5/MG
     /// command characteristic. The inner b3 byte (0x01, as SET_CONFIG-class commands require) is carried
     /// as the first payload byte ahead of the 40-byte body — matching the CLIENT_HELLO convention and

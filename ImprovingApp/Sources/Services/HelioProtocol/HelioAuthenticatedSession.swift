@@ -141,6 +141,8 @@ final class HelioAuthenticatedSession {
     var writeData0017: (([UInt8]) -> Void)?
     var maxBleWriteLength: (() -> Int)?
     var isStandardHrNotifying: (() -> Bool)?
+    var userProfilePayloadProvider: (() -> [UInt8]?)?
+    var savedCursorsProvider: (() -> [UInt8: Int64])?
 
     // Outbound telemetry & sync callbacks
     var onAuthenticated: (() -> Void)?
@@ -151,6 +153,15 @@ final class HelioAuthenticatedSession {
     var onRealtimeSteps: ((HelioStepTotals) -> Void)?
     var onSyncStateChanged: ((Bool, String?) -> Void)?
     var onHistoryBundleReady: ((HelioDirectSyncBundle) -> Void)?
+    var onDeviceFeatures: ((HelioDeviceFeatures) -> Void)?
+    var onHealthSettingsChanged: ((HelioHealthSettingsSnapshot) -> Void)?
+    var onNativeAlarmsChanged: (([HelioAlarm]) -> Void)?
+    var onSleepStateChanged: ((Bool) -> Void)?
+    var onHealthAlert: ((HelioHealthAlert) -> Void)?
+    var onDataAvailablePush: ((UInt8) -> Void)?
+    var onStrapReadiness: (([HelioStrapReadiness]) -> Void)?
+    var onPaiRecords: (([HelioPaiRecord]) -> Void)?
+    var onSportSessionPush: ((HelioSportSessionCodec.Push) -> Void)?
     var onLog: ((String) -> Void)?
 
     private(set) var isAuthenticated: Bool = false
@@ -158,6 +169,16 @@ final class HelioAuthenticatedSession {
     private(set) var isSyncingHistory: Bool = false
     private(set) var supportsMotorVibrate: Bool = false
     private(set) var lastDirectSyncDate: Date? = nil
+    private(set) var deviceFeatures: HelioDeviceFeatures? = nil
+    private(set) var nativeAlarms: [HelioAlarm] = []
+    private(set) var healthSettingsSnapshot = HelioHealthSettingsSnapshot()
+    private var settingsProtocolVersion: Int? = nil
+    private var healthSettingsGroup: HelioSettingsGroup? = nil
+    private var generalSettingsGroup: HelioSettingsGroup? = nil
+    private var deviceInfoSettingsGroup: HelioSettingsGroup? = nil
+    private var alarmCapabilities: HelioAlarmCapabilities? = nil
+    private var sportCapabilities: HelioSportSessionCodec.Capabilities? = nil
+    private var findDeviceInitializedThisLink: Bool = false
     private var channelLiveHrActive: Bool = false
 
     private var payloadMtu: Int = 20
@@ -180,6 +201,8 @@ final class HelioAuthenticatedSession {
     private var historySyncTask: Task<Void, Never>?
     private var liveHrKeepAliveTask: Task<Void, Never>?
     private var findDeviceStopTask: Task<Void, Never>?
+    private var sportPauseKeepAliveTask: Task<Void, Never>?
+    private var dataAvailableDebounceTask: Task<Void, Never>?
 
     init() {
         setupReassembler()
@@ -271,11 +294,72 @@ final class HelioAuthenticatedSession {
         if msg.endpoint == HelioEndpoint.battery, let batt = HelioBatteryReading.parseChannel(msg.payload) {
             onBattery?(batt.level, batt.charging)
         }
-        // Unsolicited realtime steps push on 0x0016
+        // Unsolicited realtime steps push on 0x0016 (filtered by plausibility guard against post-OTA counter glitches!)
         if msg.endpoint == HelioEndpoint.realtimeActivity, let st = HelioStepTotals.parseMessage(msg.payload) {
-            onRealtimeSteps?(st)
+            if st.isPlausible {
+                onRealtimeSteps?(st)
+            }
+        }
+        // Unsolicited sleep state (06 01/00) and health alerts (0D ...) on 0x001D
+        if msg.endpoint == HelioEndpoint.openApp {
+            if let asleep = HelioSleepStatePushCodec.parse(msg.payload) {
+                onSleepStateChanged?(asleep)
+                onLog?(asleep ? "🌙 Helio detectó inicio de sueño en vivo." : "☀️ Helio detectó despertar en vivo.")
+                return
+            }
+            if let alert = HelioHealthAlert.parse(msg.payload) {
+                onHealthAlert?(alert)
+                onLog?("⚠️ Alerta de salud Helio: \(alert.type.spanishLabel) (\(alert.value)).")
+                return
+            }
+        }
+        // Unsolicited DeviceFeatures push on 0x0028
+        if msg.endpoint == HelioEndpoint.deviceFeatures, msg.payload.first == HelioDeviceFeatures.pushOp,
+           let feat = HelioDeviceFeatures.parseMessage(msg.payload) {
+            deviceFeatures = feat
+            onDeviceFeatures?(feat)
+            return
+        }
+        // Unsolicited Settings changed push (04) on 0x000A
+        if msg.endpoint == HelioEndpoint.settings, msg.payload.first == HelioSettingsCodec.opReply,
+           let grp = HelioSettingsCodec.parse(msg.payload, protocolVersion: settingsProtocolVersion) {
+            applyParsedSettingsGroup(grp)
+        }
+        // Unsolicited Alarms changed push (0F) on 0x000F
+        if msg.endpoint == HelioEndpoint.alarms, msg.payload.first == HelioAlarmCodec.opChangedPush {
+            Task { @MainActor [weak self] in
+                await self?.refreshNativeAlarms()
+            }
+            return
+        }
+        // Unsolicited SportSession pushes (0x11/0x12/0x13/0x14) on 0x0019
+        if msg.endpoint == HelioEndpoint.sportSession, let push = HelioSportSessionCodec.parsePush(msg.payload) {
+            if case .data(let hr, _) = push, let hr {
+                onLiveHr?(hr)
+            }
+            onSportSessionPush?(push)
+            return
+        }
+        // Unsolicited GDSP notifyDataAvailable (11 <type>) on 0x004B -> debounced incremental sync!
+        if msg.endpoint == HelioEndpoint.history, msg.payload.first == HelioGdspOp.notifyDataAvailable, msg.payload.count >= 2 {
+            let typeCode = msg.payload[1]
+            onDataAvailablePush?(typeCode)
+            scheduleDebouncedPushSync(typeCode: typeCode)
+            return
         }
         queue(for: msg.endpoint).push(msg.payload)
+    }
+
+    private func scheduleDebouncedPushSync(typeCode: UInt8) {
+        guard isAuthenticated, isPostAuthReady, !stopped, !isSyncingHistory, hasGdspDataCharacteristic else { return }
+        dataAvailableDebounceTask?.cancel()
+        dataAvailableDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            guard let self, !Task.isCancelled, !self.stopped, self.isAuthenticated, !self.isSyncingHistory else { return }
+            let cursors = self.savedCursorsProvider?() ?? [:]
+            self.onLog?("🔔 Helio anunció nuevos datos (tipo \(typeCode)); sincronizando incremento…")
+            self.triggerHistorySync(savedCursors: cursors, fullResync: false)
+        }
     }
 
     // MARK: - Lifecycle
@@ -299,6 +383,16 @@ final class HelioAuthenticatedSession {
         consecutiveAckTimeouts = 0
         supportsMotorVibrate = false
         channelLiveHrActive = false
+        deviceFeatures = nil
+        settingsProtocolVersion = nil
+        healthSettingsGroup = nil
+        generalSettingsGroup = nil
+        deviceInfoSettingsGroup = nil
+        healthSettingsSnapshot = HelioHealthSettingsSnapshot()
+        alarmCapabilities = nil
+        nativeAlarms = []
+        sportCapabilities = nil
+        findDeviceInitializedThisLink = false
         hasGdspDataCharacteristic = hasGdspDataChar
         reassembler?.reset()
 
@@ -343,9 +437,14 @@ final class HelioAuthenticatedSession {
         liveHrKeepAliveTask = nil
         findDeviceStopTask?.cancel()
         findDeviceStopTask = nil
+        sportPauseKeepAliveTask?.cancel()
+        sportPauseKeepAliveTask = nil
+        dataAvailableDebounceTask?.cancel()
+        dataAvailableDebounceTask = nil
         isAuthenticated = false
         isPostAuthReady = false
         channelLiveHrActive = false
+        findDeviceInitializedThisLink = false
         if isSyncingHistory {
             isSyncingHistory = false
             onSyncStateChanged?(false, nil)
@@ -480,13 +579,54 @@ final class HelioAuthenticatedSession {
             }
         }
 
-        // 2. Sync phone wall-clock time to strap (0x0047)
+        // 1b. Query DeviceFeatures (0x0028) for exact activityRecordSize & SpO2/GDSP capability bits
+        if serviceList.has(HelioEndpoint.deviceFeatures),
+           let fReply = try? await request(
+                endpoint: HelioEndpoint.deviceFeatures,
+                payload: HelioDeviceFeatures.queryRequest,
+                timeoutSeconds: 3.0,
+                matches: { $0.first == HelioDeviceFeatures.replyOp }
+           ), let feat = HelioDeviceFeatures.parseMessage(fReply) {
+            deviceFeatures = feat
+            onDeviceFeatures?(feat)
+            let actSz = feat.activityRecordSize.map { "\($0)B" } ?? "auto"
+            onLog?("🧩 DeviceFeatures 0x0028: actividad \(actSz), SpO₂ v\(feat.isSpo2Versioned == true ? "2" : "1").")
+        }
+
+        // 2. Sync phone wall-clock time & DST hint to strap (0x0047)
         if serviceList.has(HelioEndpoint.time) {
+            var timeVer = 1
+            if let tvReply = try? await request(
+                endpoint: HelioEndpoint.time,
+                payload: HelioTimeSyncCodec.versionRequest,
+                timeoutSeconds: 2.5,
+                matches: { $0.first == 0x02 }
+            ), let parsedVer = HelioTimeSyncCodec.parseVersion(tvReply) {
+                timeVer = parsedVer
+            }
             _ = try? await request(
                 endpoint: HelioEndpoint.time,
                 payload: HelioTimeSyncCodec.setRequest(),
                 timeoutSeconds: 3.0,
                 matches: { $0.first == 0x06 }
+            )
+            if timeVer >= 2 {
+                _ = try? await request(
+                    endpoint: HelioEndpoint.time,
+                    payload: HelioTimeSyncCodec.nextDstRequest(),
+                    timeoutSeconds: 2.5,
+                    matches: { $0.first == 0x08 }
+                )
+            }
+        }
+
+        // 2b. Push UserInfo profile & wear location to strap (0x0017) for accurate on-strap HR/kcal/sleep math
+        if serviceList.has(HelioEndpoint.userInfo), let profileBytes = userProfilePayloadProvider?() {
+            _ = try? await request(
+                endpoint: HelioEndpoint.userInfo,
+                payload: profileBytes,
+                timeoutSeconds: 3.0,
+                matches: { $0.first == 0x02 }
             )
         }
 
@@ -515,10 +655,20 @@ final class HelioAuthenticatedSession {
                 payload: HelioStepTotals.queryRequest,
                 timeoutSeconds: 3.0,
                 matches: { $0.first == 0x04 }
-            ), let totals = HelioStepTotals.parseMessage(sReply) {
+            ), let totals = HelioStepTotals.parseMessage(sReply), totals.isPlausible {
                 onRealtimeSteps?(totals)
             }
             try? await send(endpoint: HelioEndpoint.realtimeActivity, payload: HelioStepTotals.notifyOnRequest, wantReply: false)
+        }
+
+        // 4b. Read native firmware Settings (0x000A: Health 24h HR/Stress/SpO2/HR Push, Wear Status, Fast Recharge, Restart)
+        if serviceList.has(HelioEndpoint.settings) {
+            await fetchNativeSettingsOnConnect()
+        }
+
+        // 4c. Query native firmware Alarm capabilities & current alarm list (0x000F)
+        if serviceList.has(HelioEndpoint.alarms) {
+            await refreshNativeAlarms()
         }
 
         // 5. Start authenticated Live HR stream (0x001D + 0x0048) ONLY if standard 0x180D is not already streaming
@@ -561,10 +711,16 @@ final class HelioAuthenticatedSession {
             return true
         }
         if serviceList.has(HelioEndpoint.findDevice) {
-            let buzzNs: UInt64 = high ? 1_400_000_000 : 750_000_000
+            // FindDevice 0x001A requires >= 1.5s hold to vibrate reliably and one-time `[0x01]` init on fresh link.
+            let buzzNs: UInt64 = high ? 2_200_000_000 : 1_500_000_000
+            let needsInit = !findDeviceInitializedThisLink
+            findDeviceInitializedThisLink = true
             findDeviceStopTask?.cancel()
             findDeviceStopTask = Task { @MainActor [weak self] in
                 guard let self else { return }
+                if needsInit {
+                    try? await self.send(endpoint: HelioEndpoint.findDevice, payload: HelioFindDeviceCodec.versionInit, wantReply: false)
+                }
                 try? await self.send(endpoint: HelioEndpoint.findDevice, payload: HelioFindDeviceCodec.buzz, wantReply: false)
                 try? await Task.sleep(nanoseconds: buzzNs)
                 guard !Task.isCancelled, !self.stopped, self.isAuthenticated else { return }
@@ -573,6 +729,371 @@ final class HelioAuthenticatedSession {
             return true
         }
         return false
+    }
+
+    // MARK: - Native Settings (0x000A), Alarms (0x000F), UserInfo (0x0017) & SportSession (0x0019)
+
+    private func applyParsedSettingsGroup(_ grp: HelioSettingsGroup) {
+        switch grp.group {
+        case HelioSettingsCodec.groupHealth:
+            healthSettingsGroup = healthSettingsGroup?.updated(with: grp) ?? grp
+        case HelioSettingsCodec.groupGeneral:
+            generalSettingsGroup = generalSettingsGroup?.updated(with: grp) ?? grp
+        case HelioSettingsCodec.groupDeviceInfo:
+            deviceInfoSettingsGroup = deviceInfoSettingsGroup?.updated(with: grp) ?? grp
+        default:
+            return
+        }
+        var snap = healthSettingsSnapshot
+        if let h = healthSettingsGroup {
+            if let iv = h[HelioSettingsCodec.keyHrInterval]?.number {
+                snap.hrContinuous = (iv == Int64(HelioSettingsCodec.hrContinuousValue))
+            }
+            if let b = h[HelioSettingsCodec.keyActivityHr]?.boolValue { snap.activityHrEnabled = b }
+            if let b = h[HelioSettingsCodec.keyStress]?.boolValue { snap.stressEnabled = b }
+            if let b = h[HelioSettingsCodec.keySmartSpo2]?.boolValue { snap.smartSpo2Enabled = b }
+            if let b = h[HelioSettingsCodec.keyHrPush]?.boolValue { snap.hrPushEnabled = b }
+        }
+        if let d = deviceInfoSettingsGroup, let w = d[HelioSettingsCodec.keyWearStatus]?.boolValue {
+            snap.wearStatus = w
+        }
+        if let g = generalSettingsGroup {
+            if let fr = g[HelioSettingsCodec.keyFastRecharge]?.boolValue { snap.fastRechargeEnabled = fr }
+            snap.supportsRestart = (g[HelioSettingsCodec.keyRestart] != nil)
+        }
+        healthSettingsSnapshot = snap
+        onHealthSettingsChanged?(snap)
+    }
+
+    private func fetchNativeSettingsOnConnect() async {
+        guard isAuthenticated, !stopped, serviceList.has(HelioEndpoint.settings) else { return }
+        if let vReply = try? await request(
+            endpoint: HelioEndpoint.settings,
+            payload: HelioSettingsCodec.versionRequest,
+            timeoutSeconds: 3.0,
+            matches: { $0.first == HelioSettingsCodec.opVersion + 1 }
+        ), let proto = HelioSettingsCodec.parseVersion(vReply) {
+            settingsProtocolVersion = proto.version
+        }
+        let ver = settingsProtocolVersion
+        if let hReply = try? await request(
+            endpoint: HelioEndpoint.settings,
+            payload: HelioSettingsCodec.query(group: HelioSettingsCodec.groupHealth),
+            timeoutSeconds: 3.5,
+            matches: { HelioSettingsCodec.isReply(to: HelioSettingsCodec.groupHealth, reply: $0) }
+        ), let hGrp = HelioSettingsCodec.parse(hReply, protocolVersion: ver) {
+            applyParsedSettingsGroup(hGrp)
+            // Auto-repair Zepp invariant: if continuous HR is enabled while activity HR switch is off, turn activity HR on!
+            if hGrp[HelioSettingsCodec.keyHrInterval]?.number == Int64(HelioSettingsCodec.hrContinuousValue),
+               hGrp[HelioSettingsCodec.keyActivityHr]?.boolValue == false {
+                let repair = HelioSettingsCodec.write(
+                    group: HelioSettingsCodec.groupHealth,
+                    version: hGrp.version,
+                    settings: [
+                        HelioSettingsCodec.enumSetting(key: HelioSettingsCodec.keyHrInterval, value: HelioSettingsCodec.hrContinuousValue),
+                        HelioSettingsCodec.boolSetting(key: HelioSettingsCodec.keyActivityHr, on: true)
+                    ]
+                )
+                _ = try? await request(
+                    endpoint: HelioEndpoint.settings,
+                    payload: repair,
+                    timeoutSeconds: 3.0,
+                    matches: { $0.first == HelioSettingsCodec.opWrite + 1 }
+                )
+            }
+        }
+        if let gReply = try? await request(
+            endpoint: HelioEndpoint.settings,
+            payload: HelioSettingsCodec.query(group: HelioSettingsCodec.groupGeneral),
+            timeoutSeconds: 3.5,
+            matches: { HelioSettingsCodec.isReply(to: HelioSettingsCodec.groupGeneral, reply: $0) }
+        ), let gGrp = HelioSettingsCodec.parse(gReply, protocolVersion: ver) {
+            applyParsedSettingsGroup(gGrp)
+        }
+        if let dReply = try? await request(
+            endpoint: HelioEndpoint.settings,
+            payload: HelioSettingsCodec.query(group: HelioSettingsCodec.groupDeviceInfo, keys: [HelioSettingsCodec.keyWearStatus], withOptions: false),
+            timeoutSeconds: 3.0,
+            matches: { HelioSettingsCodec.isReply(to: HelioSettingsCodec.groupDeviceInfo, reply: $0) }
+        ), let dGrp = HelioSettingsCodec.parse(dReply, protocolVersion: ver) {
+            applyParsedSettingsGroup(dGrp)
+        }
+    }
+
+    func setHealthBoolSetting(key: UInt8, enabled: Bool) {
+        guard isAuthenticated, !stopped, serviceList.has(HelioEndpoint.settings) else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self.isAuthenticated, !self.stopped else { return }
+            if self.healthSettingsGroup == nil {
+                await self.fetchNativeSettingsOnConnect()
+            }
+            guard let grp = self.healthSettingsGroup else { return }
+            let cmd = HelioSettingsCodec.write(
+                group: HelioSettingsCodec.groupHealth,
+                version: grp.version,
+                settings: [HelioSettingsCodec.boolSetting(key: key, on: enabled)]
+            )
+            if let rep = try? await self.request(
+                endpoint: HelioEndpoint.settings,
+                payload: cmd,
+                timeoutSeconds: 3.5,
+                matches: { $0.first == HelioSettingsCodec.opWrite + 1 }
+            ), HelioSettingsCodec.isWriteSuccess(rep) {
+                let updated = HelioSettingsGroup(
+                    group: grp.group,
+                    version: grp.version,
+                    settings: [key: HelioSettingsCodec.boolSetting(key: key, on: enabled)]
+                )
+                self.applyParsedSettingsGroup(updated)
+                self.onLog?("✓ Ajuste Helio 0x000A (0x\(String(format: "%02X", key))) → \(enabled ? "ON" : "OFF").")
+            }
+        }
+    }
+
+    func setContinuousHrEnabled(_ enabled: Bool) {
+        guard isAuthenticated, !stopped, serviceList.has(HelioEndpoint.settings) else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self.isAuthenticated, !self.stopped else { return }
+            if self.healthSettingsGroup == nil {
+                await self.fetchNativeSettingsOnConnect()
+            }
+            guard let grp = self.healthSettingsGroup else { return }
+            let intervalVal: UInt8 = enabled ? HelioSettingsCodec.hrContinuousValue : 5
+            var toWrite: [HelioSetting] = [
+                HelioSettingsCodec.enumSetting(key: HelioSettingsCodec.keyHrInterval, value: intervalVal)
+            ]
+            if grp[HelioSettingsCodec.keyActivityHr] != nil {
+                toWrite.append(HelioSettingsCodec.boolSetting(key: HelioSettingsCodec.keyActivityHr, on: enabled))
+            }
+            let cmd = HelioSettingsCodec.write(group: HelioSettingsCodec.groupHealth, version: grp.version, settings: toWrite)
+            if let rep = try? await self.request(
+                endpoint: HelioEndpoint.settings,
+                payload: cmd,
+                timeoutSeconds: 3.5,
+                matches: { $0.first == HelioSettingsCodec.opWrite + 1 }
+            ), HelioSettingsCodec.isWriteSuccess(rep) {
+                var map: [UInt8: HelioSetting] = [:]
+                for s in toWrite { map[s.key] = s }
+                self.applyParsedSettingsGroup(HelioSettingsGroup(group: grp.group, version: grp.version, settings: map))
+                self.onLog?("✓ Medición FC 24h Helio → \(enabled ? "Continua" : "Cada 5 min").")
+            }
+        }
+    }
+
+    func rebootStrap() {
+        guard isAuthenticated, !stopped, serviceList.has(HelioEndpoint.settings) else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self.isAuthenticated, !self.stopped else { return }
+            if self.generalSettingsGroup == nil {
+                await self.fetchNativeSettingsOnConnect()
+            }
+            guard let grp = self.generalSettingsGroup, grp[HelioSettingsCodec.keyRestart] != nil else {
+                self.onLog?("⚠ Esta versión de firmware Helio no expone reinicio remoto (clave 0x2D).")
+                return
+            }
+            let cmd = HelioSettingsCodec.write(
+                group: HelioSettingsCodec.groupGeneral,
+                version: grp.version,
+                settings: [HelioSettingsCodec.boolSetting(key: HelioSettingsCodec.keyRestart, on: true)]
+            )
+            _ = try? await self.request(
+                endpoint: HelioEndpoint.settings,
+                payload: cmd,
+                timeoutSeconds: 3.0,
+                matches: { $0.first == HelioSettingsCodec.opWrite + 1 }
+            )
+            self.onLog?("🔄 Comando de reinicio enviado a Amazfit Helio Strap (0x000A).")
+        }
+    }
+
+    func sendUserProfileNow(_ payload: [UInt8]) {
+        guard isAuthenticated, isPostAuthReady, !stopped, serviceList.has(HelioEndpoint.userInfo) else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self.isAuthenticated, !self.stopped else { return }
+            _ = try? await self.request(
+                endpoint: HelioEndpoint.userInfo,
+                payload: payload,
+                timeoutSeconds: 3.0,
+                matches: { $0.first == 0x02 }
+            )
+        }
+    }
+
+    func refreshNativeAlarms() async {
+        guard isAuthenticated, !stopped, serviceList.has(HelioEndpoint.alarms) else { return }
+        if alarmCapabilities == nil,
+           let vRep = try? await request(
+                endpoint: HelioEndpoint.alarms,
+                payload: HelioAlarmCodec.versionRequest,
+                timeoutSeconds: 3.0,
+                matches: { $0.first == HelioAlarmCodec.opVersion + 1 }
+           ) {
+            alarmCapabilities = HelioAlarmCodec.parseVersion(vRep)
+        }
+        let titles = alarmCapabilities?.titles ?? false
+        if let lRep = try? await request(
+            endpoint: HelioEndpoint.alarms,
+            payload: HelioAlarmCodec.listRequest,
+            timeoutSeconds: 3.5,
+            matches: { $0.first == HelioAlarmCodec.opList + 1 }
+        ), let list = HelioAlarmCodec.parseList(lRep, titles: titles) {
+            nativeAlarms = list
+            onNativeAlarmsChanged?(list)
+        }
+    }
+
+    /// Programs or disables slot 0 inside the Helio Strap's own firmware alarm table (`0x000F`),
+    /// so the wrist motor vibrates at wake time EVEN IF Bluetooth drops or the iPhone powers off!
+    func syncNativeWakeAlarm(enabled: Bool, hour: Int, minute: Int, appleWeekdays: [Int], smartWake: Bool) {
+        guard isAuthenticated, isPostAuthReady, !stopped, serviceList.has(HelioEndpoint.alarms) else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self.isAuthenticated, !self.stopped else { return }
+            if self.alarmCapabilities == nil {
+                await self.refreshNativeAlarms()
+            }
+            let caps = self.alarmCapabilities
+            let titles = caps?.titles ?? false
+            let workdays = caps?.workdaysSupported ?? false
+            let smart = smartWake && (caps?.smartSupported ?? true)
+            let daysMask = HelioAlarm.daysMask(fromAppleWeekdays: appleWeekdays)
+            let existingSlot0 = self.nativeAlarms.first { $0.index == 0 }
+
+            if !enabled {
+                guard existingSlot0 != nil else { return }
+                let delReq = HelioAlarmCodec.delete(index: 0)
+                if let rep = try? await self.request(
+                    endpoint: HelioEndpoint.alarms,
+                    payload: delReq,
+                    timeoutSeconds: 3.5,
+                    matches: { $0.first == HelioAlarmCodec.opDelete + 1 }
+                ), HelioAlarmCodec.isSuccess(request: delReq, reply: rep) {
+                    self.nativeAlarms.removeAll { $0.index == 0 }
+                    self.onNativeAlarmsChanged?(self.nativeAlarms)
+                    self.onLog?("⏰ Alarma nativa en firmware Helio desactivada (0x000F).")
+                }
+                return
+            }
+
+            let target = HelioAlarm(
+                index: 0,
+                hour: min(max(hour, 0), 23),
+                minute: min(max(minute, 0), 59),
+                days: daysMask,
+                enabled: true,
+                smart: smart,
+                flags: existingSlot0?.flags ?? 0,
+                source: 1,
+                title: titles ? "Improving" : nil
+            )
+            let req = (existingSlot0 != nil)
+                ? HelioAlarmCodec.modify(target, titles: titles, workdays: workdays)
+                : HelioAlarmCodec.add(target, titles: titles, workdays: workdays)
+            let expectedReplyOp = req[0] &+ 1
+            if let rep = try? await self.request(
+                endpoint: HelioEndpoint.alarms,
+                payload: req,
+                timeoutSeconds: 3.5,
+                matches: { $0.first == expectedReplyOp }
+            ), HelioAlarmCodec.isSuccess(request: req, reply: rep) {
+                await self.refreshNativeAlarms()
+                self.onLog?(String(format: "⏰ Alarma nativa guardada en firmware Helio (%02d:%02d%@).", target.hour, target.minute, smart ? " · Smart Wake" : ""))
+            }
+        }
+    }
+
+    // MARK: - Native SportSession Control (Endpoint 0x0019)
+
+    func startSportSession(sportType: Int, startEpoch: Int64) {
+        guard isAuthenticated, !stopped, serviceList.has(HelioEndpoint.sportSession) else { return }
+        sportPauseKeepAliveTask?.cancel()
+        sportPauseKeepAliveTask = nil
+        Task { @MainActor [weak self] in
+            guard let self, self.isAuthenticated, !self.stopped else { return }
+            if self.sportCapabilities == nil {
+                let vReq = HelioSportSessionCodec.versionRequest
+                if let vRep = try? await self.request(
+                    endpoint: HelioEndpoint.sportSession,
+                    payload: vReq,
+                    timeoutSeconds: 3.0,
+                    matches: { HelioSportSessionCodec.isReply(to: vReq, reply: $0) }
+                ) {
+                    self.sportCapabilities = HelioSportSessionCodec.parseVersion(vRep)
+                }
+            }
+            if let caps = self.sportCapabilities {
+                let cfgReq = HelioSportSessionCodec.config(sportType: sportType, caps: caps, recoveryHr: true)
+                _ = try? await self.request(
+                    endpoint: HelioEndpoint.sportSession,
+                    payload: cfgReq,
+                    timeoutSeconds: 3.0,
+                    matches: { HelioSportSessionCodec.isReply(to: cfgReq, reply: $0) }
+                )
+            }
+            let stReq = HelioSportSessionCodec.state(.start, startTime: startEpoch, elapsedSeconds: 0, caps: self.sportCapabilities)
+            if let rep = try? await self.request(
+                endpoint: HelioEndpoint.sportSession,
+                payload: stReq,
+                timeoutSeconds: 3.0,
+                matches: { HelioSportSessionCodec.isReply(to: stReq, reply: $0) }
+            ), HelioSportSessionCodec.isOk(rep) {
+                self.onLog?("🏃 Sesión deportiva 0x0019 iniciada en Helio Strap (tipo \(sportType)).")
+            }
+        }
+    }
+
+    func pauseSportSession(elapsedSeconds: Int64) {
+        guard isAuthenticated, !stopped, serviceList.has(HelioEndpoint.sportSession) else { return }
+        let stReq = HelioSportSessionCodec.state(.pause, startTime: 0, elapsedSeconds: elapsedSeconds, caps: sportCapabilities)
+        Task { @MainActor [weak self] in
+            guard let self, self.isAuthenticated, !self.stopped else { return }
+            _ = try? await self.request(
+                endpoint: HelioEndpoint.sportSession,
+                payload: stReq,
+                timeoutSeconds: 2.5,
+                matches: { HelioSportSessionCodec.isReply(to: stReq, reply: $0) }
+            )
+        }
+        sportPauseKeepAliveTask?.cancel()
+        sportPauseKeepAliveTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard let self, !Task.isCancelled, !self.stopped, self.isAuthenticated else { break }
+                try? await self.send(endpoint: HelioEndpoint.sportSession, payload: HelioSportSessionCodec.pauseKeepAlive, wantReply: false)
+            }
+        }
+    }
+
+    func resumeSportSession(elapsedSeconds: Int64) {
+        sportPauseKeepAliveTask?.cancel()
+        sportPauseKeepAliveTask = nil
+        guard isAuthenticated, !stopped, serviceList.has(HelioEndpoint.sportSession) else { return }
+        let stReq = HelioSportSessionCodec.state(.resume, startTime: 0, elapsedSeconds: elapsedSeconds, caps: sportCapabilities)
+        Task { @MainActor [weak self] in
+            guard let self, self.isAuthenticated, !self.stopped else { return }
+            _ = try? await self.request(
+                endpoint: HelioEndpoint.sportSession,
+                payload: stReq,
+                timeoutSeconds: 2.5,
+                matches: { HelioSportSessionCodec.isReply(to: stReq, reply: $0) }
+            )
+        }
+    }
+
+    func stopSportSession(elapsedSeconds: Int64, abandon: Bool = false) {
+        sportPauseKeepAliveTask?.cancel()
+        sportPauseKeepAliveTask = nil
+        guard isAuthenticated, !stopped, serviceList.has(HelioEndpoint.sportSession) else { return }
+        let stReq = HelioSportSessionCodec.state(abandon ? .abandon : .stop, startTime: 0, elapsedSeconds: elapsedSeconds, caps: sportCapabilities)
+        Task { @MainActor [weak self] in
+            guard let self, self.isAuthenticated, !self.stopped else { return }
+            _ = try? await self.request(
+                endpoint: HelioEndpoint.sportSession,
+                payload: stReq,
+                timeoutSeconds: 3.0,
+                matches: { HelioSportSessionCodec.isReply(to: stReq, reply: $0) }
+            )
+            self.onLog?(abandon ? "🏃 Sesión 0x0019 descartada en Helio." : "🏃 Sesión 0x0019 finalizada en Helio.")
+        }
     }
 
     // MARK: - GDSP Historical Sync (Endpoint 0x004B + HUAMI 0005)
@@ -623,8 +1144,11 @@ final class HelioAuthenticatedSession {
         bundle.updatedCursorsByType = savedCursors
 
         let plan: [HelioHistoryType] = HelioHistoryType.syncPlanOrder.filter { hType in
-            if let adv = advertisedTypes, !adv.isEmpty {
-                return adv.contains(hType.rawValue)
+            if let adv = advertisedTypes, !adv.isEmpty, !adv.contains(hType.rawValue) {
+                return false
+            }
+            if let bit = hType.featureGroup2Bit, let supported = deviceFeatures?.group2(bit: bit), !supported {
+                return false
             }
             return true
         }
@@ -632,8 +1156,74 @@ final class HelioAuthenticatedSession {
         onLog?("📥 Iniciando descarga directa Helio (\(plan.count) canales históricos)…")
 
         var pausedForFastRecharge = false
+
+        // Paired Native Workouts (Type 5 SPORT_SUMMARY + Type 6 SPORT_DETAIL 1 Hz HR & 180s recovery tail)
+        let shouldFetchWorkouts: Bool = {
+            if let adv = advertisedTypes, !adv.isEmpty { return adv.contains(HelioHistoryType.sportSummary.rawValue) }
+            return true
+        }()
+        if shouldFetchWorkouts {
+            onSyncStateChanged?(true, "Descargando entrenamientos Helio…")
+            var wkCursor: Int64 = {
+                if !fullResync,
+                   let saved = bundle.updatedCursorsByType[HelioHistoryType.sportSummary.rawValue],
+                   saved > nowSec - (45 * 86_400),
+                   saved <= nowSec + 300 {
+                    return max(saved - 60, nowSec - defaultLookbackSec)
+                }
+                return nowSec - defaultLookbackSec
+            }()
+            for _ in 0..<20 {
+                guard !stopped, isAuthenticated, !Task.isCancelled else { break }
+                let sumRes = await fetchSingleGdspChunk(
+                    typeCode: HelioHistoryType.sportSummary.rawValue,
+                    sinceEpoch: wkCursor,
+                    timeZone: tz,
+                    prevCursor: nil,
+                    prevHeaderTime: nil
+                )
+                switch sumRes {
+                case .empty:
+                    break
+                case .fastRecharge:
+                    pausedForFastRecharge = true
+                    break
+                case .failed:
+                    break
+                case .chunk(let payload, let headerTime, _):
+                    let parsedSum = HelioExtendedGdspParsers.parseWorkoutSummary(payload: payload, headerTime: headerTime)
+                    // Always query paired SPORT_DETAIL (6) with the SAME cursor per Zepp spec
+                    let detRes = await fetchSingleGdspChunk(
+                        typeCode: HelioHistoryType.sportDetail.rawValue,
+                        sinceEpoch: wkCursor,
+                        timeZone: tz,
+                        prevCursor: nil,
+                        prevHeaderTime: nil
+                    )
+                    if case .fastRecharge = detRes {
+                        pausedForFastRecharge = true
+                        break
+                    }
+                    if let sumRec = parsedSum.record {
+                        bundle.workoutSummaries.append(sumRec)
+                        if case .chunk(let detPayload, _, _) = detRes,
+                           let detRec = HelioExtendedGdspParsers.parseWorkoutDetail(payload: detPayload, trackId: sumRec.timestamp) {
+                            bundle.workoutDetails.append(detRec)
+                        }
+                    }
+                    let nextWk = max(parsedSum.nextCursor ?? (headerTime + 1), headerTime + 1)
+                    if nextWk > wkCursor && nextWk <= nowSec + 300 {
+                        wkCursor = nextWk
+                        bundle.updatedCursorsByType[HelioHistoryType.sportSummary.rawValue] = nextWk
+                        continue
+                    }
+                }
+                break
+            }
+        }
+
         for hType in plan {
-            guard !stopped, isAuthenticated, !Task.isCancelled else { break }
+            guard !pausedForFastRecharge, !stopped, isAuthenticated, !Task.isCancelled else { break }
             onSyncStateChanged?(true, "Descargando \(hType.label)…")
 
             var cursor: Int64 = {
@@ -699,9 +1289,52 @@ final class HelioAuthenticatedSession {
             if pausedForFastRecharge { break }
         }
 
+        // Query native morning Readiness (0x0049) and PAI/Exertion (0x0022) after GDSP chunks
+        if !pausedForFastRecharge && !stopped && isAuthenticated {
+            let since7d = nowSec - (7 * 86_400)
+            if serviceList.has(HelioEndpoint.readiness) {
+                _ = try? await request(
+                    endpoint: HelioEndpoint.readiness,
+                    payload: HelioReadinessCodec.versionRequest,
+                    timeoutSeconds: 2.5,
+                    matches: { $0.first == HelioReadinessCodec.opVersion + 1 }
+                )
+                if let rRep = try? await request(
+                    endpoint: HelioEndpoint.readiness,
+                    payload: HelioReadinessCodec.scoreRequest(sinceEpoch: since7d),
+                    timeoutSeconds: 4.0,
+                    matches: { $0.first == HelioReadinessCodec.opScore + 1 }
+                ), let scores = HelioReadinessCodec.parseScores(rRep), !scores.isEmpty {
+                    bundle.strapReadiness = scores
+                    onStrapReadiness?(scores)
+                }
+            }
+            if serviceList.has(HelioEndpoint.pai) {
+                var paiVer = 0
+                if let pVerRep = try? await request(
+                    endpoint: HelioEndpoint.pai,
+                    payload: HelioPaiCodec.versionRequest,
+                    timeoutSeconds: 2.5,
+                    matches: { $0.first == 0x01 }
+                ), let v = HelioPaiCodec.parseVersion(pVerRep) {
+                    paiVer = v
+                }
+                if paiVer >= 5,
+                   let pRep = try? await request(
+                        endpoint: HelioEndpoint.pai,
+                        payload: HelioPaiCodec.query(sinceEpoch: since7d),
+                        timeoutSeconds: 4.0,
+                        matches: { $0.first == HelioPaiCodec.opReply }
+                   ), let recs = HelioPaiCodec.parseChannelReply(pRep), !recs.isEmpty {
+                    bundle.paiRecords.append(contentsOf: recs)
+                    onPaiRecords?(recs)
+                }
+            }
+        }
+
         guard !stopped else { return }
         lastDirectSyncDate = Date()
-        onLog?("✓ Sync directa Helio: \(bundle.sleepResults.count) sueños · \(bundle.hrvRmssd.count) RMSSD · \(bundle.hrvSdnn.count) SDNN · \(bundle.stress.count) estrés · \(bundle.spo2.count) SpO₂ · \(bundle.breathRate.count) FR · \(bundle.skinTemp.count) temp · \(bundle.restingHr.count) FCR · \(bundle.activity.count) min FC.")
+        onLog?("✓ Sync directa Helio: \(bundle.sleepResults.count) sueños · \(bundle.hrvRmssd.count) RMSSD · \(bundle.hrvSdnn.count) SDNN · \(bundle.stress.count) estrés · \(bundle.spo2.count) SpO₂ · \(bundle.breathRate.count) FR · \(bundle.skinTemp.count) temp · \(bundle.restingHr.count) FCR · \(bundle.activity.count) min FC · \(bundle.secHr.count) FC 1Hz · \(bundle.workoutSummaries.count) ent.")
         if bundle.totalRecords > 0 || !bundle.updatedCursorsByType.isEmpty {
             onHistoryBundleReady?(bundle)
         }
@@ -855,6 +1488,13 @@ final class HelioAuthenticatedSession {
             payload = wire
         }
 
+        // Zepp DATA_SIZE_MISMATCH check (status 14): inflated bytes must be >= START size (except types 60, 80, 84)
+        let sizeUncheckedTypes: Set<UInt8> = [60, 80, 84]
+        if !sizeUncheckedTypes.contains(typeCode) && UInt32(payload.count) < size {
+            await sendGdspAck(status: HelioGdspOp.statusDataSizeMismatch)
+            return .failed("tamaño insuficiente (\(payload.count) < \(size))")
+        }
+
         await sendGdspAck(status: HelioGdspOp.statusSuccess)
         return .chunk(payload: payload, headerTime: headerTime, sizeField: size)
     }
@@ -921,8 +1561,30 @@ final class HelioAuthenticatedSession {
     ) -> Int64? {
         switch type {
         case .activity:
-            let r = HelioHistoryParsers.parseActivity(payload: payload, headerTime: headerTime, sizeField: sizeField)
+            let r = HelioHistoryParsers.parseActivity(
+                payload: payload,
+                headerTime: headerTime,
+                sizeField: sizeField,
+                recordSizeOverride: deviceFeatures?.activityRecordSize
+            )
             bundle.activity.append(contentsOf: r.records)
+            return r.nextCursor
+        case .sportSummary:
+            let r = HelioExtendedGdspParsers.parseWorkoutSummary(payload: payload, headerTime: headerTime)
+            if let rec = r.record { bundle.workoutSummaries.append(rec) }
+            return r.nextCursor
+        case .sportDetail:
+            if let det = HelioExtendedGdspParsers.parseWorkoutDetail(payload: payload, trackId: headerTime) {
+                bundle.workoutDetails.append(det)
+            }
+            return headerTime + 1
+        case .pai:
+            let r = HelioExtendedGdspParsers.parsePai(payload: payload)
+            bundle.paiRecords.append(contentsOf: r.records)
+            return r.nextCursor
+        case .stressSingle:
+            let r = HelioExtendedGdspParsers.parseStressSingle(payload: payload)
+            bundle.stress.append(contentsOf: r.records)
             return r.nextCursor
         case .sleepResult:
             let r = HelioHistoryParsers.parseSleepResult(payload: payload)
@@ -937,11 +1599,19 @@ final class HelioAuthenticatedSession {
             bundle.hrvSdnn.append(contentsOf: r.records)
             return r.nextCursor
         case .spo2Single:
-            let r = HelioHistoryParsers.parseSpo2Single(payload: payload, headerTime: headerTime)
+            let r = HelioHistoryParsers.parseSpo2Single(
+                payload: payload,
+                headerTime: headerTime,
+                versionedOverride: deviceFeatures?.isSpo2Versioned
+            )
             bundle.spo2.append(contentsOf: r.records)
             return r.nextCursor
         case .spo2Sleep:
-            let r = HelioHistoryParsers.parseSpo2Sleep(payload: payload, headerTime: headerTime)
+            let r = HelioHistoryParsers.parseSpo2Sleep(
+                payload: payload,
+                headerTime: headerTime,
+                versionedOverride: deviceFeatures?.isSpo2Versioned
+            )
             bundle.spo2.append(contentsOf: r.records)
             return r.nextCursor
         case .sleepBreathRate:
@@ -956,9 +1626,33 @@ final class HelioAuthenticatedSession {
             let r = HelioHistoryParsers.parseRestingHr(payload: payload)
             bundle.restingHr.append(contentsOf: r.records)
             return r.nextCursor
+        case .sportEffect:
+            let r = HelioExtendedGdspParsers.parseSportEffect(payload: payload, headerTime: headerTime)
+            bundle.sportEffects.append(contentsOf: r.records)
+            return r.nextCursor
+        case .dailyMaxHr:
+            let r = HelioExtendedGdspParsers.parseDailyMaxHr(payload: payload)
+            bundle.dailyMaxHr.append(contentsOf: r.records)
+            return r.nextCursor
+        case .recoveryHr:
+            let r = HelioExtendedGdspParsers.parseRecoveryHr(payload: payload)
+            bundle.recoveryHr.append(contentsOf: r.records)
+            return r.nextCursor
+        case .osaResult:
+            let r = HelioExtendedGdspParsers.parseOsaResult(payload: payload)
+            bundle.osaResults.append(contentsOf: r.records)
+            return r.nextCursor
+        case .secHr:
+            let r = HelioExtendedGdspParsers.parseSecondHr(payload: payload)
+            bundle.secHr.append(contentsOf: r.records)
+            return r.nextCursor
         case .restHrRealtime:
             let r = HelioHistoryParsers.parseRestHrRealtime(payload: payload)
             bundle.restingHr.append(contentsOf: r.records)
+            return r.nextCursor
+        case .secHrV2:
+            let r = HelioExtendedGdspParsers.parseSecondHrV2(payload: payload)
+            bundle.secHr.append(contentsOf: r.records)
             return r.nextCursor
         case .stressAllDay:
             let r = HelioHistoryParsers.parseStressAllDay(payload: payload, headerTime: headerTime)
@@ -1010,23 +1704,53 @@ final class HelioAuthenticatedSession {
         if shouldEncrypt && awaitEncryptedAcks {
             control0016Queue.drain()
         }
+        let lastIdx = chunks.count - 1
+        var finalAckStatus: UInt8? = nil
         for (idx, chunk) in chunks.enumerated() {
             guard !stopped else { throw SessionError.disconnected }
             writeControl0016?(chunk)
-            if idx + 1 < chunks.count {
+            let isWindowBoundary = ((idx + 1) % HelioChunkCodec.replyFrequency == 0) && (idx < lastIdx)
+            if isWindowBoundary && shouldEncrypt && awaitEncryptedAcks {
+                // Multi-chunk (>16 chunks): await intermediate window ACK so we never overrun strap buffers or pollute queue!
+                let winDeadline = Date().addingTimeInterval(2.5)
+                let expectedChunkIdx = UInt8(truncatingIfNeeded: idx)
+                while Date() < winDeadline && !stopped {
+                    let rem = max(winDeadline.timeIntervalSinceNow, 0.05)
+                    guard let pkt = await control0016Queue.next(timeoutSeconds: rem) else { break }
+                    if let ack = HelioChunkCodec.parseDeviceAck(pkt), ack.sessionId == sid {
+                        if ack.status == HelioAckStatus.packetLost {
+                            return ack.status
+                        }
+                        if ack.chunkIndex == expectedChunkIdx || ack.status == HelioAckStatus.success {
+                            break
+                        }
+                    }
+                }
+            } else if idx < lastIdx {
                 try? await Task.sleep(nanoseconds: 12_000_000) // 12 ms inter-chunk pacing for CoreBluetooth TX queue
             }
         }
 
         guard shouldEncrypt && awaitEncryptedAcks else { return nil }
+        let expectedFinalChunkIdx = UInt8(truncatingIfNeeded: lastIdx)
         let deadline = Date().addingTimeInterval(2.5)
         while Date() < deadline && !stopped {
             let rem = max(deadline.timeIntervalSinceNow, 0.05)
             guard let pkt = await control0016Queue.next(timeoutSeconds: rem) else { break }
             if let ack = HelioChunkCodec.parseDeviceAck(pkt), ack.sessionId == sid {
-                consecutiveAckTimeouts = 0
-                return ack.status
+                if ack.status == HelioAckStatus.packetLost {
+                    consecutiveAckTimeouts = 0
+                    return ack.status
+                }
+                if chunks.count <= 1 || ack.chunkIndex == expectedFinalChunkIdx {
+                    consecutiveAckTimeouts = 0
+                    finalAckStatus = ack.status
+                    break
+                }
             }
+        }
+        if let finalAckStatus {
+            return finalAckStatus
         }
         consecutiveAckTimeouts += 1
         if consecutiveAckTimeouts >= 3 {

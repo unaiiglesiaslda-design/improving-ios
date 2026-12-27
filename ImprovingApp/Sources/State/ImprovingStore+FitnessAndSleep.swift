@@ -665,6 +665,7 @@ extension ImprovingStore {
             whoopAlarmDisarmPending = true
             syncWhoopFirmwareAlarmIfConnected()
         }
+        syncHelioNativeWakeAlarmIfConnected()
         dataRevision += 1
         persistState()
     }
@@ -728,6 +729,7 @@ extension ImprovingStore {
             self?.notificationStatusText = status
         }
         syncWhoopFirmwareAlarmIfConnected()
+        syncHelioNativeWakeAlarmIfConnected()
     }
 
     func triggerTestLocalNotification() {
