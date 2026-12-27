@@ -1589,8 +1589,8 @@ enum HelioHistoryDayAggregator {
         }
         let allSleepSpans: [ClosedRange<Int64>] = Array(sleepSpanByDay.values)
 
-        func isInsideAnySleep(_ ts: Int64, padSeconds: Int64 = 0) -> Bool {
-            allSleepSpans.contains { ts >= ($0.lowerBound - padSeconds) && ts <= ($0.upperBound + padSeconds) }
+        func isInsideAnySleep(_ ts: Int64, prePadSeconds: Int64 = 0, postPadSeconds: Int64 = 0) -> Bool {
+            allSleepSpans.contains { ts >= ($0.lowerBound - prePadSeconds) && ts <= ($0.upperBound + postPadSeconds) }
         }
 
         let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: profile)
@@ -1786,7 +1786,7 @@ enum HelioHistoryDayAggregator {
                     let hrDipPct: Double? = {
                         guard let sleepHr = snap.sleepingMeanHrBpm, sleepHr > 25.0 else { return nil }
                         let awakeHrs: [Double] = (actByDay[iso] ?? []).compactMap { act in
-                            guard act.isWorn, !isInsideAnySleep(act.timestamp, padSeconds: 1800),
+                            guard act.isWorn, !isInsideAnySleep(act.timestamp, prePadSeconds: 1800, postPadSeconds: 1800),
                                   let h = act.heartRate, (42...135).contains(h) else { return nil }
                             return Double(h)
                         }
@@ -2154,15 +2154,30 @@ enum HelioHistoryDayAggregator {
                 snap.vo2MaxMlKgMin = (validVo2 * 10.0).rounded() / 10.0
             }
 
+            let todayIsoKey = isoFor(Int64(nowEpoch))
+            let nowHour = cal.component(.hour, from: Date(timeIntervalSince1970: nowEpoch))
+            let prevDayHasSleep: Bool = {
+                guard let dayDt = AppFormatters.parseIsoDay(iso, calendar: cal),
+                      let prevDt = cal.date(byAdding: .day, value: -1, to: dayDt) else { return false }
+                return sleepSpanByDay[AppFormatters.isoDayString(from: prevDt, calendar: cal)] != nil
+            }()
+            // When the user is currently awake past midnight (00:00–05:59) before today's sleep has started,
+            // retain pre-sleep awake readings so Day D-1's waking day doesn't truncate at 00:00.
+            let isLivePreSleepMadrugada = (resolvedSleepSpan == nil && iso == todayIsoKey && nowHour < 6 && prevDayHasSleep)
+
             // 5. Awake daytime HRV samples strictly outside ALL sleep spans AND outside unrecorded nocturnal hours (22:00–08:30)
             let dayAwakeHrv: [TimedBiometricPoint] = allHrvRmssd.compactMap { h in
                 guard isoFor(h.timestamp) == iso else { return nil }
-                if isInsideAnySleep(h.timestamp, padSeconds: 900) { return nil }
+                if isInsideAnySleep(h.timestamp, prePadSeconds: 900, postPadSeconds: 900) { return nil }
                 let mod = minuteOfDayFor(h.timestamp)
                 let hrOfDay = mod / 60
-                // When sleepSpan is unknown for this date, never dump overnight (22:00–08:30) RMSSD into daytime Stress!
-                if resolvedSleepSpan == nil && (hrOfDay >= 22 || hrOfDay < 8 || (hrOfDay == 8 && (mod % 60) < 30)) {
-                    return nil
+                // When sleepSpan is unknown for this date, never dump overnight (22:00–08:30) RMSSD into daytime Stress
+                // EXCEPT during live post-midnight awake hours (00:00–05:59) continuing yesterday's waking day!
+                if resolvedSleepSpan == nil {
+                    let keepLivePostMidnight = isLivePreSleepMadrugada && hrOfDay < 6
+                    if !keepLivePostMidnight && (hrOfDay >= 22 || hrOfDay < 8 || (hrOfDay == 8 && (mod % 60) < 30)) {
+                        return nil
+                    }
                 }
                 return TimedBiometricPoint(
                     minuteOfDay: mod,
@@ -2174,13 +2189,12 @@ enum HelioHistoryDayAggregator {
                 snap.daytimeHrvSamples = dayAwakeHrv
             }
 
-            // 6. Awake daytime SpO₂ (Type 37 punctual) & Respiratory Rate strictly outside sleep spans (+30m wake margin matching night slice)
+            // 6. Awake daytime SpO₂ (Type 37 punctual — retain late-night awake readings for cross-midnight D-1 waking day!)
+            //    & Respiratory Rate strictly outside sleep spans (-15m pre-bed / +30m post-wake matching night slice)
             let dayAwakeSpo2: [TimedBiometricPoint] = allSpo2.compactMap { s in
                 guard !s.isSleepSample, isoFor(s.timestamp) == iso, (60...100).contains(s.spo2Pct) else { return nil }
-                if isInsideAnySleep(s.timestamp, padSeconds: 1800) { return nil }
+                if isInsideAnySleep(s.timestamp, prePadSeconds: 900, postPadSeconds: 1800) { return nil }
                 let mod = minuteOfDayFor(s.timestamp)
-                let hrOfDay = mod / 60
-                if resolvedSleepSpan == nil && (hrOfDay >= 22 || hrOfDay < 8) { return nil }
                 return TimedBiometricPoint(minuteOfDay: mod, value: Double(s.spo2Pct), epochSec: s.timestamp)
             }
             if !dayAwakeSpo2.isEmpty {
@@ -2189,10 +2203,13 @@ enum HelioHistoryDayAggregator {
 
             let dayAwakeResp: [TimedBiometricPoint] = allBreath.compactMap { b in
                 guard isoFor(b.timestamp) == iso, (5...45).contains(b.breathRateRpm) else { return nil }
-                if isInsideAnySleep(b.timestamp, padSeconds: 1800) { return nil }
+                if isInsideAnySleep(b.timestamp, prePadSeconds: 900, postPadSeconds: 1800) { return nil }
                 let mod = minuteOfDayFor(b.timestamp)
                 let hrOfDay = mod / 60
-                if resolvedSleepSpan == nil && (hrOfDay >= 22 || hrOfDay < 8) { return nil }
+                if resolvedSleepSpan == nil {
+                    let keepLivePostMidnight = isLivePreSleepMadrugada && hrOfDay < 6
+                    if !keepLivePostMidnight && (hrOfDay >= 22 || hrOfDay < 8) { return nil }
+                }
                 return TimedBiometricPoint(minuteOfDay: mod, value: Double(b.breathRateRpm), epochSec: b.timestamp)
             }
             if !dayAwakeResp.isEmpty {

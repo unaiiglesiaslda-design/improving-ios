@@ -3535,6 +3535,9 @@ extension ImprovingStore {
 
         let sleepStartEp = rawDay.sleepSession?.startEpochSec
         let sleepEndEp = rawDay.sleepSession?.endEpochSec
+        let prevDaySleepEndEp: Int64? = cal.date(byAdding: .day, value: -1, to: binDate)
+            .map { isoFormatter.string(from: $0) }
+            .flatMap { watchRawByDate[$0]?.sleepSession?.endEpochSec ?? realHistory[$0]?.sleepSession?.endEpochSec }
         let isInsideRecordedSleep: Bool = {
             if let s = sleepStartEp, let e = sleepEndEp, e > s {
                 return binEpoch >= s - 600 && binEpoch <= e + 600
@@ -3544,6 +3547,11 @@ extension ImprovingStore {
         let isPostWakeDaytime: Bool = {
             if let e = sleepEndEp, e > 0 {
                 return binEpoch > e + 900
+            }
+            // Live post-midnight awake window (00:00–05:59) continuing yesterday's waking day until today's sleep starts.
+            if hour < 6, let prevEnd = prevDaySleepEndEp,
+               binEpoch > prevEnd + 900, binEpoch < prevEnd + 24 * 3600 {
+                return true
             }
             return hour >= 8 && hour < 22
         }()

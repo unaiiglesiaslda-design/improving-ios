@@ -3445,37 +3445,135 @@ final class ImprovingStore {
     // MARK: - Health Monitor Night/Day Continuous Vital Series & 24h Daytime HR Summary
 
     /// Returns timestamped nocturnal or daytime readings for VFC, SpO₂, or FR on `dateIso` (defaults to `selectedDateIso`),
-    /// seamlessly unifying WHOOP 4/5 BLE cache, Apple Watch / HealthKit, and Amazfit Helio Strap GDSP without fabrication.
+    /// anchored strictly to real sleep boundaries (NEVER midnight 00:00!):
+    /// - **Noche**: strictly inside Day D's recorded sleep session `[S_D, E_D]` (empty if no sleep was recorded).
+    /// - **Día**: strictly AFTER Day D's sleep ends (`> max(E_D, latestNightSample)`) through Day D+1's sleep start (`< S_{D+1}`),
+    ///   seamlessly spanning past 00:00 when awake late at night and excluding pre-sleep 00:00..S_D readings (which belong to D-1).
     func healthMonitorVitalSeries(
         for kind: HealthMetricKind,
         period: VitalMonitoringPeriod,
         dateIso: String? = nil
     ) -> HealthMonitorVitalSeriesSnapshot {
         let iso = dateIso ?? selectedDateIso
+        let cal = Calendar.current
+        let anchorDate = isoFormatter.date(from: iso)
+        let prevAnchorDate = anchorDate.flatMap { cal.date(byAdding: .day, value: -1, to: $0) }
+        let nextAnchorDate = anchorDate.flatMap { cal.date(byAdding: .day, value: 1, to: $0) }
+        let prevIso = prevAnchorDate.map { isoFormatter.string(from: $0) }
+        let nextIso = nextAnchorDate.map { isoFormatter.string(from: $0) }
+
         let summary = realHistory[iso]
         let raw = watchRawByDate[iso]
+        let nextRaw = nextIso.flatMap { watchRawByDate[$0] }
         let whoopDay = whoopSensorCacheByDate[iso]
+        let whoopNext = nextIso.flatMap { whoopSensorCacheByDate[$0] }
         let sess = summary?.sleepSession ?? raw?.sleepSession
-        let whoopLabel = (whoopDay?.deviceFamilyRaw == "whoop5") ? "WHOOP 5.0" : "WHOOP 4.0"
-        let watchOrHelioLabel = (raw?.primaryWearableSourceLabel ?? "Apple Watch").replacingOccurrences(of: " BLE", with: "")
+        let prevSess = prevIso.flatMap { realHistory[$0]?.sleepSession ?? watchRawByDate[$0]?.sleepSession }
+        let nextSess = nextIso.flatMap { realHistory[$0]?.sleepSession ?? watchRawByDate[$0]?.sleepSession }
 
-        func isOutsideSleep(epochSec: Int64?, minuteOfDay: Int) -> Bool {
-            if let s = sess?.startEpochSec, let e = sess?.endEpochSec, e > s {
-                if let ep = epochSec, ep > 0 {
-                    return ep < (s - 600) || ep > (e + 600)
+        let whoopLabel = ((whoopDay?.deviceFamilyRaw ?? whoopNext?.deviceFamilyRaw) == "whoop5") ? "WHOOP 5.0" : "WHOOP 4.0"
+        let watchOrHelioLabel = (raw?.primaryWearableSourceLabel ?? nextRaw?.primaryWearableSourceLabel ?? "Apple Watch")
+            .replacingOccurrences(of: " BLE", with: "")
+
+        let dayStartCalEp: Int64? = anchorDate.map { Int64(cal.startOfDay(for: $0).timeIntervalSince1970) }
+        let nextDayStartCalEp: Int64? = nextAnchorDate.map { Int64(cal.startOfDay(for: $0).timeIntervalSince1970) }
+        let nowEp = Int64(Date().timeIntervalSince1970)
+
+        func dedupeAndSortChrono(_ pts: [TimedBiometricPoint]) -> [TimedBiometricPoint] {
+            var seenEp = Set<Int64>()
+            var unique: [TimedBiometricPoint] = []
+            unique.reserveCapacity(pts.count)
+            for p in pts {
+                if let ep = p.epochSec, ep > 0 {
+                    if seenEp.insert(ep).inserted { unique.append(p) }
+                } else {
+                    unique.append(p)
                 }
             }
-            return minuteOfDay >= 450 && minuteOfDay < 1380
-        }
-
-        func sortChrono(_ pts: [TimedBiometricPoint]) -> [TimedBiometricPoint] {
-            pts.sorted {
+            return unique.sorted {
                 let a = $0.epochSec ?? Int64($0.minuteOfDay * 60)
                 let b = $1.epochSec ?? Int64($1.minuteOfDay * 60)
                 if a != b { return a < b }
                 return $0.minuteOfDay < $1.minuteOfDay
             }
         }
+
+        func filterNightSamples(
+            _ pts: [TimedBiometricPoint],
+            for targetSession: SleepSessionDetail?,
+            wakeMarginSec: Int64
+        ) -> [TimedBiometricPoint] {
+            guard let s = targetSession?.startEpochSec, let e = targetSession?.endEpochSec, e > s else {
+                return []
+            }
+            let lo = s - 900
+            let hi = e + wakeMarginSec
+            return dedupeAndSortChrono(pts.filter { pt in
+                guard let ep = pt.epochSec, ep > 0 else { return true }
+                return ep >= lo && ep <= hi
+            })
+        }
+
+        func resolveNightHrv(
+            for targetSession: SleepSessionDetail?,
+            directFallback: [TimedBiometricPoint]?
+        ) -> [TimedBiometricPoint] {
+            if let sPts = targetSession?.sleepHrvSamples, !sPts.isEmpty {
+                let filtered = filterNightSamples(sPts, for: targetSession, wakeMarginSec: 900)
+                if !filtered.isEmpty { return filtered }
+            }
+            if let hPts = directFallback, !hPts.isEmpty {
+                return filterNightSamples(hPts, for: targetSession, wakeMarginSec: 900)
+            }
+            return []
+        }
+
+        /// Computes the exact waking-day epoch window anchored to sleep end -> next sleep start (with zero overlap into Day D+1's Noche).
+        func wakingDayEpochBounds(
+            latestNightSampleEp: Int64?,
+            earliestNextNightSampleEp: Int64?
+        ) -> (start: Int64, startInclusive: Bool, end: Int64)? {
+            func cappedNextSleepCeiling(floor: Int64) -> Int64? {
+                guard let ns = nextSess?.startEpochSec, ns > floor else { return nil }
+                if let en = earliestNextNightSampleEp, en > floor {
+                    return min(ns, en)
+                }
+                return ns
+            }
+
+            if let s = sess?.startEpochSec, let e = sess?.endEpochSec, e > s {
+                let wakeFloor = max(e, latestNightSampleEp ?? e)
+                let endBound: Int64 = {
+                    if let ns = cappedNextSleepCeiling(floor: wakeFloor) { return ns }
+                    let postMidnightCap = min(
+                        (nextDayStartCalEp ?? (wakeFloor + 24 * 3600)) + 6 * 3600,
+                        wakeFloor + 24 * 3600
+                    )
+                    return min(postMidnightCap, nowEp + 60)
+                }()
+                guard endBound > wakeFloor else { return nil }
+                return (wakeFloor, false, endBound)
+            }
+            // No recorded sleep for Day D yet: symmetric handoff with Day D-1's postMidnightCap so zero seconds drop or double-count.
+            guard let calStart = dayStartCalEp, let calNext = nextDayStartCalEp else { return nil }
+            let fallbackStart: Int64 = {
+                if let prevEnd = prevSess?.endEpochSec {
+                    return max(calStart, min(calStart + 6 * 3600, prevEnd + 24 * 3600))
+                }
+                return calStart
+            }()
+            let endBound = cappedNextSleepCeiling(floor: fallbackStart) ?? min(calNext, nowEp + 60)
+            guard endBound > fallbackStart else { return nil }
+            return (fallbackStart, true, endBound)
+        }
+
+        func isInsideWakingDay(_ ep: Int64?, bounds: (start: Int64, startInclusive: Bool, end: Int64)?) -> Bool {
+            guard let b = bounds, let ep, ep > 0 else { return false }
+            let afterStart = b.startInclusive ? (ep >= b.start) : (ep > b.start)
+            return afterStart && ep < b.end
+        }
+
+        let pooledWhoopBins: [WhoopBleFiveMinBin] = (whoopDay?.sortedBins ?? []) + (whoopNext?.sortedBins ?? [])
 
         func makeSnap(
             samples: [TimedBiometricPoint],
@@ -3503,27 +3601,29 @@ final class ImprovingStore {
 
         switch kind {
         case .hrv:
+            let nightPts = resolveNightHrv(for: sess, directFallback: raw?.helioDirectNightHrv5m)
+
             if period == .night {
-                let pts: [TimedBiometricPoint] = {
-                    if let sPts = sess?.sleepHrvSamples, !sPts.isEmpty { return sortChrono(sPts) }
-                    if let hPts = raw?.helioDirectNightHrv5m, !hPts.isEmpty { return sortChrono(hPts) }
-                    return []
-                }()
                 let src = sess?.sleepHrvSourceLabel ?? summary?.hrvSourceDeviceLabel ?? watchOrHelioLabel
                 let isW = src.uppercased().contains("WHOOP")
                 return makeSnap(
-                    samples: pts,
+                    samples: nightPts,
                     source: src,
                     emptyHint: "No hay mediciones nocturnas de VFC registradas en esta fecha.",
                     isFiveMinGrid: isW
                 )
             } else {
-                let whoopPts: [TimedBiometricPoint] = (whoopDay?.sortedBins ?? [])
-                    .compactMap { bin -> TimedBiometricPoint? in
+                let nextNightPts = resolveNightHrv(for: nextSess, directFallback: nextRaw?.helioDirectNightHrv5m)
+                let dayBounds = wakingDayEpochBounds(
+                    latestNightSampleEp: nightPts.compactMap(\.epochSec).max(),
+                    earliestNextNightSampleEp: nextNightPts.compactMap(\.epochSec).min()
+                )
+                let whoopPts: [TimedBiometricPoint] = dedupeAndSortChrono(
+                    pooledWhoopBins.compactMap { bin -> TimedBiometricPoint? in
                         guard let rmssd = bin.rmssdMs,
                               (6.0...260.0).contains(rmssd),
                               (bin.offWristSec ?? 0) < 120,
-                              isOutsideSleep(epochSec: bin.epochSec, minuteOfDay: bin.minuteOfDay) else {
+                              isInsideWakingDay(bin.epochSec, bounds: dayBounds) else {
                             return nil
                         }
                         return TimedBiometricPoint(
@@ -3532,10 +3632,12 @@ final class ImprovingStore {
                             epochSec: bin.epochSec
                         )
                     }
+                )
 
-                let watchPts: [TimedBiometricPoint] = sortChrono(
-                    (raw?.daytimeHrvSamples ?? []).filter {
-                        (6.0...260.0).contains($0.value) && isOutsideSleep(epochSec: $0.epochSec, minuteOfDay: $0.minuteOfDay)
+                let pooledWatchHrv = (raw?.daytimeHrvSamples ?? []) + (nextRaw?.daytimeHrvSamples ?? [])
+                let watchPts: [TimedBiometricPoint] = dedupeAndSortChrono(
+                    pooledWatchHrv.filter {
+                        (6.0...260.0).contains($0.value) && isInsideWakingDay($0.epochSec, bounds: dayBounds)
                     }
                 )
 
@@ -3555,23 +3657,31 @@ final class ImprovingStore {
                 return makeSnap(
                     samples: chosenPts,
                     source: chosenSrc,
-                    emptyHint: "No hay mediciones diurnas de VFC en esta fecha. WHOOP registra VFC continua durante el día y Apple Watch/Helio añaden lecturas en reposo.",
+                    emptyHint: "No hay mediciones diurnas de VFC en esta fecha. WHOOP registra VFC continua tras despertar y Apple Watch/Helio añaden lecturas en reposo.",
                     isFiveMinGrid: pickWhoop
                 )
             }
 
         case .oxygenSaturation:
+            let nightPts = filterNightSamples(sess?.sleepSpo2Samples ?? [], for: sess, wakeMarginSec: 2100)
             if period == .night {
-                let pts = sortChrono(sess?.sleepSpo2Samples ?? [])
                 let src = sess?.sleepSpo2SourceLabel ?? sess?.sourceName ?? watchOrHelioLabel
                 return makeSnap(
-                    samples: pts,
+                    samples: nightPts,
                     source: src,
                     emptyHint: "No hay mediciones nocturnas de SpO₂ en esta fecha."
                 )
             } else {
-                let pts = sortChrono(
-                    (raw?.daytimeSpo2Samples ?? []).filter { (60.0...100.0).contains($0.value) }
+                let nextNightPts = filterNightSamples(nextSess?.sleepSpo2Samples ?? [], for: nextSess, wakeMarginSec: 2100)
+                let dayBounds = wakingDayEpochBounds(
+                    latestNightSampleEp: nightPts.compactMap(\.epochSec).max(),
+                    earliestNextNightSampleEp: nextNightPts.compactMap(\.epochSec).min()
+                )
+                let pooledSpo2 = (raw?.daytimeSpo2Samples ?? []) + (nextRaw?.daytimeSpo2Samples ?? [])
+                let pts = dedupeAndSortChrono(
+                    pooledSpo2.filter {
+                        (60.0...100.0).contains($0.value) && isInsideWakingDay($0.epochSec, bounds: dayBounds)
+                    }
                 )
                 return makeSnap(
                     samples: pts,
@@ -3581,24 +3691,32 @@ final class ImprovingStore {
             }
 
         case .respiratoryRate:
+            let nightPts = filterNightSamples(sess?.sleepRespSamples ?? [], for: sess, wakeMarginSec: 2100)
             if period == .night {
-                let pts = sortChrono(sess?.sleepRespSamples ?? [])
                 let src = sess?.sleepRespSourceLabel ?? sess?.sourceName ?? watchOrHelioLabel
                 return makeSnap(
-                    samples: pts,
+                    samples: nightPts,
                     source: src,
                     emptyHint: "No hay mediciones nocturnas de frecuencia respiratoria en esta fecha."
                 )
             } else {
-                let watchPts = sortChrono(
-                    (raw?.daytimeRespSamples ?? []).filter { (5.0...45.0).contains($0.value) }
+                let nextNightPts = filterNightSamples(nextSess?.sleepRespSamples ?? [], for: nextSess, wakeMarginSec: 2100)
+                let dayBounds = wakingDayEpochBounds(
+                    latestNightSampleEp: nightPts.compactMap(\.epochSec).max(),
+                    earliestNextNightSampleEp: nextNightPts.compactMap(\.epochSec).min()
                 )
-                let whoopPts: [TimedBiometricPoint] = (whoopDay?.sortedBins ?? [])
-                    .compactMap { bin -> TimedBiometricPoint? in
+                let pooledResp = (raw?.daytimeRespSamples ?? []) + (nextRaw?.daytimeRespSamples ?? [])
+                let watchPts = dedupeAndSortChrono(
+                    pooledResp.filter {
+                        (5.0...45.0).contains($0.value) && isInsideWakingDay($0.epochSec, bounds: dayBounds)
+                    }
+                )
+                let whoopPts: [TimedBiometricPoint] = dedupeAndSortChrono(
+                    pooledWhoopBins.compactMap { bin -> TimedBiometricPoint? in
                         guard let rr = bin.rsaRespRpm,
                               (5.0...45.0).contains(rr),
                               (bin.offWristSec ?? 0) < 120,
-                              isOutsideSleep(epochSec: bin.epochSec, minuteOfDay: bin.minuteOfDay) else {
+                              isInsideWakingDay(bin.epochSec, bounds: dayBounds) else {
                             return nil
                         }
                         return TimedBiometricPoint(
@@ -3607,6 +3725,7 @@ final class ImprovingStore {
                             epochSec: bin.epochSec
                         )
                     }
+                )
 
                 let pickWhoop: Bool = {
                     switch dualSensorFusionMode {

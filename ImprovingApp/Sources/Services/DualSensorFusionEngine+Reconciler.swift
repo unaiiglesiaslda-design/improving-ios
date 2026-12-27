@@ -1371,12 +1371,19 @@ extension DualSensorFusionEngine {
                     }
                 }
             }
+            let nextIsoForDay: String? = curDate
+                .flatMap { cal.date(byAdding: .day, value: 1, to: $0) }
+                .map { AppFormatters.isoDayString(from: $0, calendar: cal) }
+            let nextSleepStartEp: Int64? = nextIsoForDay.flatMap {
+                watchRawByDate[$0]?.sleepSession?.startEpochSec ?? existingHistory[$0]?.sleepSession?.startEpochSec
+            }
             if !whoopDayBins.isEmpty {
                 let sEp = d.sleepSession?.startEpochSec
                 let eEp = d.sleepSession?.endEpochSec
                 let awakeWhoopRmssd = whoopDayBins.compactMap { b -> Double? in
                     guard let rm = b.rmssdMs, (8.0...220.0).contains(rm) else { return nil }
                     if let s = sEp, let e = eEp, b.epochSec >= s && b.epochSec <= e { return nil }
+                    if let ns = nextSleepStartEp, b.epochSec >= ns { return nil }
                     return rm
                 }
                 if awakeWhoopRmssd.count >= 4, let medDayRmssd = WhoopPhysiologyEngine.robustMedian(awakeWhoopRmssd) {
@@ -1388,6 +1395,7 @@ extension DualSensorFusionEngine {
                 let eEp = d.sleepSession?.endEpochSec
                 let awakeWatchDayHrv = watchDayHrvTuples.compactMap { ep, val -> Double? in
                     if let s = sEp, let e = eEp, ep >= s && ep <= e { return nil }
+                    if let ns = nextSleepStartEp, ep >= ns { return nil }
                     return val
                 }
                 if !awakeWatchDayHrv.isEmpty {

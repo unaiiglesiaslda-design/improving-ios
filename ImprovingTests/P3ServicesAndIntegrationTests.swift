@@ -8742,4 +8742,133 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(win.priorValues.count, 28)
         XCTAssertGreaterThanOrEqual(win.priorValues.compactMap { $0 }.count, 20)
     }
+
+    // MARK: - v1.16.3: Sleep-Anchored Physiological Night/Day Boundaries (Never Truncated or Started at 00:00)
+
+    @MainActor
+    func testV1163SleepAnchoredNightDayBoundariesAcrossMidnight() throws {
+        let tmpUrl = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_v1163_sleep_anchored_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmpUrl) }
+        let store = ImprovingStore(persistenceURL: tmpUrl)
+        let cal = Calendar.current
+        let d27Date = try XCTUnwrap(store.isoFormatter.date(from: "2025-12-27"))
+        let d27Start = Int64(cal.startOfDay(for: d27Date).timeIntervalSince1970)
+        let d28Start = d27Start + 86_400
+
+        // Day 27 sleep: 03:00 -> 12:10; Day 28 sleep: 02:00 -> 10:00 (both post-midnight!)
+        let d27SleepStart = d27Start + 3 * 3600
+        let d27SleepEnd = d27Start + 12 * 3600 + 10 * 60
+        let d28SleepStart = d28Start + 2 * 3600
+        let d28SleepEnd = d28Start + 10 * 3600
+
+        store.watchRawByDate["2025-12-27"] = WatchRawDaySnapshot(
+            dateIso: "2025-12-27",
+            capturedAtEpoch: Double(d28Start),
+            sleepSession: SleepSessionDetail(
+                startEpochSec: d27SleepStart,
+                endEpochSec: d27SleepEnd,
+                startTimeLabel: "03:00",
+                endTimeLabel: "12:10",
+                startDateTimeLabel: "27 dic",
+                sourceName: "WHOOP 4.0",
+                sleepHrvSamples: [
+                    // Stray 00:30 pre-sleep sample MUST be stripped from Noche!
+                    TimedBiometricPoint(minuteOfDay: 30, value: 44.0, epochSec: d27Start + 30 * 60),
+                    TimedBiometricPoint(minuteOfDay: 300, value: 82.0, epochSec: d27Start + 5 * 3600),
+                    TimedBiometricPoint(minuteOfDay: 660, value: 86.0, epochSec: d27Start + 11 * 3600)
+                ],
+                sleepSpo2Samples: [
+                    TimedBiometricPoint(minuteOfDay: 360, value: 97.0, epochSec: d27Start + 6 * 3600)
+                ]
+            ),
+            daytimeSpo2Samples: [
+                // 01:00 BEFORE Dec 27 sleep -> belongs to Dec 26's waking day, NOT Dec 27!
+                TimedBiometricPoint(minuteOfDay: 60, value: 96.0, epochSec: d27Start + 60 * 60),
+                // 15:00 AFTER waking up -> belongs to Dec 27's Día!
+                TimedBiometricPoint(minuteOfDay: 900, value: 99.0, epochSec: d27Start + 15 * 3600)
+            ]
+        )
+        store.watchRawByDate["2025-12-28"] = WatchRawDaySnapshot(
+            dateIso: "2025-12-28",
+            capturedAtEpoch: Double(d28Start + 50000),
+            sleepSession: SleepSessionDetail(
+                startEpochSec: d28SleepStart,
+                endEpochSec: d28SleepEnd,
+                startTimeLabel: "02:00",
+                endTimeLabel: "10:00",
+                startDateTimeLabel: "28 dic",
+                sourceName: "WHOOP 4.0",
+                sleepHrvSamples: [
+                    // 01:50 pre-bed sample inside Dec 28 Noche's 15m margin MUST NOT double-count in Dec 27 Día!
+                    TimedBiometricPoint(minuteOfDay: 110, value: 79.0, epochSec: d28Start + 110 * 60),
+                    TimedBiometricPoint(minuteOfDay: 240, value: 85.0, epochSec: d28Start + 4 * 3600)
+                ]
+            ),
+            daytimeSpo2Samples: [
+                // 00:45 on Dec 28 BEFORE Dec 28 sleep -> belongs to Dec 27's Día across midnight!
+                TimedBiometricPoint(minuteOfDay: 45, value: 98.0, epochSec: d28Start + 45 * 60),
+                // 13:00 on Dec 28 -> belongs to Dec 28's Día, NOT Dec 27!
+                TimedBiometricPoint(minuteOfDay: 780, value: 97.0, epochSec: d28Start + 13 * 3600)
+            ]
+        )
+        // WHOOP 5-min HRV bins across Dec 27 & Dec 28
+        store.whoopSensorCacheByDate["2025-12-27"] = WhoopBleDailySensorCache(
+            dateIso: "2025-12-27",
+            deviceFamilyRaw: "whoop4",
+            binsByMinute: [
+                30: WhoopBleFiveMinBin(minuteOfDay: 30, epochSec: d27Start + 30 * 60, avgHrBpm: 72, minHrBpm: 70, maxHrBpm: 75, hrSampleCount: 60, rmssdMs: 42.0, rrBeatCount: 60),
+                735: WhoopBleFiveMinBin(minuteOfDay: 735, epochSec: d27Start + 735 * 60, avgHrBpm: 68, minHrBpm: 65, maxHrBpm: 71, hrSampleCount: 60, rmssdMs: 61.0, rrBeatCount: 60),
+                1410: WhoopBleFiveMinBin(minuteOfDay: 1410, epochSec: d27Start + 1410 * 60, avgHrBpm: 64, minHrBpm: 61, maxHrBpm: 68, hrSampleCount: 60, rmssdMs: 58.0, rrBeatCount: 60)
+            ],
+            lastUpdatedEpoch: d28Start
+        )
+        store.whoopSensorCacheByDate["2025-12-28"] = WhoopBleDailySensorCache(
+            dateIso: "2025-12-28",
+            deviceFamilyRaw: "whoop4",
+            binsByMinute: [
+                30: WhoopBleFiveMinBin(minuteOfDay: 30, epochSec: d28Start + 30 * 60, avgHrBpm: 62, minHrBpm: 60, maxHrBpm: 65, hrSampleCount: 60, rmssdMs: 55.0, rrBeatCount: 60),
+                90: WhoopBleFiveMinBin(minuteOfDay: 90, epochSec: d28Start + 90 * 60, avgHrBpm: 60, minHrBpm: 58, maxHrBpm: 62, hrSampleCount: 60, rmssdMs: 59.0, rrBeatCount: 60),
+                110: WhoopBleFiveMinBin(minuteOfDay: 110, epochSec: d28Start + 110 * 60, avgHrBpm: 54, minHrBpm: 52, maxHrBpm: 56, hrSampleCount: 60, rmssdMs: 79.0, rrBeatCount: 60),
+                150: WhoopBleFiveMinBin(minuteOfDay: 150, epochSec: d28Start + 150 * 60, avgHrBpm: 50, minHrBpm: 48, maxHrBpm: 52, hrSampleCount: 60, rmssdMs: 88.0, rrBeatCount: 60)
+            ],
+            lastUpdatedEpoch: d28Start + 50000
+        )
+
+        // 1. Dec 27 Noche HRV: strictly inside [03:00, 12:10] (stray 00:30 excluded!)
+        let d27HrvNight = store.healthMonitorVitalSeries(for: .hrv, period: .night, dateIso: "2025-12-27")
+        XCTAssertEqual(d27HrvNight.samples.map(\.minuteOfDay), [300, 660])
+
+        // 2. Dec 27 Día HRV: strictly (12:10 -> earliest Dec 28 Noche sample at 01:50) in chronological order:
+        //    NO 00:30 pre-sleep D27, INCLUDES 00:30 & 01:30 of D28, EXCLUDES 01:50 (owned by D28 Noche) and 02:30!
+        let d27HrvDay = store.healthMonitorVitalSeries(for: .hrv, period: .day, dateIso: "2025-12-27")
+        XCTAssertEqual(d27HrvDay.samples.map(\.minuteOfDay), [735, 1410, 30, 90])
+
+        // 2b. Dec 28 Noche HRV includes its 01:50 pre-bed sample (zero overlap with Dec 27 Día!)
+        let d28HrvNight = store.healthMonitorVitalSeries(for: .hrv, period: .night, dateIso: "2025-12-28")
+        XCTAssertEqual(d28HrvNight.samples.map(\.minuteOfDay), [110, 240])
+
+        // 3. Dec 27 Día SpO₂: starts at 15:00 (excludes 01:00 pre-sleep) and includes 00:45 post-midnight before Dec 28 sleep!
+        let d27Spo2Day = store.healthMonitorVitalSeries(for: .oxygenSaturation, period: .day, dateIso: "2025-12-27")
+        XCTAssertEqual(d27Spo2Day.samples.map(\.minuteOfDay), [900, 45])
+
+        // 4. Day with no sleep session returns empty Noche, and hands off 06:00 boundary symmetrically with Dec 28
+        let d29Start = Int64(cal.startOfDay(for: try XCTUnwrap(cal.date(byAdding: .day, value: 2, to: d27Date))).timeIntervalSince1970)
+        store.watchRawByDate["2025-12-29"] = WatchRawDaySnapshot(
+            dateIso: "2025-12-29",
+            capturedAtEpoch: Double(d29Start + 50000),
+            daytimeSpo2Samples: [
+                // 04:00 belongs to Dec 28's waking day; exact 06:00:00 and 12:00 belong to Dec 29's Día!
+                TimedBiometricPoint(minuteOfDay: 240, value: 97.0, epochSec: d29Start + 4 * 3600),
+                TimedBiometricPoint(minuteOfDay: 360, value: 98.0, epochSec: d29Start + 6 * 3600),
+                TimedBiometricPoint(minuteOfDay: 720, value: 99.0, epochSec: d29Start + 12 * 3600)
+            ]
+        )
+        let d29Spo2Night = store.healthMonitorVitalSeries(for: .oxygenSaturation, period: .night, dateIso: "2025-12-29")
+        XCTAssertTrue(d29Spo2Night.samples.isEmpty, "Days without sleep must not invent a Noche curve")
+        let d28Spo2Day = store.healthMonitorVitalSeries(for: .oxygenSaturation, period: .day, dateIso: "2025-12-28")
+        XCTAssertEqual(d28Spo2Day.samples.map(\.minuteOfDay), [780, 240])
+        let d29Spo2Day = store.healthMonitorVitalSeries(for: .oxygenSaturation, period: .day, dateIso: "2025-12-29")
+        XCTAssertEqual(d29Spo2Day.samples.map(\.minuteOfDay), [360, 720])
+    }
 }

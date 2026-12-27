@@ -1859,7 +1859,7 @@ public final class HealthKitReader: ObservableObject {
                     }
                 }
             }
-            if anchorSamples.isEmpty && !isTodayPreSleepMadrugada {
+            if anchorSamples.isEmpty && sleepSession == nil && !isTodayPreSleepMadrugada {
                 let dayStart = cal.startOfDay(for: targetDay)
                 let noctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart
                 let noctEnd = cal.date(byAdding: .minute, value: 390, to: dayStart) ?? dayStart
@@ -1996,7 +1996,7 @@ public final class HealthKitReader: ObservableObject {
                     }
                 }
             }
-            if anchorSamples.isEmpty && !isTodayPreSleepMadrugada {
+            if anchorSamples.isEmpty && sleepSession == nil && !isTodayPreSleepMadrugada {
                 let dayStart = cal.startOfDay(for: targetDay)
                 let noctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart
                 let noctEnd = cal.date(byAdding: .minute, value: 390, to: dayStart) ?? dayStart
@@ -2103,7 +2103,7 @@ public final class HealthKitReader: ObservableObject {
                     }
                 }
             }
-            if anchorSamples.isEmpty && !isTodayPreSleepMadrugada {
+            if anchorSamples.isEmpty && sleepSession == nil && !isTodayPreSleepMadrugada {
                 // Strictly nocturnal fallback (22:00–06:30) excluding Mindfulness — never pollute nocturnal baseline with daytime readings!
                 let dayStart = cal.startOfDay(for: targetDay)
                 let noctStart = cal.date(byAdding: .hour, value: -2, to: dayStart) ?? dayStart
@@ -2539,19 +2539,19 @@ public final class HealthKitReader: ObservableObject {
         let rawRespDay = validRespUnion.filter { $0.date >= dayStart && $0.date < dayEnd }
         let rawSpo2Day = validSpo2Union.filter { $0.date >= dayStart && $0.date < dayEnd }
 
-        // Awake daytime samples strictly outside primary sleep's nocturnal window (-15m..+35m, matching winStart..winEnd)
-        let isDaytimeDate: (Date) -> Bool = { dt in
+        // Awake non-sleep samples on this calendar day (retaining post-midnight pre-sleep readings so D-1 can slice them
+        // cleanly into its physiological waking day up to next sleep start; Store slices strictly by [sleepEnd, nextSleepStart))
+        let isAwakeNonSleepDate: (Date) -> Bool = { dt in
             guard dt >= dayStart && dt < dayEnd else { return false }
             if let sl = sleepSession {
                 let sPad = sl.startDate.addingTimeInterval(-15 * 60)
                 let ePad = sl.endDate.addingTimeInterval(35 * 60)
                 return dt < sPad || dt > ePad
             }
-            let hr = cal.component(.hour, from: dt)
-            return hr >= 8 && hr < 22
+            return true
         }
-        let daytimeResp = rawRespDay.filter { isDaytimeDate($0.date) }
-        let daytimeSpo2 = rawSpo2Day.filter { isDaytimeDate($0.date) }
+        let daytimeResp = rawRespDay.filter { isAwakeNonSleepDate($0.date) }
+        let daytimeSpo2 = rawSpo2Day.filter { isAwakeNonSleepDate($0.date) }
 
         let respAll = respSleep.isEmpty ? rawRespDay : respSleep
         let meanResp: Double? = respAll.isEmpty ? nil : (respAll.map(\.value).reduce(0, +) / Double(respAll.count))
@@ -2571,10 +2571,10 @@ public final class HealthKitReader: ObservableObject {
             meanSpO2: meanSpo2,
             minSpO2: minSpo2
         )
-        // Keep strictly nocturnal curves in `sleepRespSamples` / `sleepSpo2Samples` when a sleep session exists
-        // so purely daytime readings never fabricate a duplicate `Noche` period alongside `Día`!
-        let nightRespOut = (sleepSession != nil) ? respSleep : respAll
-        let nightSpo2Out = (sleepSession != nil) ? spo2Sleep : spo2All
+        // Keep strictly nocturnal curves in `sleepRespSamples` / `sleepSpo2Samples` ONLY when a sleep session exists
+        // so days without recorded sleep never fabricate a fake 00:00–24:00 "Noche" series!
+        let nightRespOut = (sleepSession != nil) ? respSleep : []
+        let nightSpo2Out = (sleepSession != nil) ? spo2Sleep : []
         return (vitals, nightRespOut, nightSpo2Out, daytimeResp, daytimeSpo2, sleepNoiseOver50)
     }
 
