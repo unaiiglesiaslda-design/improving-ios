@@ -900,6 +900,9 @@ struct HoyScreen: View {
                 )
             }
 
+        case .heartRate:
+            DaytimeHeartRateHomeCard(store: store)
+
         case .healthMonitor:
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -1953,5 +1956,348 @@ private struct AppUpdateAvailableHomeCard: View {
                 .strokeBorder(BevelColors.skyBlue.opacity(0.32), lineWidth: 1)
         )
         .accessibilityElement(children: .contain)
+    }
+}
+
+// MARK: - Compact Zepp-Style Daytime Heart Rate Home Card (Matched to Body Battery & Bevel Aesthetic)
+
+private struct DaytimeHeartRateHomeCard: View {
+    var store: ImprovingStore
+
+    @State private var scrubbedIndex: Int? = nil
+
+    private static let hrRose = Color(hex: 0xF06498)
+    private static let hrCoral = Color(hex: 0xFF6B7D)
+    private static let sleepTint = Color(hex: 0x7A90EE)
+
+    private func formatMinute(_ minOfDay: Int) -> String {
+        String(format: "%02d:%02d", (minOfDay / 60) % 24, minOfDay % 60)
+    }
+
+    var body: some View {
+        let summary = store.intradayHeartRateSummary()
+        let sleepWindowMinutes = store.sleepWindowMinutes
+        let isToday = (store.dayOffset == 0)
+        let samples = summary.samples
+        let activePt: TimedBiometricPoint? = scrubbedIndex.flatMap { idx in
+            (idx >= 0 && idx < samples.count) ? samples[idx] : nil
+        }
+
+        if !summary.hasData {
+            // Ultra-compact empty state matching EnergyBankBatteryBar's footprint
+            BevelCard(cornerRadius: 18) {
+                HStack(spacing: 10) {
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(BevelColors.textMuted)
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(BevelColors.cardSubtle))
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Frecuencia cardíaca")
+                            .font(ImprovingFont.cardTitle(14.5))
+                            .foregroundColor(BevelColors.textPrimary)
+                        Text("Sin lecturas este día")
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(BevelColors.textMuted)
+                    }
+
+                    Spacer()
+
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text("--")
+                            .font(ImprovingFont.cardTitle(16))
+                            .monospacedDigit()
+                            .foregroundColor(BevelColors.textMuted)
+                        Text("ppm")
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(BevelColors.textMuted)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+            }
+        } else {
+            let displayBpm: Int? = activePt.map { Int($0.value.rounded()) } ?? summary.latestBpm
+            let vals = samples.map(\.value)
+            let rawMin = min(vals.min() ?? 45, Double(summary.restingHrBpm ?? 60))
+            let rawMax = max(vals.max() ?? 110, rawMin + 24)
+            let yPad = max((rawMax - rawMin) * 0.12, 4.0)
+            let yMin = max(30.0, floor((rawMin - yPad) / 5.0) * 5.0)
+            let yMax = min(230.0, ceil((rawMax + yPad) / 5.0) * 5.0)
+            let ySpan = max(yMax - yMin, 10.0)
+
+            BevelCard(cornerRadius: 18) {
+                VStack(alignment: .leading, spacing: 8) {
+                    // Compact Top Row: Heart icon + Title + Live/Scrubbed time pill + Hero BPM
+                    HStack(alignment: .center, spacing: 8) {
+                        Image(systemName: "heart.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(Self.hrRose)
+                            .frame(width: 24, height: 24)
+                            .background(Circle().fill(Self.hrRose.opacity(0.16)))
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 6) {
+                                Text("Frecuencia cardíaca")
+                                    .font(ImprovingFont.cardTitle(14.5))
+                                    .foregroundColor(BevelColors.textPrimary)
+                                    .lineLimit(1)
+
+                                if let pt = activePt {
+                                    Text(formatMinute(pt.minuteOfDay))
+                                        .font(ImprovingFont.microLabel(9.5))
+                                        .monospacedDigit()
+                                        .foregroundColor(Self.hrRose)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(Self.hrRose.opacity(0.16)))
+                                } else if summary.isLive && isToday {
+                                    HStack(spacing: 3.5) {
+                                        Circle()
+                                            .fill(BevelColors.emeraldEnd)
+                                            .frame(width: 5.5, height: 5.5)
+                                        Text("En directo")
+                                            .font(ImprovingFont.microLabel(9))
+                                            .foregroundColor(BevelColors.emeraldEnd)
+                                    }
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(BevelColors.greenSoftBg))
+                                } else if let tLbl = summary.latestTimeLabel {
+                                    Text(tLbl)
+                                        .font(ImprovingFont.microLabel(9.5))
+                                        .monospacedDigit()
+                                        .foregroundColor(BevelColors.textMuted)
+                                }
+                            }
+                        }
+
+                        Spacer(minLength: 4)
+
+                        HStack(alignment: .firstTextBaseline, spacing: 3) {
+                            Text(displayBpm.map { "\($0)" } ?? "--")
+                                .font(ImprovingFont.metricTile(21))
+                                .monospacedDigit()
+                                .foregroundColor(activePt != nil ? Self.hrRose : BevelColors.textPrimary)
+                            Text("ppm")
+                                .font(ImprovingFont.caption(11))
+                                .foregroundColor(BevelColors.textMuted)
+                        }
+                    }
+
+                    // Compact Zepp-Style 24h Daytime Curve (00:00 -> 24:00) with Touch Scrubbing
+                    if !samples.isEmpty {
+                        VStack(spacing: 3) {
+                            HStack(spacing: 5) {
+                                GeometryReader { geo in
+                                    let w = max(geo.size.width, 1)
+                                    let h = max(geo.size.height, 1)
+                                    let xForMod: (Int) -> CGFloat = { mod in
+                                        let clamped = min(max(Double(mod), 0.0), 1440.0)
+                                        return CGFloat(clamped / 1440.0) * w
+                                    }
+                                    let yForVal: (Double) -> CGFloat = { v in
+                                        let norm = min(max((v - yMin) / ySpan, 0.0), 1.0)
+                                        return h * (1.0 - CGFloat(norm))
+                                    }
+
+                                    Canvas { ctx, size in
+                                        // Subtle sleep window tint band
+                                        if let sw = sleepWindowMinutes {
+                                            let sx = CGFloat(min(max(Double(sw.lowerBound), 0), 1440) / 1440.0) * size.width
+                                            let ex = CGFloat(min(max(Double(sw.upperBound), 0), 1440) / 1440.0) * size.width
+                                            if ex > sx {
+                                                ctx.fill(
+                                                    Path(CGRect(x: sx, y: 0, width: ex - sx, height: size.height)),
+                                                    with: .color(Self.sleepTint.opacity(0.09))
+                                                )
+                                            }
+                                        }
+
+                                        // 3 subtle horizontal gridlines
+                                        for frac in [0.05, 0.5, 0.95] as [CGFloat] {
+                                            let y = size.height * frac
+                                            var gp = Path()
+                                            gp.move(to: CGPoint(x: 0, y: y))
+                                            gp.addLine(to: CGPoint(x: size.width, y: y))
+                                            ctx.stroke(gp, with: .color(BevelColors.chartGridLine), style: StrokeStyle(lineWidth: 0.8, dash: [2.5, 3.5]))
+                                        }
+
+                                        // Optional subtle RHR baseline reference
+                                        if let rhr = summary.restingHrBpm, Double(rhr) > yMin && Double(rhr) < yMax {
+                                            let ry = yForVal(Double(rhr))
+                                            var rp = Path()
+                                            rp.move(to: CGPoint(x: 0, y: ry))
+                                            rp.addLine(to: CGPoint(x: size.width, y: ry))
+                                            ctx.stroke(rp, with: .color(BevelColors.textMuted.opacity(0.35)), style: StrokeStyle(lineWidth: 0.9, dash: [4, 4]))
+                                        }
+
+                                        // Split continuous segments across gaps > 40 min so missing hours never fabricate bridges
+                                        var segments: [[TimedBiometricPoint]] = []
+                                        var cur: [TimedBiometricPoint] = []
+                                        for pt in samples {
+                                            if let prev = cur.last, (pt.minuteOfDay - prev.minuteOfDay) > 40 {
+                                                segments.append(cur)
+                                                cur = [pt]
+                                            } else {
+                                                cur.append(pt)
+                                            }
+                                        }
+                                        if !cur.isEmpty { segments.append(cur) }
+
+                                        let strokeGradient = GraphicsContext.Shading.linearGradient(
+                                            Gradient(colors: [Self.hrRose, Self.hrCoral]),
+                                            startPoint: .zero,
+                                            endPoint: CGPoint(x: size.width, y: 0)
+                                        )
+                                        let areaGradient = GraphicsContext.Shading.linearGradient(
+                                            Gradient(colors: [Self.hrRose.opacity(0.26), Self.hrRose.opacity(0.02)]),
+                                            startPoint: .zero,
+                                            endPoint: CGPoint(x: 0, y: size.height)
+                                        )
+
+                                        for seg in segments {
+                                            if seg.count == 1, let only = seg.first {
+                                                let p = CGPoint(x: xForMod(only.minuteOfDay), y: yForVal(only.value))
+                                                ctx.fill(Path(ellipseIn: CGRect(x: p.x - 2.6, y: p.y - 2.6, width: 5.2, height: 5.2)), with: .color(Self.hrRose))
+                                                continue
+                                            }
+                                            var line = Path()
+                                            var area = Path()
+                                            var prevPt = CGPoint.zero
+                                            for (idx, pt) in seg.enumerated() {
+                                                let p = CGPoint(x: xForMod(pt.minuteOfDay), y: yForVal(pt.value))
+                                                if idx == 0 {
+                                                    line.move(to: p)
+                                                    area.move(to: CGPoint(x: p.x, y: size.height))
+                                                    area.addLine(to: p)
+                                                } else {
+                                                    let midX = (prevPt.x + p.x) * 0.5
+                                                    line.addCurve(to: p, control1: CGPoint(x: midX, y: prevPt.y), control2: CGPoint(x: midX, y: p.y))
+                                                    area.addCurve(to: p, control1: CGPoint(x: midX, y: prevPt.y), control2: CGPoint(x: midX, y: p.y))
+                                                }
+                                                prevPt = p
+                                            }
+                                            area.addLine(to: CGPoint(x: prevPt.x, y: size.height))
+                                            area.closeSubpath()
+                                            ctx.fill(area, with: areaGradient)
+                                            ctx.stroke(line, with: strokeGradient, style: StrokeStyle(lineWidth: 1.85, lineCap: .round, lineJoin: .round))
+                                        }
+
+                                        // Active scrubbed marker OR latest glowing terminal point
+                                        if let pt = activePt {
+                                            let sx = xForMod(pt.minuteOfDay)
+                                            let sy = yForVal(pt.value)
+                                            var vLine = Path()
+                                            vLine.move(to: CGPoint(x: sx, y: 0))
+                                            vLine.addLine(to: CGPoint(x: sx, y: size.height))
+                                            ctx.stroke(vLine, with: .color(Self.hrRose.opacity(0.65)), style: StrokeStyle(lineWidth: 1.1, dash: [3, 3]))
+                                            ctx.fill(Path(ellipseIn: CGRect(x: sx - 4.5, y: sy - 4.5, width: 9, height: 9)), with: .color(BevelColors.card))
+                                            ctx.stroke(Path(ellipseIn: CGRect(x: sx - 4.5, y: sy - 4.5, width: 9, height: 9)), with: .color(Self.hrRose), lineWidth: 2.0)
+                                        } else if let last = samples.last {
+                                            let lx = xForMod(last.minuteOfDay)
+                                            let ly = yForVal(last.value)
+                                            ctx.fill(Path(ellipseIn: CGRect(x: lx - 5.2, y: ly - 5.2, width: 10.4, height: 10.4)), with: .color(Self.hrRose.opacity(0.24)))
+                                            ctx.fill(Path(ellipseIn: CGRect(x: lx - 2.8, y: ly - 2.8, width: 5.6, height: 5.6)), with: .color(Self.hrCoral))
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
+                                    .gesture(
+                                        DragGesture(minimumDistance: 0)
+                                            .onChanged { val in
+                                                let dx = abs(val.translation.width)
+                                                let dy = abs(val.translation.height)
+                                                let isTapLike = dx < 8 && dy < 8
+                                                let isHorizontal = dx >= dy * 0.65
+                                                guard isTapLike || isHorizontal else { return }
+                                                let tx = min(max(val.location.x, 0), w)
+                                                if let nearest = samples.indices.min(by: { abs(xForMod(samples[$0].minuteOfDay) - tx) < abs(xForMod(samples[$1].minuteOfDay) - tx) }) {
+                                                    if scrubbedIndex != nearest {
+                                                        AppHaptics.selection()
+                                                        scrubbedIndex = nearest
+                                                    }
+                                                }
+                                            }
+                                            .onEnded { _ in
+                                                scrubbedIndex = nil
+                                            }
+                                    )
+                                }
+                                .frame(height: 54)
+
+                                // Subtle right-edge micro Y-axis ticks (Max / Min)
+                                VStack(alignment: .trailing) {
+                                    Text("\(Int(yMax.rounded()))")
+                                    Spacer()
+                                    Text("\(Int(yMin.rounded()))")
+                                }
+                                .font(ImprovingFont.microLabel(8.5))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textMuted)
+                                .frame(width: 22, height: 54)
+                            }
+
+                            // Zepp-style clean 24h time ticks
+                            HStack {
+                                Text("00:00")
+                                Spacer()
+                                Text("06:00")
+                                Spacer()
+                                Text("12:00")
+                                Spacer()
+                                Text("18:00")
+                                Spacer()
+                                Text("24:00")
+                            }
+                            .font(ImprovingFont.microLabel(8.5))
+                            .monospacedDigit()
+                            .foregroundColor(BevelColors.textMuted)
+                            .padding(.trailing, 27)
+                        }
+                    }
+
+                    // Compact bottom stats row: Mín · Media · Máx (+ subtle FCR or sensor tag)
+                    HStack(spacing: 10) {
+                        compactHrStat(label: "Mín", value: summary.minBpm.map { "\($0)" } ?? "--", tint: BevelColors.tealLow)
+                        compactHrStat(label: "Media", value: summary.avgBpm.map { "\($0)" } ?? "--", tint: BevelColors.textPrimary)
+                        compactHrStat(label: "Máx", value: summary.maxBpm.map { "\($0)" } ?? "--", tint: Self.hrCoral)
+                        Spacer(minLength: 4)
+                        if let rhr = summary.restingHrBpm {
+                            Text("FCR \(rhr)")
+                                .font(ImprovingFont.microLabel(9.5))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textSecondary)
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 2.5)
+                                .background(Capsule().fill(BevelColors.cardSubtle))
+                        } else if let src = summary.sourceLabel {
+                            Text(src)
+                                .font(ImprovingFont.microLabel(9))
+                                .foregroundColor(BevelColors.textMuted)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+            }
+            .onChange(of: summary.samples) { _, _ in
+                scrubbedIndex = nil
+            }
+        }
+    }
+
+    private func compactHrStat(label: String, value: String, tint: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 3.5) {
+            Text(label)
+                .font(ImprovingFont.caption(10.5))
+                .foregroundColor(BevelColors.textMuted)
+            Text(value)
+                .font(ImprovingFont.caption(12))
+                .fontWeight(.bold)
+                .monospacedDigit()
+                .foregroundColor(tint)
+        }
     }
 }

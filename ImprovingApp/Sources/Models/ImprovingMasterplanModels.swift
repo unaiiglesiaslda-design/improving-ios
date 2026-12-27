@@ -186,8 +186,12 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
     var stepBuckets5m: [Int: Int] = [:]
     /// 5-minute active calories (`bin 0...287 -> kcal`) used by both M1 and M3.
     var activeKcalBuckets5m: [Int: Double] = [:]
-    /// Intraday daytime HRV readings (`epochSec` + `value`) for Watch daytime autonomic coupling.
+    /// Intraday daytime HRV readings (`epochSec` + `value`) for Watch/Helio daytime autonomic coupling.
     var daytimeHrvSamples: [TimedBiometricPoint] = []
+    /// Intraday daytime SpO₂ readings (`epochSec` + `value`) outside primary sleep (Apple Watch / Helio punctual SpO₂).
+    var daytimeSpo2Samples: [TimedBiometricPoint] = []
+    /// Intraday daytime Respiratory Rate readings (`epochSec` + `value`) outside primary sleep.
+    var daytimeRespSamples: [TimedBiometricPoint] = []
     /// Dedicated overnight direct BLE R-R RMSSD 5-min curve (e.g. Helio Strap / BLE HR sensor with R-R support),
     /// stored independently of `sleepSession` so overnight captures survive until morning Zepp sleep sync!
     var helioDirectNightHrv5m: [TimedBiometricPoint] = []
@@ -216,7 +220,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         case stepsCount, activeKcal, basalKcal, daylightMinutes
         case vo2MaxMlKgMin, hrRecoveryBpm
         case bodyWeightKg, bodyFatPct, leanMassKg, systolicBp, diastolicBp
-        case workouts, intradayHr5m, stepBuckets5m, activeKcalBuckets5m, daytimeHrvSamples, helioDirectNightHrv5m, helioDirectStress5m
+        case workouts, intradayHr5m, stepBuckets5m, activeKcalBuckets5m, daytimeHrvSamples, daytimeSpo2Samples, daytimeRespSamples, helioDirectNightHrv5m, helioDirectStress5m
         case hrZoneMinutes, hrZone0Minutes, latestWatchWearEpoch
         case latestHelioHealthKitEpoch, primaryWearableSourceLabel, wristTempSourceIsHelio
     }
@@ -259,6 +263,8 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         stepBuckets5m: [Int: Int] = [:],
         activeKcalBuckets5m: [Int: Double] = [:],
         daytimeHrvSamples: [TimedBiometricPoint] = [],
+        daytimeSpo2Samples: [TimedBiometricPoint] = [],
+        daytimeRespSamples: [TimedBiometricPoint] = [],
         helioDirectNightHrv5m: [TimedBiometricPoint] = [],
         helioDirectStress5m: [TimedBiometricPoint] = [],
         hrZoneMinutes: [Int] = [0, 0, 0, 0, 0],
@@ -305,6 +311,8 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         self.stepBuckets5m = stepBuckets5m
         self.activeKcalBuckets5m = activeKcalBuckets5m
         self.daytimeHrvSamples = daytimeHrvSamples
+        self.daytimeSpo2Samples = daytimeSpo2Samples
+        self.daytimeRespSamples = daytimeRespSamples
         self.helioDirectNightHrv5m = helioDirectNightHrv5m
         self.helioDirectStress5m = helioDirectStress5m
         self.hrZoneMinutes = hrZoneMinutes
@@ -354,6 +362,8 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         stepBuckets5m = try c.decodeIfPresent([Int: Int].self, forKey: .stepBuckets5m) ?? [:]
         activeKcalBuckets5m = try c.decodeIfPresent([Int: Double].self, forKey: .activeKcalBuckets5m) ?? [:]
         daytimeHrvSamples = try c.decodeIfPresent([TimedBiometricPoint].self, forKey: .daytimeHrvSamples) ?? []
+        daytimeSpo2Samples = try c.decodeIfPresent([TimedBiometricPoint].self, forKey: .daytimeSpo2Samples) ?? []
+        daytimeRespSamples = try c.decodeIfPresent([TimedBiometricPoint].self, forKey: .daytimeRespSamples) ?? []
         helioDirectNightHrv5m = try c.decodeIfPresent([TimedBiometricPoint].self, forKey: .helioDirectNightHrv5m) ?? []
         helioDirectStress5m = try c.decodeIfPresent([TimedBiometricPoint].self, forKey: .helioDirectStress5m) ?? []
         hrZoneMinutes = try c.decodeIfPresent([Int].self, forKey: .hrZoneMinutes) ?? [0, 0, 0, 0, 0]
@@ -386,6 +396,8 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
             || !workouts.isEmpty
             || !intradayHr5m.isEmpty
             || !daytimeHrvSamples.isEmpty
+            || !daytimeSpo2Samples.isEmpty
+            || !daytimeRespSamples.isEmpty
             || !healthKitNaps.isEmpty
             || !helioDirectStress5m.isEmpty
     }
@@ -589,6 +601,30 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
                 if let ep = p.epochSec { byEp[ep] = p }
             }
             out.daytimeHrvSamples = byEp.values.sorted { ($0.epochSec ?? 0) < ($1.epochSec ?? 0) }
+        }
+        if !incoming.daytimeSpo2Samples.isEmpty {
+            var byEp: [Int64: TimedBiometricPoint] = [:]
+            for p in out.daytimeSpo2Samples {
+                let key = p.epochSec ?? Int64(p.minuteOfDay * 60)
+                byEp[key] = p
+            }
+            for p in incoming.daytimeSpo2Samples {
+                let key = p.epochSec ?? Int64(p.minuteOfDay * 60)
+                byEp[key] = p
+            }
+            out.daytimeSpo2Samples = byEp.values.sorted { ($0.epochSec ?? Int64($0.minuteOfDay * 60)) < ($1.epochSec ?? Int64($1.minuteOfDay * 60)) }
+        }
+        if !incoming.daytimeRespSamples.isEmpty {
+            var byEp: [Int64: TimedBiometricPoint] = [:]
+            for p in out.daytimeRespSamples {
+                let key = p.epochSec ?? Int64(p.minuteOfDay * 60)
+                byEp[key] = p
+            }
+            for p in incoming.daytimeRespSamples {
+                let key = p.epochSec ?? Int64(p.minuteOfDay * 60)
+                byEp[key] = p
+            }
+            out.daytimeRespSamples = byEp.values.sorted { ($0.epochSec ?? Int64($0.minuteOfDay * 60)) < ($1.epochSec ?? Int64($1.minuteOfDay * 60)) }
         }
         if !incoming.helioDirectNightHrv5m.isEmpty {
             var byBin = Dictionary(

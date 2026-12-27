@@ -557,6 +557,8 @@ struct OvernightVitalChart: View {
     var referenceLineLabel: String? = nil
     var highlightSpans: [ClosedRange<Int64>] = []
     var highlightLegendLabel: String? = nil
+    var isDaytimeMode: Bool = false
+    var emptyMessageOverride: String? = nil
 
     @State private var selectedIdx: Int? = nil
 
@@ -588,9 +590,11 @@ struct OvernightVitalChart: View {
                 Image(systemName: "waveform.path.ecg")
                     .font(.system(size: 22))
                     .foregroundColor(BevelColors.textMuted)
-                Text("No hay mediciones de \(tab.rawValue) durante este sueño")
+                Text(emptyMessageOverride ?? (isDaytimeMode ? "No hay mediciones de \(tab.rawValue) durante el día" : "No hay mediciones de \(tab.rawValue) durante este sueño"))
                     .font(ImprovingFont.caption(12.5))
                     .foregroundColor(BevelColors.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
             }
             .frame(maxWidth: .infinity)
             .frame(height: 180)
@@ -940,7 +944,7 @@ struct OvernightVitalChart: View {
                 HStack {
                     if let first = samples.first {
                         HStack(spacing: 4) {
-                            Image(systemName: "moon.fill").font(.system(size: 10))
+                            Image(systemName: isDaytimeMode ? "sun.max.fill" : "moon.fill").font(.system(size: 10))
                             Text(timeLabel(first))
                         }
                         .font(ImprovingFont.caption(11.5))
@@ -952,7 +956,7 @@ struct OvernightVitalChart: View {
                     Spacer()
                     if let last = samples.last {
                         HStack(spacing: 4) {
-                            Image(systemName: "sun.max.fill").font(.system(size: 10))
+                            Image(systemName: isDaytimeMode ? "clock.fill" : "sun.max.fill").font(.system(size: 10))
                             Text(timeLabel(last))
                         }
                         .font(ImprovingFont.caption(11.5))

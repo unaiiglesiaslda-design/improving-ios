@@ -1442,6 +1442,7 @@ extension ImprovingStore {
             if f.contains("anillo") || f.contains("hero") || f.contains("principal") { return .heroRings }
             if f.contains("mental") || f.contains("fisic") || f.contains("no metabol") { return .mentalPhysicalStress }
             if f.contains("estres") || f.contains("energ") || f.contains("bateria") { return .stressEnergy }
+            if f.contains("frecuencia") || f.contains("pulso") || f.contains("ritmo cardiac") || f.contains("heart") { return .heartRate }
             if f.contains("monitor") || f.contains("vital") || f.contains("salud") { return .healthMonitor }
             if f.contains("carga") || f.contains("cardio") { return .cardioLoad }
             if f.contains("nutric") || f.contains("comida") { return .nutrition }

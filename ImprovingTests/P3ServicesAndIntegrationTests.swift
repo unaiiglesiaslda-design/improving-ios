@@ -8518,4 +8518,142 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertGreaterThan(nativeWk.strainScore, 0)
         XCTAssertNotNil(nativeWk.hrRecovery1MinBpm, "180s SportDetail tail must yield peak-anchored 1-min HRR")
     }
+
+    // MARK: - v1.16.1: Health Monitor Night/Day VFC/SpO₂/FR + Compact Zepp-Style Daytime HR Home Card
+
+    @MainActor
+    func testV1161HealthMonitorNightDayAndCompactDaytimeHrHomeCard() throws {
+        // 1. HomeSectionKind.heartRate auto-inserts into legacy HomeLayoutPreferences and stays visible by default
+        let legacyJson = """
+        {"sectionOrder":["Anillos principales","Estrés y Energía","Monitor de salud"],"hiddenSections":[],"hiddenHealthMetrics":[],"isCompactMode":false}
+        """.data(using: .utf8)!
+        let decodedLayout = try JSONDecoder().decode(HomeLayoutPreferences.self, from: legacyJson)
+        let norm = decodedLayout.normalizedOrder
+        XCTAssertTrue(norm.contains(.heartRate))
+        XCTAssertTrue(decodedLayout.isSectionVisible(.heartRate))
+        let stressPos = try XCTUnwrap(norm.firstIndex(of: .stressEnergy))
+        let hrPos = try XCTUnwrap(norm.firstIndex(of: .heartRate))
+        XCTAssertGreaterThan(hrPos, stressPos)
+
+        // 2. WatchRawDaySnapshot Codable backward compatibility & non-regressive merge for daytime SpO₂ & FR
+        let baseEp: Int64 = 1_766_793_600 // 2025-12-27 00:00:00 UTC
+        let rawA = WatchRawDaySnapshot(
+            dateIso: "2025-12-27",
+            capturedAtEpoch: Double(baseEp + 36000),
+            daytimeSpo2Samples: [TimedBiometricPoint(minuteOfDay: 660, value: 98.0, epochSec: baseEp + 660 * 60)],
+            daytimeRespSamples: [TimedBiometricPoint(minuteOfDay: 720, value: 14.5, epochSec: baseEp + 720 * 60)]
+        )
+        let rawB = WatchRawDaySnapshot(
+            dateIso: "2025-12-27",
+            capturedAtEpoch: Double(baseEp + 54000),
+            daytimeSpo2Samples: [TimedBiometricPoint(minuteOfDay: 900, value: 99.0, epochSec: baseEp + 900 * 60)],
+            daytimeRespSamples: [TimedBiometricPoint(minuteOfDay: 960, value: 15.2, epochSec: baseEp + 960 * 60)]
+        )
+        let mergedRaw = WatchRawDaySnapshot.mergeNonRegressively(existing: rawA, incoming: rawB, allowExplicitClear: false)
+        XCTAssertEqual(mergedRaw.daytimeSpo2Samples.count, 2)
+        XCTAssertEqual(mergedRaw.daytimeRespSamples.count, 2)
+        let roundTripped = try JSONDecoder().decode(WatchRawDaySnapshot.self, from: try JSONEncoder().encode(mergedRaw))
+        XCTAssertEqual(roundTripped.daytimeSpo2Samples.count, 2)
+        XCTAssertEqual(roundTripped.daytimeRespSamples.count, 2)
+
+        // 3. HelioHistoryDayAggregator splits nocturnal vs daytime SpO₂ & FR cleanly without overlap
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        var helioBundle = HelioDirectSyncBundle()
+        helioBundle.spo2 = [
+            HelioSpo2Record(timestamp: baseEp + 14 * 3600, spo2Pct: 98, isSleepSample: false),
+            HelioSpo2Record(timestamp: baseEp + 17 * 3600, spo2Pct: 99, isSleepSample: false)
+        ]
+        helioBundle.breathRate = [
+            HelioBreathRateRecord(timestamp: baseEp + 15 * 3600, breathRateRpm: 15)
+        ]
+        let maleProf = UserPhysiologyProfile(ageYears: 28, sex: .male, weightKg: 76, heightCm: 180, restingHrCalibrationBpm: 50)
+        let helioSnaps = HelioHistoryDayAggregator.buildWatchRawSnapshots(
+            from: helioBundle,
+            profile: maleProf,
+            timeZone: utcCal.timeZone,
+            nowEpoch: Double(baseEp + 72000)
+        )
+        let helioDay = try XCTUnwrap(helioSnaps["2025-12-27"])
+        XCTAssertEqual(helioDay.daytimeSpo2Samples.count, 2)
+        XCTAssertEqual(helioDay.daytimeRespSamples.count, 1)
+
+        // 4. Store healthMonitorVitalSeries (Night & Day for VFC, SpO₂, FR) + intradayHeartRateSummary (WHOOP + Watch + Workout peak)
+        let tmpUrl = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_v1161_vitals_hr_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmpUrl) }
+        let store = ImprovingStore(persistenceURL: tmpUrl)
+        let iso = "2025-12-27"
+        let sleepStart = baseEp + 60 * 60   // 01:00
+        let sleepEnd = baseEp + 8 * 3600    // 08:00
+        store.watchRawByDate[iso] = WatchRawDaySnapshot(
+            dateIso: iso,
+            capturedAtEpoch: Double(baseEp + 60000),
+            sleepSession: SleepSessionDetail(
+                startEpochSec: sleepStart,
+                endEpochSec: sleepEnd,
+                startTimeLabel: "01:00",
+                endTimeLabel: "08:00",
+                startDateTimeLabel: "27 dic",
+                sourceName: "Apple Watch",
+                sleepHrvSamples: [TimedBiometricPoint(minuteOfDay: 180, value: 84.0, epochSec: baseEp + 180 * 60)],
+                sleepRespSamples: [TimedBiometricPoint(minuteOfDay: 240, value: 13.8, epochSec: baseEp + 240 * 60)],
+                sleepSpo2Samples: [TimedBiometricPoint(minuteOfDay: 300, value: 97.0, epochSec: baseEp + 300 * 60)]
+            ),
+            restingHrBpm: 51.0,
+            workouts: [
+                EffortEventItem(
+                    id: "wk_peak_test",
+                    title: "Carrera",
+                    timeRange: "18:00 - 18:30",
+                    durationMin: 30,
+                    avgHrBpm: 152,
+                    strainScore: 11.2,
+                    strainPct: 55,
+                    categoryLabel: "Cardio",
+                    kcal: 340,
+                    startEpochSec: baseEp + 18 * 3600,
+                    minHrBpm: 118,
+                    maxHrBpm: 178
+                )
+            ],
+            intradayHr5m: [
+                TimedBiometricPoint(minuteOfDay: 600, value: 68.0, epochSec: baseEp + 600 * 60),
+                TimedBiometricPoint(minuteOfDay: 900, value: 82.0, epochSec: baseEp + 900 * 60)
+            ],
+            daytimeHrvSamples: [TimedBiometricPoint(minuteOfDay: 720, value: 58.0, epochSec: baseEp + 720 * 60)],
+            daytimeSpo2Samples: [TimedBiometricPoint(minuteOfDay: 780, value: 99.0, epochSec: baseEp + 780 * 60)],
+            daytimeRespSamples: [] // Intentionally empty -> only Noche available for FR!
+        )
+        store.whoopSensorCacheByDate[iso] = WhoopBleDailySensorCache(
+            dateIso: iso,
+            deviceFamilyRaw: "whoop4",
+            binsByMinute: [
+                180: WhoopBleFiveMinBin(minuteOfDay: 180, epochSec: baseEp + 180 * 60, avgHrBpm: 49.0, minHrBpm: 47.0, maxHrBpm: 52.0, hrSampleCount: 60, rmssdMs: 88.0, rrBeatCount: 55),
+                720: WhoopBleFiveMinBin(minuteOfDay: 720, epochSec: baseEp + 720 * 60, avgHrBpm: 74.0, minHrBpm: 70.0, maxHrBpm: 79.0, hrSampleCount: 60, rmssdMs: 52.0, rrBeatCount: 60)
+            ],
+            lastUpdatedEpoch: baseEp + 60000
+        )
+
+        let hrvNight = store.healthMonitorVitalSeries(for: .hrv, period: .night, dateIso: iso)
+        let hrvDay = store.healthMonitorVitalSeries(for: .hrv, period: .day, dateIso: iso)
+        let spo2Night = store.healthMonitorVitalSeries(for: .oxygenSaturation, period: .night, dateIso: iso)
+        let spo2Day = store.healthMonitorVitalSeries(for: .oxygenSaturation, period: .day, dateIso: iso)
+        let respNight = store.healthMonitorVitalSeries(for: .respiratoryRate, period: .night, dateIso: iso)
+        let respDay = store.healthMonitorVitalSeries(for: .respiratoryRate, period: .day, dateIso: iso)
+
+        XCTAssertEqual(hrvNight.samples.count, 1)
+        XCTAssertEqual(hrvDay.samples.count, 1)
+        XCTAssertEqual(spo2Night.samples.count, 1)
+        XCTAssertEqual(spo2Day.samples.count, 1)
+        XCTAssertEqual(respNight.samples.count, 1)
+        XCTAssertTrue(respDay.samples.isEmpty, "When no daytime FR exists, day series must remain empty so only Noche is shown")
+
+        let hrSummary = store.intradayHeartRateSummary(for: iso)
+        XCTAssertTrue(hrSummary.hasData)
+        XCTAssertEqual(hrSummary.samples.count, 4, "WHOOP (180, 720) + Watch (600, 900) must fuse into 4 sorted 5-min bins")
+        XCTAssertEqual(hrSummary.minBpm, 47)
+        XCTAssertEqual(hrSummary.maxBpm, 178, "True workout peak BPM must be preserved in card Max")
+        XCTAssertEqual(hrSummary.restingHrBpm, 51)
+    }
 }

@@ -2174,6 +2174,31 @@ enum HelioHistoryDayAggregator {
                 snap.daytimeHrvSamples = dayAwakeHrv
             }
 
+            // 6. Awake daytime SpO₂ (Type 37 punctual) & Respiratory Rate strictly outside sleep spans (+30m wake margin matching night slice)
+            let dayAwakeSpo2: [TimedBiometricPoint] = allSpo2.compactMap { s in
+                guard !s.isSleepSample, isoFor(s.timestamp) == iso, (60...100).contains(s.spo2Pct) else { return nil }
+                if isInsideAnySleep(s.timestamp, padSeconds: 1800) { return nil }
+                let mod = minuteOfDayFor(s.timestamp)
+                let hrOfDay = mod / 60
+                if resolvedSleepSpan == nil && (hrOfDay >= 22 || hrOfDay < 8) { return nil }
+                return TimedBiometricPoint(minuteOfDay: mod, value: Double(s.spo2Pct), epochSec: s.timestamp)
+            }
+            if !dayAwakeSpo2.isEmpty {
+                snap.daytimeSpo2Samples = dayAwakeSpo2
+            }
+
+            let dayAwakeResp: [TimedBiometricPoint] = allBreath.compactMap { b in
+                guard isoFor(b.timestamp) == iso, (5...45).contains(b.breathRateRpm) else { return nil }
+                if isInsideAnySleep(b.timestamp, padSeconds: 1800) { return nil }
+                let mod = minuteOfDayFor(b.timestamp)
+                let hrOfDay = mod / 60
+                if resolvedSleepSpan == nil && (hrOfDay >= 22 || hrOfDay < 8) { return nil }
+                return TimedBiometricPoint(minuteOfDay: mod, value: Double(b.breathRateRpm), epochSec: b.timestamp)
+            }
+            if !dayAwakeResp.isEmpty {
+                snap.daytimeRespSamples = dayAwakeResp
+            }
+
             if snap.hasAnyTelemetry || !snap.helioDirectNightHrv5m.isEmpty {
                 result[iso] = snap
             }

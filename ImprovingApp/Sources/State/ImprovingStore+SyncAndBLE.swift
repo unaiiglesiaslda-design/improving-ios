@@ -1579,6 +1579,8 @@ extension ImprovingStore {
         }
 
         let compactDayHrv: [TimedBiometricPoint] = toTimed(snap.intradayHrvSamples)
+        let compactDaySpo2: [TimedBiometricPoint] = toTimed(snap.daytimeSpo2Samples)
+        let compactDayResp: [TimedBiometricPoint] = toTimed(snap.daytimeRespSamples)
 
         return WatchRawDaySnapshot(
             dateIso: iso,
@@ -1628,6 +1630,8 @@ extension ImprovingStore {
             stepBuckets5m: snap.intradayStepBuckets5m,
             activeKcalBuckets5m: snap.intradayActiveKcalBuckets5m,
             daytimeHrvSamples: compactDayHrv,
+            daytimeSpo2Samples: compactDaySpo2,
+            daytimeRespSamples: compactDayResp,
             hrZoneMinutes: Array(dailyZones6.dropFirst()),
             hrZone0Minutes: dailyZones6[0] > 0 ? dailyZones6[0] : nil,
             latestWatchWearEpoch: snap.latestWatchWearEpoch,

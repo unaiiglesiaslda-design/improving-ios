@@ -3441,4 +3441,364 @@ final class ImprovingStore {
         persistState()
     }
 
+    // MARK: - Health Monitor Night/Day Continuous Vital Series & 24h Daytime HR Summary
+
+    /// Returns timestamped nocturnal or daytime readings for VFC, SpO₂, or FR on `dateIso` (defaults to `selectedDateIso`),
+    /// seamlessly unifying WHOOP 4/5 BLE cache, Apple Watch / HealthKit, and Amazfit Helio Strap GDSP without fabrication.
+    func healthMonitorVitalSeries(
+        for kind: HealthMetricKind,
+        period: VitalMonitoringPeriod,
+        dateIso: String? = nil
+    ) -> HealthMonitorVitalSeriesSnapshot {
+        let iso = dateIso ?? selectedDateIso
+        let summary = realHistory[iso]
+        let raw = watchRawByDate[iso]
+        let whoopDay = whoopSensorCacheByDate[iso]
+        let sess = summary?.sleepSession ?? raw?.sleepSession
+        let whoopLabel = (whoopDay?.deviceFamilyRaw == "whoop5") ? "WHOOP 5.0" : "WHOOP 4.0"
+        let watchOrHelioLabel = (raw?.primaryWearableSourceLabel ?? "Apple Watch").replacingOccurrences(of: " BLE", with: "")
+
+        func isOutsideSleep(epochSec: Int64?, minuteOfDay: Int) -> Bool {
+            if let s = sess?.startEpochSec, let e = sess?.endEpochSec, e > s {
+                if let ep = epochSec, ep > 0 {
+                    return ep < (s - 600) || ep > (e + 600)
+                }
+            }
+            return minuteOfDay >= 450 && minuteOfDay < 1380
+        }
+
+        func sortChrono(_ pts: [TimedBiometricPoint]) -> [TimedBiometricPoint] {
+            pts.sorted {
+                let a = $0.epochSec ?? Int64($0.minuteOfDay * 60)
+                let b = $1.epochSec ?? Int64($1.minuteOfDay * 60)
+                if a != b { return a < b }
+                return $0.minuteOfDay < $1.minuteOfDay
+            }
+        }
+
+        func makeSnap(
+            samples: [TimedBiometricPoint],
+            source: String,
+            emptyHint: String,
+            isFiveMinGrid: Bool = false
+        ) -> HealthMonitorVitalSeriesSnapshot {
+            let clean = source.replacingOccurrences(of: " BLE", with: "")
+            let up = clean.uppercased()
+            let isW = up.contains("WHOOP")
+            let isH = up.contains("HELIO") || up.contains("AMAZFIT")
+            let density: String = (isFiveMinGrid && samples.count >= 4)
+                ? "\(samples.count) lecturas · cada 5 min"
+                : "\(samples.count) \(samples.count == 1 ? "lectura" : "lecturas")"
+            return HealthMonitorVitalSeriesSnapshot(
+                period: period,
+                samples: samples,
+                sourceLabel: clean,
+                isWhoop: isW,
+                isHelio: isH,
+                densityLabel: density,
+                emptyHint: emptyHint
+            )
+        }
+
+        switch kind {
+        case .hrv:
+            if period == .night {
+                let pts: [TimedBiometricPoint] = {
+                    if let sPts = sess?.sleepHrvSamples, !sPts.isEmpty { return sortChrono(sPts) }
+                    if let hPts = raw?.helioDirectNightHrv5m, !hPts.isEmpty { return sortChrono(hPts) }
+                    return []
+                }()
+                let src = sess?.sleepHrvSourceLabel ?? summary?.hrvSourceDeviceLabel ?? watchOrHelioLabel
+                let isW = src.uppercased().contains("WHOOP")
+                return makeSnap(
+                    samples: pts,
+                    source: src,
+                    emptyHint: "No hay mediciones nocturnas de VFC registradas en esta fecha.",
+                    isFiveMinGrid: isW
+                )
+            } else {
+                let whoopPts: [TimedBiometricPoint] = (whoopDay?.sortedBins ?? [])
+                    .compactMap { bin -> TimedBiometricPoint? in
+                        guard let rmssd = bin.rmssdMs,
+                              (6.0...260.0).contains(rmssd),
+                              (bin.offWristSec ?? 0) < 120,
+                              isOutsideSleep(epochSec: bin.epochSec, minuteOfDay: bin.minuteOfDay) else {
+                            return nil
+                        }
+                        return TimedBiometricPoint(
+                            minuteOfDay: bin.minuteOfDay,
+                            value: (rmssd * 10.0).rounded() / 10.0,
+                            epochSec: bin.epochSec
+                        )
+                    }
+
+                let watchPts: [TimedBiometricPoint] = sortChrono(
+                    (raw?.daytimeHrvSamples ?? []).filter {
+                        (6.0...260.0).contains($0.value) && isOutsideSleep(epochSec: $0.epochSec, minuteOfDay: $0.minuteOfDay)
+                    }
+                )
+
+                let pickWhoop: Bool = {
+                    switch dualSensorFusionMode {
+                    case .whoopPrimary:
+                        return !whoopPts.isEmpty
+                    case .appleWatchPrimary:
+                        return watchPts.isEmpty && !whoopPts.isEmpty
+                    case .autoBestOfBoth:
+                        return whoopPts.count >= 4 || (watchPts.isEmpty && !whoopPts.isEmpty)
+                    }
+                }()
+
+                let chosenPts = pickWhoop ? whoopPts : watchPts
+                let chosenSrc = pickWhoop ? whoopLabel : watchOrHelioLabel
+                return makeSnap(
+                    samples: chosenPts,
+                    source: chosenSrc,
+                    emptyHint: "No hay mediciones diurnas de VFC en esta fecha. WHOOP registra VFC continua durante el día y Apple Watch/Helio añaden lecturas en reposo.",
+                    isFiveMinGrid: pickWhoop
+                )
+            }
+
+        case .oxygenSaturation:
+            if period == .night {
+                let pts = sortChrono(sess?.sleepSpo2Samples ?? [])
+                let src = sess?.sleepSpo2SourceLabel ?? sess?.sourceName ?? watchOrHelioLabel
+                return makeSnap(
+                    samples: pts,
+                    source: src,
+                    emptyHint: "No hay mediciones nocturnas de SpO₂ en esta fecha."
+                )
+            } else {
+                let pts = sortChrono(
+                    (raw?.daytimeSpo2Samples ?? []).filter { (60.0...100.0).contains($0.value) }
+                )
+                return makeSnap(
+                    samples: pts,
+                    source: watchOrHelioLabel,
+                    emptyHint: "No hay mediciones diurnas de SpO₂ en esta fecha. Apple Watch registra lecturas en segundo plano y Helio Strap las guarda al hacer una medición puntual."
+                )
+            }
+
+        case .respiratoryRate:
+            if period == .night {
+                let pts = sortChrono(sess?.sleepRespSamples ?? [])
+                let src = sess?.sleepRespSourceLabel ?? sess?.sourceName ?? watchOrHelioLabel
+                return makeSnap(
+                    samples: pts,
+                    source: src,
+                    emptyHint: "No hay mediciones nocturnas de frecuencia respiratoria en esta fecha."
+                )
+            } else {
+                let watchPts = sortChrono(
+                    (raw?.daytimeRespSamples ?? []).filter { (5.0...45.0).contains($0.value) }
+                )
+                let whoopPts: [TimedBiometricPoint] = (whoopDay?.sortedBins ?? [])
+                    .compactMap { bin -> TimedBiometricPoint? in
+                        guard let rr = bin.rsaRespRpm,
+                              (5.0...45.0).contains(rr),
+                              (bin.offWristSec ?? 0) < 120,
+                              isOutsideSleep(epochSec: bin.epochSec, minuteOfDay: bin.minuteOfDay) else {
+                            return nil
+                        }
+                        return TimedBiometricPoint(
+                            minuteOfDay: bin.minuteOfDay,
+                            value: (rr * 10.0).rounded() / 10.0,
+                            epochSec: bin.epochSec
+                        )
+                    }
+
+                let pickWhoop: Bool = {
+                    switch dualSensorFusionMode {
+                    case .whoopPrimary:
+                        return !whoopPts.isEmpty
+                    case .appleWatchPrimary:
+                        return watchPts.isEmpty && !whoopPts.isEmpty
+                    case .autoBestOfBoth:
+                        return watchPts.isEmpty && !whoopPts.isEmpty
+                    }
+                }()
+                let chosenPts = pickWhoop ? whoopPts : watchPts
+                let chosenSrc = pickWhoop ? whoopLabel : watchOrHelioLabel
+                return makeSnap(
+                    samples: chosenPts,
+                    source: chosenSrc,
+                    emptyHint: "No hay mediciones diurnas de frecuencia respiratoria en esta fecha. La mayoría de sensores la registran principalmente durante el sueño.",
+                    isFiveMinGrid: pickWhoop
+                )
+            }
+
+        default:
+            return makeSnap(samples: [], source: watchOrHelioLabel, emptyHint: "Sin mediciones detalladas en esta fecha.")
+        }
+    }
+
+    /// Fuses 5-minute intraday HR across WHOOP BLE cache, Apple Watch/HealthKit, and Amazfit Helio Strap for the
+    /// compact Zepp-style daytime HR Home card, preserving true workout/bin extremes and live BLE readings on Today.
+    func intradayHeartRateSummary(for dateIso: String? = nil) -> IntradayHeartRateDaySummary {
+        let iso = dateIso ?? selectedDateIso
+        let summary = realHistory[iso]
+        let raw = watchRawByDate[iso]
+        let whoopDay = whoopSensorCacheByDate[iso]
+        let todayIso = isoFormatter.string(from: Date())
+        let isToday = (iso == todayIso)
+
+        let workoutSpans: [ClosedRange<Int64>] = (summary?.workouts ?? raw?.workouts ?? []).compactMap { wk in
+            guard let s = wk.startEpochSec else { return nil }
+            let dur = Int64(max(wk.totalDurationSec ?? (wk.durationMin * 60), 60))
+            return s...(s + dur)
+        }
+
+        var whoopByMod: [Int: TimedBiometricPoint] = [:]
+        var exactMinCandidates: [Double] = []
+        var exactMaxCandidates: [Double] = []
+
+        if let bins = whoopDay?.binsByMinute {
+            for (mod, bin) in bins where bin.hrSampleCount > 0 && (28.0...235.0).contains(bin.avgHrBpm) && (bin.offWristSec ?? 0) < 150 {
+                let bucket = min(max((mod / 5) * 5, 0), 1435)
+                let inWk = workoutSpans.contains { $0.contains(bin.epochSec) }
+                whoopByMod[bucket] = TimedBiometricPoint(
+                    minuteOfDay: bucket,
+                    value: (bin.avgHrBpm * 10.0).rounded() / 10.0,
+                    epochSec: bin.epochSec,
+                    isWorkout: inWk
+                )
+                if (28.0...235.0).contains(bin.minHrBpm) { exactMinCandidates.append(bin.minHrBpm) }
+                if (28.0...235.0).contains(bin.maxHrBpm) { exactMaxCandidates.append(bin.maxHrBpm) }
+            }
+        }
+
+        var watchByMod: [Int: TimedBiometricPoint] = [:]
+        for pt in (raw?.intradayHr5m ?? []) where (28.0...235.0).contains(pt.value) {
+            let bucket = min(max((pt.minuteOfDay / 5) * 5, 0), 1435)
+            let inWk = (pt.isWorkout ?? false) || (pt.epochSec.map { ep in workoutSpans.contains { $0.contains(ep) } } ?? false)
+            watchByMod[bucket] = TimedBiometricPoint(
+                minuteOfDay: bucket,
+                value: (pt.value * 10.0).rounded() / 10.0,
+                epochSec: pt.epochSec,
+                isWorkout: inWk
+            )
+            exactMinCandidates.append(pt.value)
+            exactMaxCandidates.append(pt.value)
+        }
+
+        // Also include true workout peak/min BPM so high-intensity peaks aren't clipped by 5-min bin averaging
+        for wk in (summary?.workouts ?? raw?.workouts ?? []) {
+            if let mx = wk.maxHrBpm, (50...235).contains(mx) { exactMaxCandidates.append(Double(mx)) }
+            if let mn = wk.minHrBpm, (28...200).contains(mn) { exactMinCandidates.append(Double(mn)) }
+        }
+
+        var mergedByMod: [Int: TimedBiometricPoint] = [:]
+        var usedWhoop = false
+        var usedWatch = false
+
+        let preferWhoop: Bool = {
+            switch dualSensorFusionMode {
+            case .whoopPrimary: return !whoopByMod.isEmpty
+            case .appleWatchPrimary: return false
+            case .autoBestOfBoth: return whoopByMod.count >= watchByMod.count && !whoopByMod.isEmpty
+            }
+        }()
+
+        let allMods = Set(whoopByMod.keys).union(watchByMod.keys).sorted()
+        for mod in allMods {
+            if preferWhoop {
+                if let wp = whoopByMod[mod] {
+                    mergedByMod[mod] = wp
+                    usedWhoop = true
+                } else if let hp = watchByMod[mod] {
+                    mergedByMod[mod] = hp
+                    usedWatch = true
+                }
+            } else {
+                if let hp = watchByMod[mod] {
+                    mergedByMod[mod] = hp
+                    usedWatch = true
+                } else if let wp = whoopByMod[mod] {
+                    mergedByMod[mod] = wp
+                    usedWhoop = true
+                }
+            }
+        }
+
+        let samples = allMods.compactMap { mergedByMod[$0] }
+        let liveBandHr: Int? = isToday ? activeLiveBandHrBpm.flatMap { (28...235).contains($0) ? $0 : nil } : nil
+        if let lh = liveBandHr {
+            exactMinCandidates.append(Double(lh))
+            exactMaxCandidates.append(Double(lh))
+        }
+
+        let latestBpm: Int? = liveBandHr
+            ?? samples.last.map { Int($0.value.rounded()) }
+            ?? summary?.liveHrBpm.flatMap { (28...235).contains($0) ? $0 : nil }
+            ?? raw?.liveHrBpm.flatMap { (28...235).contains($0) ? $0 : nil }
+        let isLive = (liveBandHr != nil)
+        let latestTimeLabel: String? = {
+            if isLive { return "En directo" }
+            if let last = samples.last {
+                return String(format: "%02d:%02d", (last.minuteOfDay / 60) % 24, last.minuteOfDay % 60)
+            }
+            return nil
+        }()
+
+        let avgBpm: Int? = samples.isEmpty
+            ? nil
+            : Int((samples.map(\.value).reduce(0.0, +) / Double(samples.count)).rounded())
+        let minBpm: Int? = exactMinCandidates.min().map { Int($0.rounded()) }
+        let maxBpm: Int? = exactMaxCandidates.max().map { Int($0.rounded()) }
+        let restingHrBpm: Int? = (summary?.restingHrBpm ?? raw?.restingHrBpm)
+            .flatMap { (28.0...130.0).contains($0) ? Int($0.rounded()) : nil }
+
+        let whoopLbl = (whoopDay?.deviceFamilyRaw == "whoop5") ? "WHOOP 5.0" : "WHOOP 4.0"
+        let watchLbl = (raw?.primaryWearableSourceLabel ?? "Apple Watch").replacingOccurrences(of: " BLE", with: "")
+        let sourceLabel: String? = {
+            if usedWhoop && usedWatch { return "\(whoopLbl) + \(watchLbl == "Amazfit Helio Strap" ? "Helio" : "Watch")" }
+            if usedWhoop { return whoopLbl }
+            if usedWatch { return watchLbl }
+            if isLive { return whoopConnected ? whoopLbl : (helioConnected ? "Helio Strap" : nil) }
+            return nil
+        }()
+
+        return IntradayHeartRateDaySummary(
+            samples: samples,
+            latestBpm: latestBpm,
+            latestTimeLabel: latestTimeLabel,
+            isLive: isLive,
+            minBpm: minBpm,
+            maxBpm: maxBpm,
+            avgBpm: avgBpm,
+            restingHrBpm: restingHrBpm,
+            sourceLabel: sourceLabel
+        )
+    }
+
+}
+
+enum VitalMonitoringPeriod: String, CaseIterable, Identifiable, Hashable {
+    case night = "Noche"
+    case day = "Día"
+    var id: String { rawValue }
+}
+
+struct HealthMonitorVitalSeriesSnapshot: Equatable {
+    let period: VitalMonitoringPeriod
+    let samples: [TimedBiometricPoint]
+    let sourceLabel: String
+    let isWhoop: Bool
+    let isHelio: Bool
+    let densityLabel: String
+    let emptyHint: String
+}
+
+struct IntradayHeartRateDaySummary: Equatable {
+    let samples: [TimedBiometricPoint]
+    let latestBpm: Int?
+    let latestTimeLabel: String?
+    let isLive: Bool
+    let minBpm: Int?
+    let maxBpm: Int?
+    let avgBpm: Int?
+    let restingHrBpm: Int?
+    let sourceLabel: String?
+
+    var hasData: Bool { !samples.isEmpty || latestBpm != nil }
 }

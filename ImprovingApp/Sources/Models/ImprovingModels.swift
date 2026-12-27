@@ -76,6 +76,7 @@ enum HomeSectionKind: String, CaseIterable, Codable, Identifiable, Hashable {
     case heroRings = "Anillos principales"
     case stressEnergy = "Estrés y Energía"
     case mentalPhysicalStress = "Estrés Mental y Físico"
+    case heartRate = "Frecuencia cardíaca"
     case healthMonitor = "Monitor de salud"
     case cardioLoad = "Carga cardíaca"
     case nutrition = "Nutrición"
@@ -91,6 +92,7 @@ enum HomeSectionKind: String, CaseIterable, Codable, Identifiable, Hashable {
         case .heroRings: return "circle.circle.fill"
         case .stressEnergy: return "bolt.heart.fill"
         case .mentalPhysicalStress: return "brain.head.profile"
+        case .heartRate: return "heart.fill"
         case .healthMonitor: return "waveform.path.ecg"
         case .cardioLoad: return "figure.run"
         case .nutrition: return "fork.knife"
@@ -106,6 +108,7 @@ enum HomeSectionKind: String, CaseIterable, Codable, Identifiable, Hashable {
         case .heroRings: return "Esfuerzo, Recuperación, Sueño y Coaching IA"
         case .stressEnergy: return "Dial de estrés intradía y Batería Corporal"
         case .mentalPhysicalStress: return "Separa estrés mental en reposo de carga física por movimiento"
+        case .heartRate: return "Gráfico diurno compacto de pulso, actual, mínimo y máximo"
         case .healthMonitor: return "FR, FCR, VFC, SpO₂, Temperatura y Sueño"
         case .cardioLoad: return "Carga cardiovascular EWMA de los últimos días"
         case .nutrition: return "Alimentos de hoy, puntuación y macros"
@@ -171,6 +174,14 @@ struct HomeLayoutPreferences: Codable, Equatable, Hashable {
             case .mentalPhysicalStress:
                 if let idx = result.firstIndex(of: .stressEnergy) {
                     result.insert(kind, at: idx + 1)
+                } else {
+                    result.append(kind)
+                }
+            case .heartRate:
+                if let idx = result.firstIndex(of: .mentalPhysicalStress) ?? result.firstIndex(of: .stressEnergy) {
+                    result.insert(kind, at: idx + 1)
+                } else if let idx = result.firstIndex(of: .healthMonitor) {
+                    result.insert(kind, at: idx)
                 } else {
                     result.append(kind)
                 }

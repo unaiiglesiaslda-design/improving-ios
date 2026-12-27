@@ -658,18 +658,19 @@ struct HealthMetricDetailScreen: View {
                     .background(BevelColors.sheetHeaderBg)
 
                     VStack(alignment: .leading, spacing: 18) {
-                        // Collapsible Continuous Overnight HRV Curve (WHOOP / Watch / Helio + touch-interactive chart)
-                        if kind == .hrv,
-                           let sess = store.currentDaySummary?.sleepSession,
-                           !sess.sleepHrvSamples.isEmpty {
-                            OvernightContinuousHrvCard(store: store, session: sess)
-                        }
-
-                        // Collapsible Overnight SpO₂ Readings Card (Helio Strap / Apple Watch + touch-interactive chart)
-                        if kind == .oxygenSaturation,
-                           let sess = store.currentDaySummary?.sleepSession,
-                           !sess.sleepSpo2Samples.isEmpty {
-                            OvernightContinuousSpo2Card(store: store, session: sess)
+                        // Unified Collapsible Continuous Readings Card with Night / Day Switcher for VFC, SpO₂ & FR
+                        if kind == .hrv || kind == .oxygenSaturation || kind == .respiratoryRate {
+                            let nightSeries = store.healthMonitorVitalSeries(for: kind, period: .night)
+                            let daySeries = store.healthMonitorVitalSeries(for: kind, period: .day)
+                            if !nightSeries.samples.isEmpty || !daySeries.samples.isEmpty {
+                                HealthMonitorContinuousReadingsCard(
+                                    store: store,
+                                    kind: kind,
+                                    nightSeries: nightSeries,
+                                    daySeries: daySeries,
+                                    session: store.currentDaySummary?.sleepSession ?? store.watchRawByDate[store.selectedDateIso]?.sleepSession
+                                )
+                            }
                         }
 
                         // Estabilidad de VFC (CV% 7d), Detector de Falso Verde y Ventana de Pico
@@ -860,47 +861,160 @@ struct HealthMetricDetailScreen: View {
     }
 }
 
-/// Collapsible, touch-interactive overnight continuous HRV card inside `HealthMetricDetailScreen` (VFC).
-private struct OvernightContinuousHrvCard: View {
+/// Unified collapsible, touch-interactive Night / Day measurements card inside `HealthMetricDetailScreen`
+/// for VFC (HRV), Oxígeno en sangre (SpO₂), and Frecuencia respiratoria (FR).
+private struct HealthMonitorContinuousReadingsCard: View {
     var store: ImprovingStore
-    let session: SleepSessionDetail
+    let kind: HealthMetricKind
+    let nightSeries: HealthMonitorVitalSeriesSnapshot
+    let daySeries: HealthMonitorVitalSeriesSnapshot
+    let session: SleepSessionDetail?
 
     @State private var isExpanded: Bool = false
+    @State private var userPickedPeriod: VitalMonitoringPeriod? = nil
+
+    private var availablePeriods: [VitalMonitoringPeriod] {
+        var list: [VitalMonitoringPeriod] = []
+        if !daySeries.samples.isEmpty { list.append(.day) }
+        if !nightSeries.samples.isEmpty { list.append(.night) }
+        return list
+    }
+
+    private var defaultPeriod: VitalMonitoringPeriod {
+        !daySeries.samples.isEmpty ? .day : .night
+    }
+
+    private var selectedPeriod: VitalMonitoringPeriod {
+        if let picked = userPickedPeriod, availablePeriods.contains(picked) {
+            return picked
+        }
+        return defaultPeriod
+    }
+
+    private var accentColor: Color {
+        switch kind {
+        case .hrv: return Color(hex: 0x5CE1E6)
+        case .oxygenSaturation: return Color(hex: 0x26B4F6)
+        case .respiratoryRate: return Color(hex: 0xA884FF)
+        default: return BevelColors.skyBlue
+        }
+    }
+
+    private var iconName: String {
+        switch kind {
+        case .hrv: return "waveform.path.ecg"
+        case .oxygenSaturation: return "drop.fill"
+        case .respiratoryRate: return "lungs.fill"
+        default: return "waveform.path.ecg"
+        }
+    }
+
+    private var chartTab: OvernightVitalTab {
+        switch kind {
+        case .hrv: return .vfc
+        case .oxygenSaturation: return .spo2
+        case .respiratoryRate: return .fr
+        default: return .vfc
+        }
+    }
+
+    private var cardTitle: String {
+        switch kind {
+        case .hrv: return "Mediciones de VFC"
+        case .oxygenSaturation: return "Mediciones de SpO₂"
+        case .respiratoryRate: return "Mediciones de FR"
+        default: return "Mediciones continuas"
+        }
+    }
+
+    private var unitSuffix: String {
+        switch kind {
+        case .hrv: return "ms"
+        case .oxygenSaturation: return "%"
+        case .respiratoryRate: return "rpm"
+        default: return kind.unit
+        }
+    }
+
+    private var activeSeries: HealthMonitorVitalSeriesSnapshot {
+        selectedPeriod == .night ? nightSeries : daySeries
+    }
+
+    private func formatSummaryValue(_ v: Double, compact: Bool = false) -> String {
+        switch kind {
+        case .oxygenSaturation:
+            return compact
+                ? String(format: "%.0f%%", locale: Locale(identifier: "es_ES"), v)
+                : String(format: "%.1f%%", locale: Locale(identifier: "es_ES"), v)
+        case .hrv:
+            return compact
+                ? String(format: "%.0f ms", locale: Locale(identifier: "es_ES"), v)
+                : String(format: "%.1f ms", locale: Locale(identifier: "es_ES"), v)
+        case .respiratoryRate:
+            return String(format: "%.1f rpm", locale: Locale(identifier: "es_ES"), v)
+        default:
+            return String(format: "%.1f %@", locale: Locale(identifier: "es_ES"), v, unitSuffix)
+        }
+    }
+
+    private func headerSubtitle(for active: HealthMonitorVitalSeriesSnapshot) -> String {
+        let nightCount = nightSeries.samples.count
+        let dayCount = daySeries.samples.count
+        if nightCount > 0 && dayCount > 0 {
+            return "Día (\(dayCount)) · Noche (\(nightCount))"
+        }
+        let pts = active.samples
+        guard !pts.isEmpty else { return "Noche y día" }
+        let sorted = pts.map(\.value).sorted()
+        let minV = sorted.first ?? 0
+        let maxV = sorted.last ?? 0
+        let centerV = kind == .hrv
+            ? sorted[sorted.count / 2]
+            : (sorted.reduce(0, +) / Double(sorted.count))
+        let centerLbl = kind == .hrv ? "Mediana" : "Media"
+        let periodTag = active.period == .night ? "Noche" : "Día"
+        let rangeStr: String = kind == .respiratoryRate
+            ? String(format: "%.1f–%.1f %@", locale: Locale(identifier: "es_ES"), minV, maxV, unitSuffix)
+            : String(format: "%.0f–%.0f%@", locale: Locale(identifier: "es_ES"), minV, maxV, kind == .oxygenSaturation ? "%" : " \(unitSuffix)")
+        return "\(periodTag) · \(centerLbl) \(formatSummaryValue(centerV)) · \(rangeStr)"
+    }
 
     var body: some View {
-        let pts = session.sleepHrvSamples
-        let vals = pts.map(\.value).sorted()
-        let minV = vals.first ?? 0
-        let maxV = vals.last ?? 0
-        let medV = vals[vals.count / 2]
-        let srcRaw = session.sleepHrvSourceLabel ?? store.currentDaySummary?.hrvSourceDeviceLabel ?? "Apple Watch"
-        let srcClean = srcRaw.replacingOccurrences(of: " BLE", with: "")
-        let isWhoop = srcClean.uppercased().contains("WHOOP")
-        let isHelio = srcClean.uppercased().contains("HELIO") || srcClean.uppercased().contains("AMAZFIT")
-        let badgeColor: Color = isWhoop ? BevelColors.emeraldEnd : BevelColors.skyBlue
-        let badgeIcon: String = (isWhoop || isHelio) ? "waveform.path.ecg" : "applewatch"
-        let densityLabel = isWhoop ? "\(pts.count) lecturas · cada 5 min" : "\(pts.count) lecturas"
+        let active = activeSeries
+        let pts = active.samples
+        let sortedVals = pts.map(\.value).sorted()
+        let minV = sortedVals.first ?? 0
+        let maxV = sortedVals.last ?? 0
+        let avgV = sortedVals.isEmpty ? 0 : (sortedVals.reduce(0, +) / Double(sortedVals.count))
+        let medV = sortedVals.isEmpty ? 0 : sortedVals[sortedVals.count / 2]
+        let centerVal = (kind == .hrv) ? medV : avgV
+        let badgeColor: Color = active.isWhoop ? BevelColors.emeraldEnd : BevelColors.skyBlue
+        let badgeIcon: String = (active.isWhoop || active.isHelio) ? "waveform.path.ecg" : "applewatch"
 
         BevelCard(cornerRadius: 20) {
             VStack(alignment: .leading, spacing: isExpanded ? 12 : 0) {
                 Button {
                     AppHaptics.selection()
                     withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                        if !isExpanded {
+                            // Always default to Daytime when available, else Nighttime, on each expand
+                            userPickedPeriod = nil
+                        }
                         isExpanded.toggle()
                     }
                 } label: {
                     HStack(alignment: .center, spacing: 9) {
-                        Image(systemName: "waveform.path.ecg")
+                        Image(systemName: iconName)
                             .font(.system(size: 14, weight: .bold))
-                            .foregroundColor(Color(hex: 0x5CE1E6))
+                            .foregroundColor(accentColor)
                             .frame(width: 30, height: 30)
-                            .background(Circle().fill(Color(hex: 0x5CE1E6).opacity(0.16)))
+                            .background(Circle().fill(accentColor.opacity(0.16)))
 
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("VFC continua durante el sueño")
+                            Text(cardTitle)
                                 .font(ImprovingFont.cardTitle(15))
                                 .foregroundColor(BevelColors.textPrimary)
-                            Text(String(format: "Mediana %.1f ms · %.0f–%.0f ms · %@", locale: Locale(identifier: "es_ES"), medV, minV, maxV, densityLabel))
+                            Text(headerSubtitle(for: active))
                                 .font(ImprovingFont.caption(11))
                                 .monospacedDigit()
                                 .foregroundColor(BevelColors.textSecondary)
@@ -909,17 +1023,19 @@ private struct OvernightContinuousHrvCard: View {
 
                         Spacer(minLength: 4)
 
-                        HStack(spacing: 4) {
-                            Image(systemName: badgeIcon)
-                                .font(.system(size: 9.5, weight: .bold))
-                            Text(srcClean)
-                                .font(ImprovingFont.microLabel(9.5))
-                                .lineLimit(1)
+                        if !active.samples.isEmpty {
+                            HStack(spacing: 4) {
+                                Image(systemName: badgeIcon)
+                                    .font(.system(size: 9.5, weight: .bold))
+                                Text(active.isHelio ? "Helio Strap" : active.sourceLabel)
+                                    .font(ImprovingFont.microLabel(9.5))
+                                    .lineLimit(1)
+                            }
+                            .foregroundColor(badgeColor)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(active.isWhoop ? BevelColors.greenSoftBg : BevelColors.cardSubtle))
                         }
-                        .foregroundColor(badgeColor)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(isWhoop ? BevelColors.greenSoftBg : BevelColors.cardSubtle))
 
                         Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                             .font(.system(size: 12, weight: .semibold))
@@ -932,7 +1048,67 @@ private struct OvernightContinuousHrvCard: View {
                 if isExpanded {
                     Divider().background(BevelColors.divider)
 
-                    if let lockStatus = store.morningLockDisplayStatus {
+                    // Show ONLY periods that actually have recorded measurements (defaulting to Día if available, else Noche)
+                    if availablePeriods.count > 1 {
+                        HStack(spacing: 4) {
+                            ForEach(availablePeriods) { period in
+                                let isSelected = (selectedPeriod == period)
+                                let count = (period == .night ? nightSeries.samples.count : daySeries.samples.count)
+                                Button {
+                                    guard selectedPeriod != period else { return }
+                                    AppHaptics.selection()
+                                    withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                                        userPickedPeriod = period
+                                    }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: period == .night ? "moon.fill" : "sun.max.fill")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                        Text(period.rawValue)
+                                            .font(ImprovingFont.caption(12))
+                                            .fontWeight(isSelected ? .bold : .medium)
+                                        Text("(\(count))")
+                                            .font(ImprovingFont.microLabel(10))
+                                            .monospacedDigit()
+                                            .opacity(isSelected ? 0.92 : 0.65)
+                                    }
+                                    .foregroundColor(isSelected ? BevelColors.textPrimary : BevelColors.textSecondary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        Capsule().fill(isSelected ? accentColor.opacity(0.22) : Color.clear)
+                                    )
+                                    .overlay(
+                                        Capsule().strokeBorder(isSelected ? accentColor.opacity(0.55) : Color.clear, lineWidth: 0.9)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(3)
+                        .background(Capsule().fill(BevelColors.cardSubtle))
+                    } else if let onlyPeriod = availablePeriods.first {
+                        let count = (onlyPeriod == .night ? nightSeries.samples.count : daySeries.samples.count)
+                        HStack(spacing: 5) {
+                            Image(systemName: onlyPeriod == .night ? "moon.fill" : "sun.max.fill")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundColor(accentColor)
+                            Text(onlyPeriod.rawValue)
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.bold)
+                                .foregroundColor(BevelColors.textPrimary)
+                            Text("(\(count))")
+                                .font(ImprovingFont.microLabel(10))
+                                .monospacedDigit()
+                                .foregroundColor(BevelColors.textSecondary)
+                        }
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5.5)
+                        .background(Capsule().fill(accentColor.opacity(0.16)))
+                        .overlay(Capsule().strokeBorder(accentColor.opacity(0.42), lineWidth: 0.8))
+                    }
+
+                    if kind == .hrv, selectedPeriod == .night, let lockStatus = store.morningLockDisplayStatus {
                         HStack(spacing: 5) {
                             Image(systemName: lockStatus.isFinal ? "lock.fill" : "clock.arrow.circlepath")
                                 .font(.system(size: 9.5, weight: .bold))
@@ -943,44 +1119,87 @@ private struct OvernightContinuousHrvCard: View {
                         }
                     }
 
-                    let swsSpans: [ClosedRange<Int64>] = store.hrvCalculationMethod == .whoop
-                        ? session.stages.filter { $0.stage == .deep && $0.endEpochSec > $0.startEpochSec }.map { $0.startEpochSec...$0.endEpochSec }
-                        : []
-                    let refHrvVal: Double? = store.dataAvailability.hasHrvData ? store.hrvMs : nil
+                    let swsSpans: [ClosedRange<Int64>] = {
+                        guard kind == .hrv, selectedPeriod == .night, store.hrvCalculationMethod == .whoop, let sess = session else {
+                            return []
+                        }
+                        return sess.stages
+                            .filter { $0.stage == .deep && $0.endEpochSec > $0.startEpochSec }
+                            .map { $0.startEpochSec...$0.endEpochSec }
+                    }()
+
+                    let refLineVal: Double? = {
+                        guard !pts.isEmpty else { return nil }
+                        if kind == .hrv && selectedPeriod == .night && store.dataAvailability.hasHrvData {
+                            return store.hrvMs
+                        }
+                        return centerVal
+                    }()
+
+                    let refLineLbl: String? = {
+                        guard let rv = refLineVal else { return nil }
+                        if kind == .hrv && selectedPeriod == .night && store.dataAvailability.hasHrvData {
+                            return String(format: "VFC %@ (%.1f ms)", locale: Locale(identifier: "es_ES"), store.hrvCalculationMethod.displayName, rv)
+                        }
+                        let prefix = (kind == .hrv)
+                            ? (selectedPeriod == .night ? "Mediana" : "Mediana día")
+                            : (selectedPeriod == .night ? "Media noche" : "Media día")
+                        return "\(prefix) \(formatSummaryValue(rv))"
+                    }()
+
                     OvernightVitalChart(
-                        tab: .vfc,
+                        tab: chartTab,
                         samples: pts,
-                        referenceLineValue: refHrvVal,
-                        referenceLineLabel: refHrvVal.map { String(format: "VFC %@ (%.1f ms)", locale: Locale(identifier: "es_ES"), store.hrvCalculationMethod.displayName, $0) },
+                        primaryLegendLabel: active.isHelio ? "Amazfit Helio Strap" : active.sourceLabel,
+                        referenceLineValue: refLineVal,
+                        referenceLineLabel: refLineLbl,
                         highlightSpans: swsSpans,
-                        highlightLegendLabel: swsSpans.isEmpty ? nil : "SWS (Profundo)"
+                        highlightLegendLabel: swsSpans.isEmpty ? nil : "SWS (Profundo)",
+                        isDaytimeMode: selectedPeriod == .day,
+                        emptyMessageOverride: active.emptyHint
                     )
 
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("MÍNIMA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
-                            Text(String(format: "%.0f ms", locale: Locale(identifier: "es_ES"), minV))
-                                .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
-                                .foregroundColor(BevelColors.textPrimary)
+                    if !pts.isEmpty {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("MÍNIMA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
+                                Text(formatSummaryValue(minV, compact: true))
+                                    .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
+                                    .foregroundColor((kind == .oxygenSaturation && minV < 92) ? BevelColors.coralHigh : BevelColors.textPrimary)
+                            }
+                            Spacer()
+                            VStack(alignment: .center, spacing: 1) {
+                                let centerTitle: String = {
+                                    if kind == .hrv { return selectedPeriod == .night ? "MEDIANA NOCHE" : "MEDIANA DÍA" }
+                                    return selectedPeriod == .night ? "MEDIA NOCHE" : "MEDIA DÍA"
+                                }()
+                                Text(centerTitle).font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
+                                Text(formatSummaryValue(centerVal))
+                                    .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
+                                    .foregroundColor(kind == .hrv ? BevelColors.emeraldEnd : accentColor)
+                            }
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 1) {
+                                Text("MÁXIMA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
+                                Text(formatSummaryValue(maxV, compact: true))
+                                    .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
+                                    .foregroundColor(BevelColors.textPrimary)
+                            }
                         }
-                        Spacer()
-                        VStack(alignment: .center, spacing: 1) {
-                            Text("MEDIANA CURVA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
-                            Text(String(format: "%.1f ms", locale: Locale(identifier: "es_ES"), medV))
-                                .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
-                                .foregroundColor(BevelColors.emeraldEnd)
-                        }
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: 1) {
-                            Text("MÁXIMA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
-                            Text(String(format: "%.0f ms", locale: Locale(identifier: "es_ES"), maxV))
-                                .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
-                                .foregroundColor(BevelColors.textPrimary)
+                        .padding(.top, 2)
+
+                        HStack(spacing: 5) {
+                            Text(active.densityLabel)
+                                .font(ImprovingFont.microLabel(9.5))
+                                .foregroundColor(BevelColors.textMuted)
+                            Spacer()
+                            Text(active.isHelio ? "Amazfit Helio Strap" : active.sourceLabel)
+                                .font(ImprovingFont.microLabel(9.5))
+                                .foregroundColor(BevelColors.textMuted)
                         }
                     }
-                    .padding(.top, 2)
 
-                    if isHelio && pts.count <= 4 {
+                    if kind == .hrv && selectedPeriod == .night && active.isHelio && pts.count <= 4 && !pts.isEmpty {
                         HStack(alignment: .top, spacing: 7) {
                             Image(systemName: "info.circle.fill")
                                 .font(.system(size: 11.5))
@@ -998,113 +1217,8 @@ private struct OvernightContinuousHrvCard: View {
             }
             .padding(14)
         }
-    }
-}
-
-/// Collapsible, touch-interactive overnight SpO₂ measurements card inside `HealthMetricDetailScreen` (Oxígeno en sangre).
-private struct OvernightContinuousSpo2Card: View {
-    var store: ImprovingStore
-    let session: SleepSessionDetail
-
-    @State private var isExpanded: Bool = false
-
-    var body: some View {
-        let pts = session.sleepSpo2Samples
-        let vals = pts.map(\.value).sorted()
-        let minV = vals.first ?? 0
-        let maxV = vals.last ?? 0
-        let avgV = vals.isEmpty ? 0 : (vals.reduce(0, +) / Double(vals.count))
-        let srcRaw = session.sleepSpo2SourceLabel ?? session.sourceName ?? "Apple Watch"
-        let srcClean = srcRaw.replacingOccurrences(of: " BLE", with: "")
-        let isHelio = srcClean.uppercased().contains("HELIO") || srcClean.uppercased().contains("AMAZFIT")
-        let badgeIcon = isHelio ? "waveform.path.ecg" : "applewatch"
-        let densityLabel = "\(pts.count) \(pts.count == 1 ? "lectura" : "lecturas")"
-
-        BevelCard(cornerRadius: 20) {
-            VStack(alignment: .leading, spacing: isExpanded ? 12 : 0) {
-                Button {
-                    AppHaptics.selection()
-                    withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                        isExpanded.toggle()
-                    }
-                } label: {
-                    HStack(alignment: .center, spacing: 9) {
-                        Image(systemName: "drop.fill")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundColor(Color(hex: 0x26B4F6))
-                            .frame(width: 30, height: 30)
-                            .background(Circle().fill(Color(hex: 0x26B4F6).opacity(0.16)))
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Mediciones de SpO₂ durante el sueño")
-                                .font(ImprovingFont.cardTitle(15))
-                                .foregroundColor(BevelColors.textPrimary)
-                            Text(String(format: "Media %.1f%% · %.0f–%.0f%% · %@", locale: Locale(identifier: "es_ES"), avgV, minV, maxV, densityLabel))
-                                .font(ImprovingFont.caption(11))
-                                .monospacedDigit()
-                                .foregroundColor(BevelColors.textSecondary)
-                                .lineLimit(1)
-                        }
-
-                        Spacer(minLength: 4)
-
-                        HStack(spacing: 4) {
-                            Image(systemName: badgeIcon)
-                                .font(.system(size: 9.5, weight: .bold))
-                            Text(isHelio ? "Helio Strap" : srcClean)
-                                .font(ImprovingFont.microLabel(9.5))
-                                .lineLimit(1)
-                        }
-                        .foregroundColor(BevelColors.skyBlue)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(BevelColors.cardSubtle))
-
-                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(BevelColors.textMuted)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                if isExpanded {
-                    Divider().background(BevelColors.divider)
-
-                    OvernightVitalChart(
-                        tab: .spo2,
-                        samples: pts,
-                        primaryLegendLabel: isHelio ? "Amazfit Helio Strap" : srcClean,
-                        referenceLineValue: avgV,
-                        referenceLineLabel: String(format: "Media %.1f%%", locale: Locale(identifier: "es_ES"), avgV)
-                    )
-
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("MÍNIMA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
-                            Text(String(format: "%.0f%%", locale: Locale(identifier: "es_ES"), minV))
-                                .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
-                                .foregroundColor(minV < 92 ? BevelColors.coralHigh : BevelColors.textPrimary)
-                        }
-                        Spacer()
-                        VStack(alignment: .center, spacing: 1) {
-                            Text("MEDIA NOCTURNA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
-                            Text(String(format: "%.1f%%", locale: Locale(identifier: "es_ES"), avgV))
-                                .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
-                                .foregroundColor(Color(hex: 0x26B4F6))
-                        }
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: 1) {
-                            Text("MÁXIMA").font(ImprovingFont.microLabel(9)).foregroundColor(BevelColors.textMuted)
-                            Text(String(format: "%.0f%%", locale: Locale(identifier: "es_ES"), maxV))
-                                .font(ImprovingFont.caption(12.5)).fontWeight(.bold).monospacedDigit()
-                                .foregroundColor(BevelColors.textPrimary)
-                        }
-                    }
-                    .padding(.top, 2)
-                }
-            }
-            .padding(14)
+        .onChange(of: store.selectedDateIso) { _, _ in
+            userPickedPeriod = nil
         }
     }
 }

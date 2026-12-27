@@ -267,6 +267,8 @@ public struct DailyHealthSnapshot: Sendable {
     public let sleepHrvSamples: [TimedHealthSample]
     public let sleepRespSamples: [TimedHealthSample]
     public let sleepSpo2Samples: [TimedHealthSample]
+    public let daytimeRespSamples: [TimedHealthSample]
+    public let daytimeSpo2Samples: [TimedHealthSample]
     public let vo2Max: Double?
     public let hrRecoveryBpm: Double?
     public let bodyWeightKg: Double?
@@ -305,6 +307,8 @@ public struct DailyHealthSnapshot: Sendable {
         sleepHrvSamples: [TimedHealthSample],
         sleepRespSamples: [TimedHealthSample],
         sleepSpo2Samples: [TimedHealthSample],
+        daytimeRespSamples: [TimedHealthSample] = [],
+        daytimeSpo2Samples: [TimedHealthSample] = [],
         vo2Max: Double?,
         hrRecoveryBpm: Double?,
         bodyWeightKg: Double?,
@@ -338,6 +342,8 @@ public struct DailyHealthSnapshot: Sendable {
         self.sleepHrvSamples = sleepHrvSamples
         self.sleepRespSamples = sleepRespSamples
         self.sleepSpo2Samples = sleepSpo2Samples
+        self.daytimeRespSamples = daytimeRespSamples
+        self.daytimeSpo2Samples = daytimeSpo2Samples
         self.vo2Max = vo2Max
         self.hrRecoveryBpm = hrRecoveryBpm
         self.bodyWeightKg = bodyWeightKg
@@ -924,7 +930,7 @@ public final class HealthKitReader: ObservableObject {
         )
 
         let (hrvData, sleepHrvSamples, daytimeHrvSamples, morningMindfulHrv) = hrvBundle
-        let (vitalsData, sleepRespSamples, sleepSpo2Samples, sleepNoiseOver50) = vitalsBundle
+        let (vitalsData, sleepRespSamples, sleepSpo2Samples, daytimeRespSamples, daytimeSpo2Samples, sleepNoiseOver50) = vitalsBundle
         let (steps, cals, workouts) = activityBundle
         let latestWatchWearEpoch = [latestWatchHrEpoch, latestWatchActiveEpoch].compactMap { $0 }.max()
         let sleepFromHelio = (sleepSession?.sourceName == "Amazfit Helio Strap")
@@ -965,6 +971,8 @@ public final class HealthKitReader: ObservableObject {
             sleepHrvSamples: sleepHrvSamples,
             sleepRespSamples: sleepRespSamples,
             sleepSpo2Samples: sleepSpo2Samples,
+            daytimeRespSamples: daytimeRespSamples,
+            daytimeSpo2Samples: daytimeSpo2Samples,
             vo2Max: scalars.vo2,
             hrRecoveryBpm: scalars.hrr,
             bodyWeightKg: scalars.weight,
@@ -2470,7 +2478,7 @@ public final class HealthKitReader: ObservableObject {
     private func extractNocturnalVitals(
         sleepSession: NightlySleepSession?,
         targetDay: Date
-    ) async -> (ProcessedNocturnalVitals, [TimedHealthSample], [TimedHealthSample], Bool?) {
+    ) async -> (ProcessedNocturnalVitals, [TimedHealthSample], [TimedHealthSample], [TimedHealthSample], [TimedHealthSample], Bool?) {
         let cal = Calendar.current
         let dayStart = cal.startOfDay(for: targetDay)
         let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart)!
@@ -2478,6 +2486,8 @@ public final class HealthKitReader: ObservableObject {
         // wake-stamped SpO₂ and Respiratory Rate readings are captured inside the sleep timeline!
         let winStart = sleepSession?.startDate.addingTimeInterval(-15 * 60) ?? dayStart
         let winEnd = sleepSession?.endDate.addingTimeInterval(35 * 60) ?? dayEnd
+        let unionStart = min(winStart, dayStart)
+        let unionEnd = max(winEnd, dayEnd)
         let audioStart = sleepSession?.startDate.addingTimeInterval(-300) ?? dayStart
         let audioEnd = sleepSession?.endDate.addingTimeInterval(300) ?? dayEnd
 
@@ -2487,11 +2497,11 @@ public final class HealthKitReader: ObservableObject {
         let dbUnit = HKUnit.decibelAWeightedSoundPressureLevel()
 
         async let tempTask = querySleepingWristTempSamples(from: tempWinStart, to: dayEnd, dayStart: dayStart, dayEnd: dayEnd)
-        async let respSleepTask = queryTimedSamples(.respiratoryRate, unit: respUnit, from: winStart, to: winEnd)
-        async let spo2SleepTask = queryTimedSamples(.oxygenSaturation, unit: .percent(), from: winStart, to: winEnd, scale: 100.0)
+        async let respUnionTask = queryTimedSamples(.respiratoryRate, unit: respUnit, from: unionStart, to: unionEnd)
+        async let spo2UnionTask = queryTimedSamples(.oxygenSaturation, unit: .percent(), from: unionStart, to: unionEnd, scale: 100.0)
         async let audioTask = queryTimedSamplesIf(sleepSession != nil, .environmentalAudioExposure, unit: dbUnit, from: audioStart, to: audioEnd)
 
-        let (rawTemp, rawRespSleep, rawSpo2Sleep, audio) = await (tempTask, respSleepTask, spo2SleepTask, audioTask)
+        let (rawTemp, rawRespUnion, rawSpo2Union, audio) = await (tempTask, respUnionTask, spo2UnionTask, audioTask)
 
         let tempSamples = rawTemp.filter { (28.0...42.0).contains($0.value) }
         var tempAbs: Double? = tempSamples.isEmpty ? nil : (tempSamples.map(\.value).reduce(0, +) / Double(tempSamples.count))
@@ -2520,17 +2530,33 @@ public final class HealthKitReader: ObservableObject {
             }
         }
 
-        let respSleep = rawRespSleep.filter { (5.0...45.0).contains($0.value) }
-        let spo2Sleep = rawSpo2Sleep.filter { (60.0...100.0).contains($0.value) }
+        let validRespUnion = rawRespUnion.filter { (5.0...45.0).contains($0.value) }
+        let validSpo2Union = rawSpo2Union.filter { (60.0...100.0).contains($0.value) }
 
-        async let respFallbackTask = queryTimedSamplesIf(respSleep.isEmpty, .respiratoryRate, unit: respUnit, from: dayStart, to: dayEnd)
-        async let spo2FallbackTask = queryTimedSamplesIf(spo2Sleep.isEmpty, .oxygenSaturation, unit: .percent(), from: dayStart, to: dayEnd, scale: 100.0)
-        let (rawRespDay, rawSpo2Day) = await (respFallbackTask, spo2FallbackTask)
+        let respSleep = validRespUnion.filter { $0.date >= winStart && $0.date <= winEnd }
+        let spo2Sleep = validSpo2Union.filter { $0.date >= winStart && $0.date <= winEnd }
 
-        let respAll = respSleep.isEmpty ? rawRespDay.filter { (5.0...45.0).contains($0.value) } : respSleep
+        let rawRespDay = validRespUnion.filter { $0.date >= dayStart && $0.date < dayEnd }
+        let rawSpo2Day = validSpo2Union.filter { $0.date >= dayStart && $0.date < dayEnd }
+
+        // Awake daytime samples strictly outside primary sleep's nocturnal window (-15m..+35m, matching winStart..winEnd)
+        let isDaytimeDate: (Date) -> Bool = { dt in
+            guard dt >= dayStart && dt < dayEnd else { return false }
+            if let sl = sleepSession {
+                let sPad = sl.startDate.addingTimeInterval(-15 * 60)
+                let ePad = sl.endDate.addingTimeInterval(35 * 60)
+                return dt < sPad || dt > ePad
+            }
+            let hr = cal.component(.hour, from: dt)
+            return hr >= 8 && hr < 22
+        }
+        let daytimeResp = rawRespDay.filter { isDaytimeDate($0.date) }
+        let daytimeSpo2 = rawSpo2Day.filter { isDaytimeDate($0.date) }
+
+        let respAll = respSleep.isEmpty ? rawRespDay : respSleep
         let meanResp: Double? = respAll.isEmpty ? nil : (respAll.map(\.value).reduce(0, +) / Double(respAll.count))
 
-        let spo2All = spo2Sleep.isEmpty ? rawSpo2Day.filter { (60.0...100.0).contains($0.value) } : spo2Sleep
+        let spo2All = spo2Sleep.isEmpty ? rawSpo2Day : spo2Sleep
         let meanSpo2: Double? = spo2All.isEmpty ? nil : (spo2All.map(\.value).reduce(0, +) / Double(spo2All.count))
         let minSpo2: Double? = spo2All.map(\.value).min()
 
@@ -2545,9 +2571,11 @@ public final class HealthKitReader: ObservableObject {
             meanSpO2: meanSpo2,
             minSpO2: minSpo2
         )
-        // Return `respAll` / `spo2All` when the strict sleep window was empty so wake-synced Zepp/Helio SpO₂ & FR readings
-        // ALWAYS surface as timestamped measurements in Sueño principal & Oxígeno en sangre (matching `vitals.meanSpO2`!).
-        return (vitals, respAll, spo2All, sleepNoiseOver50)
+        // Keep strictly nocturnal curves in `sleepRespSamples` / `sleepSpo2Samples` when a sleep session exists
+        // so purely daytime readings never fabricate a duplicate `Noche` period alongside `Día`!
+        let nightRespOut = (sleepSession != nil) ? respSleep : respAll
+        let nightSpo2Out = (sleepSession != nil) ? spo2Sleep : spo2All
+        return (vitals, nightRespOut, nightSpo2Out, daytimeResp, daytimeSpo2, sleepNoiseOver50)
     }
 
     // MARK: - 8. Daily Activity & Full Rich Workouts (Routes, Splits, HR Curves, Elevation, Basal Energy, HRR)
