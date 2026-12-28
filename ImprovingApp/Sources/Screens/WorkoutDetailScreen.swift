@@ -1469,8 +1469,14 @@ struct WorkoutDetailScreen: View {
                             .foregroundColor(BevelColors.textSecondary)
                     }
 
+                    let resolvedAvgHr: Int? = {
+                        if !hrSamples.isEmpty {
+                            return Int((hrSamples.map(\.value).reduce(0.0, +) / Double(hrSamples.count)).rounded())
+                        }
+                        return w.avgHrBpm > 0 ? w.avgHrBpm : nil
+                    }()
                     HStack(spacing: 0) {
-                        hrSummaryStat(label: "Prom.", value: w.avgHrBpm > 0 ? "\(w.avgHrBpm)" : "—")
+                        hrSummaryStat(label: "Prom.", value: resolvedAvgHr.map { "\($0)" } ?? "—")
                         hrSummaryStat(label: "Mín.", value: minHr.map { "\($0)" } ?? "—")
                         hrSummaryStat(label: "Máx.", value: maxHr.map { "\($0)" } ?? "—")
                     }

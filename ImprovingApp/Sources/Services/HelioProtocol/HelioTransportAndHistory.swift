@@ -1268,27 +1268,47 @@ enum HelioHistoryParsers {
         return (out, maxTs.map { $0 + 1 })
     }
 
-    /// Type 46 (`0x2E`): 8 bytes/min from headerTime (`env s16, touch s16, reserved[4]`, 0.01 °C, `0x7FFF` = invalid).
+    /// Type 46 (`0x2E`): supports both Zepp OS 8-byte record layouts deterministically:
+    /// - Layout A (timestamped): `[ts: u32 LE (0..3), skinTemp: s16 LE (4..5) in 0.01 °C, flags: u16 (6..7)]`
+    /// - Layout B (sequential 1-min from headerTime): `[env: s16 LE (0..1), touch: s16 LE (2..3) in 0.01 °C, reserved[4]]`
     static func parseSkinTemperature(payload: [UInt8], headerTime: Int64) -> (records: [HelioSkinTempRecord], nextCursor: Int64?) {
         let count = payload.count / 8
         guard count > 0 else { return ([], nil) }
         var out: [HelioSkinTempRecord] = []
         out.reserveCapacity(count)
+        var maxTimestamped: Int64? = nil
+        let plausibleEpochRange: ClosedRange<Int64> = 1_577_836_800...2_208_988_800 // 2020-01-01 .. 2040-01-01
+
         for i in 0..<count {
             let o = i * 8
-            let env = HelioByteCodec.readS16LE(payload, at: o)
-            let touch = HelioByteCodec.readS16LE(payload, at: o + 2)
-            let skinC: Double? = (touch != 0x7FFF) ? (Double(touch) / 100.0) : nil
-            let ambC: Double? = (env != 0x7FFF) ? (Double(env) / 100.0) : nil
-            if skinC != nil || ambC != nil {
-                out.append(HelioSkinTempRecord(
-                    timestamp: headerTime + Int64(i) * 60,
-                    skinCelsius: skinC,
-                    ambientCelsius: ambC
-                ))
+            let candidateTs = Int64(HelioByteCodec.readU32LE(payload, at: o))
+            if plausibleEpochRange.contains(candidateTs) {
+                let rawTemp = HelioByteCodec.readS16LE(payload, at: o + 4)
+                let skinC: Double? = (rawTemp != 0x7FFF && rawTemp != 0) ? (Double(rawTemp) / 100.0) : nil
+                if let skinC {
+                    out.append(HelioSkinTempRecord(
+                        timestamp: candidateTs,
+                        skinCelsius: skinC,
+                        ambientCelsius: nil
+                    ))
+                }
+                maxTimestamped = max(maxTimestamped ?? candidateTs, candidateTs)
+            } else {
+                let env = HelioByteCodec.readS16LE(payload, at: o)
+                let touch = HelioByteCodec.readS16LE(payload, at: o + 2)
+                let skinC: Double? = (touch != 0x7FFF && touch != 0) ? (Double(touch) / 100.0) : nil
+                let ambC: Double? = (env != 0x7FFF && env != 0) ? (Double(env) / 100.0) : nil
+                if skinC != nil || ambC != nil {
+                    out.append(HelioSkinTempRecord(
+                        timestamp: headerTime + Int64(i) * 60,
+                        skinCelsius: skinC,
+                        ambientCelsius: ambC
+                    ))
+                }
             }
         }
-        return (out, headerTime + Int64(count) * 60 + 1)
+        let nextCursor = maxTimestamped.map { $0 + 1 } ?? (headerTime + Int64(count) * 60 + 1)
+        return (out, nextCursor)
     }
 
     /// Type 58 (`0x3A`): 6-byte `ts u32, tz i8, rhr u8`.
@@ -1753,15 +1773,21 @@ enum HelioHistoryDayAggregator {
                         snap.respRateRpm = (meanResp * 10.0).rounded() / 10.0
                     }
 
-                    // Slice nocturnal Skin Temperature (Type 46) strictly inside sleep (30...42 °C)
-                    let nightTemps = allTemp.compactMap { t -> Double? in
-                        guard t.timestamp >= sEp - 900, t.timestamp <= eEp + 1800,
+                    // Slice nocturnal Skin Temperature (Type 46) using consolidated sleep median (excluding warm-up & post-wake cooling to match Zepp)
+                    let coreStart = sEp + 900
+                    let coreEnd = eEp - 600
+                    let coreTemps: [Double] = (coreEnd > coreStart) ? allTemp.compactMap { t -> Double? in
+                        guard t.timestamp >= coreStart, t.timestamp <= coreEnd,
+                              let c = t.plausibleSkinCelsius, (30.0...42.0).contains(c) else { return nil }
+                        return c
+                    } : []
+                    let nightTemps: [Double] = coreTemps.count >= 3 ? coreTemps : allTemp.compactMap { t -> Double? in
+                        guard t.timestamp >= sEp, t.timestamp <= eEp,
                               let c = t.plausibleSkinCelsius, (30.0...42.0).contains(c) else { return nil }
                         return c
                     }
-                    if !nightTemps.isEmpty {
-                        let meanT = nightTemps.reduce(0, +) / Double(nightTemps.count)
-                        snap.wristTempAbsoluteC = (meanT * 100.0).rounded() / 100.0
+                    if let medT = WhoopPhysiologyEngine.robustMedian(nightTemps) {
+                        snap.wristTempAbsoluteC = (medT * 100.0).rounded() / 100.0
                         snap.wristTempSourceIsHelio = true
                     }
 
@@ -1911,13 +1937,22 @@ enum HelioHistoryDayAggregator {
                         snap.respRateRpm = (meanResp * 10.0).rounded() / 10.0
                     }
 
-                    let incTemps = allTemp.compactMap { t -> Double? in
-                        guard nw.contains(t.timestamp), let c = t.plausibleSkinCelsius, (30.0...42.0).contains(c) else { return nil }
-                        return c
-                    }
-                    if !incTemps.isEmpty {
-                        let meanT = incTemps.reduce(0, +) / Double(incTemps.count)
-                        snap.wristTempAbsoluteC = (meanT * 100.0).rounded() / 100.0
+                    let incTemps: [Double] = {
+                        if let sp = resolvedSleepSpan, (sp.upperBound - 600) > (sp.lowerBound + 900) {
+                            let core = allTemp.compactMap { t -> Double? in
+                                guard t.timestamp >= sp.lowerBound + 900, t.timestamp <= sp.upperBound - 600,
+                                      let c = t.plausibleSkinCelsius, (30.0...42.0).contains(c) else { return nil }
+                                return c
+                            }
+                            if core.count >= 3 { return core }
+                        }
+                        return allTemp.compactMap { t -> Double? in
+                            guard nw.contains(t.timestamp), let c = t.plausibleSkinCelsius, (30.0...42.0).contains(c) else { return nil }
+                            return c
+                        }
+                    }()
+                    if let medT = WhoopPhysiologyEngine.robustMedian(incTemps) {
+                        snap.wristTempAbsoluteC = (medT * 100.0).rounded() / 100.0
                         snap.wristTempSourceIsHelio = true
                     }
                 }

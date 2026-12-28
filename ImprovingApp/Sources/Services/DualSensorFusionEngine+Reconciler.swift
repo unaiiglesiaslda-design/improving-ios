@@ -1341,7 +1341,7 @@ extension DualSensorFusionEngine {
                 }
             }
             if let rr = d.respRateRpm { priorResp.append(rr) }
-            if let t = d.wristTempAbsoluteC {
+            if d.hasRecordedSleep, let t = d.wristTempAbsoluteC, (30.0...41.0).contains(t) {
                 if hkTempIsHelio {
                     priorTempHelio.append(t)
                 } else {

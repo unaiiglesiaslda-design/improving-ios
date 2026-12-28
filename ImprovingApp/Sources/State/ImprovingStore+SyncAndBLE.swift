@@ -1601,7 +1601,7 @@ extension ImprovingStore {
             liveHrBpm: snap.liveHeartRate.flatMap { $0 > 28.0 ? Int($0.rounded()) : nil },
             respRateRpm: snap.vitals.meanRespiratoryRate.flatMap { $0 > 5.0 ? AppleHealthExportImporter.round1($0) : nil },
             spo2Percent: snap.vitals.meanSpO2.flatMap { $0 >= 60.0 ? AppleHealthExportImporter.round1($0) : nil },
-            wristTempAbsoluteC: snap.vitals.tempAbsoluteCelsius.map { AppleHealthExportImporter.round1($0) },
+            wristTempAbsoluteC: snap.vitals.tempAbsoluteCelsius.map { ($0 * 100.0).rounded() / 100.0 },
             wristTempDeltaC: snap.vitals.tempDeltaCelsius.map { AppleHealthExportImporter.round1($0) },
             sleepNoiseOver50Db: snap.sleepNoiseOver50Db,
             stepsCount: snap.steps,
@@ -1636,7 +1636,8 @@ extension ImprovingStore {
             hrZone0Minutes: dailyZones6[0] > 0 ? dailyZones6[0] : nil,
             latestWatchWearEpoch: snap.latestWatchWearEpoch,
             latestHelioHealthKitEpoch: snap.latestHelioHealthKitEpoch,
-            primaryWearableSourceLabel: snap.primaryWearableSourceLabel
+            primaryWearableSourceLabel: snap.primaryWearableSourceLabel,
+            wristTempSourceIsHelio: snap.vitals.tempSourceIsHelio
         )
     }
 

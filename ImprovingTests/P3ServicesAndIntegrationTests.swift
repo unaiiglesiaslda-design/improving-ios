@@ -8652,8 +8652,9 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         let hrSummary = store.intradayHeartRateSummary(for: iso)
         XCTAssertTrue(hrSummary.hasData)
         XCTAssertEqual(hrSummary.samples.count, 4, "WHOOP (180, 720) + Watch (600, 900) must fuse into 4 sorted 5-min bins")
-        XCTAssertEqual(hrSummary.minBpm, 47)
-        XCTAssertEqual(hrSummary.maxBpm, 178, "True workout peak BPM must be preserved in card Max")
+        XCTAssertEqual(hrSummary.minBpm, 49, "Card Min must match the plotted curve minimum 1:1")
+        XCTAssertEqual(hrSummary.maxBpm, 82, "Card Max must match the plotted curve maximum 1:1")
+        XCTAssertEqual(hrSummary.avgBpm, 68, "Card Avg must match the plotted curve mean 1:1")
         XCTAssertEqual(hrSummary.restingHrBpm, 51)
     }
 
@@ -8870,5 +8871,88 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(d28Spo2Day.samples.map(\.minuteOfDay), [780, 240])
         let d29Spo2Day = store.healthMonitorVitalSeries(for: .oxygenSaturation, period: .day, dateIso: "2025-12-29")
         XCTAssertEqual(d29Spo2Day.samples.map(\.minuteOfDay), [360, 720])
+    }
+
+    // MARK: - v1.16.4: HR Card Stats 1:1 Chart Consistency Across All Modes & Helio Strap Skin Temp Accuracy
+
+    @MainActor
+    func testV1164HeartRateStatsExactMatchAndHelioSkinTemp() throws {
+        // 1. Intraday HR card Mín / Media / Máx MUST match plotted curve 1:1 across ALL 3 fusion modes
+        let tmpUrl = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_v1164_hr_temp_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmpUrl) }
+        let store = ImprovingStore(persistenceURL: tmpUrl)
+        let iso = "2025-12-27"
+        let baseEp: Int64 = 1_766_793_600
+        store.watchRawByDate[iso] = WatchRawDaySnapshot(
+            dateIso: iso,
+            capturedAtEpoch: Double(baseEp + 60000),
+            workouts: [
+                EffortEventItem(
+                    id: "wk_spike_v1164",
+                    title: "HIIT",
+                    timeRange: "18:00 - 18:30",
+                    durationMin: 30,
+                    avgHrBpm: 150,
+                    strainScore: 12.0,
+                    strainPct: 60,
+                    categoryLabel: "Cardio",
+                    kcal: 350,
+                    startEpochSec: baseEp + 18 * 3600,
+                    minHrBpm: 40,
+                    maxHrBpm: 192
+                )
+            ],
+            intradayHr5m: [
+                TimedBiometricPoint(minuteOfDay: 600, value: 60.0, epochSec: baseEp + 600 * 60),
+                TimedBiometricPoint(minuteOfDay: 720, value: 80.0, epochSec: baseEp + 720 * 60),
+                TimedBiometricPoint(minuteOfDay: 900, value: 100.0, epochSec: baseEp + 900 * 60)
+            ]
+        )
+        store.whoopSensorCacheByDate[iso] = WhoopBleDailySensorCache(
+            dateIso: iso,
+            deviceFamilyRaw: "whoop4",
+            binsByMinute: [
+                600: WhoopBleFiveMinBin(minuteOfDay: 600, epochSec: baseEp + 600 * 60, avgHrBpm: 54.0, minHrBpm: 42.0, maxHrBpm: 170.0, hrSampleCount: 60),
+                720: WhoopBleFiveMinBin(minuteOfDay: 720, epochSec: baseEp + 720 * 60, avgHrBpm: 72.0, minHrBpm: 50.0, maxHrBpm: 165.0, hrSampleCount: 60),
+                900: WhoopBleFiveMinBin(minuteOfDay: 900, epochSec: baseEp + 900 * 60, avgHrBpm: 90.0, minHrBpm: 60.0, maxHrBpm: 185.0, hrSampleCount: 60)
+            ],
+            lastUpdatedEpoch: baseEp + 60000
+        )
+
+        for mode in [DualSensorFusionMode.autoBestOfBoth, .whoopPrimary, .appleWatchPrimary] {
+            store.dualSensorFusionMode = mode
+            let s = store.intradayHeartRateSummary(for: iso)
+            let vals = s.samples.map(\.value)
+            XCTAssertFalse(vals.isEmpty)
+            XCTAssertEqual(s.minBpm, vals.min().map { Int($0.rounded()) }, "Min must match curve min in mode \(mode)")
+            XCTAssertEqual(s.maxBpm, vals.max().map { Int($0.rounded()) }, "Max must match curve max in mode \(mode)")
+            XCTAssertEqual(s.avgBpm, Int((vals.reduce(0, +) / Double(vals.count)).rounded()), "Avg must match curve mean in mode \(mode)")
+        }
+
+        // 2. Helio Type 46 skin temperature parser supports BOTH Layout A (timestamped u32+s16) and Layout B (env s16 + touch s16)
+        let tsVal: UInt32 = UInt32(baseEp + 3 * 3600)
+        let tempRawA: Int16 = 3425 // 34.25 °C
+        let layoutA: [UInt8] = [
+            UInt8(tsVal & 0xFF), UInt8((tsVal >> 8) & 0xFF), UInt8((tsVal >> 16) & 0xFF), UInt8((tsVal >> 24) & 0xFF),
+            UInt8(bitPattern: Int8(truncatingIfNeeded: tempRawA & 0xFF)), UInt8(bitPattern: Int8(truncatingIfNeeded: (tempRawA >> 8) & 0xFF)),
+            0x00, 0x00
+        ]
+        let parsedA = HelioHistoryParsers.parseSkinTemperature(payload: layoutA, headerTime: baseEp)
+        XCTAssertEqual(parsedA.records.count, 1)
+        XCTAssertEqual(parsedA.records[0].timestamp, Int64(tsVal))
+        XCTAssertEqual(try XCTUnwrap(parsedA.records[0].skinCelsius), 34.25, accuracy: 0.001)
+
+        let envRawB: Int16 = 2250  // 22.50 °C ambient
+        let touchRawB: Int16 = 3418 // 34.18 °C skin
+        let layoutB: [UInt8] = [
+            UInt8(bitPattern: Int8(truncatingIfNeeded: envRawB & 0xFF)), UInt8(bitPattern: Int8(truncatingIfNeeded: (envRawB >> 8) & 0xFF)),
+            UInt8(bitPattern: Int8(truncatingIfNeeded: touchRawB & 0xFF)), UInt8(bitPattern: Int8(truncatingIfNeeded: (touchRawB >> 8) & 0xFF)),
+            0x00, 0x00, 0x00, 0x00
+        ]
+        let parsedB = HelioHistoryParsers.parseSkinTemperature(payload: layoutB, headerTime: baseEp + 7200)
+        XCTAssertEqual(parsedB.records.count, 1)
+        XCTAssertEqual(parsedB.records[0].timestamp, baseEp + 7200)
+        XCTAssertEqual(try XCTUnwrap(parsedB.records[0].skinCelsius), 34.18, accuracy: 0.001)
     }
 }

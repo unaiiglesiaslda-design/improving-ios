@@ -3769,9 +3769,6 @@ final class ImprovingStore {
         }
 
         var whoopByMod: [Int: TimedBiometricPoint] = [:]
-        var exactMinCandidates: [Double] = []
-        var exactMaxCandidates: [Double] = []
-
         if let bins = whoopDay?.binsByMinute {
             for (mod, bin) in bins where bin.hrSampleCount > 0 && (28.0...235.0).contains(bin.avgHrBpm) && (bin.offWristSec ?? 0) < 150 {
                 let bucket = min(max((mod / 5) * 5, 0), 1435)
@@ -3782,8 +3779,6 @@ final class ImprovingStore {
                     epochSec: bin.epochSec,
                     isWorkout: inWk
                 )
-                if (28.0...235.0).contains(bin.minHrBpm) { exactMinCandidates.append(bin.minHrBpm) }
-                if (28.0...235.0).contains(bin.maxHrBpm) { exactMaxCandidates.append(bin.maxHrBpm) }
             }
         }
 
@@ -3797,14 +3792,6 @@ final class ImprovingStore {
                 epochSec: pt.epochSec,
                 isWorkout: inWk
             )
-            exactMinCandidates.append(pt.value)
-            exactMaxCandidates.append(pt.value)
-        }
-
-        // Also include true workout peak/min BPM so high-intensity peaks aren't clipped by 5-min bin averaging
-        for wk in (summary?.workouts ?? raw?.workouts ?? []) {
-            if let mx = wk.maxHrBpm, (50...235).contains(mx) { exactMaxCandidates.append(Double(mx)) }
-            if let mn = wk.minHrBpm, (28...200).contains(mn) { exactMinCandidates.append(Double(mn)) }
         }
 
         var mergedByMod: [Int: TimedBiometricPoint] = [:]
@@ -3842,10 +3829,6 @@ final class ImprovingStore {
 
         let samples = allMods.compactMap { mergedByMod[$0] }
         let liveBandHr: Int? = isToday ? activeLiveBandHrBpm.flatMap { (28...235).contains($0) ? $0 : nil } : nil
-        if let lh = liveBandHr {
-            exactMinCandidates.append(Double(lh))
-            exactMaxCandidates.append(Double(lh))
-        }
 
         let latestBpm: Int? = liveBandHr
             ?? samples.last.map { Int($0.value.rounded()) }
@@ -3860,11 +3843,14 @@ final class ImprovingStore {
             return nil
         }()
 
-        let avgBpm: Int? = samples.isEmpty
-            ? nil
-            : Int((samples.map(\.value).reduce(0.0, +) / Double(samples.count)).rounded())
-        let minBpm: Int? = exactMinCandidates.min().map { Int($0.rounded()) }
-        let maxBpm: Int? = exactMaxCandidates.max().map { Int($0.rounded()) }
+        // Derive Mín / Media / Máx strictly from the exact curve `samples` plotted on the chart
+        // so stats ALWAYS match the visual curve 1:1 across WHOOP, Apple Watch, Helio Strap, and Fusion modes!
+        let sampleValues = samples.map(\.value)
+        let avgBpm: Int? = sampleValues.isEmpty
+            ? liveBandHr
+            : Int((sampleValues.reduce(0.0, +) / Double(sampleValues.count)).rounded())
+        let minBpm: Int? = sampleValues.min().map { Int($0.rounded()) } ?? liveBandHr
+        let maxBpm: Int? = sampleValues.max().map { Int($0.rounded()) } ?? liveBandHr
         let restingHrBpm: Int? = (summary?.restingHrBpm ?? raw?.restingHrBpm)
             .flatMap { (28.0...130.0).contains($0) ? Int($0.rounded()) : nil }
 

@@ -499,6 +499,7 @@ public struct ProcessedNightlyHeartRate: Sendable {
 public struct ProcessedNocturnalVitals: Sendable {
     public let tempAbsoluteCelsius: Double?
     public let tempDeltaCelsius: Double?
+    public let tempSourceIsHelio: Bool?
     public let meanRespiratoryRate: Double?
     public let meanSpO2: Double?
     public let minSpO2: Double?
@@ -506,12 +507,14 @@ public struct ProcessedNocturnalVitals: Sendable {
     public init(
         tempAbsoluteCelsius: Double? = nil,
         tempDeltaCelsius: Double? = nil,
+        tempSourceIsHelio: Bool? = nil,
         meanRespiratoryRate: Double? = nil,
         meanSpO2: Double? = nil,
         minSpO2: Double? = nil
     ) {
         self.tempAbsoluteCelsius = tempAbsoluteCelsius
         self.tempDeltaCelsius = tempDeltaCelsius
+        self.tempSourceIsHelio = tempSourceIsHelio
         self.meanRespiratoryRate = meanRespiratoryRate
         self.meanSpO2 = meanSpO2
         self.minSpO2 = minSpO2
@@ -2456,7 +2459,7 @@ public final class HealthKitReader: ObservableObject {
         return await queryTimedSamples(id, unit: unit, from: s, to: e, scale: scale)
     }
 
-    private func querySleepingWristTempSamples(from s: Date, to e: Date, dayStart: Date, dayEnd: Date) async -> [TimedHealthSample] {
+    private func querySleepingWristTempSamples(from s: Date, to e: Date, dayStart: Date, dayEnd: Date) async -> [(sample: TimedHealthSample, isHelio: Bool)] {
         guard let t = HKQuantityType.quantityType(forIdentifier: .appleSleepingWristTemperature) else { return [] }
         let sortAsc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
         let pred = HKQuery.predicateForSamples(withStart: s, end: e, options: [])
@@ -2471,7 +2474,8 @@ public final class HealthKitReader: ObservableObject {
             // Assign sleeping wrist temp exclusively to its wake-up calendar day (`endDate` inside `[dayStart, dayEnd)`)
             guard sample.endDate >= dayStart && sample.endDate < dayEnd else { return nil }
             let val = sample.quantity.doubleValue(for: .degreeCelsius())
-            return (28.0...42.0).contains(val) ? TimedHealthSample(date: sample.endDate, value: val) : nil
+            guard (28.0...42.0).contains(val) else { return nil }
+            return (TimedHealthSample(date: sample.endDate, value: val), Self.isZeppOrHelioSource(sample))
         }
     }
 
@@ -2503,9 +2507,28 @@ public final class HealthKitReader: ObservableObject {
 
         let (rawTemp, rawRespUnion, rawSpo2Union, audio) = await (tempTask, respUnionTask, spo2UnionTask, audioTask)
 
-        let tempSamples = rawTemp.filter { (28.0...42.0).contains($0.value) }
-        var tempAbs: Double? = tempSamples.isEmpty ? nil : (tempSamples.map(\.value).reduce(0, +) / Double(tempSamples.count))
-        if tempAbs == nil, let bodyTempType = HKQuantityType.quantityType(forIdentifier: .bodyTemperature) {
+        let medianVal: ([Double]) -> Double? = { arr in
+            guard !arr.isEmpty else { return nil }
+            let s = arr.sorted()
+            return s.count % 2 == 1 ? s[s.count / 2] : (s[s.count / 2 - 1] + s[s.count / 2]) / 2.0
+        }
+        let sleepIsHelio = (sleepSession?.sourceName == "Amazfit Helio Strap")
+        let watchWristTemps = rawTemp.filter { !$0.isHelio }.map(\.sample.value)
+        let helioWristTemps = rawTemp.filter { $0.isHelio }.map(\.sample.value)
+        var tempAbs: Double? = nil
+        var tempSourceIsHelio: Bool? = nil
+        // Keep Apple Watch wrist temp (~36.2 °C) and Helio skin temp (~33.5 °C) strictly isolated — never average both!
+        if sleepIsHelio && !helioWristTemps.isEmpty {
+            tempAbs = medianVal(helioWristTemps)
+            tempSourceIsHelio = true
+        } else if !watchWristTemps.isEmpty {
+            tempAbs = medianVal(watchWristTemps)
+            tempSourceIsHelio = false
+        } else if !helioWristTemps.isEmpty {
+            tempAbs = medianVal(helioWristTemps)
+            tempSourceIsHelio = true
+        }
+        if tempAbs == nil, let sl = sleepSession, let bodyTempType = HKQuantityType.quantityType(forIdentifier: .bodyTemperature) {
             let pred = HKQuery.predicateForSamples(withStart: tempWinStart, end: dayEnd, options: [])
             let sortAsc = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
             let bodySamples: [HKQuantitySample] = await withCheckedContinuation { continuation in
@@ -2514,19 +2537,22 @@ public final class HealthKitReader: ObservableObject {
                 }
                 healthStore.execute(q)
             }
-            // Scope Helio/Zepp `bodyTemperature` strictly to the sleep window (-15m .. +45m) when sleep exists so
-            // pre-midnight bedtime readings are included and post-wake daytime/exercise fluctuations are excluded!
-            let zeppTempStart = sleepSession?.startDate.addingTimeInterval(-15 * 60) ?? dayStart
-            let zeppTempEnd = sleepSession?.endDate.addingTimeInterval(45 * 60) ?? dayEnd
-            let zeppBodyTemps = bodySamples.compactMap { sample -> Double? in
+            // Scope Helio/Zepp `bodyTemperature` strictly to the sleep session (never daytime/exercise readings!)
+            // and use consolidated-sleep median to match Zepp's nightly skin temperature without warm-up/post-wake bias.
+            let zeppTempStart = sl.startDate
+            let zeppTempEnd = sl.endDate.addingTimeInterval(15 * 60)
+            let zeppTagged: [(date: Date, val: Double)] = bodySamples.compactMap { sample in
                 guard Self.isZeppOrHelioSource(sample) else { return nil }
                 guard sample.endDate >= zeppTempStart && sample.endDate <= zeppTempEnd else { return nil }
                 let val = sample.quantity.doubleValue(for: .degreeCelsius())
-                // Amazfit Helio Strap reports wrist skin temperature (commonly 31.0–36.5 °C) in bodyTemperature
-                return (30.0...41.0).contains(val) ? val : nil
+                return (30.0...41.0).contains(val) ? (sample.endDate, val) : nil
             }
-            if !zeppBodyTemps.isEmpty {
-                tempAbs = zeppBodyTemps.reduce(0, +) / Double(zeppBodyTemps.count)
+            if !zeppTagged.isEmpty {
+                let coreStart = sl.startDate.addingTimeInterval(15 * 60)
+                let coreVals = zeppTagged.filter { $0.date >= coreStart && $0.date <= sl.endDate }.map(\.val)
+                let pool = coreVals.count >= 3 ? coreVals : zeppTagged.map(\.val)
+                tempAbs = medianVal(pool)
+                tempSourceIsHelio = true
             }
         }
 
@@ -2567,6 +2593,7 @@ public final class HealthKitReader: ObservableObject {
         let vitals = ProcessedNocturnalVitals(
             tempAbsoluteCelsius: tempAbs,
             tempDeltaCelsius: nil,
+            tempSourceIsHelio: tempSourceIsHelio,
             meanRespiratoryRate: meanResp,
             meanSpO2: meanSpo2,
             minSpO2: minSpo2
