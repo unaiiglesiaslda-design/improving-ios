@@ -1,5 +1,7 @@
+import CryptoKit
 import Foundation
 import Observation
+import Security
 import SwiftUI
 
 // MARK: - Supabase Friends Models (v1.17.0)
@@ -353,6 +355,43 @@ struct PendingFriendRequestItem: Equatable, Identifiable, Sendable {
     let otherProfile: SocialProfile?
 }
 
+struct PasswordStrengthEvaluation: Equatable, Sendable {
+    let score: Int // 0...4
+    let label: String
+    let isValidForSignup: Bool
+    let hasMinLength: Bool
+    let hasLetter: Bool
+    let hasDigitOrSymbol: Bool
+    let hasMixedCase: Bool
+    let isCommonWeak: Bool
+    let hintText: String
+}
+
+struct SocialMfaFactor: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let friendlyName: String?
+    let factorType: String
+    let status: String
+    let createdAt: String?
+
+    var isVerified: Bool { status == "verified" }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case friendlyName = "friendly_name"
+        case factorType = "factor_type"
+        case status
+        case createdAt = "created_at"
+    }
+}
+
+struct SocialMfaEnrollment: Equatable, Identifiable, Sendable {
+    let id: String
+    let secret: String
+    let uri: String
+    let friendlyName: String
+}
+
 // MARK: - Pure Native Swift Supabase Client & Social Engine (Zero External Dependencies)
 
 @MainActor
@@ -391,11 +430,20 @@ final class ImprovingFriendsService {
 
     var isLoading: Bool = false
     var isAuthBusy: Bool = false
+    var isMfaBusy: Bool = false
     var statusBanner: String? = nil
     var errorMessage: String? = nil
     var pendingConfirmationEmail: String? = nil
     var pendingDisplayName: String? = nil
+    var pendingRecoveryEmail: String? = nil
     var lastSyncedAt: Date? = nil
+
+    // 2FA / MFA (TOTP) & assurance level state
+    var mfaFactors: [SocialMfaFactor] = []
+    var pendingMfaEnrollment: SocialMfaEnrollment? = nil
+    var requiresMfaVerification: Bool = false
+    var mfaChallengeFactorId: String? = nil
+    @ObservationIgnored private var pendingMfaDisplayName: String? = nil
 
     @ObservationIgnored private var lastAutoBioUploadAt: Date? = nil
     @ObservationIgnored private let urlSession: URLSession
@@ -417,7 +465,11 @@ final class ImprovingFriendsService {
     }
 
     var isSignedIn: Bool { session != nil }
+    var isFullyAuthenticated: Bool { session != nil && !requiresMfaVerification }
     var currentUserId: String? { session?.userId }
+    var currentAal: String { session.map { Self.extractJwtAal(from: $0.accessToken) } ?? "aal1" }
+    var verifiedTotpFactors: [SocialMfaFactor] { mfaFactors.filter { $0.factorType == "totp" && $0.isVerified } }
+    var isMfaEnabled: Bool { !verifiedTotpFactors.isEmpty }
 
     var acceptedFriends: [SocialProfile] {
         guard let me = currentUserId else { return [] }
@@ -688,7 +740,103 @@ final class ImprovingFriendsService {
         )
     }
 
-    // MARK: - Authentication (Supabase GoTrue REST API)
+    // MARK: - Cryptography, JWT AAL Inspection & Password Strength (Unit-Testable)
+
+    nonisolated static func generateRandomNonce(length: Int = 32) -> String {
+        let charset = Array("0123456789ABCDEFGHIJKLMNOPQRSTUVXYZabcdefghijklmnopqrstuvwxyz-._")
+        var bytes = [UInt8](repeating: 0, count: max(length, 16))
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        if status == errSecSuccess {
+            return String(bytes.map { charset[Int($0) % charset.count] })
+        }
+        var rng = SystemRandomNumberGenerator()
+        return String((0..<max(length, 16)).map { _ in charset[Int.random(in: 0..<charset.count, using: &rng)] })
+    }
+
+    nonisolated static func sha256Hex(_ input: String) -> String {
+        let digest = SHA256.hash(data: Data(input.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    nonisolated static func extractJwtAal(from accessToken: String) -> String {
+        let parts = accessToken.split(separator: ".")
+        guard parts.count >= 2 else { return "aal1" }
+        var b64 = String(parts[1])
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        while b64.count % 4 != 0 { b64.append("=") }
+        guard let data = Data(base64Encoded: b64),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let aal = obj["aal"] as? String else {
+            return "aal1"
+        }
+        return aal
+    }
+
+    nonisolated static func evaluatePasswordStrength(_ password: String) -> PasswordStrengthEvaluation {
+        let hasMinLength = password.count >= 8
+        let hasLetter = password.rangeOfCharacter(from: .letters) != nil
+        let hasDigit = password.rangeOfCharacter(from: .decimalDigits) != nil
+        let hasSymbol = password.rangeOfCharacter(from: CharacterSet.alphanumerics.inverted) != nil
+        let hasDigitOrSymbol = hasDigit || hasSymbol
+        let hasUpper = password.rangeOfCharacter(from: .uppercaseLetters) != nil
+        let hasLower = password.rangeOfCharacter(from: .lowercaseLetters) != nil
+        let hasMixedCase = hasUpper && hasLower
+
+        let low = password.lowercased()
+        let commonWeakList: Set<String> = [
+            "12345678", "123456789", "1234567890", "password", "password1", "password123",
+            "qwerty123", "qwertyui", "iloveyou", "admin123", "improving", "improving1",
+            "improving123", "aaaaaaaa", "00000000", "abcdef12", "letmein1"
+        ]
+        let isCommonWeak = commonWeakList.contains(low) || Set(password).count <= 2
+
+        let valid = hasMinLength && hasLetter && hasDigitOrSymbol && !isCommonWeak
+
+        var score = 0
+        if hasMinLength { score += 1 }
+        if hasLetter && hasDigitOrSymbol { score += 1 }
+        if hasMixedCase || (hasDigit && hasSymbol) { score += 1 }
+        if password.count >= 12 && hasMixedCase && hasDigitOrSymbol { score += 1 }
+        if isCommonWeak || !hasMinLength { score = min(score, 1) }
+        if password.isEmpty { score = 0 }
+
+        let label: String
+        switch score {
+        case 0: label = "Muy débil"
+        case 1: label = "Débil"
+        case 2: label = "Aceptable"
+        case 3: label = "Fuerte"
+        default: label = "Muy fuerte"
+        }
+
+        let hint: String
+        if isCommonWeak && !password.isEmpty {
+            hint = "Contraseña demasiado común o repetitiva. Elige una más segura."
+        } else if !hasMinLength {
+            hint = "Usa al menos 8 caracteres."
+        } else if !hasLetter || !hasDigitOrSymbol {
+            hint = "Combina letras con al menos un número o símbolo."
+        } else if score < 3 {
+            hint = "Válida. Añade mayúsculas o un símbolo para máxima protección."
+        } else {
+            hint = "Contraseña sólida."
+        }
+
+        return PasswordStrengthEvaluation(
+            score: score,
+            label: label,
+            isValidForSignup: valid,
+            hasMinLength: hasMinLength,
+            hasLetter: hasLetter,
+            hasDigitOrSymbol: hasDigitOrSymbol,
+            hasMixedCase: hasMixedCase,
+            isCommonWeak: isCommonWeak,
+            hintText: hint
+        )
+    }
+
+    // MARK: - Authentication (Supabase GoTrue REST API + Apple ID + MFA TOTP)
 
     private struct AuthResponse: Decodable {
         let accessToken: String?
@@ -699,6 +847,7 @@ final class ImprovingFriendsService {
         struct AuthUser: Decodable {
             let id: String
             let email: String?
+            let factors: [SocialMfaFactor]?
         }
 
         enum CodingKeys: String, CodingKey {
@@ -707,6 +856,33 @@ final class ImprovingFriendsService {
             case expiresIn = "expires_in"
             case user
         }
+    }
+
+    private struct AuthUserResponse: Decodable {
+        let id: String
+        let email: String?
+        let factors: [SocialMfaFactor]?
+    }
+
+    private struct TotpEnrollResponse: Decodable {
+        let id: String
+        let friendlyName: String?
+        let totp: TotpPayload
+
+        struct TotpPayload: Decodable {
+            let secret: String
+            let uri: String
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case id
+            case friendlyName = "friendly_name"
+            case totp
+        }
+    }
+
+    private struct MfaChallengeResponse: Decodable {
+        let id: String
     }
 
     private struct SupabaseErrorBody: Decodable {
@@ -727,9 +903,15 @@ final class ImprovingFriendsService {
             if low.contains("invalid login credentials") { return "Correo o contraseña incorrectos." }
             if low.contains("email not confirmed") { return "Tu correo todavía no está confirmado. Abre el enlace que te enviamos e inténtalo de nuevo." }
             if low.contains("user already registered") { return "Ya existe una cuenta con ese correo. Pulsa «Iniciar sesión»." }
-            if low.contains("password should be at least") { return "La contraseña debe tener al menos 6 caracteres." }
+            if low.contains("password should be at least") { return "La contraseña debe tener al menos 8 caracteres." }
+            if low.contains("new password should be different") { return "La nueva contraseña debe ser diferente a la actual." }
             if low.contains("rate limit") || low.contains("too many requests") { return "Demasiados intentos seguidos. Espera un minuto y vuelve a intentarlo." }
             if low.contains("token has expired") || low.contains("invalid otp") { return "El código ha caducado o no es válido." }
+            if low.contains("invalid totp") || low.contains("invalid_mfa") { return "El código 2FA de 6 dígitos no es correcto. Comprueba la hora de tu app autenticadora." }
+            if low.contains("aal2") || low.contains("2fa verification required") { return "Verifica primero tu código 2FA de 6 dígitos para continuar." }
+            if low.contains("unsupported provider") || low.contains("provider is not enabled") {
+                return "Falta activar el proveedor Apple en tu panel de Supabase (Authentication → Providers → Apple → Client IDs: com.improving.health.ios)."
+            }
             return raw.isEmpty ? "No se pudo conectar con Supabase. Revisa tu conexión." : raw
         }
     }
@@ -741,8 +923,9 @@ final class ImprovingFriendsService {
             errorMessage = "Introduce un correo electrónico válido."
             return
         }
-        guard password.count >= 6 else {
-            errorMessage = "La contraseña debe tener al menos 6 caracteres."
+        let strength = Self.evaluatePasswordStrength(password)
+        guard strength.isValidForSignup else {
+            errorMessage = strength.hintText
             return
         }
         guard !cleanName.isEmpty else {
@@ -769,10 +952,8 @@ final class ImprovingFriendsService {
                 )
                 persistSession(sess)
                 setPendingConfirmation(email: nil, displayName: nil)
-                try await ensureProfileExists(displayName: cleanName, wearableBadge: activeWearableBadge(from: store))
-                await refreshAll(store: store, forceBioUpload: true)
+                try await completePostAuthFlow(fallbackDisplayName: cleanName, store: store)
             } else {
-                // Email confirmation enabled on Supabase Auth: guide user cleanly!
                 setPendingConfirmation(email: cleanEmail, displayName: cleanName)
                 statusBanner = "Te enviamos un correo de confirmación a \(cleanEmail). Ábrelo y pulsa «Entrar»."
             }
@@ -811,8 +992,61 @@ final class ImprovingFriendsService {
             persistSession(sess)
             let chosenName = (pendingDisplayName?.isEmpty == false ? pendingDisplayName! : fallbackDisplayName)
             setPendingConfirmation(email: nil, displayName: nil)
-            try await ensureProfileExists(displayName: chosenName, wearableBadge: activeWearableBadge(from: store))
-            await refreshAll(store: store, forceBioUpload: true)
+            try await completePostAuthFlow(fallbackDisplayName: chosenName, store: store)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func signInWithApple(idToken: String, rawNonce: String, appleFullName: String?, store: ImprovingStore) async {
+        guard !idToken.isEmpty else {
+            errorMessage = "No se recibió el token de identidad de Apple."
+            return
+        }
+        isAuthBusy = true
+        errorMessage = nil
+        statusBanner = nil
+        defer { isAuthBusy = false }
+
+        do {
+            let body: [String: Any] = [
+                "provider": "apple",
+                "id_token": idToken,
+                "nonce": rawNonce
+            ]
+            let data = try await rawRequest(
+                path: "/auth/v1/token?grant_type=id_token",
+                method: "POST",
+                jsonBody: body,
+                bearerToken: nil
+            )
+            let res = try JSONDecoder().decode(AuthResponse.self, from: data)
+            guard let at = res.accessToken, let rt = res.refreshToken, let uid = res.user?.id else {
+                errorMessage = "No se pudo iniciar sesión con Apple."
+                return
+            }
+            let sess = SocialAuthSession(
+                accessToken: at,
+                refreshToken: rt,
+                userId: uid,
+                email: res.user?.email ?? "Apple ID",
+                expiresAtEpoch: Date().timeIntervalSince1970 + (res.expiresIn ?? 3600)
+            )
+            persistSession(sess)
+            setPendingConfirmation(email: nil, displayName: nil)
+
+            let trimmedAppleName = (appleFullName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedAppleName.isEmpty {
+                // Apple only provides fullName on the very first authorization: persist to user_metadata best-effort!
+                _ = try? await authedRequest(
+                    path: "/auth/v1/user",
+                    method: "PUT",
+                    jsonBody: ["data": ["full_name": trimmedAppleName]]
+                )
+            }
+            let storeName = store.userProfile.fullName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let chosenName = !trimmedAppleName.isEmpty ? trimmedAppleName : (storeName.isEmpty ? "Atleta" : storeName)
+            try await completePostAuthFlow(fallbackDisplayName: chosenName, store: store)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -846,8 +1080,7 @@ final class ImprovingFriendsService {
             persistSession(sess)
             let chosenName = (pendingDisplayName?.isEmpty == false ? pendingDisplayName! : fallbackDisplayName)
             setPendingConfirmation(email: nil, displayName: nil)
-            try await ensureProfileExists(displayName: chosenName, wearableBadge: activeWearableBadge(from: store))
-            await refreshAll(store: store, forceBioUpload: true)
+            try await completePostAuthFlow(fallbackDisplayName: chosenName, store: store)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -868,6 +1101,296 @@ final class ImprovingFriendsService {
         }
     }
 
+    // MARK: - Password Recovery & Change Password
+
+    func requestPasswordRecovery(email: String) async -> Bool {
+        let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard cleanEmail.contains("@"), cleanEmail.contains(".") else {
+            errorMessage = "Introduce el correo electrónico de tu cuenta."
+            return false
+        }
+        isAuthBusy = true
+        errorMessage = nil
+        statusBanner = nil
+        defer { isAuthBusy = false }
+        do {
+            _ = try await rawRequest(
+                path: "/auth/v1/recover",
+                method: "POST",
+                jsonBody: ["email": cleanEmail],
+                bearerToken: nil
+            )
+            pendingRecoveryEmail = cleanEmail
+            statusBanner = "Hemos enviado un correo de recuperación a \(cleanEmail). Introduce el código de 6 dígitos."
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func completePasswordRecovery(email: String, code: String, newPassword: String, store: ImprovingStore) async -> Bool {
+        let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cleanCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleanCode.count >= 6 else {
+            errorMessage = "Introduce el código de 6 dígitos enviado a tu correo."
+            return false
+        }
+        let strength = Self.evaluatePasswordStrength(newPassword)
+        guard strength.isValidForSignup else {
+            errorMessage = strength.hintText
+            return false
+        }
+        isAuthBusy = true
+        errorMessage = nil
+        statusBanner = nil
+        defer { isAuthBusy = false }
+        do {
+            let verifyData = try await rawRequest(
+                path: "/auth/v1/verify",
+                method: "POST",
+                jsonBody: ["type": "recovery", "email": cleanEmail, "token": cleanCode],
+                bearerToken: nil
+            )
+            let res = try JSONDecoder().decode(AuthResponse.self, from: verifyData)
+            guard let at = res.accessToken, let rt = res.refreshToken, let uid = res.user?.id else {
+                errorMessage = "Código de recuperación no válido o caducado."
+                return false
+            }
+            _ = try await rawRequest(
+                path: "/auth/v1/user",
+                method: "PUT",
+                jsonBody: ["password": newPassword],
+                bearerToken: at
+            )
+            let sess = SocialAuthSession(
+                accessToken: at,
+                refreshToken: rt,
+                userId: uid,
+                email: res.user?.email ?? cleanEmail,
+                expiresAtEpoch: Date().timeIntervalSince1970 + (res.expiresIn ?? 3600)
+            )
+            persistSession(sess)
+            pendingRecoveryEmail = nil
+            statusBanner = "Contraseña actualizada correctamente."
+            let fallback = store.userProfile.fullName.trimmingCharacters(in: .whitespacesAndNewlines)
+            try await completePostAuthFlow(fallbackDisplayName: fallback.isEmpty ? "Atleta" : fallback, store: store)
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func changePassword(newPassword: String) async -> Bool {
+        guard isFullyAuthenticated else {
+            errorMessage = "Inicia sesión para cambiar tu contraseña."
+            return false
+        }
+        let strength = Self.evaluatePasswordStrength(newPassword)
+        guard strength.isValidForSignup else {
+            errorMessage = strength.hintText
+            return false
+        }
+        isMfaBusy = true
+        errorMessage = nil
+        statusBanner = nil
+        defer { isMfaBusy = false }
+        do {
+            _ = try await authedRequest(
+                path: "/auth/v1/user",
+                method: "PUT",
+                jsonBody: ["password": newPassword]
+            )
+            statusBanner = "Contraseña actualizada con éxito."
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    // MARK: - Two-Factor Authentication (2FA / MFA TOTP -> AAL2)
+
+    func fetchMfaFactors() async {
+        guard isSignedIn else { return }
+        do {
+            let data = try await authedRequest(path: "/auth/v1/user", method: "GET")
+            let userResp = try JSONDecoder().decode(AuthUserResponse.self, from: data)
+            mfaFactors = userResp.factors ?? []
+        } catch {
+            // Keep existing factor state if momentarily offline
+        }
+    }
+
+    private func completePostAuthFlow(fallbackDisplayName: String, store: ImprovingStore) async throws {
+        await fetchMfaFactors()
+        if let verifiedFactor = verifiedTotpFactors.first, currentAal != "aal2" {
+            requiresMfaVerification = true
+            mfaChallengeFactorId = verifiedFactor.id
+            pendingMfaDisplayName = fallbackDisplayName
+            return
+        }
+        requiresMfaVerification = false
+        mfaChallengeFactorId = nil
+        pendingMfaDisplayName = nil
+        try await ensureProfileExists(displayName: fallbackDisplayName, wearableBadge: activeWearableBadge(from: store))
+        await refreshAll(store: store, forceBioUpload: true)
+    }
+
+    func startTotpEnrollment() async {
+        guard isFullyAuthenticated else { return }
+        isMfaBusy = true
+        errorMessage = nil
+        defer { isMfaBusy = false }
+        do {
+            await fetchMfaFactors()
+            // Remove stale unverified TOTP factors so re-enrollment never collides on friendly_name
+            for stale in mfaFactors where stale.factorType == "totp" && !stale.isVerified {
+                _ = try? await authedRequest(path: "/auth/v1/factors/\(stale.id)", method: "DELETE")
+            }
+            let data = try await authedRequest(
+                path: "/auth/v1/factors",
+                method: "POST",
+                jsonBody: [
+                    "factor_type": "totp",
+                    "friendly_name": "Improving iOS",
+                    "issuer": "Improving"
+                ]
+            )
+            let enrolled = try JSONDecoder().decode(TotpEnrollResponse.self, from: data)
+            pendingMfaEnrollment = SocialMfaEnrollment(
+                id: enrolled.id,
+                secret: enrolled.totp.secret,
+                uri: enrolled.totp.uri,
+                friendlyName: enrolled.friendlyName ?? "Improving iOS"
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func confirmTotpEnrollment(code: String, store: ImprovingStore) async -> Bool {
+        guard let pending = pendingMfaEnrollment else { return false }
+        let digits = code.filter(\.isNumber)
+        guard digits.count == 6 else {
+            errorMessage = "Introduce los 6 dígitos que muestra tu app autenticadora."
+            return false
+        }
+        isMfaBusy = true
+        errorMessage = nil
+        defer { isMfaBusy = false }
+        do {
+            let challData = try await authedRequest(
+                path: "/auth/v1/factors/\(pending.id)/challenge",
+                method: "POST",
+                jsonBody: [:]
+            )
+            let chall = try JSONDecoder().decode(MfaChallengeResponse.self, from: challData)
+            let verifyData = try await authedRequest(
+                path: "/auth/v1/factors/\(pending.id)/verify",
+                method: "POST",
+                jsonBody: ["challenge_id": chall.id, "code": digits]
+            )
+            let res = try JSONDecoder().decode(AuthResponse.self, from: verifyData)
+            if let at = res.accessToken, let rt = res.refreshToken, let cur = session {
+                persistSession(SocialAuthSession(
+                    accessToken: at,
+                    refreshToken: rt,
+                    userId: res.user?.id ?? cur.userId,
+                    email: res.user?.email ?? cur.email,
+                    expiresAtEpoch: Date().timeIntervalSince1970 + (res.expiresIn ?? 3600)
+                ))
+            }
+            pendingMfaEnrollment = nil
+            requiresMfaVerification = false
+            mfaChallengeFactorId = nil
+            await fetchMfaFactors()
+            statusBanner = "2FA activado (AAL2). Tu cuenta ahora está protegida con doble factor en servidor."
+            await refreshAll(store: store, forceBioUpload: false)
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func cancelTotpEnrollment() async {
+        if let pending = pendingMfaEnrollment {
+            _ = try? await authedRequest(path: "/auth/v1/factors/\(pending.id)", method: "DELETE")
+        }
+        pendingMfaEnrollment = nil
+    }
+
+    func verifyMfaSignIn(code: String, store: ImprovingStore) async -> Bool {
+        let digits = code.filter(\.isNumber)
+        guard digits.count == 6 else {
+            errorMessage = "Introduce el código 2FA de 6 dígitos."
+            return false
+        }
+        guard let factorId = mfaChallengeFactorId ?? verifiedTotpFactors.first?.id else {
+            errorMessage = "No se encontró el factor 2FA activo."
+            return false
+        }
+        isAuthBusy = true
+        errorMessage = nil
+        defer { isAuthBusy = false }
+        do {
+            let challData = try await authedRequest(
+                path: "/auth/v1/factors/\(factorId)/challenge",
+                method: "POST",
+                jsonBody: [:]
+            )
+            let chall = try JSONDecoder().decode(MfaChallengeResponse.self, from: challData)
+            let verifyData = try await authedRequest(
+                path: "/auth/v1/factors/\(factorId)/verify",
+                method: "POST",
+                jsonBody: ["challenge_id": chall.id, "code": digits]
+            )
+            let res = try JSONDecoder().decode(AuthResponse.self, from: verifyData)
+            if let at = res.accessToken, let rt = res.refreshToken, let cur = session {
+                persistSession(SocialAuthSession(
+                    accessToken: at,
+                    refreshToken: rt,
+                    userId: res.user?.id ?? cur.userId,
+                    email: res.user?.email ?? cur.email,
+                    expiresAtEpoch: Date().timeIntervalSince1970 + (res.expiresIn ?? 3600)
+                ))
+            }
+            requiresMfaVerification = false
+            mfaChallengeFactorId = nil
+            let fallback = pendingMfaDisplayName ?? store.userProfile.fullName
+            pendingMfaDisplayName = nil
+            await fetchMfaFactors()
+            try await ensureProfileExists(
+                displayName: fallback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Atleta" : fallback,
+                wearableBadge: activeWearableBadge(from: store)
+            )
+            await refreshAll(store: store, forceBioUpload: true)
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func disableTotpFactor(factorId: String) async {
+        guard isFullyAuthenticated else { return }
+        isMfaBusy = true
+        errorMessage = nil
+        defer { isMfaBusy = false }
+        do {
+            _ = try await authedRequest(path: "/auth/v1/factors/\(factorId)", method: "DELETE")
+            if let cur = session {
+                _ = try? await refreshAccessToken(using: cur)
+            }
+            await fetchMfaFactors()
+            statusBanner = "Autenticación en 2 pasos desactivada."
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     func signOut() async {
         if let token = session?.accessToken {
             _ = try? await rawRequest(path: "/auth/v1/logout", method: "POST", jsonBody: nil, bearerToken: token)
@@ -875,26 +1398,34 @@ final class ImprovingFriendsService {
         clearLocalSocialState()
     }
 
-    func deleteMySocialDataAndSignOut() async {
-        guard let uid = currentUserId else { return }
+    /// Permanently deletes the entire auth account (`auth.users`) and all cascaded social records
+    /// via the deployed Supabase Edge Function `delete-my-account` (never touches local iPhone health data).
+    func deleteMyAccountCompletely() async {
+        guard currentUserId != nil else { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
         do {
             _ = try await authedRequest(
-                path: "/rest/v1/social_profiles?user_id=eq.\(uid)",
-                method: "DELETE"
+                path: "/functions/v1/delete-my-account",
+                method: "POST",
+                jsonBody: [:]
             )
-            await signOut()
-            statusBanner = "Tus datos sociales se han eliminado por completo."
+            clearLocalSocialState()
+            statusBanner = "Tu cuenta y todos tus datos sociales han sido eliminados permanentemente."
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
+    func deleteMySocialDataAndSignOut() async {
+        await deleteMyAccountCompletely()
+    }
+
     private func clearLocalSocialState() {
         persistSession(nil)
         setPendingConfirmation(email: nil, displayName: nil)
+        pendingRecoveryEmail = nil
         myProfile = nil
         profilesById = [:]
         friendships = []
@@ -903,6 +1434,11 @@ final class ImprovingFriendsService {
         snapshotsByUser = [:]
         reactionsToday = []
         challenges = []
+        mfaFactors = []
+        pendingMfaEnrollment = nil
+        requiresMfaVerification = false
+        mfaChallengeFactorId = nil
+        pendingMfaDisplayName = nil
         lastSyncedAt = nil
         lastAutoBioUploadAt = nil
     }
@@ -1023,7 +1559,7 @@ final class ImprovingFriendsService {
     // MARK: - Biometrics Upload & Full Social Refresh
 
     func syncMyBiometricsIfNeeded(from store: ImprovingStore) {
-        guard isSignedIn else { return }
+        guard isFullyAuthenticated else { return }
         if let last = lastAutoBioUploadAt, Date().timeIntervalSince(last) < 300 {
             return
         }
@@ -1033,7 +1569,7 @@ final class ImprovingFriendsService {
     }
 
     func syncMyBiometrics(from store: ImprovingStore, force: Bool) async {
-        guard let uid = currentUserId else { return }
+        guard isFullyAuthenticated, let uid = currentUserId else { return }
         if !force, let last = lastAutoBioUploadAt, Date().timeIntervalSince(last) < 300 {
             return
         }
@@ -1114,6 +1650,15 @@ final class ImprovingFriendsService {
         defer { isLoading = false }
 
         do {
+            // Check 2FA status on cold launch / refresh before hitting RLS-protected social tables
+            await fetchMfaFactors()
+            if let verifiedFactor = verifiedTotpFactors.first, currentAal != "aal2" {
+                requiresMfaVerification = true
+                mfaChallengeFactorId = verifiedFactor.id
+                return
+            }
+            requiresMfaVerification = false
+
             if myProfile == nil {
                 let profileName = store.userProfile.fullName.trimmingCharacters(in: .whitespacesAndNewlines)
                 let fallbackName = profileName.isEmpty ? "Atleta" : profileName

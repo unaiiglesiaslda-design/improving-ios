@@ -1,7 +1,9 @@
+import AuthenticationServices
+import CoreImage.CIFilterBuiltins
 import SwiftUI
 import UIKit
 
-// MARK: - Amigos Tab (Cross-Wearable Friends, Circles & 1v1 Challenges — v1.17.0)
+// MARK: - Amigos Tab (Cross-Wearable Friends, Circles & 1v1 Challenges — v1.17.1)
 
 private enum AmigosSubTab: String, CaseIterable, Identifiable {
     case amigos = "Amigos"
@@ -17,7 +19,9 @@ struct AmigosScreen: View {
         let friends = store.friendsService
         ZStack {
             BevelColors.canvas.ignoresSafeArea()
-            if friends.isSignedIn {
+            if friends.requiresMfaVerification {
+                AmigosMfaChallengeView(store: store, friends: friends)
+            } else if friends.isSignedIn {
                 AmigosAuthenticatedHubView(store: store, friends: friends)
             } else {
                 AmigosAuthOnboardingView(store: store, friends: friends)
@@ -26,9 +30,105 @@ struct AmigosScreen: View {
     }
 }
 
+// MARK: - 2FA (AAL2) Sign-In Verification Gate
+
+private struct AmigosMfaChallengeView: View {
+    var store: ImprovingStore
+    var friends: ImprovingFriendsService
+
+    @State private var totpCode: String = ""
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("Verificación 2FA")
+                    .font(ImprovingFont.displayLarge(28))
+                    .foregroundColor(BevelColors.textPrimary)
+                    .padding(.top, 12)
+
+                if let err = friends.errorMessage {
+                    AmigosBannerView(text: err, isError: true) { friends.errorMessage = nil }
+                }
+
+                BevelCard(cornerRadius: 22) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "lock.shield.fill")
+                                .font(.system(size: 26, weight: .bold))
+                                .foregroundColor(BevelColors.emeraldEnd)
+                                .frame(width: 48, height: 48)
+                                .background(Circle().fill(BevelColors.greenSoftBg))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Introduce tu código de 6 dígitos")
+                                    .font(ImprovingFont.cardTitle(16))
+                                    .foregroundColor(BevelColors.textPrimary)
+                                Text(friends.session?.email ?? "Cuenta protegida con doble factor")
+                                    .font(ImprovingFont.caption(12))
+                                    .foregroundColor(BevelColors.textSecondary)
+                            }
+                        }
+
+                        Text("Abre tu app Contraseñas de Apple, Google Authenticator o 1Password y escribe el código temporal de Improving para desbloquear tu sesión (AAL2).")
+                            .font(ImprovingFont.body(13))
+                            .foregroundColor(BevelColors.textSecondary)
+
+                        TextField("000000", text: $totpCode)
+                            .keyboardType(.numberPad)
+                            .textContentType(.oneTimeCode)
+                            .multilineTextAlignment(.center)
+                            .font(ImprovingFont.metricHero(28))
+                            .monospacedDigit()
+                            .foregroundColor(BevelColors.textPrimary)
+                            .padding(.vertical, 13)
+                            .background(RoundedRectangle(cornerRadius: 14).fill(BevelColors.cardSubtle))
+
+                        Button {
+                            AppHaptics.mediumImpact()
+                            Task {
+                                let ok = await friends.verifyMfaSignIn(code: totpCode, store: store)
+                                if ok {
+                                    AppHaptics.success()
+                                    totpCode = ""
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                if friends.isAuthBusy { ProgressView().tint(.white).scaleEffect(0.85) }
+                                Text("Verificar y entrar")
+                                    .font(ImprovingFont.cardTitle(15))
+                                    .foregroundColor(.white)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(Capsule().fill(BevelColors.emeraldEnd))
+                        }
+                        .disabled(friends.isAuthBusy || totpCode.filter(\.isNumber).count < 6)
+                        .buttonStyle(.plain)
+
+                        Button {
+                            Task { await friends.signOut() }
+                        } label: {
+                            Text("Cancelar y cerrar sesión")
+                                .font(ImprovingFont.caption(13))
+                                .foregroundColor(BevelColors.textSecondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, 4)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(18)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 120)
+        }
+    }
+}
+
 // MARK: - Unauthenticated Onboarding & Email Verification
 
 private struct AmigosAuthOnboardingView: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     var friends: ImprovingFriendsService
 
@@ -38,6 +138,8 @@ private struct AmigosAuthOnboardingView: View {
     @State private var password: String = ""
     @State private var otpCode: String = ""
     @State private var didSeedName: Bool = false
+    @State private var pendingAppleNonce: String = ""
+    @State private var showPasswordRecoverySheet: Bool = false
 
     var body: some View {
         ScrollView(showsIndicators: false) {
@@ -213,12 +315,29 @@ private struct AmigosAuthOnboardingView: View {
                     Text("CONTRASEÑA")
                         .font(ImprovingFont.microLabel(10))
                         .foregroundColor(BevelColors.textMuted)
-                    SecureField("Mínimo 6 caracteres", text: $password)
+                    SecureField(isSignUpMode ? "Mínimo 8 caracteres (letras + número)" : "Tu contraseña", text: $password)
+                        .textContentType(isSignUpMode ? .newPassword : .password)
                         .font(ImprovingFont.body(14.5))
                         .foregroundColor(BevelColors.textPrimary)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 11)
                         .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+                }
+
+                if isSignUpMode && !password.isEmpty {
+                    PasswordStrengthMeterView(evaluation: ImprovingFriendsService.evaluatePasswordStrength(password))
+                }
+
+                if !isSignUpMode {
+                    HStack {
+                        Spacer()
+                        Button("¿Olvidaste tu contraseña?") {
+                            AppHaptics.selection()
+                            showPasswordRecoverySheet = true
+                        }
+                        .font(ImprovingFont.caption(12))
+                        .foregroundColor(BevelColors.skyBlue)
+                    }
                 }
 
                 Button {
@@ -254,8 +373,69 @@ private struct AmigosAuthOnboardingView: View {
                 }
                 .disabled(friends.isAuthBusy)
                 .buttonStyle(.plain)
+
+                HStack(spacing: 10) {
+                    Rectangle().fill(BevelColors.divider).frame(height: 1)
+                    Text("o continúa con")
+                        .font(ImprovingFont.microLabel(10.5))
+                        .foregroundColor(BevelColors.textMuted)
+                    Rectangle().fill(BevelColors.divider).frame(height: 1)
+                }
+                .padding(.vertical, 2)
+
+                SignInWithAppleButton(.continue) { request in
+                    let rawNonce = ImprovingFriendsService.generateRandomNonce()
+                    pendingAppleNonce = rawNonce
+                    request.requestedScopes = [.fullName, .email]
+                    request.nonce = ImprovingFriendsService.sha256Hex(rawNonce)
+                } onCompletion: { result in
+                    handleAppleSignInResult(result)
+                }
+                .signInWithAppleButtonStyle(colorScheme == .dark ? .white : .black)
+                .id(colorScheme)
+                .frame(height: 46)
+                .clipShape(Capsule())
+                .disabled(friends.isAuthBusy)
             }
             .padding(16)
+        }
+        .sheet(isPresented: $showPasswordRecoverySheet) {
+            PasswordRecoverySheet(store: store, friends: friends, initialEmail: email)
+        }
+    }
+
+    private func handleAppleSignInResult(_ result: Result<ASAuthorization, Error>) {
+        switch result {
+        case .success(let authorization):
+            guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential,
+                  let tokenData = credential.identityToken,
+                  let idToken = String(data: tokenData, encoding: .utf8) else {
+                friends.errorMessage = "No se pudo obtener el token de identidad de Apple."
+                return
+            }
+            let nonce = pendingAppleNonce
+            pendingAppleNonce = ""
+            let appleFullName: String? = {
+                guard let comps = credential.fullName else { return nil }
+                let joined = [comps.givenName, comps.familyName]
+                    .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " ")
+                return joined.isEmpty ? nil : joined
+            }()
+            Task {
+                await friends.signInWithApple(
+                    idToken: idToken,
+                    rawNonce: nonce,
+                    appleFullName: appleFullName,
+                    store: store
+                )
+            }
+        case .failure(let error):
+            if let asErr = error as? ASAuthorizationError, asErr.code == .canceled {
+                return
+            }
+            friends.errorMessage = "Error con Iniciar sesión con Apple: \(error.localizedDescription)"
         }
     }
 
@@ -491,6 +671,11 @@ private struct AmigosAuthenticatedHubView: View {
                             .font(ImprovingFont.microLabel(11))
                             .foregroundColor(stealth ? BevelColors.periwinkleStart : BevelColors.textSecondary)
                             .lineLimit(1)
+                        if friends.isMfaEnabled {
+                            Image(systemName: "checkmark.shield.fill")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundColor(BevelColors.emeraldEnd)
+                        }
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
@@ -1800,6 +1985,8 @@ private struct FriendPrivacyProfileSheet: View {
 
     @State private var draft: SocialProfile? = nil
     @State private var showDeleteConfirm: Bool = false
+    @State private var showTwoFactorSheet: Bool = false
+    @State private var showChangePasswordSheet: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -1904,6 +2091,99 @@ private struct FriendPrivacyProfileSheet: View {
                             .padding(15)
                         }
 
+                        // Account Security Card (2FA TOTP, Change Password, Face ID App Lock)
+                        BevelCard(cornerRadius: 18) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text("SEGURIDAD DE LA CUENTA")
+                                    .font(ImprovingFont.microLabel(10))
+                                    .foregroundColor(BevelColors.textMuted)
+
+                                Button {
+                                    AppHaptics.selection()
+                                    showTwoFactorSheet = true
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "lock.shield.fill")
+                                            .font(.system(size: 16, weight: .semibold))
+                                            .foregroundColor(friends.isMfaEnabled ? BevelColors.emeraldEnd : BevelColors.skyBlue)
+                                            .frame(width: 30, height: 30)
+                                            .background(Circle().fill((friends.isMfaEnabled ? BevelColors.emeraldEnd : BevelColors.skyBlue).opacity(0.15)))
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("Autenticación en 2 pasos (2FA)")
+                                                .font(ImprovingFont.cardTitle(14))
+                                                .foregroundColor(BevelColors.textPrimary)
+                                            Text(friends.isMfaEnabled
+                                                 ? "Activa (AAL2) · Protegida en servidor"
+                                                 : "Usa Contraseñas de Apple o Authenticator")
+                                                .font(ImprovingFont.caption(11.5))
+                                                .foregroundColor(friends.isMfaEnabled ? BevelColors.emeraldEnd : BevelColors.textSecondary)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(BevelColors.textMuted)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+
+                                Divider().background(BevelColors.divider)
+
+                                Button {
+                                    AppHaptics.selection()
+                                    showChangePasswordSheet = true
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "key.fill")
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .foregroundColor(BevelColors.amberStart)
+                                            .frame(width: 30, height: 30)
+                                            .background(Circle().fill(BevelColors.orangeSoftBg))
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("Cambiar contraseña")
+                                                .font(ImprovingFont.cardTitle(14))
+                                                .foregroundColor(BevelColors.textPrimary)
+                                            Text(friends.session?.email ?? "Actualiza tu clave de acceso")
+                                                .font(ImprovingFont.caption(11.5))
+                                                .foregroundColor(BevelColors.textSecondary)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(BevelColors.textMuted)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+
+                                Divider().background(BevelColors.divider)
+
+                                Toggle(
+                                    isOn: Binding(
+                                        get: { store.biometricAppLockEnabled },
+                                        set: { store.setBiometricAppLockEnabled($0) }
+                                    )
+                                ) {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: AppBiometricLockManager.shared.biometrySystemImage)
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .foregroundColor(BevelColors.periwinkleStart)
+                                            .frame(width: 30, height: 30)
+                                            .background(Circle().fill(BevelColors.indigoSoftBg))
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("Bloquear app con \(AppBiometricLockManager.shared.biometryDisplayName)")
+                                                .font(ImprovingFont.cardTitle(14))
+                                                .foregroundColor(BevelColors.textPrimary)
+                                            Text("Protege tus datos locales y de Amigos al abrir la app")
+                                                .font(ImprovingFont.caption(11.5))
+                                                .foregroundColor(BevelColors.textSecondary)
+                                        }
+                                    }
+                                }
+                                .tint(BevelColors.emeraldEnd)
+                            }
+                            .padding(15)
+                        }
+
                         Button {
                             AppHaptics.success()
                             let savedDraft = binding.wrappedValue
@@ -1943,7 +2223,7 @@ private struct FriendPrivacyProfileSheet: View {
                             Button(role: .destructive) {
                                 showDeleteConfirm = true
                             } label: {
-                                Text("Borrar datos sociales")
+                                Text("Eliminar cuenta")
                                     .font(ImprovingFont.caption(13))
                                     .fontWeight(.semibold)
                                     .foregroundColor(BevelColors.coralHigh)
@@ -1958,7 +2238,7 @@ private struct FriendPrivacyProfileSheet: View {
                 }
             }
             .background(BevelColors.canvas.ignoresSafeArea())
-            .navigationTitle("Perfil y Privacidad")
+            .navigationTitle("Perfil y Seguridad")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -1968,17 +2248,24 @@ private struct FriendPrivacyProfileSheet: View {
         }
         .onAppear {
             draft = friends.myProfile
+            Task { await friends.fetchMfaFactors() }
         }
-        .alert("¿Borrar todos tus datos sociales?", isPresented: $showDeleteConfirm) {
+        .sheet(isPresented: $showTwoFactorSheet) {
+            TwoFactorSetupSheet(store: store, friends: friends)
+        }
+        .sheet(isPresented: $showChangePasswordSheet) {
+            ChangePasswordSheet(friends: friends)
+        }
+        .alert("¿Eliminar tu cuenta y datos sociales?", isPresented: $showDeleteConfirm) {
             Button("Cancelar", role: .cancel) {}
-            Button("Borrar todo", role: .destructive) {
+            Button("Eliminar permanentemente", role: .destructive) {
                 Task {
-                    await friends.deleteMySocialDataAndSignOut()
+                    await friends.deleteMyAccountCompletely()
                     dismiss()
                 }
             }
         } message: {
-            Text("Se eliminarán de la nube tu perfil social, amistades, reacciones y snapshots compartidos. Tus datos locales de salud en este iPhone NO se tocan.")
+            Text("Se borrarán de forma permanente tu cuenta de inicio de sesión, perfil social, amistades, grupos y snapshots en la nube. Tus datos locales de salud en este iPhone NO se tocan.")
         }
     }
 
@@ -2272,5 +2559,540 @@ private struct AmigosBannerView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(isError ? BevelColors.coralSoftBg : BevelColors.greenSoftBg)
         )
+    }
+}
+
+// MARK: - Password Strength Meter, Password Recovery, Change Password & 2FA TOTP Setup Sheets
+
+private struct PasswordStrengthMeterView: View {
+    let evaluation: PasswordStrengthEvaluation
+
+    private var barColor: Color {
+        switch evaluation.score {
+        case 0, 1: return BevelColors.coralHigh
+        case 2: return BevelColors.amberStart
+        default: return BevelColors.emeraldEnd
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                ForEach(0..<4, id: \.self) { idx in
+                    Capsule()
+                        .fill(idx < evaluation.score ? barColor : BevelColors.trackGroove)
+                        .frame(height: 4)
+                }
+                Text(evaluation.label)
+                    .font(ImprovingFont.microLabel(10))
+                    .foregroundColor(barColor)
+                    .padding(.leading, 4)
+            }
+
+            HStack(spacing: 10) {
+                checkPill("8+ caracteres", ok: evaluation.hasMinLength)
+                checkPill("Letras", ok: evaluation.hasLetter)
+                checkPill("Núm./símbolo", ok: evaluation.hasDigitOrSymbol)
+            }
+
+            if !evaluation.isValidForSignup {
+                Text(evaluation.hintText)
+                    .font(ImprovingFont.microLabel(10.5))
+                    .foregroundColor(BevelColors.coralHigh)
+            }
+        }
+    }
+
+    private func checkPill(_ label: String, ok: Bool) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: ok ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 10))
+            Text(label)
+                .font(ImprovingFont.microLabel(10))
+        }
+        .foregroundColor(ok ? BevelColors.emeraldEnd : BevelColors.textMuted)
+    }
+}
+
+private struct PasswordRecoverySheet: View {
+    @Environment(\.dismiss) private var dismiss
+    var store: ImprovingStore
+    var friends: ImprovingFriendsService
+    let initialEmail: String
+
+    @State private var emailInput: String = ""
+    @State private var recoveryCode: String = ""
+    @State private var newPassword: String = ""
+    @State private var codeSent: Bool = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 15) {
+                    if let err = friends.errorMessage {
+                        AmigosBannerView(text: err, isError: true) { friends.errorMessage = nil }
+                    }
+                    if let msg = friends.statusBanner {
+                        AmigosBannerView(text: msg, isError: false) { friends.statusBanner = nil }
+                    }
+
+                    BevelCard(cornerRadius: 18) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(codeSent ? "PASO 2 · NUEVA CONTRASEÑA" : "PASO 1 · RECUPERAR ACCESO")
+                                .font(ImprovingFont.microLabel(10))
+                                .foregroundColor(BevelColors.textMuted)
+
+                            TextField("tu@correo.com", text: $emailInput)
+                                .keyboardType(.emailAddress)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .font(ImprovingFont.body(14.5))
+                                .foregroundColor(BevelColors.textPrimary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 11)
+                                .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+
+                            if !codeSent {
+                                Button {
+                                    AppHaptics.mediumImpact()
+                                    Task {
+                                        let ok = await friends.requestPasswordRecovery(email: emailInput)
+                                        if ok { codeSent = true }
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        if friends.isAuthBusy { ProgressView().tint(.white).scaleEffect(0.85) }
+                                        Text("Enviar código de recuperación")
+                                            .font(ImprovingFont.cardTitle(14.5))
+                                            .foregroundColor(.white)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 13)
+                                    .background(Capsule().fill(BevelColors.skyBlue))
+                                }
+                                .disabled(friends.isAuthBusy || !emailInput.contains("@"))
+                                .buttonStyle(.plain)
+                            } else {
+                                TextField("Código de 6 dígitos del correo", text: $recoveryCode)
+                                    .keyboardType(.numberPad)
+                                    .textContentType(.oneTimeCode)
+                                    .font(ImprovingFont.body(14.5))
+                                    .foregroundColor(BevelColors.textPrimary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 11)
+                                    .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+
+                                SecureField("Nueva contraseña (mín. 8 caracteres)", text: $newPassword)
+                                    .textContentType(.newPassword)
+                                    .font(ImprovingFont.body(14.5))
+                                    .foregroundColor(BevelColors.textPrimary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 11)
+                                    .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+
+                                if !newPassword.isEmpty {
+                                    PasswordStrengthMeterView(evaluation: ImprovingFriendsService.evaluatePasswordStrength(newPassword))
+                                }
+
+                                Button {
+                                    AppHaptics.mediumImpact()
+                                    Task {
+                                        let ok = await friends.completePasswordRecovery(
+                                            email: emailInput,
+                                            code: recoveryCode,
+                                            newPassword: newPassword,
+                                            store: store
+                                        )
+                                        if ok {
+                                            AppHaptics.success()
+                                            dismiss()
+                                        }
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        if friends.isAuthBusy { ProgressView().tint(.white).scaleEffect(0.85) }
+                                        Text("Restablecer contraseña y entrar")
+                                            .font(ImprovingFont.cardTitle(14.5))
+                                            .foregroundColor(.white)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 13)
+                                    .background(Capsule().fill(BevelColors.emeraldEnd))
+                                }
+                                .disabled(friends.isAuthBusy || recoveryCode.filter(\.isNumber).count < 6)
+                                .buttonStyle(.plain)
+
+                                Button("Reenviar correo") {
+                                    Task { _ = await friends.requestPasswordRecovery(email: emailInput) }
+                                }
+                                .font(ImprovingFont.caption(12))
+                                .foregroundColor(BevelColors.skyBlue)
+                            }
+                        }
+                        .padding(15)
+                    }
+                }
+                .padding(16)
+            }
+            .background(BevelColors.canvas.ignoresSafeArea())
+            .navigationTitle("Recuperar contraseña")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Cerrar") { dismiss() }
+                }
+            }
+        }
+        .onAppear {
+            if emailInput.isEmpty {
+                emailInput = friends.pendingRecoveryEmail ?? initialEmail
+            }
+            if friends.pendingRecoveryEmail != nil {
+                codeSent = true
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+private struct ChangePasswordSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    var friends: ImprovingFriendsService
+
+    @State private var newPassword: String = ""
+    @State private var confirmPassword: String = ""
+
+    private var passwordsMatch: Bool { !newPassword.isEmpty && newPassword == confirmPassword }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 15) {
+                    if let err = friends.errorMessage {
+                        AmigosBannerView(text: err, isError: true) { friends.errorMessage = nil }
+                    }
+
+                    BevelCard(cornerRadius: 18) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("NUEVA CONTRASEÑA")
+                                .font(ImprovingFont.microLabel(10))
+                                .foregroundColor(BevelColors.textMuted)
+
+                            SecureField("Mínimo 8 caracteres (letras + número)", text: $newPassword)
+                                .textContentType(.newPassword)
+                                .font(ImprovingFont.body(14.5))
+                                .foregroundColor(BevelColors.textPrimary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 11)
+                                .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+
+                            if !newPassword.isEmpty {
+                                PasswordStrengthMeterView(evaluation: ImprovingFriendsService.evaluatePasswordStrength(newPassword))
+                            }
+
+                            SecureField("Repite la nueva contraseña", text: $confirmPassword)
+                                .textContentType(.newPassword)
+                                .font(ImprovingFont.body(14.5))
+                                .foregroundColor(BevelColors.textPrimary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 11)
+                                .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+
+                            if !confirmPassword.isEmpty && !passwordsMatch {
+                                Text("Las contraseñas no coinciden.")
+                                    .font(ImprovingFont.microLabel(11))
+                                    .foregroundColor(BevelColors.coralHigh)
+                            }
+
+                            Button {
+                                AppHaptics.mediumImpact()
+                                Task {
+                                    let ok = await friends.changePassword(newPassword: newPassword)
+                                    if ok {
+                                        AppHaptics.success()
+                                        dismiss()
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if friends.isMfaBusy { ProgressView().tint(.white).scaleEffect(0.85) }
+                                    Text("Actualizar contraseña")
+                                        .font(ImprovingFont.cardTitle(15))
+                                        .foregroundColor(.white)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 13)
+                                .background(Capsule().fill(BevelColors.emeraldEnd))
+                            }
+                            .disabled(friends.isMfaBusy || !passwordsMatch)
+                            .buttonStyle(.plain)
+                        }
+                        .padding(15)
+                    }
+                }
+                .padding(16)
+            }
+            .background(BevelColors.canvas.ignoresSafeArea())
+            .navigationTitle("Cambiar contraseña")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Cerrar") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+private struct TwoFactorSetupSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    var store: ImprovingStore
+    var friends: ImprovingFriendsService
+
+    @State private var verifyCode: String = ""
+    @State private var copiedSecret: Bool = false
+    @State private var factorPendingDisable: SocialMfaFactor? = nil
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 15) {
+                    if let err = friends.errorMessage {
+                        AmigosBannerView(text: err, isError: true) { friends.errorMessage = nil }
+                    }
+
+                    if friends.isMfaEnabled {
+                        BevelCard(cornerRadius: 18, borderColor: BevelColors.emeraldEnd.opacity(0.45)) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "checkmark.shield.fill")
+                                        .font(.system(size: 24))
+                                        .foregroundColor(BevelColors.emeraldEnd)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Doble factor (2FA) activo")
+                                            .font(ImprovingFont.cardTitle(16))
+                                            .foregroundColor(BevelColors.textPrimary)
+                                        Text("Nivel actual: \(friends.currentAal.uppercased()) · Exigido por servidor RLS")
+                                            .font(ImprovingFont.caption(12))
+                                            .foregroundColor(BevelColors.emeraldEnd)
+                                    }
+                                }
+                                Text("Nadie podrá leer tus datos ni entrar a tu perfil aunque conociera tu contraseña sin tu código temporal de 6 dígitos.")
+                                    .font(ImprovingFont.body(13))
+                                    .foregroundColor(BevelColors.textSecondary)
+
+                                ForEach(friends.verifiedTotpFactors) { factor in
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(factor.friendlyName ?? "App autenticadora (TOTP)")
+                                                .font(ImprovingFont.cardTitle(14))
+                                                .foregroundColor(BevelColors.textPrimary)
+                                            Text("Verificado · TOTP")
+                                                .font(ImprovingFont.microLabel(10.5))
+                                                .foregroundColor(BevelColors.textMuted)
+                                        }
+                                        Spacer()
+                                        Button("Desactivar") {
+                                            factorPendingDisable = factor
+                                        }
+                                        .font(ImprovingFont.caption(12.5))
+                                        .fontWeight(.semibold)
+                                        .foregroundColor(BevelColors.coralHigh)
+                                    }
+                                    .padding(12)
+                                    .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+                                }
+                            }
+                            .padding(15)
+                        }
+                    } else if let enrollment = friends.pendingMfaEnrollment {
+                        BevelCard(cornerRadius: 20) {
+                            VStack(alignment: .leading, spacing: 13) {
+                                Text("CONFIGURA TU APP AUTENTICADORA")
+                                    .font(ImprovingFont.microLabel(10))
+                                    .foregroundColor(BevelColors.textMuted)
+
+                                Text("Pulsa el botón para abrirlo en Contraseñas de Apple, escanea el QR desde otro dispositivo o copia la clave secreta:")
+                                    .font(ImprovingFont.body(12.5))
+                                    .foregroundColor(BevelColors.textSecondary)
+
+                                if let qrImg = Self.makeQrCodeImage(from: enrollment.uri) {
+                                    HStack {
+                                        Spacer()
+                                        Image(uiImage: qrImg)
+                                            .interpolation(.none)
+                                            .resizable()
+                                            .scaledToFit()
+                                            .frame(width: 170, height: 170)
+                                            .padding(12)
+                                            .background(RoundedRectangle(cornerRadius: 16).fill(Color.white))
+                                        Spacer()
+                                    }
+                                }
+
+                                if let otpUrl = URL(string: enrollment.uri) {
+                                    Button {
+                                        AppHaptics.lightImpact()
+                                        openURL(otpUrl)
+                                    } label: {
+                                        Label("Abrir en Contraseñas / Authenticator", systemImage: "key.viewfinder")
+                                            .font(ImprovingFont.caption(13.5))
+                                            .fontWeight(.bold)
+                                            .foregroundColor(.white)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 12)
+                                            .background(Capsule().fill(BevelColors.skyBlue))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+
+                                HStack(spacing: 8) {
+                                    Text(enrollment.secret)
+                                        .font(ImprovingFont.caption(12))
+                                        .monospaced()
+                                        .foregroundColor(BevelColors.textPrimary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer()
+                                    Button {
+                                        UIPasteboard.general.string = enrollment.secret
+                                        AppHaptics.success()
+                                        copiedSecret = true
+                                    } label: {
+                                        Label(copiedSecret ? "Copiada" : "Copiar clave", systemImage: copiedSecret ? "checkmark" : "doc.on.doc")
+                                            .font(ImprovingFont.microLabel(11))
+                                            .foregroundColor(BevelColors.emeraldEnd)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 9)
+                                .background(RoundedRectangle(cornerRadius: 11).fill(BevelColors.cardSubtle))
+
+                                Divider().background(BevelColors.divider)
+
+                                Text("INTRODUCE EL CÓDIGO DE 6 DÍGITOS PARA ACTIVAR")
+                                    .font(ImprovingFont.microLabel(10))
+                                    .foregroundColor(BevelColors.textMuted)
+
+                                TextField("000000", text: $verifyCode)
+                                    .keyboardType(.numberPad)
+                                    .textContentType(.oneTimeCode)
+                                    .multilineTextAlignment(.center)
+                                    .font(ImprovingFont.metricHero(26))
+                                    .monospacedDigit()
+                                    .foregroundColor(BevelColors.textPrimary)
+                                    .padding(.vertical, 11)
+                                    .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+
+                                Button {
+                                    AppHaptics.mediumImpact()
+                                    Task {
+                                        let ok = await friends.confirmTotpEnrollment(code: verifyCode, store: store)
+                                        if ok {
+                                            AppHaptics.success()
+                                            verifyCode = ""
+                                            dismiss()
+                                        }
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        if friends.isMfaBusy { ProgressView().tint(.white).scaleEffect(0.85) }
+                                        Text("Confirmar y activar 2FA")
+                                            .font(ImprovingFont.cardTitle(15))
+                                            .foregroundColor(.white)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 13)
+                                    .background(Capsule().fill(BevelColors.emeraldEnd))
+                                }
+                                .disabled(friends.isMfaBusy || verifyCode.filter(\.isNumber).count < 6)
+                                .buttonStyle(.plain)
+                            }
+                            .padding(15)
+                        }
+                    } else {
+                        BevelCard(cornerRadius: 20) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                HStack(spacing: 11) {
+                                    Image(systemName: "lock.shield.fill")
+                                        .font(.system(size: 24))
+                                        .foregroundColor(BevelColors.skyBlue)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Protege tu cuenta con 2FA")
+                                            .font(ImprovingFont.cardTitle(16))
+                                            .foregroundColor(BevelColors.textPrimary)
+                                        Text("Compatible con Contraseñas de Apple, Google Authenticator y 1Password")
+                                            .font(ImprovingFont.caption(12))
+                                            .foregroundColor(BevelColors.textSecondary)
+                                    }
+                                }
+                                Text("Al activarlo, el servidor Postgres bloqueará automáticamente cualquier acceso a tus datos sociales hasta verificar el código de 6 dígitos (nivel AAL2).")
+                                    .font(ImprovingFont.body(13))
+                                    .foregroundColor(BevelColors.textSecondary)
+
+                                Button {
+                                    AppHaptics.mediumImpact()
+                                    Task { await friends.startTotpEnrollment() }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        if friends.isMfaBusy { ProgressView().tint(.white).scaleEffect(0.85) }
+                                        Text("Configurar 2FA ahora")
+                                            .font(ImprovingFont.cardTitle(15))
+                                            .foregroundColor(.white)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 13)
+                                    .background(Capsule().fill(BevelColors.emeraldEnd))
+                                }
+                                .disabled(friends.isMfaBusy)
+                                .buttonStyle(.plain)
+                            }
+                            .padding(16)
+                        }
+                    }
+                }
+                .padding(16)
+            }
+            .background(BevelColors.canvas.ignoresSafeArea())
+            .navigationTitle("Autenticación 2FA")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Cerrar") {
+                        Task { await friends.cancelTotpEnrollment() }
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .onAppear {
+            Task { await friends.fetchMfaFactors() }
+        }
+        .alert("¿Desactivar 2FA?", isPresented: Binding(get: { factorPendingDisable != nil }, set: { if !$0 { factorPendingDisable = nil } })) {
+            Button("Cancelar", role: .cancel) { factorPendingDisable = nil }
+            Button("Desactivar", role: .destructive) {
+                if let f = factorPendingDisable {
+                    factorPendingDisable = nil
+                    Task { await friends.disableTotpFactor(factorId: f.id) }
+                }
+            }
+        } message: {
+            Text("Tu cuenta volverá a iniciar sesión solo con contraseña o Apple ID.")
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private static func makeQrCodeImage(from string: String) -> UIImage? {
+        let context = CIContext()
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(string.utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+        guard let cgImg = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+        return UIImage(cgImage: cgImg)
     }
 }

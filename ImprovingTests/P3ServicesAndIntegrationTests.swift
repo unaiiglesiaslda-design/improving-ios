@@ -9144,4 +9144,39 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertFalse(hrSummary.workoutBands[0].isNap)
         XCTAssertTrue(MainTab.allCases.contains(.amigos))
     }
+
+    // MARK: - v1.17.1: Strong Password Policy, Cryptographic Nonce/SHA256 & JWT AAL2 MFA Inspection
+
+    func testV1171PasswordStrengthNonceSha256AndJwtAalParsing() {
+        // 1. Password policy rejects short, letters-only, or common weak passwords
+        XCTAssertFalse(ImprovingFriendsService.evaluatePasswordStrength("abc123").isValidForSignup)
+        XCTAssertFalse(ImprovingFriendsService.evaluatePasswordStrength("password123").isValidForSignup)
+        XCTAssertFalse(ImprovingFriendsService.evaluatePasswordStrength("12345678").isValidForSignup)
+        XCTAssertFalse(ImprovingFriendsService.evaluatePasswordStrength("onlyletters").isValidForSignup)
+        XCTAssertFalse(ImprovingFriendsService.evaluatePasswordStrength("aaaaaaaa").isValidForSignup)
+
+        let strong = ImprovingFriendsService.evaluatePasswordStrength("Impr0v!ng2026")
+        XCTAssertTrue(strong.isValidForSignup)
+        XCTAssertEqual(strong.score, 4)
+
+        // 2. Cryptographic nonce & deterministic SHA-256 hex digest for Sign in with Apple
+        let n1 = ImprovingFriendsService.generateRandomNonce(length: 32)
+        let n2 = ImprovingFriendsService.generateRandomNonce(length: 32)
+        XCTAssertEqual(n1.count, 32)
+        XCTAssertNotEqual(n1, n2)
+        let h1 = ImprovingFriendsService.sha256Hex("abc")
+        XCTAssertEqual(h1, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+
+        // 3. JWT AAL claim parser detects aal1 vs aal2 cleanly (base64url without padding)
+        func makeFakeJwt(payloadJson: String) -> String {
+            let hdr = Data("{\"alg\":\"ES256\"}".utf8).base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+            let body = Data(payloadJson.utf8).base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+            return "\(hdr).\(body).sig"
+        }
+        XCTAssertEqual(ImprovingFriendsService.extractJwtAal(from: makeFakeJwt(payloadJson: "{\"sub\":\"u1\",\"aal\":\"aal2\"}")), "aal2")
+        XCTAssertEqual(ImprovingFriendsService.extractJwtAal(from: makeFakeJwt(payloadJson: "{\"sub\":\"u1\",\"aal\":\"aal1\"}")), "aal1")
+        XCTAssertEqual(ImprovingFriendsService.extractJwtAal(from: "malformed"), "aal1")
+    }
 }

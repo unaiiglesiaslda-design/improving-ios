@@ -103,6 +103,35 @@ watch_bid_id = find_bundle_id(bids, watch_bundle_id)
 watch_widgets_bid_id = find_bundle_id(bids, watch_widgets_bundle_id)
 puts ">> Bundle IDs encontrados: main=#{main_bid_id} (#{main_bundle_id}), widgets=#{widgets_bid_id} (#{widgets_bundle_id}), watch=#{watch_bid_id} (#{watch_bundle_id}), watch_widgets=#{watch_widgets_bid_id} (#{watch_widgets_bundle_id})"
 
+# Auto-enable Sign in with Apple (APPLE_ID_AUTH) capability on the main iOS Bundle ID if not yet present
+begin
+  caps_resp = asc_request("GET", "/v1/bundleIds/#{main_bid_id}/bundleIdCapabilities?limit=50", jwt)
+  caps = caps_resp["data"] || []
+  has_apple_signin = caps.any? { |c| c.dig("attributes", "capabilityType") == "APPLE_ID_AUTH" }
+  if has_apple_signin
+    puts ">> Capacidad Sign in with Apple (APPLE_ID_AUTH) ya activa en #{main_bundle_id}."
+  else
+    puts ">> Activando capacidad Sign in with Apple (APPLE_ID_AUTH) en #{main_bundle_id}..."
+    asc_request(
+      "POST",
+      "/v1/bundleIdCapabilities",
+      jwt,
+      {
+        data: {
+          type: "bundleIdCapabilities",
+          attributes: { capabilityType: "APPLE_ID_AUTH" },
+          relationships: {
+            bundleId: { data: { type: "bundleIds", id: main_bid_id } },
+          },
+        },
+      }
+    )
+    puts ">> Capacidad APPLE_ID_AUTH activada correctamente en #{main_bundle_id}."
+  end
+rescue => e
+  warn "AVISO: No se pudo verificar/activar APPLE_ID_AUTH automáticamente (#{e.message})."
+end
+
 # Fetch ALL App Store profiles (including INVALID ones left behind after editing Bundle ID capabilities)
 profiles_resp = asc_request(
   "GET",
@@ -111,7 +140,7 @@ profiles_resp = asc_request(
 )
 existing_profiles = profiles_resp["data"] || []
 
-def ensure_profile(jwt, existing_profiles, bid_id, bundle_identifier, cert_id, label, app_group_id)
+def ensure_profile(jwt, existing_profiles, bid_id, bundle_identifier, cert_id, label, app_group_id, required_entitlements = [])
   profile_name = "Improving AppStore CI #{label}"
   matched = existing_profiles.find do |p|
     p_state = p.dig("attributes", "profileState")
@@ -122,11 +151,13 @@ def ensure_profile(jwt, existing_profiles, bid_id, bundle_identifier, cert_id, l
 
   if matched
     raw_content = Base64.decode64(matched.dig("attributes", "profileContent") || "")
-    if app_group_id.empty? || raw_content.include?(app_group_id)
+    has_group = app_group_id.empty? || raw_content.include?(app_group_id)
+    missing_ents = required_entitlements.reject { |ent| raw_content.include?(ent) }
+    if has_group && missing_ents.empty?
       puts ">> Reutilizando perfil App Store activo para #{bundle_identifier}: #{matched.dig('attributes', 'name')}"
       return matched
     else
-      puts ">> El perfil existente '#{matched.dig('attributes', 'name')}' no incluye #{app_group_id}; regenerando..."
+      puts ">> El perfil existente '#{matched.dig('attributes', 'name')}' carece de #{([app_group_id].reject { |_| has_group } + missing_ents).join(', ')}; regenerando..."
     end
   end
 
@@ -166,7 +197,7 @@ def ensure_profile(jwt, existing_profiles, bid_id, bundle_identifier, cert_id, l
   prof
 end
 
-main_profile = ensure_profile(jwt, existing_profiles, main_bid_id, main_bundle_id, cert_id, "Main", app_group_id)
+main_profile = ensure_profile(jwt, existing_profiles, main_bid_id, main_bundle_id, cert_id, "Main", app_group_id, ["com.apple.developer.applesignin"])
 widgets_profile = ensure_profile(jwt, existing_profiles, widgets_bid_id, widgets_bundle_id, cert_id, "Widgets", app_group_id)
 watch_profile = ensure_profile(jwt, existing_profiles, watch_bid_id, watch_bundle_id, cert_id, "Watch", app_group_id)
 watch_widgets_profile = ensure_profile(jwt, existing_profiles, watch_widgets_bid_id, watch_widgets_bundle_id, cert_id, "WatchWidgets", app_group_id)
