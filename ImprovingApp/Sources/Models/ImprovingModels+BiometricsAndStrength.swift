@@ -877,6 +877,7 @@ struct DeepLinkRequest: Equatable {
         case diario
         case fitness
         case biologia
+        case amigos
         case nutricion
         case sueno
         case esfuerzo

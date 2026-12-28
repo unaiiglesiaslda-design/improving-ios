@@ -19,13 +19,125 @@ struct AmigosScreen: View {
         let friends = store.friendsService
         ZStack {
             BevelColors.canvas.ignoresSafeArea()
-            if friends.requiresMfaVerification {
+            if friends.showLinkPasswordResetFlow {
+                AmigosLinkPasswordResetView(store: store, friends: friends)
+            } else if friends.requiresMfaVerification {
                 AmigosMfaChallengeView(store: store, friends: friends)
             } else if friends.isSignedIn {
                 AmigosAuthenticatedHubView(store: store, friends: friends)
             } else {
                 AmigosAuthOnboardingView(store: store, friends: friends)
             }
+        }
+    }
+}
+
+// MARK: - Deep-Link Password Reset View (improving://auth-callback#type=recovery)
+
+private struct AmigosLinkPasswordResetView: View {
+    var store: ImprovingStore
+    var friends: ImprovingFriendsService
+
+    @State private var newPassword: String = ""
+    @State private var confirmPassword: String = ""
+
+    private var passwordsMatch: Bool { !newPassword.isEmpty && newPassword == confirmPassword }
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("Nueva contraseña")
+                    .font(ImprovingFont.displayLarge(28))
+                    .foregroundColor(BevelColors.textPrimary)
+                    .padding(.top, 12)
+
+                if let err = friends.errorMessage {
+                    AmigosBannerView(text: err, isError: true) { friends.errorMessage = nil }
+                }
+                if let msg = friends.statusBanner {
+                    AmigosBannerView(text: msg, isError: false) { friends.statusBanner = nil }
+                }
+
+                BevelCard(cornerRadius: 22) {
+                    VStack(alignment: .leading, spacing: 13) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "key.fill")
+                                .font(.system(size: 22, weight: .bold))
+                                .foregroundColor(BevelColors.emeraldEnd)
+                                .frame(width: 44, height: 44)
+                                .background(Circle().fill(BevelColors.greenSoftBg))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Enlace verificado")
+                                    .font(ImprovingFont.cardTitle(16))
+                                    .foregroundColor(BevelColors.textPrimary)
+                                Text("Elige una nueva contraseña segura para tu cuenta.")
+                                    .font(ImprovingFont.caption(12))
+                                    .foregroundColor(BevelColors.textSecondary)
+                            }
+                        }
+
+                        SecureField("Nueva contraseña (mín. 8 caracteres)", text: $newPassword)
+                            .textContentType(.newPassword)
+                            .font(ImprovingFont.body(14.5))
+                            .foregroundColor(BevelColors.textPrimary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 11)
+                            .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+
+                        if !newPassword.isEmpty {
+                            PasswordStrengthMeterView(evaluation: ImprovingFriendsService.evaluatePasswordStrength(newPassword))
+                        }
+
+                        SecureField("Repite la nueva contraseña", text: $confirmPassword)
+                            .textContentType(.newPassword)
+                            .font(ImprovingFont.body(14.5))
+                            .foregroundColor(BevelColors.textPrimary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 11)
+                            .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+
+                        if !confirmPassword.isEmpty && !passwordsMatch {
+                            Text("Las contraseñas no coinciden.")
+                                .font(ImprovingFont.microLabel(11))
+                                .foregroundColor(BevelColors.coralHigh)
+                        }
+
+                        Button {
+                            AppHaptics.mediumImpact()
+                            Task {
+                                let ok = await friends.finishLinkPasswordReset(newPassword: newPassword, store: store)
+                                if ok {
+                                    AppHaptics.success()
+                                    newPassword = ""
+                                    confirmPassword = ""
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if friends.isAuthBusy { ProgressView().tint(.white).scaleEffect(0.85) }
+                                Text("Guardar contraseña y entrar")
+                                    .font(ImprovingFont.cardTitle(15))
+                                    .foregroundColor(.white)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(Capsule().fill(BevelColors.emeraldEnd))
+                        }
+                        .disabled(friends.isAuthBusy || !passwordsMatch)
+                        .buttonStyle(.plain)
+
+                        Button("Cancelar") {
+                            friends.cancelLinkPasswordReset()
+                        }
+                        .font(ImprovingFont.caption(13))
+                        .foregroundColor(BevelColors.textSecondary)
+                        .frame(maxWidth: .infinity)
+                    }
+                    .padding(16)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 120)
         }
     }
 }
@@ -2673,7 +2785,11 @@ private struct PasswordRecoverySheet: View {
                                 .disabled(friends.isAuthBusy || !emailInput.contains("@"))
                                 .buttonStyle(.plain)
                             } else {
-                                TextField("Código de 6 dígitos del correo", text: $recoveryCode)
+                                Text("Abre el correo en tu iPhone y pulsa «Reset password»: Improving se abrirá solo para elegir tu nueva contraseña. Si tu correo trae código de 6 dígitos, también puedes pegarlo aquí:")
+                                    .font(ImprovingFont.caption(12))
+                                    .foregroundColor(BevelColors.textSecondary)
+
+                                TextField("Código de 6 dígitos (opcional)", text: $recoveryCode)
                                     .keyboardType(.numberPad)
                                     .textContentType(.oneTimeCode)
                                     .font(ImprovingFont.body(14.5))

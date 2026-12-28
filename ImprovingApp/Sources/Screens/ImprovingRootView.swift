@@ -354,6 +354,10 @@ struct ImprovingRootView: View {
             router.selectedTab = .biologia
             router.mountedTabs.insert(.biologia)
             router.biologiaPath = []
+        case .amigos:
+            router.selectedTab = .amigos
+            router.mountedTabs.insert(.amigos)
+            router.amigosPath = []
         case .nutricion:
             if let iso = req.dateIso { store.selectDate(iso: iso) } else { store.selectDayOffset(0) }
             router.selectedTab = .hoy

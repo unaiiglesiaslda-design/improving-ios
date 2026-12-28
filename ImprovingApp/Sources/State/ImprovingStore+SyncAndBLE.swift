@@ -666,6 +666,8 @@ extension ImprovingStore {
             dest = .fitness
         case "biologia", "biología", "biology":
             dest = .biologia
+        case "amigos", "social", "friends":
+            dest = .amigos
         case "settings", "dispositivos", "ajustes":
             dest = .dispositivos
         case "ask", "coach", "askbevel":
@@ -686,6 +688,14 @@ extension ImprovingStore {
         // 2. Custom URL Scheme: improving://<route> or improving://sync[?from=shortcut_ok | ?source=clipboard | ?data=... | ?payload=...]
         guard url.scheme?.lowercased() == "improving" else { return }
         let host = (url.host ?? "").lowercased()
+        if host == "auth-callback" {
+            pendingDeepLinkRoute = DeepLinkRequest(destination: .amigos)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.friendsService.handleAuthCallbackURL(url, store: self)
+            }
+            return
+        }
         if host == "open" {
             publishWidgetSnapshot(triggerReload: true, forceReload: false)
             return
@@ -699,7 +709,7 @@ extension ImprovingStore {
             handleDeepLinkRoute("esfuerzo")
             return
         }
-        if ["hoy", "home", "diario", "journal", "sleep", "sueno", "nutrition", "nutricion", "esfuerzo", "strain", "liveworkout", "directo", "vbt", "fitness", "biologia", "biology", "settings", "dispositivos", "ask", "coach"].contains(host) {
+        if ["hoy", "home", "diario", "journal", "sleep", "sueno", "nutrition", "nutricion", "esfuerzo", "strain", "liveworkout", "directo", "vbt", "fitness", "biologia", "biology", "amigos", "social", "settings", "dispositivos", "ask", "coach"].contains(host) {
             handleDeepLinkRoute(host)
             return
         }

@@ -9178,5 +9178,17 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(ImprovingFriendsService.extractJwtAal(from: makeFakeJwt(payloadJson: "{\"sub\":\"u1\",\"aal\":\"aal2\"}")), "aal2")
         XCTAssertEqual(ImprovingFriendsService.extractJwtAal(from: makeFakeJwt(payloadJson: "{\"sub\":\"u1\",\"aal\":\"aal1\"}")), "aal1")
         XCTAssertEqual(ImprovingFriendsService.extractJwtAal(from: "malformed"), "aal1")
+
+        // 4. Deep-link auth callback parser handles both fragment (#access_token=...) and query (?token_hash=...)
+        let fragUrl = URL(string: "improving://auth-callback#access_token=at123&refresh_token=rt456&type=recovery&expires_in=3600")!
+        let fragParams = ImprovingFriendsService.parseAuthCallbackParameters(from: fragUrl)
+        XCTAssertEqual(fragParams["access_token"], "at123")
+        XCTAssertEqual(fragParams["refresh_token"], "rt456")
+        XCTAssertEqual(fragParams["type"], "recovery")
+
+        let queryUrl = URL(string: "improving://auth-callback?token_hash=th999&type=signup")!
+        let queryParams = ImprovingFriendsService.parseAuthCallbackParameters(from: queryUrl)
+        XCTAssertEqual(queryParams["token_hash"], "th999")
+        XCTAssertEqual(queryParams["type"], "signup")
     }
 }

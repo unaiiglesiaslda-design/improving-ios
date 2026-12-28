@@ -400,6 +400,7 @@ final class ImprovingFriendsService {
     // Public Supabase project coordinates (Publishable key only — strictly enforced by Postgres RLS!)
     static let supabaseBaseURL = URL(string: "https://hkmybsgqleedrzgupkiv.supabase.co")!
     static let supabasePublishableKey = "sb_publishable_fukWPtol6s-o5Y9B0HQI_w_0thBbDVr"
+    static let authRedirectURL = "improving://auth-callback"
 
     private static let sessionKeychainAccount = "supabase_friends_session_v1"
     private static let pendingEmailDefaultsKey = "improving_friends_pending_email_v1"
@@ -437,6 +438,11 @@ final class ImprovingFriendsService {
     var pendingDisplayName: String? = nil
     var pendingRecoveryEmail: String? = nil
     var lastSyncedAt: Date? = nil
+
+    // Deep-link recovery state (from tapping "Reset password" in default Supabase email -> improving://auth-callback)
+    var showLinkPasswordResetFlow: Bool = false
+    @ObservationIgnored private var pendingLinkRecoveryToken: String? = nil
+    @ObservationIgnored private var pendingLinkRecoveryRefreshToken: String? = nil
 
     // 2FA / MFA (TOTP) & assurance level state
     var mfaFactors: [SocialMfaFactor] = []
@@ -758,6 +764,23 @@ final class ImprovingFriendsService {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
+    nonisolated static func parseAuthCallbackParameters(from url: URL) -> [String: String] {
+        var out: [String: String] = [:]
+        func ingest(_ raw: String?) {
+            guard let raw, !raw.isEmpty else { return }
+            var comps = URLComponents()
+            comps.percentEncodedQuery = raw
+            for item in comps.queryItems ?? [] {
+                if let v = item.value {
+                    out[item.name] = v
+                }
+            }
+        }
+        ingest(url.query)
+        ingest(url.fragment)
+        return out
+    }
+
     nonisolated static func extractJwtAal(from accessToken: String) -> String {
         let parts = accessToken.split(separator: ".")
         guard parts.count >= 2 else { return "aal1" }
@@ -939,8 +962,9 @@ final class ImprovingFriendsService {
         defer { isAuthBusy = false }
 
         do {
+            let encRedirect = Self.authRedirectURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? Self.authRedirectURL
             let body: [String: Any] = ["email": cleanEmail, "password": password]
-            let data = try await rawRequest(path: "/auth/v1/signup", method: "POST", jsonBody: body, bearerToken: nil)
+            let data = try await rawRequest(path: "/auth/v1/signup?redirect_to=\(encRedirect)", method: "POST", jsonBody: body, bearerToken: nil)
             let res = try JSONDecoder().decode(AuthResponse.self, from: data)
             if let at = res.accessToken, let rt = res.refreshToken, let uid = res.user?.id {
                 let sess = SocialAuthSession(
@@ -1114,14 +1138,15 @@ final class ImprovingFriendsService {
         statusBanner = nil
         defer { isAuthBusy = false }
         do {
+            let encRedirect = Self.authRedirectURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? Self.authRedirectURL
             _ = try await rawRequest(
-                path: "/auth/v1/recover",
+                path: "/auth/v1/recover?redirect_to=\(encRedirect)",
                 method: "POST",
                 jsonBody: ["email": cleanEmail],
                 bearerToken: nil
             )
             pendingRecoveryEmail = cleanEmail
-            statusBanner = "Hemos enviado un correo de recuperación a \(cleanEmail). Introduce el código de 6 dígitos."
+            statusBanner = "Te hemos enviado un correo a \(cleanEmail). Pulsa «Reset password» en el email y se abrirá Improving automáticamente."
             return true
         } catch {
             errorMessage = error.localizedDescription
@@ -1180,6 +1205,141 @@ final class ImprovingFriendsService {
             errorMessage = error.localizedDescription
             return false
         }
+    }
+
+    func handleAuthCallbackURL(_ url: URL, store: ImprovingStore) async {
+        let params = Self.parseAuthCallbackParameters(from: url)
+        if let errDesc = params["error_description"] ?? params["error"], !errDesc.isEmpty {
+            errorMessage = errDesc.replacingOccurrences(of: "+", with: " ")
+            return
+        }
+
+        let callbackType = (params["type"] ?? "").lowercased()
+
+        // Implicit/fragment redirect from default Supabase emails (#access_token=...&refresh_token=...&type=recovery|signup)
+        if let accessToken = params["access_token"], !accessToken.isEmpty {
+            let refreshToken = params["refresh_token"] ?? ""
+            if callbackType == "recovery" {
+                pendingLinkRecoveryToken = accessToken
+                pendingLinkRecoveryRefreshToken = refreshToken
+                showLinkPasswordResetFlow = true
+                errorMessage = nil
+                statusBanner = "Enlace verificado. Elige ahora tu nueva contraseña."
+                return
+            }
+            await finalizeSessionFromLinkTokens(
+                accessToken: accessToken,
+                refreshToken: refreshToken,
+                expiresIn: Double(params["expires_in"] ?? "") ?? 3600,
+                store: store
+            )
+            return
+        }
+
+        // Token-hash style link (?token_hash=...&type=recovery|signup)
+        if let tokenHash = params["token_hash"], !tokenHash.isEmpty {
+            isAuthBusy = true
+            errorMessage = nil
+            defer { isAuthBusy = false }
+            do {
+                let verifyType = callbackType.isEmpty ? "signup" : callbackType
+                let data = try await rawRequest(
+                    path: "/auth/v1/verify",
+                    method: "POST",
+                    jsonBody: ["token_hash": tokenHash, "type": verifyType],
+                    bearerToken: nil
+                )
+                let res = try JSONDecoder().decode(AuthResponse.self, from: data)
+                if let at = res.accessToken, let rt = res.refreshToken {
+                    if verifyType == "recovery" {
+                        pendingLinkRecoveryToken = at
+                        pendingLinkRecoveryRefreshToken = rt
+                        showLinkPasswordResetFlow = true
+                        statusBanner = "Enlace verificado. Elige ahora tu nueva contraseña."
+                    } else {
+                        await finalizeSessionFromLinkTokens(
+                            accessToken: at,
+                            refreshToken: rt,
+                            expiresIn: res.expiresIn ?? 3600,
+                            store: store
+                        )
+                    }
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func finalizeSessionFromLinkTokens(
+        accessToken: String,
+        refreshToken: String,
+        expiresIn: Double,
+        store: ImprovingStore
+    ) async {
+        isAuthBusy = true
+        errorMessage = nil
+        defer { isAuthBusy = false }
+        do {
+            let userData = try await rawRequest(path: "/auth/v1/user", method: "GET", jsonBody: nil, bearerToken: accessToken)
+            let user = try JSONDecoder().decode(AuthUserResponse.self, from: userData)
+            let sess = SocialAuthSession(
+                accessToken: accessToken,
+                refreshToken: refreshToken,
+                userId: user.id,
+                email: user.email ?? pendingConfirmationEmail ?? "",
+                expiresAtEpoch: Date().timeIntervalSince1970 + expiresIn
+            )
+            persistSession(sess)
+            let chosenName = (pendingDisplayName?.isEmpty == false ? pendingDisplayName! : store.userProfile.fullName)
+            setPendingConfirmation(email: nil, displayName: nil)
+            try await completePostAuthFlow(
+                fallbackDisplayName: chosenName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Atleta" : chosenName,
+                store: store
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func finishLinkPasswordReset(newPassword: String, store: ImprovingStore) async -> Bool {
+        guard let at = pendingLinkRecoveryToken, !at.isEmpty else {
+            errorMessage = "El enlace de recuperación ha caducado. Solicita uno nuevo."
+            return false
+        }
+        let strength = Self.evaluatePasswordStrength(newPassword)
+        guard strength.isValidForSignup else {
+            errorMessage = strength.hintText
+            return false
+        }
+        isAuthBusy = true
+        errorMessage = nil
+        defer { isAuthBusy = false }
+        do {
+            _ = try await rawRequest(
+                path: "/auth/v1/user",
+                method: "PUT",
+                jsonBody: ["password": newPassword],
+                bearerToken: at
+            )
+            let rt = pendingLinkRecoveryRefreshToken ?? ""
+            pendingLinkRecoveryToken = nil
+            pendingLinkRecoveryRefreshToken = nil
+            showLinkPasswordResetFlow = false
+            pendingRecoveryEmail = nil
+            statusBanner = "Contraseña actualizada correctamente."
+            await finalizeSessionFromLinkTokens(accessToken: at, refreshToken: rt, expiresIn: 3600, store: store)
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func cancelLinkPasswordReset() {
+        pendingLinkRecoveryToken = nil
+        pendingLinkRecoveryRefreshToken = nil
+        showLinkPasswordResetFlow = false
     }
 
     func changePassword(newPassword: String) async -> Bool {
