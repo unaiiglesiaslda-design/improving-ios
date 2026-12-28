@@ -8955,4 +8955,193 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(parsedB.records[0].timestamp, baseEp + 7200)
         XCTAssertEqual(try XCTUnwrap(parsedB.records[0].skinCelsius), 34.18, accuracy: 0.001)
     }
+
+    // MARK: - v1.17.0: Friends Privacy Filter, Stealth Mode, Leaderboards, 1v1 Challenges & HR Workout Shading
+
+    @MainActor
+    func testV1170FriendsPrivacyLeaderboardChallengeAndHrWorkoutBands() throws {
+        // 1. Short invite codes strictly match IMPR-/TEAM- 5-char unambiguous alphabet
+        let friendCode = ImprovingFriendsService.generateShortCode(prefix: "IMPR", length: 5)
+        let teamCode = ImprovingFriendsService.generateShortCode(prefix: "TEAM", length: 5)
+        XCTAssertTrue(friendCode.hasPrefix("IMPR-"))
+        XCTAssertEqual(friendCode.count, 10)
+        XCTAssertTrue(teamCode.hasPrefix("TEAM-"))
+        XCTAssertEqual(teamCode.count, 10)
+
+        // 2. Stealth Mode guarantees ZERO payload (nil) & granular privacy toggles mask disabled metrics + serialize explicit JSON null
+        let sampleDay = RealBiometricDaySummary(
+            dateIso: "2026-12-28",
+            restingHrBpm: 48.4,
+            hrvMs: 84.2,
+            asleepMinutes: 462,
+            sleepPct: 88,
+            strain21: 14.3,
+            strainPct: 68,
+            recoveryPct: 82,
+            energyBankPercent: 74,
+            stepsCount: 11250,
+            workouts: [
+                EffortEventItem(
+                    id: "wk_v1170_1",
+                    title: "Fútbol 7",
+                    timeRange: "19:00 - 20:05",
+                    durationMin: 65,
+                    avgHrBpm: 158,
+                    strainScore: 14.3,
+                    strainPct: 68,
+                    categoryLabel: "Fútbol",
+                    kcal: 640
+                )
+            ]
+        )
+
+        var profile = SocialProfile(
+            userId: "user-a",
+            friendCode: "IMPR-ABCDE",
+            displayName: "Aitor",
+            avatarEmoji: "🏃",
+            avatarColorHex: "10B981",
+            wearableBadge: "WHOOP 4.0",
+            stealthMode: true,
+            shareRecovery: true,
+            shareSleep: true,
+            shareStrain: true,
+            shareEnergy: true,
+            shareSteps: true,
+            shareWorkouts: true,
+            shareAdvancedVitals: true,
+            updatedAt: nil
+        )
+        XCTAssertNil(
+            ImprovingFriendsService.buildPrivacyFilteredSnapshot(
+                userId: profile.userId,
+                dateIso: "2026-12-28",
+                summary: sampleDay,
+                profile: profile,
+                wearableLabel: "WHOOP 4.0"
+            ),
+            "Stealth mode must NEVER produce an uploadable biometric snapshot"
+        )
+
+        profile.stealthMode = false
+        profile.shareSteps = false
+        profile.shareAdvancedVitals = false
+        profile.shareWorkouts = false
+        let filtered = try XCTUnwrap(
+            ImprovingFriendsService.buildPrivacyFilteredSnapshot(
+                userId: profile.userId,
+                dateIso: "2026-12-28",
+                summary: sampleDay,
+                profile: profile,
+                wearableLabel: "WHOOP 4.0"
+            )
+        )
+        XCTAssertEqual(filtered.recoveryPct, 82)
+        XCTAssertEqual(filtered.sleepPct, 88)
+        XCTAssertEqual(filtered.strainPct, 68)
+        XCTAssertNil(filtered.steps)
+        XCTAssertNil(filtered.hrvMs)
+        XCTAssertNil(filtered.rhrBpm)
+        XCTAssertTrue(filtered.workoutsSummary.isEmpty)
+
+        // Verify explicit JSON `null` encoding so PostgREST upsert clears disabled columns
+        let encodedJson = String(data: try JSONEncoder().encode(filtered), encoding: .utf8) ?? ""
+        XCTAssertTrue(encodedJson.contains("\"steps\":null"))
+        XCTAssertTrue(encodedJson.contains("\"hrv_ms\":null"))
+
+        // 3. Leaderboard ranks highest score first and pushes stealth users to bottom
+        let friendB = SocialProfile(
+            userId: "user-b", friendCode: "IMPR-22222", displayName: "Unai",
+            avatarEmoji: "⚽️", avatarColorHex: "3B82F6", wearableBadge: "Apple Watch",
+            stealthMode: false, shareRecovery: true, shareSleep: true, shareStrain: true,
+            shareEnergy: true, shareSteps: true, shareWorkouts: true, shareAdvancedVitals: false, updatedAt: nil
+        )
+        let friendC = SocialProfile(
+            userId: "user-c", friendCode: "IMPR-33333", displayName: "Marta",
+            avatarEmoji: "🧘", avatarColorHex: "8B5CF6", wearableBadge: "Helio Strap",
+            stealthMode: true, shareRecovery: true, shareSleep: true, shareStrain: true,
+            shareEnergy: true, shareSteps: true, shareWorkouts: true, shareAdvancedVitals: false, updatedAt: nil
+        )
+        let snaps: [String: [String: SocialDailySnapshot]] = [
+            "user-a": [
+                "2026-12-28": SocialDailySnapshot(userId: "user-a", dateIso: "2026-12-28", recoveryPct: 82, sleepPct: 88, strainPct: 68),
+                "2026-12-27": SocialDailySnapshot(userId: "user-a", dateIso: "2026-12-27", recoveryPct: 74, sleepPct: 80, strainPct: 52)
+            ],
+            "user-b": [
+                "2026-12-28": SocialDailySnapshot(userId: "user-b", dateIso: "2026-12-28", recoveryPct: 70, sleepPct: 85, strainPct: 84),
+                "2026-12-27": SocialDailySnapshot(userId: "user-b", dateIso: "2026-12-27", recoveryPct: 65, sleepPct: 78, strainPct: 76)
+            ]
+        ]
+        let lb = ImprovingFriendsService.computeLeaderboard(
+            profiles: [profile, friendB, friendC],
+            snapshotsByUser: snaps,
+            currentUserId: "user-a",
+            metric: .strain,
+            timeframe: .week7d,
+            dateIsos: ["2026-12-27", "2026-12-28"]
+        )
+        XCTAssertEqual(lb.map(\.profile.userId), ["user-b", "user-a", "user-c"])
+        XCTAssertEqual(lb[0].rank, 1)
+        XCTAssertEqual(lb[0].scoreValue, 80.0, accuracy: 0.01)
+        XCTAssertTrue(lb[2].isStealthHidden)
+
+        // 4. 7-day 1v1 challenge progress totals
+        let ch = SocialChallenge(
+            id: "ch-1",
+            challengerId: "user-a",
+            opponentId: "user-b",
+            metric: "strain",
+            startDateIso: "2026-12-27",
+            endDateIso: "2027-01-02",
+            status: "active",
+            createdAt: nil
+        )
+        let prog = ImprovingFriendsService.computeChallengeProgress(
+            challenge: ch,
+            myUserId: "user-a",
+            snapshotsByUser: snaps,
+            todayIso: "2026-12-28"
+        )
+        XCTAssertEqual(prog.daysTotal, 7)
+        XCTAssertEqual(prog.daysElapsed, 2)
+        XCTAssertEqual(prog.myTotal, 120.0, accuracy: 0.01)
+        XCTAssertEqual(prog.opponentTotal, 160.0, accuracy: 0.01)
+        XCTAssertFalse(prog.myWinning)
+
+        // 5. Intraday HR summary emits clipped workoutBands for workouts & naps
+        let tmpUrl = FileManager.default.temporaryDirectory
+            .appendingPathComponent("improving_v1170_hr_bands_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmpUrl) }
+        let store = ImprovingStore(persistenceURL: tmpUrl)
+        let cal = Calendar.current
+        let dayStart = Int64(cal.startOfDay(for: try XCTUnwrap(store.isoFormatter.date(from: "2026-12-28"))).timeIntervalSince1970)
+        store.watchRawByDate["2026-12-28"] = WatchRawDaySnapshot(
+            dateIso: "2026-12-28",
+            capturedAtEpoch: Double(dayStart + 75_000),
+            workouts: [
+                EffortEventItem(
+                    id: "wk_band_1",
+                    title: "Fútbol 7",
+                    timeRange: "19:00 - 20:05",
+                    durationMin: 65,
+                    avgHrBpm: 158,
+                    strainScore: 14.3,
+                    strainPct: 68,
+                    categoryLabel: "Fútbol",
+                    kcal: 640,
+                    startEpochSec: dayStart + 19 * 3600
+                )
+            ],
+            intradayHr5m: [
+                TimedBiometricPoint(minuteOfDay: 1140, value: 155.0, epochSec: dayStart + 1140 * 60),
+                TimedBiometricPoint(minuteOfDay: 1170, value: 164.0, epochSec: dayStart + 1170 * 60)
+            ]
+        )
+        let hrSummary = store.intradayHeartRateSummary(for: "2026-12-28")
+        XCTAssertEqual(hrSummary.workoutBands.count, 1)
+        XCTAssertEqual(hrSummary.workoutBands[0].title, "Fútbol 7")
+        XCTAssertEqual(hrSummary.workoutBands[0].range, 1140...1205)
+        XCTAssertFalse(hrSummary.workoutBands[0].isNap)
+        XCTAssertTrue(MainTab.allCases.contains(.amigos))
+    }
 }

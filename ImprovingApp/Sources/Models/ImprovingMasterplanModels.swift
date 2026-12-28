@@ -493,10 +493,16 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         if let tAbs = incoming.wristTempAbsoluteC {
             let incomingIsHelioTemp = incoming.wristTempSourceIsHelio
                 ?? (incoming.primaryWearableSourceLabel?.lowercased().contains("helio") == true && incoming.latestWatchWearEpoch == nil)
-            let existingIsWatchTemp = out.wristTempAbsoluteC != nil && out.wristTempSourceIsHelio == false
+            let sleepIsHelio = (incoming.sleepSession?.sourceName == "Amazfit Helio Strap")
+                || (out.sleepSession?.sourceName == "Amazfit Helio Strap")
+            let existingIsWatchTemp = out.wristTempAbsoluteC != nil && out.wristTempSourceIsHelio == false && !sleepIsHelio
+            let incomingIsDirectHelioBle = incomingIsHelioTemp && incoming.primaryWearableSourceLabel == "Amazfit Helio Strap" && incoming.latestWatchWearEpoch == nil
+            let existingIsDirectHelioBle = out.wristTempSourceIsHelio == true && out.primaryWearableSourceLabel == "Amazfit Helio Strap" && out.latestWatchWearEpoch == nil
             // Never overwrite Apple Watch sleeping wrist temp (~36.3 °C) with Helio peripheral skin temp (~33.4 °C)
-            // on hybrid Watch+Helio days — prevents false -2.9 °C thermal alarms!
-            if !(existingIsWatchTemp && incomingIsHelioTemp && !allowExplicitClear) {
+            // on Watch-sleep days, and never let a coarse HealthKit read overwrite direct 0.01 °C Helio BLE Type 46 temp.
+            let preserveExistingWatch = existingIsWatchTemp && incomingIsHelioTemp && !allowExplicitClear
+            let preserveDirectHelio = existingIsDirectHelioBle && incomingIsHelioTemp && !incomingIsDirectHelioBle && !allowExplicitClear
+            if !preserveExistingWatch && !preserveDirectHelio {
                 out.wristTempAbsoluteC = tAbs
                 out.wristTempSourceIsHelio = incomingIsHelioTemp
             }

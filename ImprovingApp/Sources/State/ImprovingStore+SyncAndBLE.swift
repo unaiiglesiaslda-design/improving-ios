@@ -1304,6 +1304,9 @@ extension ImprovingStore {
         }
         refreshSmartNotificationSchedules(promptPermission: false)
         publishWidgetSnapshot(triggerReload: true, forceReload: false)
+        if customPersistenceURL == nil {
+            friendsService.syncMyBiometricsIfNeeded(from: self)
+        }
     }
 
     #if os(iOS)
@@ -3025,7 +3028,7 @@ extension ImprovingStore {
         func flushCurrentBuffer() {
             guard whoopLiveRrBinSamples.count >= 10 else { return }
             let rrRows = whoopLiveRrBinSamples.map { RRInterval(ts: $0.ts, rrMs: $0.rrMs, srcChannel: resolvedSrc) }
-            _ = DualSensorFusionEngine.ingestStreamsIntoCache(
+            let touched = DualSensorFusionEngine.ingestStreamsIntoCache(
                 Streams(rr: rrRows),
                 family: family,
                 cache: &whoopSensorCacheByDate,
@@ -3033,6 +3036,9 @@ extension ImprovingStore {
                 calendar: calendar
             )
             whoopLiveRrLastFlushCount = whoopLiveRrBinSamples.count
+            if !touched.isEmpty {
+                scheduleLiveDaytimeWhoopReconcileIfNeeded(now: Date(timeIntervalSince1970: nowEpoch))
+            }
         }
         for s in samples where (300...2000).contains(s.rrMs) && s.ts >= DualSensorFusionEngine.minPlausibleEpochSec {
             let binId = s.ts / 300
@@ -3534,8 +3540,9 @@ extension ImprovingStore {
             rawDay.primaryWearableSourceLabel = rawDay.primaryWearableSourceLabel ?? "Amazfit Helio Strap"
         }
 
-        let sleepStartEp = rawDay.sleepSession?.startEpochSec
-        let sleepEndEp = rawDay.sleepSession?.endEpochSec
+        let activeSleep = rawDay.sleepSession ?? realHistory[dayIso]?.sleepSession
+        let sleepStartEp = activeSleep?.startEpochSec
+        let sleepEndEp = activeSleep?.endEpochSec
         let prevDaySleepEndEp: Int64? = cal.date(byAdding: .day, value: -1, to: binDate)
             .map { isoFormatter.string(from: $0) }
             .flatMap { watchRawByDate[$0]?.sleepSession?.endEpochSec ?? realHistory[$0]?.sleepSession?.endEpochSec }
@@ -3559,6 +3566,7 @@ extension ImprovingStore {
 
         // Keep `daytimeHrvSamples` strictly AWAKE so overnight sleeping RMSSD never inflates daytime Stress v3 baseline!
         // Use `uniquingKeysWith:` (never `uniqueKeysWithValues:`) because HealthKit daytime samples have 1s resolution.
+        var didUpdateDaytimeHrv = false
         if isPostWakeDaytime && !isInsideRecordedSleep {
             var byBin = Dictionary(
                 rawDay.daytimeHrvSamples.map { ($0.minuteOfDay / 5, $0) },
@@ -3566,6 +3574,7 @@ extension ImprovingStore {
             )
             byBin[minuteOfDay / 5] = TimedBiometricPoint(minuteOfDay: minuteOfDay, value: roundedRmssd, epochSec: binEpoch)
             rawDay.daytimeHrvSamples = byBin.keys.sorted().compactMap { byBin[$0] }
+            didUpdateDaytimeHrv = true
         }
 
         // Overnight direct BLE R-R promotion: ONLY while inside recorded sleep OR during pre-wake nocturnal window
@@ -3637,6 +3646,9 @@ extension ImprovingStore {
         if didUpdateNocturnalHrv && isForegroundActive {
             reconcileAllHistoryFromRawLayers(triggerNapNotifications: false, persist: true)
         } else {
+            if didUpdateDaytimeHrv && isForegroundActive {
+                dataRevision += 1
+            }
             persistState(immediate: false)
         }
     }
@@ -4224,6 +4236,17 @@ extension ImprovingStore {
         var out: [UInt8: Int64] = [:]
         for (k, v) in raw {
             if let code = UInt8(k) { out[code] = v.int64Value }
+        }
+        // One-time 30-day automatic backfill of Helio Skin Temperature (46) & Sleep (72) for users whose
+        // earlier 48-chunk cap truncated Type 46 after 24 h, so thermal baseline aligns 1:1 with Zepp!
+        let backfillKey = "improving_helio_temp_baseline_backfill_v1"
+        if !UserDefaults.standard.bool(forKey: backfillKey) {
+            let helioTempDays = watchRawByDate.values.filter { $0.wristTempAbsoluteC != nil && $0.wristTempSourceIsHelio == true }.count
+            if helioTempDays < 14 {
+                out.removeValue(forKey: HelioHistoryType.skinTemperature.rawValue)
+                out.removeValue(forKey: HelioHistoryType.sleepResult.rawValue)
+            }
+            UserDefaults.standard.set(true, forKey: backfillKey)
         }
         return out
     }

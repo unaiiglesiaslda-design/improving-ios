@@ -1268,9 +1268,9 @@ enum HelioHistoryParsers {
         return (out, maxTs.map { $0 + 1 })
     }
 
-    /// Type 46 (`0x2E`): supports both Zepp OS 8-byte record layouts deterministically:
-    /// - Layout A (timestamped): `[ts: u32 LE (0..3), skinTemp: s16 LE (4..5) in 0.01 °C, flags: u16 (6..7)]`
-    /// - Layout B (sequential 1-min from headerTime): `[env: s16 LE (0..1), touch: s16 LE (2..3) in 0.01 °C, reserved[4]]`
+    /// Type 46 (`0x2E`, hardware-verified on Helio Strap 3.25.0.3):
+    /// - Official Layout B (sequential 1-min from headerTime): `[env: s16 LE (0..1), touch: s16 LE (2..3) in 0.01 °C, reserved[4] = 0x5A5A5A5A]`
+    /// - Fallback Layout A (timestamped firmware variants): `[ts: u32 LE (0..3), skinTemp: s16 LE (4..5) in 0.01 °C, flags: u16 (6..7)]`
     static func parseSkinTemperature(payload: [UInt8], headerTime: Int64) -> (records: [HelioSkinTempRecord], nextCursor: Int64?) {
         let count = payload.count / 8
         guard count > 0 else { return ([], nil) }
@@ -1281,8 +1281,9 @@ enum HelioHistoryParsers {
 
         for i in 0..<count {
             let o = i * 8
+            let isOfficialSentinel = (payload[o + 4] == 0x5A && payload[o + 5] == 0x5A && payload[o + 6] == 0x5A && payload[o + 7] == 0x5A)
             let candidateTs = Int64(HelioByteCodec.readU32LE(payload, at: o))
-            if plausibleEpochRange.contains(candidateTs) {
+            if !isOfficialSentinel && plausibleEpochRange.contains(candidateTs) {
                 let rawTemp = HelioByteCodec.readS16LE(payload, at: o + 4)
                 let skinC: Double? = (rawTemp != 0x7FFF && rawTemp != 0) ? (Double(rawTemp) / 100.0) : nil
                 if let skinC {
@@ -1773,21 +1774,27 @@ enum HelioHistoryDayAggregator {
                         snap.respRateRpm = (meanResp * 10.0).rounded() / 10.0
                     }
 
-                    // Slice nocturnal Skin Temperature (Type 46) using consolidated sleep median (excluding warm-up & post-wake cooling to match Zepp)
-                    let coreStart = sEp + 900
-                    let coreEnd = eEp - 600
-                    let coreTemps: [Double] = (coreEnd > coreStart) ? allTemp.compactMap { t -> Double? in
-                        guard t.timestamp >= coreStart, t.timestamp <= coreEnd,
-                              let c = t.plausibleSkinCelsius, (30.0...42.0).contains(c) else { return nil }
-                        return c
-                    } : []
-                    let nightTemps: [Double] = coreTemps.count >= 3 ? coreTemps : allTemp.compactMap { t -> Double? in
+                    // Slice nocturnal Skin Temperature (Type 46) across the full sleep session [sEp...eEp] using
+                    // MAD-cleaned arithmetic mean — matching Zepp & hardware-verified OpenStrap nightly skin temp!
+                    let rawNightTemps: [Double] = allTemp.compactMap { t -> Double? in
                         guard t.timestamp >= sEp, t.timestamp <= eEp,
-                              let c = t.plausibleSkinCelsius, (30.0...42.0).contains(c) else { return nil }
+                              let c = t.plausibleSkinCelsius, (28.0...41.0).contains(c) else { return nil }
                         return c
                     }
-                    if let medT = WhoopPhysiologyEngine.robustMedian(nightTemps) {
-                        snap.wristTempAbsoluteC = (medT * 100.0).rounded() / 100.0
+                    if rawNightTemps.count >= 3 {
+                        let cleanedTemps: [Double] = {
+                            guard rawNightTemps.count >= 8,
+                                  let med = WhoopPhysiologyEngine.robustMedian(rawNightTemps) else {
+                                return rawNightTemps
+                            }
+                            let devs = rawNightTemps.map { abs($0 - med) }
+                            let mad = WhoopPhysiologyEngine.robustMedian(devs) ?? 0.2
+                            let tol = max(3.0 * 1.4826 * mad, 0.9)
+                            let keep = rawNightTemps.filter { abs($0 - med) <= tol }
+                            return keep.count >= max(3, rawNightTemps.count / 2) ? keep : rawNightTemps
+                        }()
+                        let meanT = cleanedTemps.reduce(0, +) / Double(cleanedTemps.count)
+                        snap.wristTempAbsoluteC = (meanT * 100.0).rounded() / 100.0
                         snap.wristTempSourceIsHelio = true
                     }
 
@@ -1938,21 +1945,29 @@ enum HelioHistoryDayAggregator {
                     }
 
                     let incTemps: [Double] = {
-                        if let sp = resolvedSleepSpan, (sp.upperBound - 600) > (sp.lowerBound + 900) {
-                            let core = allTemp.compactMap { t -> Double? in
-                                guard t.timestamp >= sp.lowerBound + 900, t.timestamp <= sp.upperBound - 600,
-                                      let c = t.plausibleSkinCelsius, (30.0...42.0).contains(c) else { return nil }
+                        if let sp = resolvedSleepSpan {
+                            return allTemp.compactMap { t -> Double? in
+                                guard t.timestamp >= sp.lowerBound, t.timestamp <= sp.upperBound,
+                                      let c = t.plausibleSkinCelsius, (28.0...41.0).contains(c) else { return nil }
                                 return c
                             }
-                            if core.count >= 3 { return core }
                         }
                         return allTemp.compactMap { t -> Double? in
-                            guard nw.contains(t.timestamp), let c = t.plausibleSkinCelsius, (30.0...42.0).contains(c) else { return nil }
+                            guard nw.contains(t.timestamp), let c = t.plausibleSkinCelsius, (28.0...41.0).contains(c) else { return nil }
                             return c
                         }
                     }()
-                    if let medT = WhoopPhysiologyEngine.robustMedian(incTemps) {
-                        snap.wristTempAbsoluteC = (medT * 100.0).rounded() / 100.0
+                    if incTemps.count >= 3 {
+                        let cleanedInc: [Double] = {
+                            guard incTemps.count >= 8,
+                                  let med = WhoopPhysiologyEngine.robustMedian(incTemps) else { return incTemps }
+                            let mad = WhoopPhysiologyEngine.robustMedian(incTemps.map { abs($0 - med) }) ?? 0.2
+                            let tol = max(3.0 * 1.4826 * mad, 0.9)
+                            let keep = incTemps.filter { abs($0 - med) <= tol }
+                            return keep.count >= max(3, incTemps.count / 2) ? keep : incTemps
+                        }()
+                        let meanT = cleanedInc.reduce(0, +) / Double(cleanedInc.count)
+                        snap.wristTempAbsoluteC = (meanT * 100.0).rounded() / 100.0
                         snap.wristTempSourceIsHelio = true
                     }
                 }
@@ -2201,24 +2216,27 @@ enum HelioHistoryDayAggregator {
             let isLivePreSleepMadrugada = (resolvedSleepSpan == nil && iso == todayIsoKey && nowHour < 6 && prevDayHasSleep)
 
             // 5. Awake daytime HRV samples strictly outside ALL sleep spans AND outside unrecorded nocturnal hours (22:00–08:30)
-            let dayAwakeHrv: [TimedBiometricPoint] = allHrvRmssd.compactMap { h in
-                guard isoFor(h.timestamp) == iso else { return nil }
-                if isInsideAnySleep(h.timestamp, prePadSeconds: 900, postPadSeconds: 900) { return nil }
-                let mod = minuteOfDayFor(h.timestamp)
+            //    Check Type 73 RMSSD first; if empty for daytime hours, fall back cleanly to Type 78 SDNN so daytime HRV is never lost!
+            func isAllowedAwakeHrvTimestamp(_ ts: Int64) -> Int? {
+                guard isoFor(ts) == iso else { return nil }
+                if isInsideAnySleep(ts, prePadSeconds: 900, postPadSeconds: 900) { return nil }
+                let mod = minuteOfDayFor(ts)
                 let hrOfDay = mod / 60
-                // When sleepSpan is unknown for this date, never dump overnight (22:00–08:30) RMSSD into daytime Stress
-                // EXCEPT during live post-midnight awake hours (00:00–05:59) continuing yesterday's waking day!
                 if resolvedSleepSpan == nil {
                     let keepLivePostMidnight = isLivePreSleepMadrugada && hrOfDay < 6
                     if !keepLivePostMidnight && (hrOfDay >= 22 || hrOfDay < 8 || (hrOfDay == 8 && (mod % 60) < 30)) {
                         return nil
                     }
                 }
-                return TimedBiometricPoint(
-                    minuteOfDay: mod,
-                    value: Double(h.rmssdMs),
-                    epochSec: h.timestamp
-                )
+                return mod
+            }
+            let dayAwakeRmssd: [TimedBiometricPoint] = allHrvRmssd.compactMap { h in
+                guard let mod = isAllowedAwakeHrvTimestamp(h.timestamp) else { return nil }
+                return TimedBiometricPoint(minuteOfDay: mod, value: Double(h.rmssdMs), epochSec: h.timestamp)
+            }
+            let dayAwakeHrv: [TimedBiometricPoint] = !dayAwakeRmssd.isEmpty ? dayAwakeRmssd : allHrvSdnn.compactMap { h in
+                guard let mod = isAllowedAwakeHrvTimestamp(h.timestamp) else { return nil }
+                return TimedBiometricPoint(minuteOfDay: mod, value: (h.sdnnMs * 10.0).rounded() / 10.0, epochSec: h.timestamp)
             }
             if !dayAwakeHrv.isEmpty {
                 snap.daytimeHrvSamples = dayAwakeHrv

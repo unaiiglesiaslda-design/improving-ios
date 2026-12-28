@@ -1049,7 +1049,7 @@ struct SettingsAppearanceScreen: View {
                             Text("PESTAÑAS VISIBLES")
                                 .font(ImprovingFont.microLabel(10))
                                 .foregroundColor(BevelColors.textMuted)
-                            HStack(spacing: 8) {
+                            HStack(spacing: 5) {
                                 ForEach(MainTab.allCases) { tab in
                                     let active = store.visibleTabs.contains(tab)
                                     let locked = active && store.visibleTabs.count <= 1
@@ -1060,11 +1060,12 @@ struct SettingsAppearanceScreen: View {
                                     } label: {
                                         VStack(spacing: 4) {
                                             Image(systemName: tab.systemIcon)
-                                                .font(.system(size: 14, weight: .semibold))
+                                                .font(.system(size: 13.5, weight: .semibold))
                                             Text(tab.label)
-                                                .font(ImprovingFont.caption(11))
+                                                .font(ImprovingFont.caption(10.5))
                                                 .fontWeight(.semibold)
                                                 .lineLimit(1)
+                                                .minimumScaleFactor(0.75)
                                         }
                                         .foregroundColor(active ? .white : BevelColors.textSecondary)
                                         .frame(maxWidth: .infinity)

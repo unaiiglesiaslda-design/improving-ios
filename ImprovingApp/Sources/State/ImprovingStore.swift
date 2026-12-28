@@ -285,6 +285,7 @@ final class ImprovingStore {
     let liveStrengthSession = LiveStrengthSessionController()
     let helioLiveWorkout = HelioLiveWorkoutController()
     let liveBiofeedback = LiveBiofeedbackState()
+    @ObservationIgnored let friendsService = ImprovingFriendsService()
     var showLiveWorkoutModal: Bool = false
     var showHelioLiveWorkoutModal: Bool = false
     var helioConnected: Bool = false
@@ -1511,10 +1512,19 @@ final class ImprovingStore {
         }
         if let tAbs = d.wristTempAbsoluteC, tAbs.isFinite {
             let anchor = isoFormatter.date(from: d.dateIso) ?? selectedDate
-            let trailingAbs = trailingCalendarSummaries(days: 30, endingAt: anchor)
+            let isHelioDay = (watchRawByDate[d.dateIso]?.wristTempSourceIsHelio == true)
+                || (d.sleepSourceLabel?.uppercased().contains("HELIO") == true)
+                || (d.sleepSourceLabel?.uppercased().contains("AMAZFIT") == true)
+            let trailingAbs = trailingCalendarSummaries(days: isHelioDay ? 60 : 30, endingAt: anchor)
                 .dropLast()
-                .compactMap { $0.summary?.wristTempAbsoluteC }
-                .filter { (30.0...41.0).contains($0) }
+                .compactMap { item -> Double? in
+                    guard let sum = item.summary, let t = sum.wristTempAbsoluteC, (28.0...41.0).contains(t) else { return nil }
+                    let itemIsHelio = (watchRawByDate[item.iso]?.wristTempSourceIsHelio == true)
+                        || (sum.sleepSourceLabel?.uppercased().contains("HELIO") == true)
+                        || (sum.sleepSourceLabel?.uppercased().contains("AMAZFIT") == true)
+                    guard itemIsHelio == isHelioDay else { return nil }
+                    return t
+                }
             let base = WhoopPhysiologyEngine.robustMedian(trailingAbs) ?? tAbs
             return AppleHealthExportImporter.round1(tAbs - base)
         }
@@ -3762,10 +3772,44 @@ final class ImprovingStore {
         let todayIso = isoFormatter.string(from: Date())
         let isToday = (iso == todayIso)
 
-        let workoutSpans: [ClosedRange<Int64>] = (summary?.workouts ?? raw?.workouts ?? []).compactMap { wk in
+        let cal = Calendar.current
+        let anchorDate = isoFormatter.date(from: iso)
+        let dayStartEp: Int64? = anchorDate.map { Int64(cal.startOfDay(for: $0).timeIntervalSince1970) }
+        let dayEndEp: Int64? = anchorDate
+            .flatMap { cal.date(byAdding: .day, value: 1, to: $0) }
+            .map { Int64(cal.startOfDay(for: $0).timeIntervalSince1970) }
+
+        let allWorkouts = summary?.workouts ?? raw?.workouts ?? []
+        let workoutSpans: [ClosedRange<Int64>] = allWorkouts.compactMap { wk in
             guard let s = wk.startEpochSec else { return nil }
             let dur = Int64(max(wk.totalDurationSec ?? (wk.durationMin * 60), 60))
             return s...(s + dur)
+        }
+
+        // Visual shading bands on the 24h HR chart for workouts + confirmed naps (clipped to 0...1440 of `iso`)
+        var activityBands: [HeartRateActivityBand] = []
+        if let dStart = dayStartEp, let dEnd = dayEndEp, dEnd > dStart {
+            func clippedMinuteRange(startEp: Int64, endEp: Int64) -> ClosedRange<Int>? {
+                let s = max(startEp, dStart)
+                let e = min(endEp, dEnd)
+                guard e > s else { return nil }
+                let sMin = min(max(Int((s - dStart) / 60), 0), 1435)
+                let eMin = min(max(Int(((e - dStart) + 59) / 60), sMin + 5), 1440)
+                return sMin...eMin
+            }
+            for wk in allWorkouts {
+                guard let s = wk.startEpochSec else { continue }
+                let dur = Int64(max(wk.totalDurationSec ?? (wk.durationMin * 60), 60))
+                if let r = clippedMinuteRange(startEp: s, endEp: s + dur) {
+                    activityBands.append(HeartRateActivityBand(range: r, title: wk.title, isNap: false))
+                }
+            }
+            for nap in (summary?.detectedNapSpans ?? []) {
+                if let r = clippedMinuteRange(startEp: nap.startEpochSec, endEp: nap.endEpochSec) {
+                    activityBands.append(HeartRateActivityBand(range: r, title: "Siesta", isNap: true))
+                }
+            }
+            activityBands.sort { $0.range.lowerBound < $1.range.lowerBound }
         }
 
         var whoopByMod: [Int: TimedBiometricPoint] = [:]
@@ -3873,10 +3917,17 @@ final class ImprovingStore {
             maxBpm: maxBpm,
             avgBpm: avgBpm,
             restingHrBpm: restingHrBpm,
-            sourceLabel: sourceLabel
+            sourceLabel: sourceLabel,
+            workoutBands: activityBands
         )
     }
 
+}
+
+struct HeartRateActivityBand: Equatable, Hashable {
+    let range: ClosedRange<Int>
+    let title: String
+    let isNap: Bool
 }
 
 enum VitalMonitoringPeriod: String, CaseIterable, Identifiable, Hashable {
@@ -3905,6 +3956,7 @@ struct IntradayHeartRateDaySummary: Equatable {
     let avgBpm: Int?
     let restingHrBpm: Int?
     let sourceLabel: String?
+    var workoutBands: [HeartRateActivityBand] = []
 
     var hasData: Bool { !samples.isEmpty || latestBpm != nil }
 }

@@ -3012,7 +3012,14 @@ extension ImprovingStore {
         smartAlarmEnabled = snap.smartAlarmEnabled
         wakeOffsetMinutes = snap.wakeOffsetMinutes
         sleepGoalPct = snap.sleepGoalPct
-        if !snap.visibleTabs.isEmpty { visibleTabs = Set(snap.visibleTabs) }
+        if !snap.visibleTabs.isEmpty {
+            visibleTabs = Set(snap.visibleTabs)
+            let amigosMigrationKey = "improving_v1170_enable_amigos_tab"
+            if customPersistenceURL == nil && !UserDefaults.standard.bool(forKey: amigosMigrationKey) {
+                visibleTabs.insert(.amigos)
+                UserDefaults.standard.set(true, forKey: amigosMigrationKey)
+            }
+        }
         if let cached = snap.sectionCoachingCache { sectionCoachingCache = cached } else if !fromDisk { sectionCoachingCache = [:] }
         if let sigs = snap.processedAutoSyncSignatures {
             processedAutoSyncSignaturesOrder = sigs

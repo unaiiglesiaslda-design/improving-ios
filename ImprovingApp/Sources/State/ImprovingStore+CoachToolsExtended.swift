@@ -1410,6 +1410,7 @@ extension ImprovingStore {
             if f.contains("diario") || f.contains("journal") { return .diario }
             if f.contains("fitness") || f.contains("entreno") { return .fitness }
             if f.contains("biolog") || f.contains("salud") { return .biologia }
+            if f.contains("amig") || f.contains("social") || f.contains("grupo") || f.contains("reto") { return .amigos }
             return nil
         }
 

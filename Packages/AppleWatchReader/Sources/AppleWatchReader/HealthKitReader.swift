@@ -1591,30 +1591,62 @@ public final class HealthKitReader: ObservableObject {
         }
         let allMindfulSpans = await mindfulAllTask
 
-        // 1. Daytime HRV (strictly inside [dayStart, dayEnd) and outside sleep).
-        //    Check awake Watch RMSSD first; if empty (e.g., hybrid Watch-night / Helio-day user), fall back to daytime SDNN/Zepp!
+        // 1. Daytime HRV (strictly inside [dayStart, dayEnd) and strictly OUTSIDE the full sleep interval [start-60s, end+60s]).
+        //    CRITICAL FIX: never use `!isDuringAsleep` here — a single intra-sleep awake micro-arousal RMSSD or pre-sleep 01:00 RMSSD
+        //    used to mark `awakeRmssd` non-empty and skip ALL post-wake daytime SDNN/Zepp readings!
+        //    Evaluate pre-sleep and post-wake windows independently, falling back to / gap-filling with SDNN when beat series are absent.
         let rmssdList = unifiedRmssd ?? []
-        let sdnnList = (unifiedSdnnTagged ?? []).map(\.sample)
-        let excludeSleep: ([TimedHealthSample]) -> [TimedHealthSample] = { list in
+        let excludeFullSleep: ([TimedHealthSample]) -> [TimedHealthSample] = { list in
             let inDay = list.filter { $0.date >= dayStart && $0.date < dayEnd }
             if let sl = sleepSession {
-                return inDay.filter { !sl.isDuringAsleep($0.date, toleranceSec: 90) }
+                let sPad = sl.startDate.addingTimeInterval(-60)
+                let ePad = sl.endDate.addingTimeInterval(60)
+                return inDay.filter { $0.date < sPad || $0.date > ePad }
             }
             return inDay
         }
-        let awakeRmssd = excludeSleep(rmssdList)
-        let daytimeOnly: [TimedHealthSample]
-        if !awakeRmssd.isEmpty {
-            daytimeOnly = awakeRmssd
-        } else if !sdnnList.isEmpty {
-            daytimeOnly = excludeSleep(sdnnList)
-        } else if selectedMethod != .appleHealth {
+        let awakeRmssd = excludeFullSleep(rmssdList)
+        let postWakeRmssd: [TimedHealthSample] = {
+            if let sl = sleepSession {
+                let ePad = sl.endDate.addingTimeInterval(60)
+                return awakeRmssd.filter { $0.date > ePad }
+            }
+            return awakeRmssd
+        }()
+        let sdnnAwakePool: [TimedHealthSample] = {
+            if let preSdnn = unifiedSdnnTagged {
+                return excludeFullSleep(preSdnn.map(\.sample))
+            }
+            // Fetch daytime SDNN lazily whenever post-wake RMSSD is empty or sparse (< 2 readings)
+            // so Watch/Helio days where HealthKit logged SDNN without HKHeartbeatSeriesSample NEVER lose daytime HRV!
+            return []
+        }()
+        let resolvedSdnnAwake: [TimedHealthSample]
+        if unifiedSdnnTagged == nil && selectedMethod != .appleHealth && postWakeRmssd.count < 2 {
             let lazyDaySdnn = (await querySdnnSamplesTagged(from: dayStart, to: dayEnd)).map(\.sample)
-            daytimeOnly = excludeSleep(lazyDaySdnn)
+            resolvedSdnnAwake = excludeFullSleep(lazyDaySdnn)
         } else {
-            daytimeOnly = []
+            resolvedSdnnAwake = sdnnAwakePool
         }
-        let primaryDayPool = (!rmssdList.isEmpty ? rmssdList : sdnnList).filter { $0.date >= dayStart && $0.date < dayEnd }
+
+        let daytimeOnly: [TimedHealthSample] = {
+            if awakeRmssd.isEmpty {
+                return resolvedSdnnAwake
+            }
+            if resolvedSdnnAwake.isEmpty {
+                return awakeRmssd
+            }
+            // Preserve RMSSD wherever present, and fill uncovered waking slots (> 10 min from any RMSSD sample) from SDNN!
+            var merged = awakeRmssd
+            for s in resolvedSdnnAwake {
+                let nearExisting = awakeRmssd.contains { abs($0.date.timeIntervalSince(s.date)) <= 600 }
+                if !nearExisting {
+                    merged.append(s)
+                }
+            }
+            return merged.sorted { $0.date < $1.date }
+        }()
+        let primaryDayPool = (!rmssdList.isEmpty ? rmssdList : (unifiedSdnnTagged ?? []).map(\.sample)).filter { $0.date >= dayStart && $0.date < dayEnd }
 
         // 2. Post-wake Mindfulness ("Respirar") samples sliced from single mindful query
         let mWinStart: Date
@@ -2538,20 +2570,24 @@ public final class HealthKitReader: ObservableObject {
                 healthStore.execute(q)
             }
             // Scope Helio/Zepp `bodyTemperature` strictly to the sleep session (never daytime/exercise readings!)
-            // and use consolidated-sleep median to match Zepp's nightly skin temperature without warm-up/post-wake bias.
+            // and use MAD-cleaned arithmetic mean to match Zepp's nightly skin temperature 1:1.
             let zeppTempStart = sl.startDate
-            let zeppTempEnd = sl.endDate.addingTimeInterval(15 * 60)
-            let zeppTagged: [(date: Date, val: Double)] = bodySamples.compactMap { sample in
+            let zeppTempEnd = sl.endDate.addingTimeInterval(20 * 60)
+            let zeppVals: [Double] = bodySamples.compactMap { sample in
                 guard Self.isZeppOrHelioSource(sample) else { return nil }
                 guard sample.endDate >= zeppTempStart && sample.endDate <= zeppTempEnd else { return nil }
                 let val = sample.quantity.doubleValue(for: .degreeCelsius())
-                return (30.0...41.0).contains(val) ? (sample.endDate, val) : nil
+                return (28.0...41.0).contains(val) ? val : nil
             }
-            if !zeppTagged.isEmpty {
-                let coreStart = sl.startDate.addingTimeInterval(15 * 60)
-                let coreVals = zeppTagged.filter { $0.date >= coreStart && $0.date <= sl.endDate }.map(\.val)
-                let pool = coreVals.count >= 3 ? coreVals : zeppTagged.map(\.val)
-                tempAbs = medianVal(pool)
+            if !zeppVals.isEmpty {
+                let cleaned: [Double] = {
+                    guard zeppVals.count >= 5, let med = medianVal(zeppVals) else { return zeppVals }
+                    let mad = medianVal(zeppVals.map { abs($0 - med) }) ?? 0.2
+                    let tol = max(3.0 * 1.4826 * mad, 0.9)
+                    let keep = zeppVals.filter { abs($0 - med) <= tol }
+                    return keep.count >= max(3, zeppVals.count / 2) ? keep : zeppVals
+                }()
+                tempAbs = cleaned.reduce(0, +) / Double(cleaned.count)
                 tempSourceIsHelio = true
             }
         }

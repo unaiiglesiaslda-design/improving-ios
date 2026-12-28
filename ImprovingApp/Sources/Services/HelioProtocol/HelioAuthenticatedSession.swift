@@ -1139,6 +1139,8 @@ final class HelioAuthenticatedSession {
 
         let nowSec = Int64(Date().timeIntervalSince1970)
         let defaultLookbackSec: Int64 = fullResync ? (14 * 86_400) : (7 * 86_400)
+        // Sleep & Skin Temperature live up to 60+ days on strap flash and drive the multi-week thermal baseline (matching Zepp!)
+        let longBaselineLookbackSec: Int64 = fullResync ? (60 * 86_400) : (30 * 86_400)
         let tz = TimeZone.current
         var bundle = HelioDirectSyncBundle()
         bundle.updatedCursorsByType = savedCursors
@@ -1226,21 +1228,32 @@ final class HelioAuthenticatedSession {
             guard !pausedForFastRecharge, !stopped, isAuthenticated, !Task.isCancelled else { break }
             onSyncStateChanged?(true, "Descargando \(hType.label)…")
 
+            let isLongBaselineChannel: Bool = (hType == .skinTemperature || hType == .sleepResult || hType == .restingHr || hType == .restHrRealtime)
+            let channelLookbackSec: Int64 = isLongBaselineChannel ? longBaselineLookbackSec : defaultLookbackSec
+
             var cursor: Int64 = {
                 if !fullResync,
                    let saved = bundle.updatedCursorsByType[hType.rawValue],
-                   saved > nowSec - (45 * 86_400),
+                   saved > nowSec - (65 * 86_400),
                    saved <= nowSec + 300 {
                     // Re-read last 20 minutes to never miss an in-progress sleep or boundary sample
-                    return max(saved - 1200, nowSec - defaultLookbackSec)
+                    return max(saved - 1200, nowSec - channelLookbackSec)
                 }
-                return nowSec - defaultLookbackSec
+                return nowSec - channelLookbackSec
             }()
 
             var prevCursor: Int64? = nil
             var prevHeaderTime: Int64? = nil
             var retriesForChannel = 0
-            let maxChunks = 48
+            // Hardware Type 46 (skinTemperature) streams 30-min chunks (240 B each): 48 chunks stopped after 24 h!
+            // Allow up to 512 chunks for skinTemperature so 30–60d backfill finishes cleanly up to TODAY.
+            let maxChunks: Int = {
+                switch hType {
+                case .skinTemperature: return 512
+                case .stressAllDay, .activity: return 128
+                default: return 64
+                }
+            }()
 
             for _ in 0..<maxChunks {
                 guard !stopped, isAuthenticated, !Task.isCancelled else { break }

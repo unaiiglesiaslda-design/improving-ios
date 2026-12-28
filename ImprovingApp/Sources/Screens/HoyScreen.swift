@@ -1971,6 +1971,7 @@ private struct DaytimeHeartRateHomeCard: View {
     private static let hrRose = Color(hex: 0xF06498)
     private static let hrCoral = Color(hex: 0xFF6B7D)
     private static let sleepTint = Color(hex: 0x7A90EE)
+    private static let workoutTint = Color(hex: 0xFF8A3D)
 
     private func formatMinute(_ minOfDay: Int) -> String {
         String(format: "%02d:%02d", (minOfDay / 60) % 24, minOfDay % 60)
@@ -2047,13 +2048,21 @@ private struct DaytimeHeartRateHomeCard: View {
                                     .lineLimit(1)
 
                                 if let pt = activePt {
-                                    Text(formatMinute(pt.minuteOfDay))
-                                        .font(ImprovingFont.microLabel(9.5))
-                                        .monospacedDigit()
-                                        .foregroundColor(Self.hrRose)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Capsule().fill(Self.hrRose.opacity(0.16)))
+                                    let activeBand = summary.workoutBands.first { $0.range.contains(pt.minuteOfDay) }
+                                    let pillTint = (activeBand != nil && activeBand?.isNap == false) ? Self.workoutTint : Self.hrRose
+                                    HStack(spacing: 4) {
+                                        Text(formatMinute(pt.minuteOfDay))
+                                        if let band = activeBand {
+                                            Text("· \(band.title)")
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    .font(ImprovingFont.microLabel(9.5))
+                                    .monospacedDigit()
+                                    .foregroundColor(pillTint)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(pillTint.opacity(0.16)))
                                 } else if summary.isLive && isToday {
                                     HStack(spacing: 3.5) {
                                         Circle()
@@ -2112,9 +2121,29 @@ private struct DaytimeHeartRateHomeCard: View {
                                             if ex > sx {
                                                 ctx.fill(
                                                     Path(CGRect(x: sx, y: 0, width: ex - sx, height: size.height)),
-                                                    with: .color(Self.sleepTint.opacity(0.09))
+                                                    with: .color(Self.sleepTint.opacity(0.10))
+                                                )
+                                                ctx.fill(
+                                                    Path(CGRect(x: sx, y: 0, width: ex - sx, height: 1.8)),
+                                                    with: .color(Self.sleepTint.opacity(0.55))
                                                 )
                                             }
+                                        }
+
+                                        // Workout & nap tint bands (warm amber for workouts, indigo for naps)
+                                        for band in summary.workoutBands {
+                                            let bx = CGFloat(min(max(Double(band.range.lowerBound), 0), 1440) / 1440.0) * size.width
+                                            let bex = CGFloat(min(max(Double(band.range.upperBound), 0), 1440) / 1440.0) * size.width
+                                            let bw = max(bex - bx, 3.0)
+                                            let tint = band.isNap ? Self.sleepTint : Self.workoutTint
+                                            ctx.fill(
+                                                Path(CGRect(x: bx, y: 0, width: bw, height: size.height)),
+                                                with: .color(tint.opacity(band.isNap ? 0.10 : 0.17))
+                                            )
+                                            ctx.fill(
+                                                Path(CGRect(x: bx, y: 0, width: bw, height: 2.0)),
+                                                with: .color(tint.opacity(band.isNap ? 0.55 : 0.80))
+                                            )
                                         }
 
                                         // 3 subtle horizontal gridlines

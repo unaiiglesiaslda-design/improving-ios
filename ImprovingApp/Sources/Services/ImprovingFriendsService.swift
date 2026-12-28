@@ -1,0 +1,1522 @@
+import Foundation
+import Observation
+import SwiftUI
+
+// MARK: - Supabase Friends Models (v1.17.0)
+
+struct SocialAuthSession: Codable, Equatable, Sendable {
+    var accessToken: String
+    var refreshToken: String
+    var userId: String
+    var email: String
+    var expiresAtEpoch: Double
+
+    var isExpiredOrNearExpiry: Bool {
+        Date().timeIntervalSince1970 >= (expiresAtEpoch - 90.0)
+    }
+}
+
+struct SocialProfile: Codable, Equatable, Identifiable, Sendable {
+    var id: String { userId }
+    let userId: String
+    var friendCode: String
+    var displayName: String
+    var avatarEmoji: String
+    var avatarColorHex: String
+    var wearableBadge: String
+    var stealthMode: Bool
+    var shareRecovery: Bool
+    var shareSleep: Bool
+    var shareStrain: Bool
+    var shareEnergy: Bool
+    var shareSteps: Bool
+    var shareWorkouts: Bool
+    var shareAdvancedVitals: Bool
+    var updatedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case userId = "user_id"
+        case friendCode = "friend_code"
+        case displayName = "display_name"
+        case avatarEmoji = "avatar_emoji"
+        case avatarColorHex = "avatar_color_hex"
+        case wearableBadge = "wearable_badge"
+        case stealthMode = "stealth_mode"
+        case shareRecovery = "share_recovery"
+        case shareSleep = "share_sleep"
+        case shareStrain = "share_strain"
+        case shareEnergy = "share_energy"
+        case shareSteps = "share_steps"
+        case shareWorkouts = "share_workouts"
+        case shareAdvancedVitals = "share_advanced_vitals"
+        case updatedAt = "updated_at"
+    }
+}
+
+struct SocialWorkoutPill: Codable, Equatable, Identifiable, Sendable {
+    var id: String { "\(title)_\(durationMin)_\(strainPct)_\(kcal)" }
+    let title: String
+    let durationMin: Int
+    let strainPct: Int
+    let kcal: Int
+
+    enum CodingKeys: String, CodingKey {
+        case title
+        case durationMin = "duration_min"
+        case strainPct = "strain_pct"
+        case kcal
+    }
+}
+
+struct SocialDailySnapshot: Codable, Equatable, Identifiable, Sendable {
+    var id: String { "\(userId)_\(dateIso)" }
+    let userId: String
+    let dateIso: String
+    let recoveryPct: Int?
+    let sleepPct: Int?
+    let sleepMinutes: Int?
+    let strainPct: Int?
+    let strain21: Double?
+    let energyPct: Int?
+    let steps: Int?
+    let hrvMs: Double?
+    let rhrBpm: Double?
+    let workoutsSummary: [SocialWorkoutPill]
+    let wearableLabel: String?
+    let updatedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case userId = "user_id"
+        case dateIso = "date_iso"
+        case recoveryPct = "recovery_pct"
+        case sleepPct = "sleep_pct"
+        case sleepMinutes = "sleep_minutes"
+        case strainPct = "strain_pct"
+        case strain21 = "strain_21"
+        case energyPct = "energy_pct"
+        case steps
+        case hrvMs = "hrv_ms"
+        case rhrBpm = "rhr_bpm"
+        case workoutsSummary = "workouts_summary"
+        case wearableLabel = "wearable_label"
+        case updatedAt = "updated_at"
+    }
+
+    init(
+        userId: String,
+        dateIso: String,
+        recoveryPct: Int? = nil,
+        sleepPct: Int? = nil,
+        sleepMinutes: Int? = nil,
+        strainPct: Int? = nil,
+        strain21: Double? = nil,
+        energyPct: Int? = nil,
+        steps: Int? = nil,
+        hrvMs: Double? = nil,
+        rhrBpm: Double? = nil,
+        workoutsSummary: [SocialWorkoutPill] = [],
+        wearableLabel: String? = nil,
+        updatedAt: String? = nil
+    ) {
+        self.userId = userId
+        self.dateIso = dateIso
+        self.recoveryPct = recoveryPct
+        self.sleepPct = sleepPct
+        self.sleepMinutes = sleepMinutes
+        self.strainPct = strainPct
+        self.strain21 = strain21
+        self.energyPct = energyPct
+        self.steps = steps
+        self.hrvMs = hrvMs
+        self.rhrBpm = rhrBpm
+        self.workoutsSummary = workoutsSummary
+        self.wearableLabel = wearableLabel
+        self.updatedAt = updatedAt
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(userId, forKey: .userId)
+        try c.encode(dateIso, forKey: .dateIso)
+        // Explicitly encode `nil` as JSON `null` so turning OFF a privacy toggle immediately clears
+        // previously uploaded columns on PostgREST `resolution=merge-duplicates` upsert!
+        try c.encode(recoveryPct, forKey: .recoveryPct)
+        try c.encode(sleepPct, forKey: .sleepPct)
+        try c.encode(sleepMinutes, forKey: .sleepMinutes)
+        try c.encode(strainPct, forKey: .strainPct)
+        try c.encode(strain21, forKey: .strain21)
+        try c.encode(energyPct, forKey: .energyPct)
+        try c.encode(steps, forKey: .steps)
+        try c.encode(hrvMs, forKey: .hrvMs)
+        try c.encode(rhrBpm, forKey: .rhrBpm)
+        try c.encode(workoutsSummary, forKey: .workoutsSummary)
+        try c.encode(wearableLabel, forKey: .wearableLabel)
+        if let updatedAt {
+            try c.encode(updatedAt, forKey: .updatedAt)
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        userId = try c.decode(String.self, forKey: .userId)
+        dateIso = try c.decode(String.self, forKey: .dateIso)
+        recoveryPct = try c.decodeIfPresent(Int.self, forKey: .recoveryPct)
+        sleepPct = try c.decodeIfPresent(Int.self, forKey: .sleepPct)
+        sleepMinutes = try c.decodeIfPresent(Int.self, forKey: .sleepMinutes)
+        strainPct = try c.decodeIfPresent(Int.self, forKey: .strainPct)
+        strain21 = try c.decodeIfPresent(Double.self, forKey: .strain21)
+        energyPct = try c.decodeIfPresent(Int.self, forKey: .energyPct)
+        steps = try c.decodeIfPresent(Int.self, forKey: .steps)
+        hrvMs = try c.decodeIfPresent(Double.self, forKey: .hrvMs)
+        rhrBpm = try c.decodeIfPresent(Double.self, forKey: .rhrBpm)
+        workoutsSummary = (try? c.decodeIfPresent([SocialWorkoutPill].self, forKey: .workoutsSummary)) ?? []
+        wearableLabel = try c.decodeIfPresent(String.self, forKey: .wearableLabel)
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
+    }
+}
+
+struct SocialFriendship: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let requesterId: String
+    let addresseeId: String
+    var status: String
+    let createdAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case requesterId = "requester_id"
+        case addresseeId = "addressee_id"
+        case status
+        case createdAt = "created_at"
+    }
+}
+
+struct SocialCircle: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let ownerId: String
+    var name: String
+    var iconEmoji: String
+    let inviteCode: String
+    var focusMetric: String
+    let createdAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case ownerId = "owner_id"
+        case name
+        case iconEmoji = "icon_emoji"
+        case inviteCode = "invite_code"
+        case focusMetric = "focus_metric"
+        case createdAt = "created_at"
+    }
+}
+
+struct SocialCircleMember: Codable, Equatable, Sendable {
+    let circleId: String
+    let userId: String
+    let role: String
+    let joinedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case circleId = "circle_id"
+        case userId = "user_id"
+        case role
+        case joinedAt = "joined_at"
+    }
+}
+
+struct SocialReaction: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let senderId: String
+    let targetUserId: String
+    let dateIso: String
+    var emoji: String
+    let createdAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case senderId = "sender_id"
+        case targetUserId = "target_user_id"
+        case dateIso = "date_iso"
+        case emoji
+        case createdAt = "created_at"
+    }
+}
+
+struct SocialChallenge: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let challengerId: String
+    let opponentId: String
+    let metric: String
+    let startDateIso: String
+    let endDateIso: String
+    var status: String
+    let createdAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case challengerId = "challenger_id"
+        case opponentId = "opponent_id"
+        case metric
+        case startDateIso = "start_date_iso"
+        case endDateIso = "end_date_iso"
+        case status
+        case createdAt = "created_at"
+    }
+}
+
+enum SocialTimeframe: String, CaseIterable, Identifiable, Sendable {
+    case today = "Hoy"
+    case week7d = "7 días"
+    case month30d = "30 días"
+    var id: String { rawValue }
+    var daysCount: Int {
+        switch self {
+        case .today: return 1
+        case .week7d: return 7
+        case .month30d: return 30
+        }
+    }
+}
+
+enum SocialRankingMetric: String, CaseIterable, Identifiable, Sendable {
+    case strain = "strain"
+    case recovery = "recovery"
+    case sleep = "sleep"
+    case steps = "steps"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .strain: return "Esfuerzo"
+        case .recovery: return "Recuperación"
+        case .sleep: return "Sueño"
+        case .steps: return "Pasos"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .strain: return "flame.fill"
+        case .recovery: return "bolt.heart.fill"
+        case .sleep: return "moon.stars.fill"
+        case .steps: return "figure.walk"
+        }
+    }
+
+    var accentHex: UInt64 {
+        switch self {
+        case .strain: return 0xFF8A3D
+        case .recovery: return 0x10B981
+        case .sleep: return 0x7A90EE
+        case .steps: return 0x26B4F6
+        }
+    }
+
+    func formattedValue(_ v: Double, isTotal: Bool = false) -> String {
+        switch self {
+        case .strain, .recovery, .sleep:
+            return "\(Int(v.rounded()))%"
+        case .steps:
+            let n = Int(v.rounded())
+            if n >= 10_000 {
+                return String(format: "%.1fk", locale: Locale(identifier: "es_ES"), Double(n) / 1000.0)
+            }
+            return NumberFormatter.localizedString(from: NSNumber(value: n), number: .decimal)
+        }
+    }
+}
+
+struct SocialLeaderboardEntry: Equatable, Identifiable, Sendable {
+    var id: String { profile.userId }
+    let rank: Int
+    let profile: SocialProfile
+    let scoreValue: Double
+    let daysWithData: Int
+    let isCurrentUser: Bool
+    let isStealthHidden: Bool
+}
+
+struct SocialChallengeProgress: Equatable, Sendable {
+    let myTotal: Double
+    let opponentTotal: Double
+    let daysElapsed: Int
+    let daysTotal: Int
+    let myWinning: Bool
+    let isTied: Bool
+}
+
+struct PendingFriendRequestItem: Equatable, Identifiable, Sendable {
+    var id: String { friendship.id }
+    let friendship: SocialFriendship
+    let otherProfile: SocialProfile?
+}
+
+// MARK: - Pure Native Swift Supabase Client & Social Engine (Zero External Dependencies)
+
+@MainActor
+@Observable
+final class ImprovingFriendsService {
+    // Public Supabase project coordinates (Publishable key only — strictly enforced by Postgres RLS!)
+    static let supabaseBaseURL = URL(string: "https://hkmybsgqleedrzgupkiv.supabase.co")!
+    static let supabasePublishableKey = "sb_publishable_fukWPtol6s-o5Y9B0HQI_w_0thBbDVr"
+
+    private static let sessionKeychainAccount = "supabase_friends_session_v1"
+    private static let pendingEmailDefaultsKey = "improving_friends_pending_email_v1"
+    private static let pendingNameDefaultsKey = "improving_friends_pending_name_v1"
+
+    static let allowedReactionEmojis: [String] = ["🔥", "👑", "💪", "😴", "⚡", "👏"]
+    static let avatarEmojiOptions: [String] = ["🏃", "🏋️", "⚽️", "🚴", "🏊", "🥊", "🧘", "⚡️", "🦁", "🐺", "🦅", "🔥"]
+    static let avatarColorOptions: [String] = ["10B981", "3B82F6", "8B5CF6", "F59E0B", "EC4899", "06B6D4", "EF4444", "6366F1"]
+
+    static func avatarColor(fromHex hexString: String) -> Color {
+        let cleaned = hexString.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
+        if let value = UInt64(cleaned, radix: 16) {
+            return Color(hex: value)
+        }
+        return BevelColors.emeraldEnd
+    }
+
+    // Observable UI state (only read by AmigosScreen -> zero cross-tab overhead!)
+    var session: SocialAuthSession? = nil
+    var myProfile: SocialProfile? = nil
+    var profilesById: [String: SocialProfile] = [:]
+    var friendships: [SocialFriendship] = []
+    var circles: [SocialCircle] = []
+    var circleMembers: [SocialCircleMember] = []
+    var snapshotsByUser: [String: [String: SocialDailySnapshot]] = [:] // userId -> dateIso -> snapshot
+    var reactionsToday: [SocialReaction] = []
+    var challenges: [SocialChallenge] = []
+
+    var isLoading: Bool = false
+    var isAuthBusy: Bool = false
+    var statusBanner: String? = nil
+    var errorMessage: String? = nil
+    var pendingConfirmationEmail: String? = nil
+    var pendingDisplayName: String? = nil
+    var lastSyncedAt: Date? = nil
+
+    @ObservationIgnored private var lastAutoBioUploadAt: Date? = nil
+    @ObservationIgnored private let urlSession: URLSession
+    @ObservationIgnored private let useKeychain: Bool
+
+    init(useKeychain: Bool = true) {
+        self.useKeychain = useKeychain
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 15
+        cfg.timeoutIntervalForResource = 25
+        cfg.waitsForConnectivity = false
+        self.urlSession = URLSession(configuration: cfg)
+
+        if useKeychain {
+            self.session = Self.loadSessionFromKeychain()
+            self.pendingConfirmationEmail = UserDefaults.standard.string(forKey: Self.pendingEmailDefaultsKey)
+            self.pendingDisplayName = UserDefaults.standard.string(forKey: Self.pendingNameDefaultsKey)
+        }
+    }
+
+    var isSignedIn: Bool { session != nil }
+    var currentUserId: String? { session?.userId }
+
+    var acceptedFriends: [SocialProfile] {
+        guard let me = currentUserId else { return [] }
+        let ids: [String] = friendships.compactMap { f in
+            guard f.status == "accepted" else { return nil }
+            return (f.requesterId == me) ? f.addresseeId : f.requesterId
+        }
+        return ids.compactMap { profilesById[$0] }.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+    }
+
+    var incomingFriendRequests: [PendingFriendRequestItem] {
+        guard let me = currentUserId else { return [] }
+        return friendships
+            .filter { $0.status == "pending" && $0.addresseeId == me }
+            .map { PendingFriendRequestItem(friendship: $0, otherProfile: profilesById[$0.requesterId]) }
+    }
+
+    var outgoingFriendRequests: [PendingFriendRequestItem] {
+        guard let me = currentUserId else { return [] }
+        return friendships
+            .filter { $0.status == "pending" && $0.requesterId == me }
+            .map { PendingFriendRequestItem(friendship: $0, otherProfile: profilesById[$0.addresseeId]) }
+    }
+
+    var pendingIncomingChallenges: [SocialChallenge] {
+        guard let me = currentUserId else { return [] }
+        return challenges.filter { $0.status == "pending" && $0.opponentId == me }
+    }
+
+    var activeChallenges: [SocialChallenge] {
+        challenges.filter { $0.status == "active" || ($0.status == "pending" && $0.challengerId == currentUserId) }
+    }
+
+    var totalPendingActionCount: Int {
+        incomingFriendRequests.count + pendingIncomingChallenges.count
+    }
+
+    func friendshipId(with friendUserId: String) -> String? {
+        guard let me = currentUserId else { return nil }
+        return friendships.first {
+            ($0.requesterId == me && $0.addresseeId == friendUserId)
+                || ($0.requesterId == friendUserId && $0.addresseeId == me)
+        }?.id
+    }
+
+    func members(in circleId: String) -> [SocialProfile] {
+        let memberIds = circleMembers.filter { $0.circleId == circleId }.map(\.userId)
+        return memberIds.compactMap { profilesById[$0] }
+    }
+
+    func snapshot(for userId: String, dateIso: String) -> SocialDailySnapshot? {
+        snapshotsByUser[userId]?[dateIso]
+    }
+
+    func reactions(for targetUserId: String, dateIso: String) -> [SocialReaction] {
+        reactionsToday.filter { $0.targetUserId == targetUserId && $0.dateIso == dateIso }
+    }
+
+    func myReactionEmoji(to targetUserId: String, dateIso: String) -> String? {
+        guard let me = currentUserId else { return nil }
+        return reactionsToday.first { $0.senderId == me && $0.targetUserId == targetUserId && $0.dateIso == dateIso }?.emoji
+    }
+
+    // MARK: - Keychain Persistence
+
+    private static func loadSessionFromKeychain() -> SocialAuthSession? {
+        guard let raw = KeychainSecretStore.loadString(account: sessionKeychainAccount),
+              let data = raw.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(SocialAuthSession.self, from: data)
+    }
+
+    private func persistSession(_ newSession: SocialAuthSession?) {
+        self.session = newSession
+        guard useKeychain else { return }
+        if let s = newSession, let data = try? JSONEncoder().encode(s), let str = String(data: data, encoding: .utf8) {
+            KeychainSecretStore.saveString(str, account: Self.sessionKeychainAccount)
+        } else {
+            KeychainSecretStore.delete(account: Self.sessionKeychainAccount)
+        }
+    }
+
+    func clearPendingConfirmation() {
+        setPendingConfirmation(email: nil, displayName: nil)
+    }
+
+    private func setPendingConfirmation(email: String?, displayName: String?) {
+        pendingConfirmationEmail = email
+        pendingDisplayName = displayName
+        guard useKeychain else { return }
+        if let email {
+            UserDefaults.standard.set(email, forKey: Self.pendingEmailDefaultsKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.pendingEmailDefaultsKey)
+        }
+        if let displayName {
+            UserDefaults.standard.set(displayName, forKey: Self.pendingNameDefaultsKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.pendingNameDefaultsKey)
+        }
+    }
+
+    // MARK: - Code Generation & Pure Computation Helpers (Unit-Testable)
+
+    nonisolated static func generateShortCode(prefix: String, length: Int = 5) -> String {
+        let alphabet = Array("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
+        var rng = SystemRandomNumberGenerator()
+        let chars = (0..<length).map { _ in alphabet[Int.random(in: 0..<alphabet.count, using: &rng)] }
+        return "\(prefix)-\(String(chars))"
+    }
+
+    /// Filters a day's biometric summary strictly through the user's privacy toggles before any network upload.
+    /// Returns `nil` when `profile.stealthMode == true` (zero network transmission in Stealth Mode!).
+    nonisolated static func buildPrivacyFilteredSnapshot(
+        userId: String,
+        dateIso: String,
+        summary: RealBiometricDaySummary,
+        profile: SocialProfile,
+        wearableLabel: String
+    ) -> SocialDailySnapshot? {
+        guard !profile.stealthMode else { return nil }
+        let rec: Int? = profile.shareRecovery ? summary.recoveryPct.map { min(max($0, 0), 100) } : nil
+        let slpPct: Int? = profile.shareSleep ? summary.sleepPct.map { min(max($0, 0), 100) } : nil
+        let slpMin: Int? = profile.shareSleep ? summary.asleepMinutes.map { min(max($0, 0), 1440) } : nil
+        let strPct: Int? = profile.shareStrain ? summary.strainPct.map { min(max($0, 0), 150) } : nil
+        let str21: Double? = profile.shareStrain ? summary.strain21.map { min(max(($0 * 10.0).rounded() / 10.0, 0.0), 21.0) } : nil
+        let engPct: Int? = profile.shareEnergy ? summary.energyBankPercent.map { min(max($0, 0), 100) } : nil
+        let stp: Int? = profile.shareSteps ? summary.stepsCount.map { min(max($0, 0), 250_000) } : nil
+        let hrv: Double? = profile.shareAdvancedVitals ? summary.hrvMs.flatMap { (5.0...300.0).contains($0) ? (($0 * 10.0).rounded() / 10.0) : nil } : nil
+        let rhr: Double? = profile.shareAdvancedVitals ? summary.restingHrBpm.flatMap { (25.0...140.0).contains($0) ? (($0 * 10.0).rounded() / 10.0) : nil } : nil
+        let wks: [SocialWorkoutPill] = profile.shareWorkouts
+            ? summary.workouts.prefix(8).map { wk in
+                SocialWorkoutPill(
+                    title: String(wk.title.prefix(36)),
+                    durationMin: max(wk.durationMin, 1),
+                    strainPct: min(max(wk.strainPct, 0), 150),
+                    kcal: max(wk.kcal, 0)
+                )
+            }
+            : []
+
+        let hasAny = rec != nil || slpPct != nil || strPct != nil || engPct != nil || stp != nil || !wks.isEmpty || hrv != nil || rhr != nil
+        guard hasAny else { return nil }
+
+        return SocialDailySnapshot(
+            userId: userId,
+            dateIso: dateIso,
+            recoveryPct: rec,
+            sleepPct: slpPct,
+            sleepMinutes: slpMin,
+            strainPct: strPct,
+            strain21: str21,
+            energyPct: engPct,
+            steps: stp,
+            hrvMs: hrv,
+            rhrBpm: rhr,
+            workoutsSummary: wks,
+            wearableLabel: String(wearableLabel.prefix(32)),
+            updatedAt: nil
+        )
+    }
+
+    nonisolated static func computeLeaderboard(
+        profiles: [SocialProfile],
+        snapshotsByUser: [String: [String: SocialDailySnapshot]],
+        currentUserId: String?,
+        metric: SocialRankingMetric,
+        timeframe: SocialTimeframe,
+        dateIsos: [String]
+    ) -> [SocialLeaderboardEntry] {
+        var rawEntries: [(profile: SocialProfile, value: Double, days: Int, hidden: Bool)] = []
+        for p in profiles {
+            let isMe = (p.userId == currentUserId)
+            if p.stealthMode && !isMe {
+                rawEntries.append((p, -1.0, 0, true))
+                continue
+            }
+            let userMap = snapshotsByUser[p.userId] ?? [:]
+            var vals: [Double] = []
+            for iso in dateIsos {
+                guard let snap = userMap[iso] else { continue }
+                let v: Double? = switch metric {
+                case .strain: snap.strainPct.map(Double.init)
+                case .recovery: snap.recoveryPct.map(Double.init)
+                case .sleep: snap.sleepPct.map(Double.init)
+                case .steps: snap.steps.map(Double.init)
+                }
+                if let v { vals.append(v) }
+            }
+            let score: Double = {
+                guard !vals.isEmpty else { return -1.0 }
+                if metric == .steps && timeframe != .today {
+                    return vals.reduce(0.0, +) / Double(vals.count)
+                }
+                return vals.reduce(0.0, +) / Double(vals.count)
+            }()
+            rawEntries.append((p, score, vals.count, false))
+        }
+
+        let sorted = rawEntries.sorted { lhs, rhs in
+            if lhs.hidden != rhs.hidden { return !lhs.hidden }
+            if lhs.value != rhs.value { return lhs.value > rhs.value }
+            return lhs.profile.displayName.localizedCaseInsensitiveCompare(rhs.profile.displayName) == .orderedAscending
+        }
+
+        return sorted.enumerated().map { idx, item in
+            SocialLeaderboardEntry(
+                rank: idx + 1,
+                profile: item.profile,
+                scoreValue: max(item.value, 0),
+                daysWithData: item.days,
+                isCurrentUser: item.profile.userId == currentUserId,
+                isStealthHidden: item.hidden
+            )
+        }
+    }
+
+    nonisolated static func computeChallengeProgress(
+        challenge: SocialChallenge,
+        myUserId: String,
+        snapshotsByUser: [String: [String: SocialDailySnapshot]],
+        todayIso: String,
+        calendar: Calendar = .current
+    ) -> SocialChallengeProgress {
+        let df = DateFormatter()
+        df.calendar = calendar
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        let startDate = df.date(from: challenge.startDateIso) ?? Date()
+        let endDate = df.date(from: challenge.endDateIso) ?? startDate
+        let todayDate = df.date(from: todayIso) ?? Date()
+        let metric = SocialRankingMetric(rawValue: challenge.metric) ?? .strain
+        let opponentId = (challenge.challengerId == myUserId) ? challenge.opponentId : challenge.challengerId
+
+        var dates: [String] = []
+        var cur = startDate
+        var guardDays = 0
+        while cur <= endDate && guardDays < 14 {
+            dates.append(df.string(from: cur))
+            guard let next = calendar.date(byAdding: .day, value: 1, to: cur) else { break }
+            cur = next
+            guardDays += 1
+        }
+        let elapsed = max(1, min(dates.count, (calendar.dateComponents([.day], from: startDate, to: todayDate).day ?? 0) + 1))
+
+        func sumFor(_ uid: String) -> Double {
+            let map = snapshotsByUser[uid] ?? [:]
+            return dates.reduce(0.0) { acc, iso in
+                guard let snap = map[iso] else { return acc }
+                let v: Double = switch metric {
+                case .strain: Double(snap.strainPct ?? 0)
+                case .recovery: Double(snap.recoveryPct ?? 0)
+                case .sleep: Double(snap.sleepPct ?? 0)
+                case .steps: Double(snap.steps ?? 0)
+                }
+                return acc + v
+            }
+        }
+
+        let mySum = sumFor(myUserId)
+        let oppSum = sumFor(opponentId)
+        return SocialChallengeProgress(
+            myTotal: mySum,
+            opponentTotal: oppSum,
+            daysElapsed: elapsed,
+            daysTotal: max(dates.count, 1),
+            myWinning: mySum > oppSum,
+            isTied: abs(mySum - oppSum) < 0.01
+        )
+    }
+
+    // MARK: - Authentication (Supabase GoTrue REST API)
+
+    private struct AuthResponse: Decodable {
+        let accessToken: String?
+        let refreshToken: String?
+        let expiresIn: Double?
+        let user: AuthUser?
+
+        struct AuthUser: Decodable {
+            let id: String
+            let email: String?
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case accessToken = "access_token"
+            case refreshToken = "refresh_token"
+            case expiresIn = "expires_in"
+            case user
+        }
+    }
+
+    private struct SupabaseErrorBody: Decodable {
+        let message: String?
+        let msg: String?
+        let errorDescription: String?
+        let error: String?
+        let details: String?
+
+        enum CodingKeys: String, CodingKey {
+            case message, msg, error, details
+            case errorDescription = "error_description"
+        }
+
+        var friendlyText: String {
+            let raw = (message ?? msg ?? errorDescription ?? error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let low = raw.lowercased()
+            if low.contains("invalid login credentials") { return "Correo o contraseña incorrectos." }
+            if low.contains("email not confirmed") { return "Tu correo todavía no está confirmado. Abre el enlace que te enviamos e inténtalo de nuevo." }
+            if low.contains("user already registered") { return "Ya existe una cuenta con ese correo. Pulsa «Iniciar sesión»." }
+            if low.contains("password should be at least") { return "La contraseña debe tener al menos 6 caracteres." }
+            if low.contains("rate limit") || low.contains("too many requests") { return "Demasiados intentos seguidos. Espera un minuto y vuelve a intentarlo." }
+            if low.contains("token has expired") || low.contains("invalid otp") { return "El código ha caducado o no es válido." }
+            return raw.isEmpty ? "No se pudo conectar con Supabase. Revisa tu conexión." : raw
+        }
+    }
+
+    func signUp(email: String, password: String, displayName: String, store: ImprovingStore) async {
+        let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cleanName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleanEmail.contains("@"), cleanEmail.contains(".") else {
+            errorMessage = "Introduce un correo electrónico válido."
+            return
+        }
+        guard password.count >= 6 else {
+            errorMessage = "La contraseña debe tener al menos 6 caracteres."
+            return
+        }
+        guard !cleanName.isEmpty else {
+            errorMessage = "Escribe un nombre o apodo visible para tus amigos."
+            return
+        }
+
+        isAuthBusy = true
+        errorMessage = nil
+        statusBanner = nil
+        defer { isAuthBusy = false }
+
+        do {
+            let body: [String: Any] = ["email": cleanEmail, "password": password]
+            let data = try await rawRequest(path: "/auth/v1/signup", method: "POST", jsonBody: body, bearerToken: nil)
+            let res = try JSONDecoder().decode(AuthResponse.self, from: data)
+            if let at = res.accessToken, let rt = res.refreshToken, let uid = res.user?.id {
+                let sess = SocialAuthSession(
+                    accessToken: at,
+                    refreshToken: rt,
+                    userId: uid,
+                    email: res.user?.email ?? cleanEmail,
+                    expiresAtEpoch: Date().timeIntervalSince1970 + (res.expiresIn ?? 3600)
+                )
+                persistSession(sess)
+                setPendingConfirmation(email: nil, displayName: nil)
+                try await ensureProfileExists(displayName: cleanName, wearableBadge: activeWearableBadge(from: store))
+                await refreshAll(store: store, forceBioUpload: true)
+            } else {
+                // Email confirmation enabled on Supabase Auth: guide user cleanly!
+                setPendingConfirmation(email: cleanEmail, displayName: cleanName)
+                statusBanner = "Te enviamos un correo de confirmación a \(cleanEmail). Ábrelo y pulsa «Entrar»."
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func signIn(email: String, password: String, fallbackDisplayName: String, store: ImprovingStore) async {
+        let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard cleanEmail.contains("@"), !password.isEmpty else {
+            errorMessage = "Introduce tu correo y contraseña."
+            return
+        }
+
+        isAuthBusy = true
+        errorMessage = nil
+        statusBanner = nil
+        defer { isAuthBusy = false }
+
+        do {
+            let body: [String: Any] = ["email": cleanEmail, "password": password]
+            let data = try await rawRequest(path: "/auth/v1/token?grant_type=password", method: "POST", jsonBody: body, bearerToken: nil)
+            let res = try JSONDecoder().decode(AuthResponse.self, from: data)
+            guard let at = res.accessToken, let rt = res.refreshToken, let uid = res.user?.id else {
+                errorMessage = "No se pudo obtener la sesión. Verifica si confirmaste tu correo."
+                return
+            }
+            let sess = SocialAuthSession(
+                accessToken: at,
+                refreshToken: rt,
+                userId: uid,
+                email: res.user?.email ?? cleanEmail,
+                expiresAtEpoch: Date().timeIntervalSince1970 + (res.expiresIn ?? 3600)
+            )
+            persistSession(sess)
+            let chosenName = (pendingDisplayName?.isEmpty == false ? pendingDisplayName! : fallbackDisplayName)
+            setPendingConfirmation(email: nil, displayName: nil)
+            try await ensureProfileExists(displayName: chosenName, wearableBadge: activeWearableBadge(from: store))
+            await refreshAll(store: store, forceBioUpload: true)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func verifyEmailOtp(email: String, code: String, fallbackDisplayName: String, store: ImprovingStore) async {
+        let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cleanCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleanCode.count >= 6 else {
+            errorMessage = "Introduce el código de 6 dígitos recibido en tu correo."
+            return
+        }
+        isAuthBusy = true
+        errorMessage = nil
+        defer { isAuthBusy = false }
+        do {
+            let body: [String: Any] = ["type": "signup", "email": cleanEmail, "token": cleanCode]
+            let data = try await rawRequest(path: "/auth/v1/verify", method: "POST", jsonBody: body, bearerToken: nil)
+            let res = try JSONDecoder().decode(AuthResponse.self, from: data)
+            guard let at = res.accessToken, let rt = res.refreshToken, let uid = res.user?.id else {
+                errorMessage = "Código no válido o caducado."
+                return
+            }
+            let sess = SocialAuthSession(
+                accessToken: at,
+                refreshToken: rt,
+                userId: uid,
+                email: res.user?.email ?? cleanEmail,
+                expiresAtEpoch: Date().timeIntervalSince1970 + (res.expiresIn ?? 3600)
+            )
+            persistSession(sess)
+            let chosenName = (pendingDisplayName?.isEmpty == false ? pendingDisplayName! : fallbackDisplayName)
+            setPendingConfirmation(email: nil, displayName: nil)
+            try await ensureProfileExists(displayName: chosenName, wearableBadge: activeWearableBadge(from: store))
+            await refreshAll(store: store, forceBioUpload: true)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func resendConfirmationEmail(email: String) async {
+        let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard cleanEmail.contains("@") else { return }
+        isAuthBusy = true
+        errorMessage = nil
+        defer { isAuthBusy = false }
+        do {
+            let body: [String: Any] = ["type": "signup", "email": cleanEmail]
+            _ = try await rawRequest(path: "/auth/v1/resend", method: "POST", jsonBody: body, bearerToken: nil)
+            statusBanner = "Correo de confirmación reenviado a \(cleanEmail)."
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func signOut() async {
+        if let token = session?.accessToken {
+            _ = try? await rawRequest(path: "/auth/v1/logout", method: "POST", jsonBody: nil, bearerToken: token)
+        }
+        clearLocalSocialState()
+    }
+
+    func deleteMySocialDataAndSignOut() async {
+        guard let uid = currentUserId else { return }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            _ = try await authedRequest(
+                path: "/rest/v1/social_profiles?user_id=eq.\(uid)",
+                method: "DELETE"
+            )
+            await signOut()
+            statusBanner = "Tus datos sociales se han eliminado por completo."
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func clearLocalSocialState() {
+        persistSession(nil)
+        setPendingConfirmation(email: nil, displayName: nil)
+        myProfile = nil
+        profilesById = [:]
+        friendships = []
+        circles = []
+        circleMembers = []
+        snapshotsByUser = [:]
+        reactionsToday = []
+        challenges = []
+        lastSyncedAt = nil
+        lastAutoBioUploadAt = nil
+    }
+
+    // MARK: - Profile & Privacy Management
+
+    func activeWearableBadge(from store: ImprovingStore) -> String {
+        if store.whoopConnected || store.whoopHasSavedStrap {
+            if store.healthKitAuthorized && store.dualSensorFusionMode == .autoBestOfBoth {
+                return "Fusión Dual"
+            }
+            return store.preferredWhoopModel == .whoop5mg ? "WHOOP 5.0" : "WHOOP 4.0"
+        }
+        if store.helioConnected || store.helioHasSavedStrap {
+            return "Helio Strap"
+        }
+        if store.healthKitAuthorized {
+            return "Apple Watch"
+        }
+        return "iPhone"
+    }
+
+    private func ensureProfileExists(displayName: String, wearableBadge: String) async throws {
+        guard let uid = currentUserId else { return }
+        let existingData = try await authedRequest(
+            path: "/rest/v1/social_profiles?user_id=eq.\(uid)&select=*",
+            method: "GET"
+        )
+        let existing = try JSONDecoder().decode([SocialProfile].self, from: existingData)
+        if let first = existing.first {
+            myProfile = first
+            profilesById[first.userId] = first
+            return
+        }
+
+        let safeName = String(displayName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(32))
+        let finalName = safeName.isEmpty ? "Atleta" : safeName
+        for _ in 0..<4 {
+            let code = Self.generateShortCode(prefix: "IMPR", length: 5)
+            let payload: [String: Any] = [
+                "user_id": uid,
+                "friend_code": code,
+                "display_name": finalName,
+                "avatar_emoji": "🏃",
+                "avatar_color_hex": "10B981",
+                "wearable_badge": String(wearableBadge.prefix(32))
+            ]
+            do {
+                let inserted = try await authedRequest(
+                    path: "/rest/v1/social_profiles",
+                    method: "POST",
+                    jsonBody: payload,
+                    extraHeaders: ["Prefer": "return=representation"]
+                )
+                let decoded = try JSONDecoder().decode([SocialProfile].self, from: inserted)
+                if let p = decoded.first {
+                    myProfile = p
+                    profilesById[p.userId] = p
+                    return
+                }
+            } catch {
+                // Retry with new code only if unique friend_code collided
+                if !error.localizedDescription.lowercased().contains("duplicate") {
+                    throw error
+                }
+            }
+        }
+    }
+
+    func updateMyProfile(_ updated: SocialProfile, store: ImprovingStore) async {
+        guard let uid = currentUserId else { return }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        let cleanName = String(updated.displayName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(32))
+        guard !cleanName.isEmpty else {
+            errorMessage = "El nombre no puede quedar vacío."
+            return
+        }
+        let body: [String: Any] = [
+            "display_name": cleanName,
+            "avatar_emoji": updated.avatarEmoji,
+            "avatar_color_hex": updated.avatarColorHex,
+            "wearable_badge": activeWearableBadge(from: store),
+            "stealth_mode": updated.stealthMode,
+            "share_recovery": updated.shareRecovery,
+            "share_sleep": updated.shareSleep,
+            "share_strain": updated.shareStrain,
+            "share_energy": updated.shareEnergy,
+            "share_steps": updated.shareSteps,
+            "share_workouts": updated.shareWorkouts,
+            "share_advanced_vitals": updated.shareAdvancedVitals,
+            "updated_at": ISO8601DateFormatter().string(from: Date())
+        ]
+        do {
+            let data = try await authedRequest(
+                path: "/rest/v1/social_profiles?user_id=eq.\(uid)",
+                method: "PATCH",
+                jsonBody: body,
+                extraHeaders: ["Prefer": "return=representation"]
+            )
+            let decoded = try JSONDecoder().decode([SocialProfile].self, from: data)
+            if let saved = decoded.first {
+                myProfile = saved
+                profilesById[saved.userId] = saved
+                if !saved.stealthMode {
+                    await syncMyBiometrics(from: store, force: true)
+                }
+                statusBanner = saved.stealthMode
+                    ? "Modo Sigilo activado: tus métricas están ocultas para tus amigos."
+                    : "Privacidad y perfil actualizados."
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Biometrics Upload & Full Social Refresh
+
+    func syncMyBiometricsIfNeeded(from store: ImprovingStore) {
+        guard isSignedIn else { return }
+        if let last = lastAutoBioUploadAt, Date().timeIntervalSince(last) < 300 {
+            return
+        }
+        Task { @MainActor [weak self] in
+            await self?.syncMyBiometrics(from: store, force: false)
+        }
+    }
+
+    func syncMyBiometrics(from store: ImprovingStore, force: Bool) async {
+        guard let uid = currentUserId else { return }
+        if !force, let last = lastAutoBioUploadAt, Date().timeIntervalSince(last) < 300 {
+            return
+        }
+        if myProfile == nil {
+            let profileName = store.userProfile.fullName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallbackName = profileName.isEmpty ? "Atleta" : profileName
+            try? await ensureProfileExists(displayName: fallbackName, wearableBadge: activeWearableBadge(from: store))
+        }
+        guard let prof = myProfile, !prof.stealthMode else { return }
+
+        let allTogglesOff = !prof.shareRecovery && !prof.shareSleep && !prof.shareStrain
+            && !prof.shareEnergy && !prof.shareSteps && !prof.shareWorkouts && !prof.shareAdvancedVitals
+        if allTogglesOff {
+            _ = try? await authedRequest(path: "/rest/v1/social_daily_snapshots?user_id=eq.\(uid)", method: "DELETE")
+            snapshotsByUser[uid] = [:]
+            lastAutoBioUploadAt = Date()
+            return
+        }
+
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        let wearableLbl = activeWearableBadge(from: store)
+        let nowIso = ISO8601DateFormatter().string(from: Date())
+        var payloads: [SocialDailySnapshot] = []
+        for offset in 0..<14 {
+            guard let dt = cal.date(byAdding: .day, value: -offset, to: today) else { continue }
+            let iso = store.isoFormatter.string(from: dt)
+            guard let summary = store.realHistory[iso] else { continue }
+            if var snap = Self.buildPrivacyFilteredSnapshot(
+                userId: uid,
+                dateIso: iso,
+                summary: summary,
+                profile: prof,
+                wearableLabel: wearableLbl
+            ) {
+                snap = SocialDailySnapshot(
+                    userId: snap.userId,
+                    dateIso: snap.dateIso,
+                    recoveryPct: snap.recoveryPct,
+                    sleepPct: snap.sleepPct,
+                    sleepMinutes: snap.sleepMinutes,
+                    strainPct: snap.strainPct,
+                    strain21: snap.strain21,
+                    energyPct: snap.energyPct,
+                    steps: snap.steps,
+                    hrvMs: snap.hrvMs,
+                    rhrBpm: snap.rhrBpm,
+                    workoutsSummary: snap.workoutsSummary,
+                    wearableLabel: snap.wearableLabel,
+                    updatedAt: nowIso
+                )
+                payloads.append(snap)
+            }
+        }
+        guard !payloads.isEmpty else { return }
+        do {
+            let encoded = try JSONEncoder().encode(payloads)
+            _ = try await authedRawBodyRequest(
+                path: "/rest/v1/social_daily_snapshots?on_conflict=user_id,date_iso",
+                method: "POST",
+                bodyData: encoded,
+                extraHeaders: ["Prefer": "resolution=merge-duplicates,return=minimal"]
+            )
+            lastAutoBioUploadAt = Date()
+            var myMap = snapshotsByUser[uid] ?? [:]
+            for p in payloads { myMap[p.dateIso] = p }
+            snapshotsByUser[uid] = myMap
+        } catch {
+            // Silent background failure when offline; explicit pull-to-refresh surfaces errors cleanly
+            if force { errorMessage = error.localizedDescription }
+        }
+    }
+
+    func refreshAll(store: ImprovingStore, forceBioUpload: Bool = false) async {
+        guard isSignedIn, let uid = currentUserId else { return }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+
+        do {
+            if myProfile == nil {
+                let profileName = store.userProfile.fullName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let fallbackName = profileName.isEmpty ? "Atleta" : profileName
+                try await ensureProfileExists(displayName: fallbackName, wearableBadge: activeWearableBadge(from: store))
+            }
+            if forceBioUpload {
+                await syncMyBiometrics(from: store, force: true)
+            }
+
+            let cal = Calendar.current
+            let today = cal.startOfDay(for: Date())
+            let since30 = cal.date(byAdding: .day, value: -30, to: today).map { store.isoFormatter.string(from: $0) } ?? "2020-01-01"
+            let since2 = cal.date(byAdding: .day, value: -1, to: today).map { store.isoFormatter.string(from: $0) } ?? since30
+
+            async let profilesData = authedRequest(path: "/rest/v1/social_profiles?select=*", method: "GET")
+            async let friendsData = authedRequest(path: "/rest/v1/friendships?select=*&order=created_at.desc", method: "GET")
+            async let circlesData = authedRequest(path: "/rest/v1/social_circles?select=*&order=created_at.asc", method: "GET")
+            async let membersData = authedRequest(path: "/rest/v1/social_circle_members?select=*", method: "GET")
+            async let snapsData = authedRequest(path: "/rest/v1/social_daily_snapshots?date_iso=gte.\(since30)&select=*", method: "GET")
+            async let reactsData = authedRequest(path: "/rest/v1/social_reactions?date_iso=gte.\(since2)&select=*", method: "GET")
+            async let challData = authedRequest(path: "/rest/v1/social_challenges?select=*&order=created_at.desc", method: "GET")
+
+            let (pD, fD, cD, mD, sD, rD, chD) = try await (
+                profilesData, friendsData, circlesData, membersData, snapsData, reactsData, challData
+            )
+
+            let dec = JSONDecoder()
+            let profs = try dec.decode([SocialProfile].self, from: pD)
+            let frs = try dec.decode([SocialFriendship].self, from: fD)
+            let circs = try dec.decode([SocialCircle].self, from: cD)
+            let mems = try dec.decode([SocialCircleMember].self, from: mD)
+            let snaps = try dec.decode([SocialDailySnapshot].self, from: sD)
+            let reacts = try dec.decode([SocialReaction].self, from: rD)
+            let challs = try dec.decode([SocialChallenge].self, from: chD)
+
+            var pMap: [String: SocialProfile] = [:]
+            for p in profs { pMap[p.userId] = p }
+            profilesById = pMap
+            if let mine = pMap[uid] { myProfile = mine }
+
+            friendships = frs
+            circles = circs
+            circleMembers = mems
+            reactionsToday = reacts
+            challenges = challs
+
+            var sMap: [String: [String: SocialDailySnapshot]] = [:]
+            for s in snaps {
+                var u = sMap[s.userId] ?? [:]
+                u[s.dateIso] = s
+                sMap[s.userId] = u
+            }
+            snapshotsByUser = sMap
+            lastSyncedAt = Date()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Friendships, Circles, Reactions & 1v1 Challenges
+
+    func sendFriendRequest(code: String, store: ImprovingStore) async -> Bool {
+        let norm = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !norm.isEmpty else {
+            errorMessage = "Introduce el código de tu amigo (ej. IMPR-7K4Q)."
+            return false
+        }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            let data = try await authedRequest(
+                path: "/rest/v1/rpc/send_friend_request_by_code",
+                method: "POST",
+                jsonBody: ["p_friend_code": norm]
+            )
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let st = (obj["status"] as? String) ?? "pending"
+                let name = (obj["display_name"] as? String) ?? "tu amigo"
+                switch st {
+                case "accepted": statusBanner = "¡Ya eres amigo de \(name)!"
+                case "already_friends": statusBanner = "Ya estás conectado con \(name)."
+                case "already_pending": statusBanner = "Ya tenías una solicitud pendiente con \(name)."
+                default: statusBanner = "Solicitud enviada a \(name)."
+                }
+            }
+            await refreshAll(store: store)
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func respondToFriendRequest(friendshipId: String, accept: Bool, store: ImprovingStore) async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            let newStatus = accept ? "accepted" : "declined"
+            _ = try await authedRequest(
+                path: "/rest/v1/friendships?id=eq.\(friendshipId)",
+                method: "PATCH",
+                jsonBody: ["status": newStatus, "updated_at": ISO8601DateFormatter().string(from: Date())]
+            )
+            statusBanner = accept ? "Solicitud aceptada." : "Solicitud rechazada."
+            await refreshAll(store: store, forceBioUpload: accept)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func removeFriendship(friendshipId: String, store: ImprovingStore) async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            _ = try await authedRequest(path: "/rest/v1/friendships?id=eq.\(friendshipId)", method: "DELETE")
+            await refreshAll(store: store)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func createCircle(name: String, iconEmoji: String, focusMetric: SocialRankingMetric, store: ImprovingStore) async -> SocialCircle? {
+        guard let uid = currentUserId else { return nil }
+        let cleanName = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(36))
+        guard !cleanName.isEmpty else {
+            errorMessage = "Pon un nombre al grupo."
+            return nil
+        }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            let inviteCode = Self.generateShortCode(prefix: "TEAM", length: 5)
+            let body: [String: Any] = [
+                "owner_id": uid,
+                "name": cleanName,
+                "icon_emoji": iconEmoji,
+                "invite_code": inviteCode,
+                "focus_metric": focusMetric.rawValue
+            ]
+            let data = try await authedRequest(
+                path: "/rest/v1/social_circles",
+                method: "POST",
+                jsonBody: body,
+                extraHeaders: ["Prefer": "return=representation"]
+            )
+            let createdList = try JSONDecoder().decode([SocialCircle].self, from: data)
+            guard let created = createdList.first else { return nil }
+            // Add owner as member
+            _ = try await authedRequest(
+                path: "/rest/v1/social_circle_members",
+                method: "POST",
+                jsonBody: ["circle_id": created.id, "user_id": uid, "role": "owner"]
+            )
+            statusBanner = "Grupo «\(created.name)» creado · Código \(created.inviteCode)"
+            await refreshAll(store: store)
+            return created
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    func joinCircle(code: String, store: ImprovingStore) async -> Bool {
+        let norm = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !norm.isEmpty else {
+            errorMessage = "Introduce el código del grupo (ej. TEAM-9P2X)."
+            return false
+        }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            let data = try await authedRequest(
+                path: "/rest/v1/rpc/join_circle_by_code",
+                method: "POST",
+                jsonBody: ["p_invite_code": norm]
+            )
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let cname = obj["name"] as? String {
+                statusBanner = "Te has unido al grupo «\(cname)»."
+            }
+            await refreshAll(store: store, forceBioUpload: true)
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func leaveOrDeleteCircle(_ circle: SocialCircle, store: ImprovingStore) async {
+        guard let uid = currentUserId else { return }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            if circle.ownerId == uid {
+                _ = try await authedRequest(path: "/rest/v1/social_circles?id=eq.\(circle.id)", method: "DELETE")
+            } else {
+                _ = try await authedRequest(
+                    path: "/rest/v1/social_circle_members?circle_id=eq.\(circle.id)&user_id=eq.\(uid)",
+                    method: "DELETE"
+                )
+            }
+            await refreshAll(store: store)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func sendReaction(toUserId: String, dateIso: String, emoji: String) async {
+        guard let me = currentUserId, me != toUserId else { return }
+        // Optimistic UI update!
+        if let idx = reactionsToday.firstIndex(where: { $0.senderId == me && $0.targetUserId == toUserId && $0.dateIso == dateIso }) {
+            reactionsToday[idx].emoji = emoji
+        } else {
+            reactionsToday.append(
+                SocialReaction(id: UUID().uuidString, senderId: me, targetUserId: toUserId, dateIso: dateIso, emoji: emoji, createdAt: nil)
+            )
+        }
+        do {
+            let body: [String: Any] = [
+                "sender_id": me,
+                "target_user_id": toUserId,
+                "date_iso": dateIso,
+                "emoji": emoji
+            ]
+            _ = try await authedRequest(
+                path: "/rest/v1/social_reactions?on_conflict=sender_id,target_user_id,date_iso",
+                method: "POST",
+                jsonBody: body,
+                extraHeaders: ["Prefer": "resolution=merge-duplicates,return=minimal"]
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func createChallenge(opponentId: String, metric: SocialRankingMetric, store: ImprovingStore) async -> Bool {
+        guard let me = currentUserId, me != opponentId else { return false }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        let startIso = store.isoFormatter.string(from: today)
+        let endIso = cal.date(byAdding: .day, value: 6, to: today).map { store.isoFormatter.string(from: $0) } ?? startIso
+        do {
+            let body: [String: Any] = [
+                "challenger_id": me,
+                "opponent_id": opponentId,
+                "metric": metric.rawValue,
+                "start_date_iso": startIso,
+                "end_date_iso": endIso,
+                "status": "pending"
+            ]
+            _ = try await authedRequest(path: "/rest/v1/social_challenges", method: "POST", jsonBody: body)
+            statusBanner = "Reto de 7 días enviado."
+            await refreshAll(store: store)
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func respondToChallenge(challengeId: String, accept: Bool, store: ImprovingStore) async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            _ = try await authedRequest(
+                path: "/rest/v1/social_challenges?id=eq.\(challengeId)",
+                method: "PATCH",
+                jsonBody: ["status": accept ? "active" : "declined"]
+            )
+            statusBanner = accept ? "¡Reto de 7 días aceptado!" : "Reto rechazado."
+            await refreshAll(store: store)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func deleteChallenge(challengeId: String, store: ImprovingStore) async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            _ = try await authedRequest(path: "/rest/v1/social_challenges?id=eq.\(challengeId)", method: "DELETE")
+            await refreshAll(store: store)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - HTTP Transport with Automatic JWT Refresh
+
+    private func validAccessToken() async throws -> String {
+        guard let cur = session else {
+            throw NSError(domain: "ImprovingFriends", code: 401, userInfo: [NSLocalizedDescriptionKey: "Sesión no iniciada."])
+        }
+        if !cur.isExpiredOrNearExpiry {
+            return cur.accessToken
+        }
+        return try await refreshAccessToken(using: cur)
+    }
+
+    private func refreshAccessToken(using current: SocialAuthSession) async throws -> String {
+        let data = try await rawRequest(
+            path: "/auth/v1/token?grant_type=refresh_token",
+            method: "POST",
+            jsonBody: ["refresh_token": current.refreshToken],
+            bearerToken: nil
+        )
+        let res = try JSONDecoder().decode(AuthResponse.self, from: data)
+        guard let at = res.accessToken, let rt = res.refreshToken else {
+            clearLocalSocialState()
+            throw NSError(domain: "ImprovingFriends", code: 401, userInfo: [NSLocalizedDescriptionKey: "Tu sesión ha caducado. Inicia sesión de nuevo."])
+        }
+        let refreshed = SocialAuthSession(
+            accessToken: at,
+            refreshToken: rt,
+            userId: res.user?.id ?? current.userId,
+            email: res.user?.email ?? current.email,
+            expiresAtEpoch: Date().timeIntervalSince1970 + (res.expiresIn ?? 3600)
+        )
+        persistSession(refreshed)
+        return refreshed.accessToken
+    }
+
+    private func authedRequest(
+        path: String,
+        method: String,
+        jsonBody: [String: Any]? = nil,
+        extraHeaders: [String: String] = [:]
+    ) async throws -> Data {
+        let bodyData = try jsonBody.map { try JSONSerialization.data(withJSONObject: $0) }
+        return try await authedRawBodyRequest(path: path, method: method, bodyData: bodyData, extraHeaders: extraHeaders)
+    }
+
+    private func authedRawBodyRequest(
+        path: String,
+        method: String,
+        bodyData: Data?,
+        extraHeaders: [String: String] = [:]
+    ) async throws -> Data {
+        let token = try await validAccessToken()
+        do {
+            return try await rawBodyRequest(path: path, method: method, bodyData: bodyData, bearerToken: token, extraHeaders: extraHeaders)
+        } catch let err as NSError where err.code == 401 {
+            guard let cur = session else { throw err }
+            let fresh = try await refreshAccessToken(using: cur)
+            return try await rawBodyRequest(path: path, method: method, bodyData: bodyData, bearerToken: fresh, extraHeaders: extraHeaders)
+        }
+    }
+
+    private func rawRequest(
+        path: String,
+        method: String,
+        jsonBody: [String: Any]?,
+        bearerToken: String?,
+        extraHeaders: [String: String] = [:]
+    ) async throws -> Data {
+        let bodyData = try jsonBody.map { try JSONSerialization.data(withJSONObject: $0) }
+        return try await rawBodyRequest(path: path, method: method, bodyData: bodyData, bearerToken: bearerToken, extraHeaders: extraHeaders)
+    }
+
+    private func rawBodyRequest(
+        path: String,
+        method: String,
+        bodyData: Data?,
+        bearerToken: String?,
+        extraHeaders: [String: String] = [:]
+    ) async throws -> Data {
+        guard let url = URL(string: path, relativeTo: Self.supabaseBaseURL) else {
+            throw NSError(domain: "ImprovingFriends", code: -1, userInfo: [NSLocalizedDescriptionKey: "URL inválida."])
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue(Self.supabasePublishableKey, forHTTPHeaderField: "apikey")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let bearerToken {
+            req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        }
+        if let bodyData {
+            req.httpBody = bodyData
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        for (k, v) in extraHeaders {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
+        let (data, response) = try await urlSession.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw NSError(domain: "ImprovingFriends", code: -1, userInfo: [NSLocalizedDescriptionKey: "Respuesta inválida del servidor."])
+        }
+        if (200...299).contains(http.statusCode) {
+            return data
+        }
+        let parsedErr = (try? JSONDecoder().decode(SupabaseErrorBody.self, from: data))?.friendlyText
+            ?? "Error del servidor (\(http.statusCode))."
+        throw NSError(domain: "ImprovingFriends", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: parsedErr])
+    }
+}

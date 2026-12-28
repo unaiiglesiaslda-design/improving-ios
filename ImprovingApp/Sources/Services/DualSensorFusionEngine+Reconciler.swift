@@ -320,8 +320,14 @@ extension DualSensorFusionEngine {
                 if let tAbs = wr.wristTempAbsoluteC {
                     d.wristTempAbsoluteC = tAbs
                     // Strictly isolate Helio skin temp (~33.5 °C) from Apple Watch wrist temp (~36.2 °C) so switching wearables NEVER triggers false ±2.8 °C fever deltas!
-                    let tempPool = hkTempIsHelio ? priorTempHelio : priorTempWatch
-                    let tBase = WhoopPhysiologyEngine.robustMedian(Array(tempPool.suffix(30))) ?? tAbs
+                    // For Helio Strap, align with Zepp/OpenStrap: 60-night rolling baseline excluding fever/loose-strap outliers (|t - med| > 1.2 °C).
+                    let tempPool = hkTempIsHelio ? Array(priorTempHelio.suffix(60)) : Array(priorTempWatch.suffix(30))
+                    let cleanPool: [Double] = {
+                        guard tempPool.count >= 5, let med = WhoopPhysiologyEngine.robustMedian(tempPool) else { return tempPool }
+                        let filtered = tempPool.filter { abs($0 - med) <= 1.2 }
+                        return filtered.count >= 3 ? filtered : tempPool
+                    }()
+                    let tBase = WhoopPhysiologyEngine.robustMedian(cleanPool) ?? tAbs
                     d.wristTempDeltaC = AppleHealthExportImporter.round1(tAbs - tBase)
                 } else if let tDelta = wr.wristTempDeltaC {
                     d.wristTempDeltaC = tDelta

@@ -7,6 +7,7 @@ enum MainTab: String, CaseIterable, Codable, Identifiable {
     case diario = "DIARIO"
     case fitness = "FITNESS"
     case biologia = "BIOLOGIA"
+    case amigos = "AMIGOS"
 
     var id: String { rawValue }
 
@@ -16,6 +17,7 @@ enum MainTab: String, CaseIterable, Codable, Identifiable {
         case .diario: return "Diario"
         case .fitness: return "Fitness"
         case .biologia: return "Biología"
+        case .amigos: return "Amigos"
         }
     }
 
@@ -25,6 +27,7 @@ enum MainTab: String, CaseIterable, Codable, Identifiable {
         case .diario: return "book.fill"
         case .fitness: return "figure.run"
         case .biologia: return "heart.fill"
+        case .amigos: return "person.2.fill"
         }
     }
 }

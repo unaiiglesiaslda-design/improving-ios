@@ -36,6 +36,7 @@ final class RootTabRouter {
     var diarioPath: [OverlayRoute] = []
     var fitnessPath: [OverlayRoute] = []
     var biologiaPath: [OverlayRoute] = []
+    var amigosPath: [OverlayRoute] = []
     var trainingLoadTab: TrainingLoadTab = .cardio
     var cardioRoute: CardioMetricRoute = .activitiesDuration
 
@@ -45,6 +46,7 @@ final class RootTabRouter {
         case .diario: return diarioPath
         case .fitness: return fitnessPath
         case .biologia: return biologiaPath
+        case .amigos: return amigosPath
         }
     }
 
@@ -56,6 +58,7 @@ final class RootTabRouter {
         case .diario: diarioPath = routes
         case .fitness: fitnessPath = routes
         case .biologia: biologiaPath = routes
+        case .amigos: amigosPath = routes
         }
     }
 
@@ -100,6 +103,7 @@ final class RootTabRouter {
         if diarioPath.contains(.askBevel) { diarioPath.removeAll { $0 == .askBevel } }
         if fitnessPath.contains(.askBevel) { fitnessPath.removeAll { $0 == .askBevel } }
         if biologiaPath.contains(.askBevel) { biologiaPath.removeAll { $0 == .askBevel } }
+        if amigosPath.contains(.askBevel) { amigosPath.removeAll { $0 == .askBevel } }
     }
 }
 
@@ -173,6 +177,10 @@ struct ImprovingRootView: View {
                         }
                         TabVisibilitySlot(tab: .biologia, router: router) {
                             BiologiaTabHost(store: store, router: router, chrome: chrome)
+                                .equatable()
+                        }
+                        TabVisibilitySlot(tab: .amigos, router: router) {
+                            AmigosTabHost(store: store, router: router, chrome: chrome)
                                 .equatable()
                         }
                     }
@@ -555,6 +563,32 @@ private struct BiologiaTabHost: View, Equatable {
                     .toolbar(.hidden, for: .navigationBar)
                     .background(InteractivePopGestureEnabler())
             }
+        }
+    }
+}
+
+private struct AmigosTabHost: View, Equatable {
+    let store: ImprovingStore
+    let router: RootTabRouter
+    let chrome: BottomBarChromeState
+
+    static func == (lhs: AmigosTabHost, rhs: AmigosTabHost) -> Bool {
+        lhs.store === rhs.store && lhs.router === rhs.router && lhs.chrome === rhs.chrome
+    }
+
+    var body: some View {
+        let pathBinding = Binding<[OverlayRoute]>(
+            get: { router.amigosPath },
+            set: { router.amigosPath = $0 }
+        )
+        NavigationStack(path: pathBinding) {
+            AmigosScreen(store: store)
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(for: OverlayRoute.self) { route in
+                    RootOverlayDestinationView(route: route, store: store, router: router, chrome: chrome)
+                        .toolbar(.hidden, for: .navigationBar)
+                        .background(InteractivePopGestureEnabler())
+                }
         }
     }
 }

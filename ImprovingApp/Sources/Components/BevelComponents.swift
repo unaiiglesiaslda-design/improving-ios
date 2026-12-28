@@ -1025,14 +1025,14 @@ struct FloatingPillBottomBar: View {
 
                     plusCircleButton
                 } else {
-                    HStack(spacing: 4) {
-                        ForEach([MainTab.hoy, .diario, .fitness, .biologia]) { tab in
+                    HStack(spacing: 2) {
+                        ForEach([MainTab.hoy, .diario, .fitness, .biologia, .amigos]) { tab in
                             if visibleTabs.contains(tab) {
                                 pillTabButton(tab)
                             }
                         }
                     }
-                    .padding(.horizontal, 6)
+                    .padding(.horizontal, 4)
                     .padding(.vertical, 6)
                     .background(
                         Capsule(style: .continuous)
@@ -1081,15 +1081,18 @@ struct FloatingPillBottomBar: View {
             }
             onSelectTab(tab)
         } label: {
-            VStack(spacing: 3) {
+            VStack(spacing: 2) {
                 Image(systemName: tab.systemIcon)
-                    .font(.system(size: 16.5, weight: isSelected ? .bold : .medium))
+                    .font(.system(size: 15.5, weight: isSelected ? .bold : .medium))
                 Text(tab.label)
-                    .font(ImprovingFont.caption(10))
+                    .font(ImprovingFont.caption(9.5))
                     .fontWeight(isSelected ? .bold : .medium)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
             }
             .foregroundColor(isSelected ? .white : BevelColors.textSecondary)
             .frame(maxWidth: .infinity)
+            .padding(.horizontal, 2)
             .padding(.vertical, 6)
             .background(
                 Capsule(style: .continuous)
