@@ -234,11 +234,12 @@ struct SleepHypnogramStepChart: View {
     @State private var selectedIndex: Int? = nil
 
     private func stageColor(_ s: SleepStageKind) -> Color {
+        let dark = AiRedesignPalette.isDark
         switch s {
-        case .awake: return Color(hex: 0xF2845C)
-        case .rem: return Color(hex: 0xA8BCFF)
-        case .core: return Color(hex: 0x6285FA)
-        case .deep: return Color(hex: 0x4E5CC8)
+        case .awake: return dark ? Color(hex: 0xD99254) : Color(hex: 0xC68A57)
+        case .rem: return dark ? Color(hex: 0x5BC47D) : Color(hex: 0x629C76)
+        case .core: return dark ? Color(hex: 0x6BA3F4) : Color(hex: 0x8CA6BC)
+        case .deep: return dark ? Color(hex: 0x3F5A82) : Color(hex: 0x455E78)
         }
     }
 
@@ -296,19 +297,17 @@ struct SleepHypnogramStepChart: View {
 
                 ZStack(alignment: .topLeading) {
                     Canvas { ctx, size in
-                        // Horizontal row dividers
-                        for r in 0...4 {
+                        // Subtle horizontal row guides (clean open framing without heavy box border)
+                        for r in 1..<4 {
                             let y = padTop + CGFloat(r) * rowH
                             var line = Path()
                             line.move(to: CGPoint(x: 0, y: y))
                             line.addLine(to: CGPoint(x: size.width, y: y))
-                            ctx.stroke(line, with: .color(BevelColors.chartGridLine), style: StrokeStyle(lineWidth: 1))
+                            ctx.stroke(line, with: .color(AiRedesignPalette.divider.opacity(0.65)), style: StrokeStyle(lineWidth: 0.7))
                         }
-                        // Subtle outer frame
-                        ctx.stroke(Path(CGRect(origin: .zero, size: size)), with: .color(BevelColors.chartGridLine), lineWidth: 1)
 
                         let hasSelection = activeIdx != nil
-                        let transitionAlpha: Double = hasSelection ? 0.24 : 0.55
+                        let transitionAlpha: Double = hasSelection ? 0.16 : 0.32
 
                         // Connecting vertical transitions
                         if ordered.count >= 2 {
@@ -322,7 +321,7 @@ struct SleepHypnogramStepChart: View {
                                     var v = Path()
                                     v.move(to: CGPoint(x: x, y: yA))
                                     v.addLine(to: CGPoint(x: x, y: yB))
-                                    ctx.stroke(v, with: .color(stageColor(a.stage).opacity(transitionAlpha)), style: StrokeStyle(lineWidth: 1.5))
+                                    ctx.stroke(v, with: .color(stageColor(a.stage).opacity(transitionAlpha)), style: StrokeStyle(lineWidth: 1.2))
                                 }
                             }
                         }
@@ -331,36 +330,35 @@ struct SleepHypnogramStepChart: View {
                         for (idx, blk) in ordered.enumerated() {
                             let x1 = max(0, CGFloat(Double(blk.startEpochSec - startEpoch) / span) * size.width)
                             let x2 = min(size.width, CGFloat(Double(blk.endEpochSec - startEpoch) / span) * size.width)
-                            let w = max(x2 - x1, 2.4)
+                            let w = max(x2 - x1, 3.0)
                             let yCenter = padTop + (CGFloat(rowIndex(blk.stage)) + 0.5) * rowH
                             let isSelected = activeIdx == idx
                             let rect = CGRect(x: x1, y: yCenter - barH / 2, width: w, height: barH)
                             let baseColor = stageColor(blk.stage)
-                            let fillAlpha: Double = !hasSelection ? 1.0 : (isSelected ? 1.0 : 0.34)
-                            ctx.fill(Path(roundedRect: rect, cornerRadius: 2.5), with: .color(baseColor.opacity(fillAlpha)))
+                            let fillAlpha: Double = !hasSelection ? 1.0 : (isSelected ? 1.0 : 0.30)
+                            ctx.fill(Path(roundedRect: rect, cornerRadius: 4.0), with: .color(baseColor.opacity(fillAlpha)))
 
                             if isSelected {
-                                // Crisp vertical dashed guide line & subtle glow around the active block
                                 let midX = (x1 + x2) / 2.0
                                 var vDash = Path()
                                 vDash.move(to: CGPoint(x: midX, y: 0))
                                 vDash.addLine(to: CGPoint(x: midX, y: size.height))
                                 ctx.stroke(
                                     vDash,
-                                    with: .color(BevelColors.textPrimary.opacity(0.62)),
+                                    with: .color(AiRedesignPalette.textPrimary.opacity(0.55)),
                                     style: StrokeStyle(lineWidth: 1.15, dash: [3, 3])
                                 )
-                                ctx.fill(Path(roundedRect: rect, cornerRadius: 2.5), with: .color(baseColor))
+                                ctx.fill(Path(roundedRect: rect, cornerRadius: 4.0), with: .color(baseColor))
                                 ctx.stroke(
-                                    Path(roundedRect: rect.insetBy(dx: -0.5, dy: -0.5), cornerRadius: 3.0),
-                                    with: .color(Color.white.opacity(BevelColors.isDarkMode ? 0.55 : 0.75)),
+                                    Path(roundedRect: rect.insetBy(dx: -0.5, dy: -0.5), cornerRadius: 4.5),
+                                    with: .color(AiRedesignPalette.isDark ? Color.white.opacity(0.65) : AiRedesignPalette.textPrimary.opacity(0.5)),
                                     lineWidth: 1.1
                                 )
                             }
                         }
                     }
 
-                    // Floating Bevel-style glass tooltip card anchored cleanly above the selected stage block
+                    // Floating adaptive tooltip card anchored cleanly above the selected stage block
                     if let selIdx = activeIdx {
                         let blk = ordered[selIdx]
                         let x1 = xForEpoch(blk.startEpochSec)
@@ -378,29 +376,29 @@ struct SleepHypnogramStepChart: View {
                                     .frame(width: 7.5, height: 7.5)
                                 Text(stageDisplayName(blk.stage))
                                     .font(ImprovingFont.cardTitle(12.5))
-                                    .foregroundColor(.white)
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
                                 Text("· \(durTxt)")
                                     .font(ImprovingFont.caption(11))
                                     .monospacedDigit()
-                                    .foregroundColor(.white.opacity(0.74))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
                             }
                             Text(rangeTxt)
                                 .font(ImprovingFont.caption(11.5))
                                 .monospacedDigit()
-                                .foregroundColor(.white.opacity(0.84))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
                         }
                         .padding(.horizontal, 11)
                         .padding(.vertical, 7)
                         .background(
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .fill(Color(hex: 0x222943, alpha: 0.96))
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(AiRedesignPalette.card)
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8)
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9)
                         )
-                        .shadow(color: .black.opacity(0.32), radius: 8, y: 3)
-                        .position(x: clampedX, y: -26)
+                        .shadow(color: AiRedesignPalette.cardShadow, radius: 8, y: 3)
+                        .position(x: clampedX, y: -24)
                         .allowsHitTesting(false)
                     }
                 }
@@ -559,10 +557,12 @@ struct OvernightVitalChart: View {
     var highlightLegendLabel: String? = nil
     var isDaytimeMode: Bool = false
     var emptyMessageOverride: String? = nil
+    var accentOverride: Color? = nil
 
     @State private var selectedIdx: Int? = nil
 
     private var accent: Color {
+        if let custom = accentOverride { return custom }
         switch tab {
         case .fc: return Color(hex: 0xF06498)
         case .vfc: return Color(hex: 0x5CE1E6)
