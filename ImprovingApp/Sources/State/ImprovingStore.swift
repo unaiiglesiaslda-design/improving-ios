@@ -3551,28 +3551,34 @@ final class ImprovingStore {
                 return ns
             }
 
+            let daySeconds: Int64 = 86_400
+            let sixHours: Int64 = 21_600
+            let nowCeiling: Int64 = nowEp + 60
+
             if let s = sess?.startEpochSec, let e = sess?.endEpochSec, e > s {
-                let wakeFloor = max(e, latestNightSampleEp ?? e)
-                let endBound: Int64 = {
-                    if let ns = cappedNextSleepCeiling(floor: wakeFloor) { return ns }
-                    let postMidnightCap = min(
-                        (nextDayStartCalEp ?? (wakeFloor + 24 * 3600)) + 6 * 3600,
-                        wakeFloor + 24 * 3600
-                    )
-                    return min(postMidnightCap, nowEp + 60)
-                }()
+                let wakeFloor: Int64 = max(e, latestNightSampleEp ?? e)
+                let endBound: Int64
+                if let ns = cappedNextSleepCeiling(floor: wakeFloor) {
+                    endBound = ns
+                } else {
+                    let wakePlusDay: Int64 = wakeFloor + daySeconds
+                    let baseCalEnd: Int64 = nextDayStartCalEp ?? wakePlusDay
+                    let postMidnightCap: Int64 = min(baseCalEnd + sixHours, wakePlusDay)
+                    endBound = min(postMidnightCap, nowCeiling)
+                }
                 guard endBound > wakeFloor else { return nil }
                 return (wakeFloor, false, endBound)
             }
             // No recorded sleep for Day D yet: symmetric handoff with Day D-1's postMidnightCap so zero seconds drop or double-count.
             guard let calStart = dayStartCalEp, let calNext = nextDayStartCalEp else { return nil }
-            let fallbackStart: Int64 = {
-                if let prevEnd = prevSess?.endEpochSec {
-                    return max(calStart, min(calStart + 6 * 3600, prevEnd + 24 * 3600))
-                }
-                return calStart
-            }()
-            let endBound = cappedNextSleepCeiling(floor: fallbackStart) ?? min(calNext, nowEp + 60)
+            let fallbackStart: Int64
+            if let prevEnd = prevSess?.endEpochSec {
+                let prevLimit: Int64 = min(calStart + sixHours, prevEnd + daySeconds)
+                fallbackStart = max(calStart, prevLimit)
+            } else {
+                fallbackStart = calStart
+            }
+            let endBound: Int64 = cappedNextSleepCeiling(floor: fallbackStart) ?? min(calNext, nowCeiling)
             guard endBound > fallbackStart else { return nil }
             return (fallbackStart, true, endBound)
         }

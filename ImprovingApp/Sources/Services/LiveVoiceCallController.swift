@@ -1824,12 +1824,14 @@ final class LiveVoiceCallController: NSObject, ObservableObject, AVSpeechSynthes
     private func startFallbackSpokenPulse() {
         fallbackSpokenPulseTask?.cancel()
         fallbackSpokenPulseTask = Task { @MainActor [weak self] in
-            var phase = 0.0
+            var phase: Double = 0.0
             while !Task.isCancelled {
                 guard let self, self.state == .speaking else { return }
                 phase += 0.35
-                let wave = Float(0.32 + 0.28 * abs(sin(phase)) + 0.14 * abs(cos(phase * 1.7)))
-                self.outputLevel = wave
+                let s: Double = abs(sin(phase))
+                let c: Double = abs(cos(phase * 1.7))
+                let level: Double = 0.32 + (0.28 * s) + (0.14 * c)
+                self.outputLevel = Float(level)
                 try? await Task.sleep(nanoseconds: 70_000_000)
             }
         }
