@@ -39,7 +39,9 @@ struct AskBevelScreen: View {
             hasRecoveryData: store.dataAvailability.hasRecoveryData,
             isThinking: store.isCoachThinking,
             isVoiceCall: false,
-            justCompletedGoal: justCompletedGoal
+            justCompletedGoal: justCompletedGoal,
+            isSleepBedtimeActive: store.activeLightsOutDate() != nil,
+            respectNightClock: false
         )
     }
 
@@ -53,9 +55,6 @@ struct AskBevelScreen: View {
         let hasKey = !store.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         ZStack {
-            AiRedesignPalette.canvas
-                .ignoresSafeArea()
-
             VStack(spacing: 0) {
                 topNavigationBar(hasKey: hasKey)
                     .padding(.horizontal, 16)
@@ -67,39 +66,50 @@ struct AskBevelScreen: View {
                 } else {
                     activeConversationScrollView
                 }
-
-                // Dynamic Data-Aware 2-Up Suggestion Cards (only on empty state)
-                if !hasUserConversation {
-                    let suggestions = store.dynamicCoachSuggestions
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 11) {
-                            ForEach(Array(suggestions.enumerated()), id: \.element.id) { idx, item in
-                                suggestionCard(
-                                    index: idx,
-                                    icon: item.icon,
-                                    title: item.title,
-                                    subtitle: item.subtitle
-                                ) {
-                                    AppHaptics.selection()
-                                    store.sendCoachPrompt(item.prompt)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    // Dynamic Data-Aware 2-Up Suggestion Cards (only on empty state when keyboard is closed)
+                    if !hasUserConversation && !isComposerFocused {
+                        let suggestions = store.dynamicCoachSuggestions
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 11) {
+                                ForEach(Array(suggestions.enumerated()), id: \.element.id) { idx, item in
+                                    suggestionCard(
+                                        index: idx,
+                                        icon: item.icon,
+                                        title: item.title,
+                                        subtitle: item.subtitle
+                                    ) {
+                                        AppHaptics.selection()
+                                        store.sendCoachPrompt(item.prompt)
+                                    }
                                 }
                             }
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 10)
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 12)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
-                }
 
-                if let errBanner = store.lastCoachErrorMessage {
-                    coachErrorBanner(errBanner)
+                    if let errBanner = store.lastCoachErrorMessage {
+                        coachErrorBanner(errBanner)
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 8)
+                    }
+
+                    composerCard(hasKey: hasKey)
                         .padding(.horizontal, 16)
-                        .padding(.bottom, 8)
+                        .padding(.top, 4)
+                        .padding(.bottom, 10)
                 }
-
-                composerCard(hasKey: hasKey)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 10)
+                .background(
+                    AiRedesignPalette.canvas
+                        .opacity((hasUserConversation || isComposerFocused) ? 0.96 : 0.0)
+                        .ignoresSafeArea(edges: .bottom)
+                )
             }
+            .animation(.spring(response: 0.30, dampingFraction: 0.88), value: isComposerFocused)
 
             // Full-Height Slide-Over Navigation Drawer (Zero Sheet Collisions!)
             if showDrawer {
@@ -154,6 +164,7 @@ struct AskBevelScreen: View {
                 .zIndex(20)
             }
         }
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
         .onAppear {
             lastObservedActionCount = totalAppliedActionsCount
         }
@@ -300,41 +311,50 @@ struct AskBevelScreen: View {
     // MARK: - Empty Hero State with Interactive CORE Biometric Mascot
 
     private func emptyHeroView(userName: String) -> some View {
-        VStack(spacing: 10) {
-            Spacer(minLength: 10)
+        let heroHeight: CGFloat = isComposerFocused ? 96 : 154
+        return GeometryReader { geo in
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: isComposerFocused ? 10 : 18) {
+                    CoreMascotView(
+                        state: liveCoreState,
+                        height: heroHeight,
+                        gazeOffset: isComposerFocused ? CGSize(width: 0, height: 5.5) : .zero,
+                        interactive: true
+                    )
 
-            CoreMascotView(
-                state: liveCoreState,
-                height: 154,
-                gazeOffset: isComposerFocused ? CGSize(width: 0, height: 5.5) : .zero,
-                interactive: true
-            )
+                    VStack(spacing: isComposerFocused ? 4 : 7) {
+                        if !isComposerFocused {
+                            Text(store.dateLabel)
+                                .font(ImprovingFont.caption(13.5))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                        }
 
-            VStack(spacing: 7) {
-                Text(store.dateLabel)
-                    .font(ImprovingFont.caption(13.5))
-                    .foregroundColor(AiRedesignPalette.textSecondary)
+                        Text(userName == "tú" ? "Hola, ¿qué necesitas?" : "Hola, \(userName).")
+                            .font(.system(size: isComposerFocused ? 23 : 30, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .multilineTextAlignment(.center)
 
-                Text(userName == "tú" ? "Hola, ¿qué necesitas?" : "Hola, \(userName).")
-                    .font(.system(size: 30, weight: .bold, design: .rounded))
-                    .foregroundColor(AiRedesignPalette.textPrimary)
-                    .multilineTextAlignment(.center)
-
-                Text("Pregúntame lo que sea o pídeme crear entrenos con series, registrar comidas o ajustar tu plan diario.")
-                    .font(ImprovingFont.body(14))
-                    .foregroundColor(AiRedesignPalette.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(2)
-                    .padding(.horizontal, 32)
+                        if !isComposerFocused {
+                            Text("Pregúntame lo que sea o pídeme crear entrenos con series, registrar comidas o ajustar tu plan diario.")
+                                .font(ImprovingFont.body(14))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                                .multilineTextAlignment(.center)
+                                .lineSpacing(2)
+                                .padding(.horizontal, 32)
+                        }
+                    }
+                }
+                .padding(.vertical, isComposerFocused ? 22 : 34)
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: geo.size.height, alignment: .center)
             }
-
-            Spacer(minLength: 14)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            isComposerFocused = false
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            .scrollClipDisabled()
+            .scrollDismissesKeyboard(.interactively)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                isComposerFocused = false
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            }
         }
     }
 
@@ -402,6 +422,16 @@ struct AskBevelScreen: View {
             .onChange(of: store.isCoachThinking) { _, thinking in
                 DispatchQueue.main.async {
                     if thinking {
+                        withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo("thinking_indicator", anchor: .bottom) }
+                    } else if let last = store.coachMessages.last {
+                        withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(last.id, anchor: .bottom) }
+                    }
+                }
+            }
+            .onChange(of: isComposerFocused) { _, focused in
+                guard focused else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                    if store.isCoachThinking {
                         withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo("thinking_indicator", anchor: .bottom) }
                     } else if let last = store.coachMessages.last {
                         withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(last.id, anchor: .bottom) }
