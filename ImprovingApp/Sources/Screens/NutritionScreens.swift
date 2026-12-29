@@ -300,10 +300,7 @@ struct NutricionScreen: View {
     @State private var factorsExpanded: Bool = false
 
     private func formatThousands(_ value: Int) -> String {
-        let nf = NumberFormatter()
-        nf.numberStyle = .decimal
-        nf.locale = Locale(identifier: "es_ES")
-        return nf.string(from: NSNumber(value: value)) ?? "\(value)"
+        AppFormatters.decimalEs.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 
     private func scoreSemanticColor(_ score: Int?) -> Color {

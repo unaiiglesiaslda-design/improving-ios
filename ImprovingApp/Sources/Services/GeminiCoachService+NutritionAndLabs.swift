@@ -1010,9 +1010,7 @@ extension GeminiCoachService {
         memoryNotes: [String] = [],
         goalMode: GlobalGoalMode = .longevidad
     ) async -> WeeklyAiReviewInsight {
-        let nowFmt = DateFormatter()
-        nowFmt.dateFormat = "HH:mm"
-        let generatedLabel = nowFmt.string(from: Date())
+        let generatedLabel = AppFormatters.hhmmString(from: Date())
         let cleanKey = Self.sanitizeApiKey(apiKey)
         let name = userName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "el atleta" : userName.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -1358,11 +1356,8 @@ extension GeminiCoachService {
         }
 
         guard !items.isEmpty else { return nil }
-        let isoFmt = DateFormatter()
-        isoFmt.locale = Locale(identifier: "en_US_POSIX")
-        isoFmt.dateFormat = "yyyy-MM-dd"
         let rawDate = ((obj["date_iso"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let validDate = isoFmt.date(from: rawDate) != nil ? rawDate : isoFmt.string(from: Date())
+        let validDate = AppFormatters.parseIsoDay(rawDate) != nil ? rawDate : AppFormatters.isoDayString(from: Date())
         let rawTitle = ((obj["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let summary = sanitizeDirectHumanText((obj["summary"] as? String) ?? "Analítica procesada con \(items.count) biomarcadores extraídos.")
 
@@ -1416,12 +1411,9 @@ extension GeminiCoachService {
             }
         }
         guard !found.isEmpty else { return nil }
-        let isoFmt = DateFormatter()
-        isoFmt.locale = Locale(identifier: "en_US_POSIX")
-        isoFmt.dateFormat = "yyyy-MM-dd"
         return LabReportRecord(
             id: UUID().uuidString,
-            dateIso: isoFmt.string(from: Date()),
+            dateIso: AppFormatters.isoDayString(from: Date()),
             title: "Analítica importada (PDF)",
             sourceLabel: "Extractor local PDF",
             summary: "Se extrajeron \(found.count) biomarcadores del texto del PDF. Revisa y ajusta si hace falta.",

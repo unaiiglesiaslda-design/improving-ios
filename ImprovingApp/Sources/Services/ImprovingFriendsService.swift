@@ -699,21 +699,18 @@ final class ImprovingFriendsService {
         todayIso: String,
         calendar: Calendar = .current
     ) -> SocialChallengeProgress {
-        let df = DateFormatter()
-        df.calendar = calendar
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.dateFormat = "yyyy-MM-dd"
-        let startDate = df.date(from: challenge.startDateIso) ?? Date()
-        let endDate = df.date(from: challenge.endDateIso) ?? startDate
-        let todayDate = df.date(from: todayIso) ?? Date()
+        let startDate = AppFormatters.parseIsoDay(challenge.startDateIso, calendar: calendar) ?? Date()
+        let endDate = AppFormatters.parseIsoDay(challenge.endDateIso, calendar: calendar) ?? startDate
+        let todayDate = AppFormatters.parseIsoDay(todayIso, calendar: calendar) ?? Date()
         let metric = SocialRankingMetric(rawValue: challenge.metric) ?? .strain
         let opponentId = (challenge.challengerId == myUserId) ? challenge.opponentId : challenge.challengerId
 
         var dates: [String] = []
+        dates.reserveCapacity(14)
         var cur = startDate
         var guardDays = 0
         while cur <= endDate && guardDays < 14 {
-            dates.append(df.string(from: cur))
+            dates.append(AppFormatters.isoDayString(from: cur, calendar: calendar))
             guard let next = calendar.date(byAdding: .day, value: 1, to: cur) else { break }
             cur = next
             guardDays += 1
@@ -1691,7 +1688,7 @@ final class ImprovingFriendsService {
             "share_steps": updated.shareSteps,
             "share_workouts": updated.shareWorkouts,
             "share_advanced_vitals": updated.shareAdvancedVitals,
-            "updated_at": ISO8601DateFormatter().string(from: Date())
+            "updated_at": AppFormatters.iso8601UTCString(from: Date())
         ]
         do {
             let data = try await authedRequest(
@@ -1752,7 +1749,7 @@ final class ImprovingFriendsService {
         let cal = Calendar.current
         let today = cal.startOfDay(for: Date())
         let wearableLbl = activeWearableBadge(from: store)
-        let nowIso = ISO8601DateFormatter().string(from: Date())
+        let nowIso = AppFormatters.iso8601UTCString(from: Date())
         var payloads: [SocialDailySnapshot] = []
         for offset in 0..<14 {
             guard let dt = cal.date(byAdding: .day, value: -offset, to: today) else { continue }
@@ -1922,7 +1919,7 @@ final class ImprovingFriendsService {
             _ = try await authedRequest(
                 path: "/rest/v1/friendships?id=eq.\(friendshipId)",
                 method: "PATCH",
-                jsonBody: ["status": newStatus, "updated_at": ISO8601DateFormatter().string(from: Date())]
+                jsonBody: ["status": newStatus, "updated_at": AppFormatters.iso8601UTCString(from: Date())]
             )
             statusBanner = accept ? "Solicitud aceptada." : "Solicitud rechazada."
             await refreshAll(store: store, forceBioUpload: accept)

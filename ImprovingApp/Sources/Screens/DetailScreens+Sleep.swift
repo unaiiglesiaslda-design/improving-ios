@@ -988,7 +988,7 @@ struct SleepSessionDetailScreen: View {
 
         ZStack(alignment: .bottom) {
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     // Top Bar: Circular `✕` | Right Score Pill (`95%` + Mini Ring)
                     HStack {
                         AiCircleIconButton(
@@ -1637,7 +1637,7 @@ struct SleepNeedDetailScreen: View {
         let currentNapMin = store.napMinutes(for: todayIso)
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 DetailSheetHeader(title: "Planificador de Sueño y Alarma", onBack: onBack)
 
                 sleepCoachSummaryCard(need: need, plan: plan, activeMode: activeMode, consistencyOpt: consistencyOpt)

@@ -103,7 +103,7 @@ struct WeeklyReviewScreen: View {
         let periodTopHabits = computePeriodTopHabits(span: span, report: report, curWindow: curWindow)
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 16) {
                 // 1. Clean Top Navigation Bar (<   |   ⇧ Compartir)
                 HStack {
                     AiCircleIconButton(

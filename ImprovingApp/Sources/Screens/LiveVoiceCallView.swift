@@ -435,9 +435,13 @@ struct LiveVoiceCallView: View {
                         .background(
                             ZStack {
                                 if controller.isMuted {
-                                    Circle().fill(AiRedesignPalette.primaryAccent)
+                                    Circle()
+                                        .fill(AiRedesignPalette.primaryAccent)
+                                        .shadow(color: AiRedesignPalette.primaryAccent.opacity(0.40), radius: 12, x: 0, y: 4)
                                 } else {
-                                    Circle().fill(.ultraThinMaterial)
+                                    Circle()
+                                        .fill(.ultraThinMaterial)
+                                        .shadow(color: AiRedesignPalette.cardShadow, radius: 12, x: 0, y: 4)
                                     Circle().fill(AiRedesignPalette.isDark ? Color(hex: 0x131922, alpha: 0.56) : Color(hex: 0xECE9E2, alpha: 0.76))
                                 }
                                 Circle()
@@ -449,7 +453,6 @@ struct LiveVoiceCallView: View {
                                         )
                                     )
                             }
-                            .shadow(color: controller.isMuted ? AiRedesignPalette.primaryAccent.opacity(0.40) : AiRedesignPalette.cardShadow, radius: 12, x: 0, y: 4)
                         )
                         .overlay(
                             Circle()
@@ -478,7 +481,9 @@ struct LiveVoiceCallView: View {
                 } label: {
                     ZStack {
                         ZStack {
-                            Circle().fill(.ultraThinMaterial)
+                            Circle()
+                                .fill(.ultraThinMaterial)
+                                .shadow(color: canInterrupt ? AiRedesignPalette.primaryAccent.opacity(0.32) : AiRedesignPalette.cardShadow, radius: 12, x: 0, y: 4)
                             Circle().fill(AiRedesignPalette.isDark ? Color(hex: 0x131922, alpha: 0.56) : Color(hex: 0xECE9E2, alpha: 0.76))
                             Circle()
                                 .fill(
@@ -489,7 +494,6 @@ struct LiveVoiceCallView: View {
                                     )
                                 )
                         }
-                        .shadow(color: canInterrupt ? AiRedesignPalette.primaryAccent.opacity(0.32) : AiRedesignPalette.cardShadow, radius: 12, x: 0, y: 4)
                         .frame(width: 60, height: 60)
                         .overlay(
                             Circle()
@@ -541,7 +545,9 @@ struct LiveVoiceCallView: View {
                         .frame(width: 60, height: 60)
                         .background(
                             ZStack {
-                                Circle().fill(AiRedesignPalette.coralAccent)
+                                Circle()
+                                    .fill(AiRedesignPalette.coralAccent)
+                                    .shadow(color: AiRedesignPalette.coralAccent.opacity(0.45), radius: 14, x: 0, y: 4)
                                 Circle()
                                     .fill(
                                         LinearGradient(
@@ -551,7 +557,6 @@ struct LiveVoiceCallView: View {
                                         )
                                     )
                             }
-                            .shadow(color: AiRedesignPalette.coralAccent.opacity(0.45), radius: 14, x: 0, y: 4)
                         )
                         .overlay(Circle().strokeBorder(Color.white.opacity(0.28), lineWidth: 0.9))
                 }

@@ -13,7 +13,7 @@ struct HomeLayoutEditorSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                LazyVStack(alignment: .leading, spacing: 16) {
                     Picker("Personalizar", selection: $activeTab) {
                         Text("Tarjetas de Inicio").tag(0)
                         Text("Monitor de salud").tag(1)

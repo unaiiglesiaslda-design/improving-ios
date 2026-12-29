@@ -13,7 +13,7 @@ struct SettingsSensorsHubScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 16) {
                 DetailSheetHeader(title: "Sensores y fuentes", onBack: onBack)
 
                 // Live WHOOP Offload Progress Banner (only when actively syncing history!)
@@ -227,7 +227,7 @@ struct SettingsAppleHealthScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 16) {
                 DetailSheetHeader(title: "Apple Health", onBack: onBack)
 
                 BevelCard {
@@ -550,7 +550,7 @@ struct ShortcutsAutomationGuideSheet: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 16) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Atajos de Apple · Guía rápida")

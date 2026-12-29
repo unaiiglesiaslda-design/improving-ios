@@ -519,7 +519,7 @@ struct HealthMetricDetailScreen: View {
 
         ZStack(alignment: .bottom) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     // 1. Clean Top Header Bar (X | Title | Lectura real pill)
                     HStack(spacing: 8) {
                         AiCircleIconButton(

@@ -229,11 +229,11 @@ struct ImprovingRootView: View {
         }
         .preferredColorScheme(themeSettings.isDarkMode ? .dark : .light)
         .task {
-            // Silently warm heavy pure-data caches (BioAge, LatestBiometrics, MuscleRecovery) while launch splash runs
-            // so the very first tap on Diario, Fitness, or Biología renders instantaneously!
-            try? await Task.sleep(nanoseconds: 450_000_000)
+            // Silently warm heavy pure-data caches in yielded slices while launch splash runs
+            // so the very first tap on Hoy, Diario, Fitness, or Biología renders instantaneously at 120 FPS!
+            try? await Task.sleep(nanoseconds: 350_000_000)
             guard !Task.isCancelled else { return }
-            store.prewarmTabDataCachesIfNeeded()
+            await store.prewarmTabDataCachesStaggered()
         }
         .onAppear {
             if let req = store.pendingDeepLinkRoute {

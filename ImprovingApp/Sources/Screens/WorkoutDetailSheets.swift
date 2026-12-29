@@ -1121,7 +1121,7 @@ struct WorkoutChartsModalSheet: View {
 
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     AiSurfaceCard(cornerRadius: 22) {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {

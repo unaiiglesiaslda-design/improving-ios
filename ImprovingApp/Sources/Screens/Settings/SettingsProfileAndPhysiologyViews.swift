@@ -337,7 +337,7 @@ struct SettingsPhysiologyCalibrationScreen: View {
         let norms = store.personalizedNorms
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 16) {
                 DetailSheetHeader(title: "Motor fisiológico", onBack: onBack)
 
                 // Card 1: HRV Calculation Method Selector & Baseline Maturity

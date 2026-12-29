@@ -1923,22 +1923,22 @@ extension ImprovingStore {
     }
 
     func persistState(immediate: Bool = false) {
-        publishWidgetSnapshot(triggerReload: true)
-
         pendingPersistWorkItem?.cancel()
         pendingPersistWorkItem = nil
 
         if immediate {
+            publishWidgetSnapshot(triggerReload: true)
             commitPersistBatchNow(synchronous: true)
             return
         }
 
-        // Debounce on MainActor BEFORE diffing against `lastPersisted*` snapshots so rapid edits (< 280 ms)
-        // or immediate background flushes NEVER cancel an unexecuted batch after advancing `lastPersisted*`!
+        // Debounce both WidgetKit snapshot serialization and SQLite diffing on MainActor (280 ms)
+        // so rapid habit/meal/water taps NEVER run synchronous widget computation or cancel unexecuted batches!
         let work = DispatchWorkItem { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.pendingPersistWorkItem = nil
+                self.publishWidgetSnapshot(triggerReload: true)
                 self.commitPersistBatchNow(synchronous: false)
             }
         }

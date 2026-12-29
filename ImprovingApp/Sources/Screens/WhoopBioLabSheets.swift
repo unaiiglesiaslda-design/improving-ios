@@ -19,7 +19,7 @@ struct CircadianDigitalTwinDetailSheet: View {
 
     var body: some View {
         ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 // Header
                 ZStack {
                     Text("Reloj Biológico")
@@ -289,7 +289,7 @@ struct VagalResonanceBiofeedbackSheet: View {
 
     var body: some View {
         ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 // Header
                 HStack {
                     Text(sheetTitle)
@@ -704,7 +704,7 @@ struct CardioZoneHapticCoachSheet: View {
 
         VStack(spacing: 0) {
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     // Header
                     ZStack {
                         Text("Coach Cardio Háptico")
@@ -935,7 +935,7 @@ struct OrthostaticTestSheet: View {
 
     var body: some View {
         ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 // Header
                 ZStack {
                     Text("Test Ortostático SNC")

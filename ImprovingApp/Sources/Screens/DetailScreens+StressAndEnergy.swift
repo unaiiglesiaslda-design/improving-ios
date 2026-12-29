@@ -48,11 +48,11 @@ struct EstresScreen: View {
         let lowPct = samples.isEmpty ? 0 : Int((Double(lowBins) / Double(totalBins) * 100.0).rounded())
         let restPct = samples.isEmpty ? 0 : max(0, 100 - highPct - modPct - lowPct)
 
-        let avgHrVal: Int? = {
+        let fallbackHrVal: Int? = {
             if let rhr = store.currentDaySummary?.restingHrBpm, store.dayOffset > 0 {
                 return Int(rhr.rounded())
             }
-            return store.activeLiveBandHrBpm ?? store.liveHrBpm
+            return store.currentDaySummary?.liveHrBpm
         }()
 
         let headerRangeSummary: String? = {
@@ -114,7 +114,7 @@ struct EstresScreen: View {
                     hasStressData: avail.hasStressData,
                     hasHrvData: avail.hasHrvData,
                     hrvMs: store.hrvMs,
-                    hrVal: avgHrVal
+                    fallbackHrVal: fallbackHrVal
                 )
 
                 // 4. Inline AI Coaching Card
@@ -188,7 +188,7 @@ struct EstresScreen: View {
         hasStressData: Bool,
         hasHrvData: Bool,
         hrvMs: Double,
-        hrVal: Int?
+        fallbackHrVal: Int?
     ) -> some View {
         let score = store.displayStressScore
         let statusTint = stressSemanticColor(score: score, hasData: hasStressData)
@@ -218,7 +218,7 @@ struct EstresScreen: View {
                             Spacer(minLength: 0)
                         }
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(hasHrvData ? String(format: "%.1f", locale: Locale(identifier: "es_ES"), hrvMs) : "--")
+                            Text(hasHrvData ? String(format: "%.1f", locale: AppFormatters.esLocale, hrvMs) : "--")
                                 .font(.system(size: 24, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundColor(AiRedesignPalette.textPrimary)
@@ -235,36 +235,14 @@ struct EstresScreen: View {
                     .padding(.vertical, 13)
                 }
 
-                AiSurfaceCard(cornerRadius: 20) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "heart")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(DetailSemanticColors.hrCoral)
-                            Text(store.dayOffset == 0 ? "FC actual" : "FC en reposo")
-                                .font(ImprovingFont.caption(12.5))
-                                .fontWeight(.medium)
-                                .foregroundColor(AiRedesignPalette.textSecondary)
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
-                        }
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(hrVal.map { "\($0)" } ?? "--")
-                                .font(.system(size: 24, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundColor(AiRedesignPalette.textPrimary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                            Text("ppm")
-                                .font(ImprovingFont.caption(13))
-                                .fontWeight(.medium)
-                                .foregroundColor(AiRedesignPalette.textSecondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 15)
-                    .padding(.vertical, 13)
-                }
+                EstresLiveHrStatCard(
+                    whoopTelemetry: store.liveBleTelemetry,
+                    helioTelemetry: store.helioTelemetry,
+                    whoopConnected: store.whoopConnected,
+                    helioConnected: store.helioConnected,
+                    isToday: store.dayOffset == 0,
+                    fallbackHrVal: fallbackHrVal
+                )
             }
             .frame(maxWidth: .infinity)
         }
@@ -586,6 +564,7 @@ struct EstresScreen: View {
     }
 }
 
+
 /// 4-zone segmented radial tick gauge tailored for `EstresScreen` Light & OLED Dark redesign.
 private struct EstresSegmentedDial: View {
     @Environment(\.colorScheme) private var colorScheme
@@ -791,7 +770,7 @@ struct EnergiaScreen: View {
             return (rate, projected)
         }()
         let activeSensorLabel: String? = {
-            if let hrSrc = store.intradayHeartRateSummary(for: store.selectedDateIso).sourceLabel, !hrSrc.isEmpty {
+            if let hrSrc = store.intradayHeartRateSummary(for: store.selectedDateIso, includeLiveTelemetry: false).sourceLabel, !hrSrc.isEmpty {
                 return hrSrc
             }
             if store.whoopConnected { return store.whoopDeviceName }
@@ -1286,5 +1265,53 @@ struct EnergiaScreen: View {
             }
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Isolated 1 Hz BLE heart-rate stat card for `EstresScreen` so live beats NEVER redraw the 24h Canvas chart or dial!
+private struct EstresLiveHrStatCard: View {
+    var whoopTelemetry: LiveBleTelemetryState
+    var helioTelemetry: HelioLiveTelemetryState
+    let whoopConnected: Bool
+    let helioConnected: Bool
+    let isToday: Bool
+    let fallbackHrVal: Int?
+
+    var body: some View {
+        let liveBpm: Int? = isToday
+            ? ((whoopConnected ? whoopTelemetry.liveHrBpm : nil) ?? (helioConnected ? helioTelemetry.liveHrBpm : nil))
+            : nil
+        let hrVal = liveBpm ?? fallbackHrVal
+
+        AiSurfaceCard(cornerRadius: 20) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "heart")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(DetailSemanticColors.hrCoral)
+                    Text(isToday ? "FC actual" : "FC en reposo")
+                        .font(ImprovingFont.caption(12.5))
+                        .fontWeight(.medium)
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(hrVal.map { "\($0)" } ?? "--")
+                        .font(.system(size: 24, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Text("ppm")
+                        .font(ImprovingFont.caption(13))
+                        .fontWeight(.medium)
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 15)
+            .padding(.vertical, 13)
+        }
     }
 }

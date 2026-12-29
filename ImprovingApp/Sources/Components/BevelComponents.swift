@@ -1062,12 +1062,12 @@ struct FloatingPillBottomBar: View {
                     ZStack {
                         Capsule(style: .continuous)
                             .fill(.ultraThinMaterial)
+                            .shadow(color: Color.black.opacity(isDark ? 0.58 : 0.14), radius: 22, x: 0, y: 8)
                         Capsule(style: .continuous)
                             .fill(islandTintOverlay)
                         Capsule(style: .continuous)
                             .fill(islandTopSheen)
                     }
-                    .shadow(color: Color.black.opacity(isDark ? 0.58 : 0.14), radius: 22, x: 0, y: 8)
                 )
                 .overlay(
                     Capsule(style: .continuous)
@@ -1107,7 +1107,9 @@ struct FloatingPillBottomBar: View {
                         .frame(width: 52, height: 52)
                         .background(
                             ZStack {
-                                Circle().fill(.ultraThinMaterial)
+                                Circle()
+                                    .fill(.ultraThinMaterial)
+                                    .shadow(color: Color.black.opacity(isDark ? 0.55 : 0.14), radius: 18, x: 0, y: 7)
                                 Circle().fill(isDark ? Color(hex: 0x161D26, alpha: 0.52) : Color(hex: 0xECE9E2, alpha: 0.76))
                                 Circle()
                                     .fill(
@@ -1118,7 +1120,6 @@ struct FloatingPillBottomBar: View {
                                         )
                                     )
                             }
-                            .shadow(color: Color.black.opacity(isDark ? 0.55 : 0.14), radius: 18, x: 0, y: 7)
                         )
                         .overlay(
                             Circle()
@@ -1193,11 +1194,12 @@ struct FloatingPillBottomBar: View {
         .padding(.vertical, 6)
         .background(
             ZStack {
-                Capsule(style: .continuous).fill(.ultraThinMaterial)
+                Capsule(style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .shadow(color: Color.black.opacity(isDark ? 0.55 : 0.14), radius: 20, x: 0, y: 6)
                 Capsule(style: .continuous).fill(islandTintOverlay)
                 Capsule(style: .continuous).fill(islandTopSheen)
             }
-            .shadow(color: Color.black.opacity(isDark ? 0.55 : 0.14), radius: 20, x: 0, y: 6)
         )
         .overlay(
             Capsule(style: .continuous)

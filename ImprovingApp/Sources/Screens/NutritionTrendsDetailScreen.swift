@@ -148,7 +148,7 @@ struct NutritionTrendsDetailScreen: View {
 
         ZStack(alignment: .bottom) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     // 1. Clean Top Modal Header
                     HStack(spacing: 12) {
                         AiCircleIconButton(

@@ -290,7 +290,7 @@ private struct MotionStorySlideView: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 18) {
+                LazyVStack(alignment: .leading, spacing: 18) {
                     // Editorial Motion Graphics Hero Frame
                     ZStack {
                         if let path = Bundle.main.path(forResource: slide.imageName, ofType: "jpg"),
@@ -553,7 +553,7 @@ private struct SensorsAndPrivacyStepView: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 15) {
+                LazyVStack(alignment: .leading, spacing: 15) {
                     HStack(spacing: 14) {
                         Image(systemName: healthAuthorized ? "checkmark.shield.fill" : "shield.lefthalf.filled")
                             .font(.system(size: 26, weight: .semibold))

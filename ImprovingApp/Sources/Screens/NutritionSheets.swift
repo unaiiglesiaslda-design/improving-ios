@@ -244,10 +244,7 @@ struct NutritionGoalsSheet: View {
     @State private var initialProt: Int = 0
 
     private func formatThousands(_ value: Int) -> String {
-        let nf = NumberFormatter()
-        nf.numberStyle = .decimal
-        nf.locale = Locale(identifier: "es_ES")
-        return nf.string(from: NSNumber(value: value)) ?? "\(value)"
+        AppFormatters.decimalEs.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 
     private func adjustValue(_ binding: Binding<String>, delta: Int, minVal: Int, maxVal: Int) {
@@ -769,7 +766,7 @@ struct FullNutritionTimelineSheet: View {
 
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     if sortedDates.isEmpty {
                         BevelCard(cornerRadius: 18) {
                             Text("Todavía no tienes comidas registradas en tu historial.")
@@ -2241,10 +2238,20 @@ struct MealComposerSheet: View {
                 ingredientsDraft = savedItems
                 baselineIngredients = savedItems
             }
-            if let img = MealPhotoStorage.loadImage(filename: m.photoFilename) {
-                capturedImages = [img]
-                capturedJpegs = [MealPhotoStorage.prepareJpegData(from: img, maxDimension: 1280, quality: 0.82) ?? Data()]
-                capturedDepths = [nil]
+            if let photoName = m.photoFilename, !photoName.isEmpty {
+                Task {
+                    let loaded: (UIImage, Data)? = await Task.detached(priority: .userInitiated) {
+                        guard let rawData = MealPhotoStorage.loadPhotoData(filename: photoName),
+                              let img = UIImage(data: rawData) else { return nil }
+                        let ready = img.preparingForDisplay() ?? img
+                        return (ready, rawData)
+                    }.value
+                    if let (img, rawData) = loaded, capturedImages.isEmpty {
+                        capturedImages = [img]
+                        capturedJpegs = [rawData]
+                        capturedDepths = [nil]
+                    }
+                }
             }
         } else {
             timeDraft = nowFmt.string(from: Date())

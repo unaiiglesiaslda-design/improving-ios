@@ -407,7 +407,7 @@ struct SettingsNotificationsScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 16) {
                 DetailSheetHeader(title: "Notificaciones y Alarma", onBack: onBack)
 
                 BevelCard {
@@ -1025,7 +1025,7 @@ struct SettingsAppearanceScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            LazyVStack(alignment: .leading, spacing: 16) {
                 DetailSheetHeader(title: "Apariencia y Widgets", onBack: onBack)
 
                 // Pure Appearance & Navigation Tabs Card

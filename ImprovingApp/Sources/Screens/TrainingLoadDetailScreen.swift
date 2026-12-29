@@ -125,7 +125,7 @@ struct TrainingLoadDetailScreen: View {
 
         ZStack(alignment: .bottom) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     // 1. Top Header Bar (X | Title | Info)
                     HStack {
                         AiCircleIconButton(

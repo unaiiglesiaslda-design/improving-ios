@@ -96,7 +96,7 @@ struct BodyCompositionDetailScreen: View {
             .padding(.bottom, 10)
 
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     // 4-Segment Glossy Capsule Range Selector (`30 d | 3 M | 6 M | 1 A`)
                     HStack(spacing: 3) {
                         ForEach(ranges, id: \.self) { r in
@@ -1310,7 +1310,7 @@ struct BioLongevityMetricDetailScreen: View {
             .padding(.bottom, 10)
 
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     // Hero Value & Target Row
                     HStack(alignment: .bottom) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -1594,7 +1594,7 @@ struct LabBiomarkerDetailSheet: View {
             .padding(.bottom, 10)
 
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     AiSurfaceCard(cornerRadius: 22, ambientTint: accent) {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack(alignment: .firstTextBaseline) {

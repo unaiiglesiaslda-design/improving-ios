@@ -712,7 +712,7 @@ struct HelioLiveWorkoutSheet: View {
                 let liveStrain = controller.estimatedStrain(at: now)
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
+                    LazyVStack(alignment: .leading, spacing: 14) {
                         if let done = controller.lastSavedSummary, !controller.isActive {
                             savedConfirmationCard(summary: done)
                         } else {

@@ -484,9 +484,7 @@ actor AppleIntelligenceCoachService {
         #if canImport(FoundationModels)
         guard #available(iOS 26.0, *), Self.isAvailableNow else { return nil }
 
-        let nowFmt = DateFormatter()
-        nowFmt.dateFormat = "HH:mm"
-        let generatedLabel = nowFmt.string(from: Date())
+        let generatedLabel = AppFormatters.hhmmString(from: Date())
 
         var facts: [String] = ["Periodo: \(report.dateRangeLabel), días con datos: \(report.daysWithData)"]
         if let r = report.avgRecovery { facts.append("Recuperación media: \(r)% (delta \(report.recoveryDelta ?? 0)%)") }

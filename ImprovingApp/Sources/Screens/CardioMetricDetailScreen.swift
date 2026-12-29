@@ -277,7 +277,7 @@ struct CardioMetricDetailScreen: View {
         }()
 
         return ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 // Top Bar
                 HStack(spacing: 10) {
                     AiCircleIconButton(systemName: "xmark", size: 38, iconSize: 14, action: onBack)
@@ -560,7 +560,7 @@ struct CardioMetricDetailScreen: View {
         }()
 
         return ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 standardTopBar(title: "VO2 máximo")
 
                 if store.shouldShowEmbeddedAiMessages {
@@ -767,7 +767,7 @@ struct CardioMetricDetailScreen: View {
         }()
 
         return ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 standardTopBar(title: "Recuperación de frecuencia cardíaca")
 
                 activityFilterChipsBar
@@ -933,7 +933,7 @@ struct CardioMetricDetailScreen: View {
         let anColor = DetailSemanticColors.strainWarm
 
         return ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 standardTopBar(title: "Foco cardiovascular")
 
                 activityFilterChipsBar
@@ -1145,7 +1145,7 @@ struct CardioMetricDetailScreen: View {
             : "Tu zona predominante es Zona \(dominantIdx) con \(domText) (\(bpmRanges[dominantIdx].low)–\(bpmRanges[dominantIdx].high) ppm). Total acumulado: \(totalM / 60) h \(totalM % 60) min."
 
         return ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 standardTopBar(title: "Zonas de frecuencia cardíaca")
 
                 activityFilterChipsBar
@@ -1354,7 +1354,7 @@ struct CardioMetricDetailScreen: View {
             : "Registra tus series en Fitness o inicia una rutina anclada para ver aquí el volumen total y la frescura por músculo."
 
         return ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 // Top Bar
                 HStack(spacing: 10) {
                     AiCircleIconButton(systemName: "xmark", size: 38, iconSize: 14, action: onBack)
@@ -1654,7 +1654,7 @@ struct CardioMetricDetailScreen: View {
         }()
 
         return ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 // Top Bar (`‹ | Grupos musculares | ‹ Mié, 23 dic ›`)
                 HStack(spacing: 8) {
                     AiCircleIconButton(systemName: "chevron.left", size: 38, iconSize: 14, action: onBack)
