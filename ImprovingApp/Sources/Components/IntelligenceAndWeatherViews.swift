@@ -305,9 +305,10 @@ struct DynamicCarbCyclingCard: View {
     }
 }
 
-// MARK: - Coach Personality Selector & Searchable Insights Archive Sheet (Bevel Intelligence + WHOOP)
+// MARK: - Coach Personality Selector & Searchable Insights Archive Sheet (v1.18.0 Light & Dark Redesign)
 
 struct CoachPersonalityAndArchiveSheet: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let onOpenSettings: (() -> Void)?
     let onClose: () -> Void
@@ -335,22 +336,90 @@ struct CoachPersonalityAndArchiveSheet: View {
             let secOk = sectionFilter == "Todos" || item.sectionTitle == sectionFilter
             let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             if q.isEmpty { return secOk }
-            let hay = "\(item.headline) \(item.body) \(item.sectionTitle) \(item.dateIso)".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
-            let needle = q.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es_ES"))
+            let hay = "\(item.headline) \(item.body) \(item.sectionTitle) \(item.dateIso)".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
+            let needle = q.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
             return secOk && hay.contains(needle)
         }
     }
 
+    private func toneVisuals(_ tone: CoachPersonalityTone) -> (icon: String, bg: Color, fg: Color) {
+        switch tone {
+        case .directo:
+            return ("bolt", AiRedesignPalette.bluePillBg, AiRedesignPalette.bluePillFg)
+        case .cientifico:
+            return ("flask", AiRedesignPalette.bluePillBg, AiRedesignPalette.bluePillFg)
+        case .empatico:
+            return ("heart", AiRedesignPalette.emeraldPillBg, AiRedesignPalette.emeraldPillFg)
+        case .entrenador:
+            return ("flame", AiRedesignPalette.amberPillBg, AiRedesignPalette.amberPillFg)
+        }
+    }
+
+    private func archiveSectionStyle(_ title: String) -> (icon: String, color: Color) {
+        switch title {
+        case "Resumen del día": return ("moon.stars", AiRedesignPalette.primaryAccent)
+        case "Diario": return ("moon", AiRedesignPalette.activeGreen)
+        case "Chat Coach": return ("sparkles", AiRedesignPalette.primaryAccent)
+        case "Recuperación": return ("heart.fill", AiRedesignPalette.activeGreen)
+        case "Esfuerzo": return ("flame", AiRedesignPalette.amberPillFg)
+        case "Sueño": return ("bed.double", AiRedesignPalette.primaryAccent)
+        default: return ("figure.run", AiRedesignPalette.primaryAccent)
+        }
+    }
+
+    private func formattedInsightDate(_ iso: String) -> String {
+        if let dt = AppFormatters.parseIsoDay(iso) {
+            let comps = Calendar.current.dateComponents([.year], from: dt)
+            return "\(AppFormatters.spanishShortDayMonth(from: dt)) \(comps.year ?? 2026)"
+        }
+        return iso
+    }
+
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 12) {
-                Picker("Vista", selection: $selectedTab) {
-                    Text("Personalidad").tag(0)
-                    Text("Archivo (\(store.archivedAiInsights.count))").tag(1)
+        let _ = colorScheme
+
+        ZStack {
+            AiRedesignPalette.canvas.ignoresSafeArea()
+
+            VStack(spacing: 14) {
+                // Custom Header (`<` | Title | `Listo`)
+                HStack {
+                    AiCircleIconButton(
+                        systemName: "chevron.left",
+                        size: 40,
+                        iconSize: 14,
+                        foreground: AiRedesignPalette.textPrimary,
+                        action: onClose
+                    )
+                    Spacer()
+                    Text(selectedTab == 0 ? "Estilo del Coach IA" : "Archivo de Insights")
+                        .font(.system(size: 17, weight: .semibold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                    Spacer()
+                    Button(action: onClose) {
+                        Text("Listo")
+                            .font(ImprovingFont.caption(13.5))
+                            .fontWeight(.semibold)
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .padding(.horizontal, 16)
+                            .frame(height: 36)
+                            .background(Capsule().fill(AiRedesignPalette.card))
+                            .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
+                    }
+                    .buttonStyle(.plain)
                 }
-                .pickerStyle(.segmented)
                 .padding(.horizontal, 16)
-                .padding(.top, 6)
+                .padding(.top, 14)
+
+                // Custom 2-Segment Capsule Tab Switcher (`Personalidad` | `Archivo (N)`)
+                HStack(spacing: 4) {
+                    segmentTabButton(title: "Personalidad", tag: 0)
+                    segmentTabButton(title: "Archivo (\(store.archivedAiInsights.count))", tag: 1)
+                }
+                .padding(4)
+                .background(Capsule().fill(AiRedesignPalette.trackFill))
+                .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.7))
+                .padding(.horizontal, 16)
 
                 if selectedTab == 0 {
                     personalityTabView
@@ -358,69 +427,96 @@ struct CoachPersonalityAndArchiveSheet: View {
                     archiveTabView
                 }
             }
-            .background(BevelColors.canvas.ignoresSafeArea())
-            .navigationTitle(selectedTab == 0 ? "Estilo del Coach IA" : "Archivo de Insights")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Listo", action: onClose)
-                        .fontWeight(.bold)
-                }
-            }
         }
         .presentationDetents([.large])
     }
 
+    private func segmentTabButton(title: String, tag: Int) -> some View {
+        let isSel = selectedTab == tag
+        return Button {
+            AppHaptics.selection()
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                selectedTab = tag
+            }
+        } label: {
+            Text(title)
+                .font(ImprovingFont.caption(13.5))
+                .fontWeight(isSel ? .semibold : .medium)
+                .foregroundColor(isSel ? AiRedesignPalette.textPrimary : AiRedesignPalette.textSecondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(
+                    Capsule()
+                        .fill(isSel ? AiRedesignPalette.card : Color.clear)
+                        .shadow(color: isSel ? AiRedesignPalette.cardShadow : Color.clear, radius: 5, x: 0, y: 1)
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(isSel ? AiRedesignPalette.cardBorder : Color.clear, lineWidth: 0.8)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
     private var personalityTabView: some View {
-        ScrollView {
+        ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Personalidad del entrenador")
-                    .font(ImprovingFont.sectionTitle(16.5))
-                    .foregroundColor(BevelColors.textPrimary)
+                    .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
 
-                ForEach(CoachPersonalityTone.allCases) { tone in
-                    let active = store.coachPersonalityTone == tone
-                    Button {
-                        AppHaptics.selection()
-                        store.setCoachPersonality(tone: tone, detail: store.coachDetailLevel)
-                    } label: {
-                        BevelCard(cornerRadius: 16) {
-                            HStack(spacing: 12) {
-                                Image(systemName: tone.icon)
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundColor(active ? .white : BevelColors.indigoEnd)
-                                    .frame(width: 36, height: 36)
-                                    .background(Circle().fill(active ? BevelColors.indigoEnd : BevelColors.indigoSoftBg))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(tone.rawValue)
-                                        .font(ImprovingFont.cardTitle(14.5))
-                                        .foregroundColor(BevelColors.textPrimary)
-                                    Text(tone.shortSubtitle)
-                                        .font(ImprovingFont.caption(12))
-                                        .foregroundColor(BevelColors.textSecondary)
+                VStack(spacing: 11) {
+                    ForEach(CoachPersonalityTone.allCases) { tone in
+                        let active = store.coachPersonalityTone == tone
+                        let vis = toneVisuals(tone)
+                        Button {
+                            AppHaptics.selection()
+                            store.setCoachPersonality(tone: tone, detail: store.coachDetailLevel)
+                        } label: {
+                            AiSurfaceCard(
+                                cornerRadius: 20,
+                                borderColor: active ? AiRedesignPalette.primaryAccent : nil,
+                                borderWidth: active ? 1.25 : 0.9
+                            ) {
+                                HStack(spacing: 13) {
+                                    Image(systemName: vis.icon)
+                                        .font(.system(size: 16.5, weight: .semibold))
+                                        .foregroundColor(active ? AiRedesignPalette.primaryAccentOnSolid : vis.fg)
+                                        .frame(width: 42, height: 42)
+                                        .background(Circle().fill(active ? AiRedesignPalette.primaryAccent : vis.bg))
+
+                                    VStack(alignment: .leading, spacing: 2.5) {
+                                        Text(tone.rawValue)
+                                            .font(.system(size: 15.5, weight: .semibold, design: .rounded))
+                                            .foregroundColor(AiRedesignPalette.textPrimary)
+                                        Text(tone.shortSubtitle)
+                                            .font(ImprovingFont.caption(12.5))
+                                            .foregroundColor(AiRedesignPalette.textSecondary)
+                                            .lineLimit(2)
+                                    }
+
+                                    Spacer(minLength: 6)
+
+                                    if active {
+                                        Image(systemName: "checkmark.circle")
+                                            .font(.system(size: 19, weight: .medium))
+                                            .foregroundColor(AiRedesignPalette.activeGreen)
+                                    }
                                 }
-                                Spacer()
-                                if active {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundColor(BevelColors.greenPrimary)
-                                }
+                                .padding(.horizontal, 15)
+                                .padding(.vertical, 14)
                             }
-                            .padding(13)
                         }
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .strokeBorder(active ? BevelColors.indigoEnd.opacity(0.7) : .clear, lineWidth: 1.2)
-                        )
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
 
                 Text("Nivel de detalle")
-                    .font(ImprovingFont.sectionTitle(16.5))
-                    .foregroundColor(BevelColors.textPrimary)
+                    .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
                     .padding(.top, 4)
 
-                HStack(spacing: 8) {
+                HStack(spacing: 9) {
                     ForEach(CoachDetailLevel.allCases) { lvl in
                         let sel = store.coachDetailLevel == lvl
                         Button {
@@ -428,102 +524,126 @@ struct CoachPersonalityAndArchiveSheet: View {
                             store.setCoachPersonality(tone: store.coachPersonalityTone, detail: lvl)
                         } label: {
                             Text(lvl.rawValue)
-                                .font(ImprovingFont.caption(13))
-                                .fontWeight(.bold)
-                                .foregroundColor(sel ? .white : BevelColors.textSecondary)
+                                .font(ImprovingFont.caption(13.5))
+                                .fontWeight(.semibold)
+                                .foregroundColor(sel ? AiRedesignPalette.activeGreenOnSolid : AiRedesignPalette.textPrimary)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 11)
-                                .background(Capsule().fill(sel ? BevelColors.emeraldEnd : BevelColors.card))
+                                .padding(.vertical, 12)
+                                .background(Capsule().fill(sel ? AiRedesignPalette.activeGreen : AiRedesignPalette.card))
+                                .overlay(Capsule().strokeBorder(sel ? Color.clear : AiRedesignPalette.cardBorder, lineWidth: 0.9))
                         }
                         .buttonStyle(.plain)
                     }
                 }
 
-                Text("Aplica automáticamente al chat con el Coach IA y a todas las tarjetas de valoración en Hoy, Diario, Esfuerzo, Recuperación y Sueño.")
-                    .font(ImprovingFont.caption(12))
-                    .foregroundColor(BevelColors.textMuted)
+                Text("Aplica al chat con el Coach IA y a las tarjetas de valoración en Hoy, Diario, Esfuerzo, Recuperación y Sueño.")
+                    .font(ImprovingFont.caption(12.5))
+                    .foregroundColor(AiRedesignPalette.textSecondary)
+                    .lineSpacing(2)
 
-                Toggle(isOn: Binding(
-                    get: { store.voiceReadoutAutoEnabled },
-                    set: {
-                        store.voiceReadoutAutoEnabled = $0
-                        if !$0 { CoachVoiceSynthesizer.shared.stop() }
-                        store.persistState()
-                    }
-                )) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Respuestas por voz automáticas")
-                            .font(ImprovingFont.cardTitle(13.5))
-                            .foregroundColor(BevelColors.textPrimary)
-                        Text("Lee en voz natural española cada respuesta del Coach (sin cortar tu música al terminar).")
-                            .font(ImprovingFont.caption(11.5))
-                            .foregroundColor(BevelColors.textSecondary)
-                    }
-                }
-                .tint(BevelColors.emeraldEnd)
-                .padding(.top, 4)
-
-                if let onOpenSettings {
-                    Button {
-                        AppHaptics.selection()
-                        onOpenSettings()
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "key.fill")
-                                .font(.system(size: 13, weight: .semibold))
-                            Text("Configurar motor de IA (Gemini / Apple Int. / Sin IA)")
-                                .font(ImprovingFont.caption(13))
-                                .fontWeight(.bold)
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .semibold))
+                // Voice Readout & AI Engine Card
+                AiSurfaceCard(cornerRadius: 20) {
+                    VStack(spacing: 14) {
+                        Toggle(isOn: Binding(
+                            get: { store.voiceReadoutAutoEnabled },
+                            set: {
+                                store.voiceReadoutAutoEnabled = $0
+                                if !$0 { CoachVoiceSynthesizer.shared.stop() }
+                                store.persistState()
+                            }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2.5) {
+                                Text("Respuestas por voz")
+                                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                Text("Lee en español sin cortar tu música.")
+                                    .font(ImprovingFont.caption(12))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                            }
                         }
-                        .foregroundColor(BevelColors.skyBlue)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
-                        .background(RoundedRectangle(cornerRadius: 14).fill(BevelColors.skySoftBg))
+                        .tint(AiRedesignPalette.activeGreen)
+
+                        if let onOpenSettings {
+                            Button {
+                                AppHaptics.selection()
+                                onOpenSettings()
+                            } label: {
+                                HStack(spacing: 9) {
+                                    Image(systemName: "key")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundColor(AiRedesignPalette.primaryAccent)
+                                    Text("Motor de IA (Gemini / Apple Int.)")
+                                        .font(ImprovingFont.caption(13.5))
+                                        .fontWeight(.semibold)
+                                        .foregroundColor(AiRedesignPalette.isDark ? AiRedesignPalette.primaryAccent : AiRedesignPalette.textPrimary)
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundColor(AiRedesignPalette.textMuted)
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 13)
+                                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .padding(.top, 4)
+                    .padding(16)
                 }
+                .padding(.top, 2)
             }
-            .padding(16)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 28)
         }
     }
 
     private var archiveTabView: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 8) {
+        VStack(spacing: 12) {
+            HStack(spacing: 9) {
                 Image(systemName: "magnifyingglass")
-                    .foregroundColor(BevelColors.textMuted)
-                TextField("Buscar en tus valoraciones pasadas…", text: $searchQuery)
-                    .font(ImprovingFont.body(14))
-                    .foregroundColor(BevelColors.textPrimary)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundColor(AiRedesignPalette.textSecondary)
+                TextField(
+                    "",
+                    text: $searchQuery,
+                    prompt: Text("Buscar en valoraciones pasadas...").foregroundColor(AiRedesignPalette.textSecondary)
+                )
+                .font(ImprovingFont.body(14))
+                .foregroundColor(AiRedesignPalette.textPrimary)
+                .tint(AiRedesignPalette.primaryAccent)
                 if !searchQuery.isEmpty {
                     Button { searchQuery = "" } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundColor(BevelColors.textMuted)
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 14))
+                            .foregroundColor(AiRedesignPalette.textMuted)
                     }
+                    .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.card))
+            .padding(.horizontal, 14)
+            .frame(height: 44)
+            .background(Capsule().fill(AiRedesignPalette.card))
+            .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
             .padding(.horizontal, 16)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 7) {
+                HStack(spacing: 8) {
                     ForEach(sectionFilterOptions, id: \.self) { opt in
                         let sel = sectionFilter == opt
+                        let displayOpt = (opt == "Resumen del día") ? "Resumen" : opt
                         Button {
+                            AppHaptics.selection()
                             sectionFilter = opt
                         } label: {
-                            Text(opt)
-                                .font(ImprovingFont.caption(12))
+                            Text(displayOpt)
+                                .font(ImprovingFont.caption(12.5))
                                 .fontWeight(.semibold)
-                                .foregroundColor(sel ? .white : BevelColors.textSecondary)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(Capsule().fill(sel ? BevelColors.indigoEnd : BevelColors.card))
+                                .foregroundColor(sel ? AiRedesignPalette.primaryAccentOnSolid : AiRedesignPalette.textSecondary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(Capsule().fill(sel ? AiRedesignPalette.primaryAccent : AiRedesignPalette.card))
+                                .overlay(Capsule().strokeBorder(sel ? Color.clear : AiRedesignPalette.cardBorder, lineWidth: 0.8))
                         }
                         .buttonStyle(.plain)
                     }
@@ -536,55 +656,64 @@ struct CoachPersonalityAndArchiveSheet: View {
                     Spacer()
                     Image(systemName: "archivebox")
                         .font(.system(size: 32))
-                        .foregroundColor(BevelColors.textMuted)
+                        .foregroundColor(AiRedesignPalette.textMuted)
                     Text(store.archivedAiInsights.isEmpty ? "Todavía no hay insights archivados" : "Sin resultados para «\(searchQuery)»")
-                        .font(ImprovingFont.cardTitle(15))
-                        .foregroundColor(BevelColors.textPrimary)
+                        .font(.system(size: 15.5, weight: .semibold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
                     Text("Cada valoración del Diario, Hoy, Esfuerzo, Recuperación y respuestas del Coach se guardan automáticamente aquí.")
-                        .font(ImprovingFont.caption(12.5))
-                        .foregroundColor(BevelColors.textSecondary)
+                        .font(ImprovingFont.caption(13))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 28)
                     Spacer()
                 }
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 10) {
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(spacing: 12) {
                         ForEach(filteredArchive) { item in
-                            BevelCard(cornerRadius: 16) {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    HStack {
-                                        Text("\(item.emoji) \(item.sectionTitle.uppercased())")
-                                            .font(ImprovingFont.microLabel(10))
-                                            .foregroundColor(BevelColors.skyBlue)
+                            let secStyle = archiveSectionStyle(item.sectionTitle)
+                            AiSurfaceCard(cornerRadius: 20) {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: secStyle.icon)
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(secStyle.color)
+                                        Text(item.sectionTitle)
+                                            .font(ImprovingFont.caption(12))
+                                            .fontWeight(.semibold)
+                                            .foregroundColor(secStyle.color)
                                         Spacer()
-                                        Text(item.dateIso)
-                                            .font(ImprovingFont.caption(11))
+                                        Text(formattedInsightDate(item.dateIso))
+                                            .font(ImprovingFont.caption(11.5))
                                             .monospacedDigit()
-                                            .foregroundColor(BevelColors.textMuted)
+                                            .foregroundColor(AiRedesignPalette.textSecondary)
                                         Button {
+                                            AppHaptics.selection()
                                             store.deleteArchivedInsight(id: item.id)
                                         } label: {
                                             Image(systemName: "trash")
-                                                .font(.system(size: 11))
-                                                .foregroundColor(BevelColors.textMuted)
+                                                .font(.system(size: 12))
+                                                .foregroundColor(AiRedesignPalette.textMuted)
+                                                .frame(width: 24, height: 24)
                                         }
                                         .buttonStyle(.plain)
+                                        .accessibilityLabel("Eliminar valoración")
                                     }
                                     Text(item.headline)
-                                        .font(ImprovingFont.cardTitle(14.5))
-                                        .foregroundColor(BevelColors.textPrimary)
+                                        .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                                        .foregroundColor(AiRedesignPalette.textPrimary)
                                     Text(item.body)
-                                        .font(ImprovingFont.caption(12.5))
-                                        .foregroundColor(BevelColors.textSecondary)
+                                        .font(ImprovingFont.body(13.5))
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
+                                        .lineSpacing(2.5)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
-                                .padding(13)
+                                .padding(16)
                             }
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 24)
+                    .padding(.bottom, 28)
                 }
             }
         }

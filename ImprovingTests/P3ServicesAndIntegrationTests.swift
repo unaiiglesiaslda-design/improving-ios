@@ -9191,4 +9191,54 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(queryParams["token_hash"], "th999")
         XCTAssertEqual(queryParams["type"], "signup")
     }
+
+    // MARK: - v1.18.0: CORE Biometric Mascot 7-State Resolver & Priority Rules
+
+    func testV1180CoreMascotStateResolutionAllSevenStates() {
+        // 1. Voice call takes highest priority over everything
+        XCTAssertEqual(
+            CoreMascotState.resolve(recoveryPct: 92, hasRecoveryData: true, isThinking: true, isVoiceCall: true, justCompletedGoal: true, hourOfDay: 14),
+            .voiceCall
+        )
+        // 2. Active AI thinking -> analyzing vortex
+        XCTAssertEqual(
+            CoreMascotState.resolve(recoveryPct: 88, hasRecoveryData: true, isThinking: true, isVoiceCall: false, justCompletedGoal: true, hourOfDay: 14),
+            .analyzing
+        )
+        // 3. Completed goal / applied AI action -> celebratory effervescence
+        XCTAssertEqual(
+            CoreMascotState.resolve(recoveryPct: 62, hasRecoveryData: true, isThinking: false, isVoiceCall: false, justCompletedGoal: true, hourOfDay: 14),
+            .goalCompleted
+        )
+        // 4. Night window (23:00-05:59) -> rest / sleep calm indigo mode
+        XCTAssertEqual(
+            CoreMascotState.resolve(recoveryPct: 85, hasRecoveryData: true, isThinking: false, isVoiceCall: false, justCompletedGoal: false, hourOfDay: 1),
+            .restSleep
+        )
+        XCTAssertEqual(
+            CoreMascotState.resolve(recoveryPct: 65, hasRecoveryData: true, isThinking: false, isVoiceCall: false, justCompletedGoal: false, hourOfDay: 23),
+            .restSleep
+        )
+        // 5. Daytime optimal recovery (>=80%) -> highEnergy
+        XCTAssertEqual(
+            CoreMascotState.resolve(recoveryPct: 86, hasRecoveryData: true, isThinking: false, isVoiceCall: false, justCompletedGoal: false, hourOfDay: 10),
+            .highEnergy
+        )
+        // 6. Daytime moderate recovery (50-79%) or missing data -> defaultState
+        XCTAssertEqual(
+            CoreMascotState.resolve(recoveryPct: 64, hasRecoveryData: true, isThinking: false, isVoiceCall: false, justCompletedGoal: false, hourOfDay: 12),
+            .defaultState
+        )
+        XCTAssertEqual(
+            CoreMascotState.resolve(recoveryPct: nil, hasRecoveryData: false, isThinking: false, isVoiceCall: false, justCompletedGoal: false, hourOfDay: 12),
+            .defaultState
+        )
+        // 7. Daytime low recovery (<50%) -> fatigue
+        XCTAssertEqual(
+            CoreMascotState.resolve(recoveryPct: 34, hasRecoveryData: true, isThinking: false, isVoiceCall: false, justCompletedGoal: false, hourOfDay: 15),
+            .fatigue
+        )
+        // All 7 cases covered
+        XCTAssertEqual(CoreMascotState.allCases.count, 7)
+    }
 }

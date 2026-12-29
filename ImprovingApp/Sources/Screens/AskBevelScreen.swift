@@ -4,24 +4,28 @@ import UIKit
 import Speech
 import AVFoundation
 
-// MARK: - Ask Improving AI Screen (P6 + Apartado 1.4: Long-Term Memory + Voice Dictation + Threads + Photo Attachments!)
+// MARK: - Ask Improving AI Screen (v1.18.0 Redesign + Interactive CORE Mascot + Slide-Over Drawer + 100% Functionality)
 
 struct AskBevelScreen: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let onClose: () -> Void
     let onOpenSettings: () -> Void
 
     @State private var inputText: String = ""
+    @FocusState private var isComposerFocused: Bool
     @State private var selectedPhotoItem: PhotosPickerItem? = nil
     @State private var pendingImage: UIImage? = nil
     @State private var pendingJpegData: Data? = nil
-    @State private var showHistorySheet: Bool = false
+    @State private var showDrawer: Bool = false
     @State private var showMemorySheet: Bool = false
     @State private var showPersonalityArchiveSheet: Bool = false
     @State private var personalitySheetInitialTab: Int = 0
     @State private var showLiveVoiceCall: Bool = false
     @State private var copiedMessageId: String? = nil
     @State private var dictationBasePrefix: String = ""
+    @State private var justCompletedGoal: Bool = false
+    @State private var lastObservedActionCount: Int = 0
     @StateObject private var speechRecognizer = SpeechDictationController()
     @ObservedObject private var voiceSynth = CoachVoiceSynthesizer.shared
 
@@ -29,551 +33,135 @@ struct AskBevelScreen: View {
         !store.coachMessages.isEmpty
     }
 
+    private var liveCoreState: CoreMascotState {
+        CoreMascotState.resolve(
+            recoveryPct: store.recoveryPercent,
+            hasRecoveryData: store.dataAvailability.hasRecoveryData,
+            isThinking: store.isCoachThinking,
+            isVoiceCall: false,
+            justCompletedGoal: justCompletedGoal
+        )
+    }
+
+    private var totalAppliedActionsCount: Int {
+        store.coachMessages.reduce(0) { $0 + $1.appliedActions.filter { !$0.isUndone }.count }
+    }
+
     var body: some View {
+        let _ = colorScheme
         let userName = store.userProfile.displayFirstName.isEmpty ? "tú" : store.userProfile.displayFirstName
         let hasKey = !store.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         ZStack {
-            RadialGradient(
-                colors: BevelColors.isDarkMode
-                    ? [Color(hex: 0x262B3D), Color(hex: 0x16181F), Color(hex: 0x121317)]
-                    : [BevelColors.canvas, BevelColors.canvas],
-                center: UnitPoint(x: 0.5, y: 0.25),
-                startRadius: 20,
-                endRadius: 520
-            )
-            .ignoresSafeArea()
+            AiRedesignPalette.canvas
+                .ignoresSafeArea()
 
             VStack(spacing: 0) {
-                // Top Bar: History + New Chat | Model Status Pill | Close
-                HStack(spacing: 8) {
-                    Button { showHistorySheet = true } label: {
-                        ZStack(alignment: .topTrailing) {
-                            Image(systemName: "clock.arrow.circlepath")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundColor(BevelColors.textPrimary)
-                                .frame(width: 40, height: 40)
-                                .background(Circle().fill(BevelColors.glassChromeFill))
-                                .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
-                            if !store.coachThreads.isEmpty {
-                                Text("\(min(store.coachThreads.count, 99))")
-                                    .font(.system(size: 9, weight: .bold, design: .rounded))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 4.5)
-                                    .padding(.vertical, 1.5)
-                                    .background(Capsule().fill(BevelColors.indigoEnd))
-                                    .offset(x: 3, y: -3)
-                            }
-                        }
-                    }
-
-                    Button {
-                        AppHaptics.selection()
-                        store.startNewCleanChat()
-                    } label: {
-                        Image(systemName: "square.and.pencil")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(BevelColors.textPrimary)
-                            .frame(width: 40, height: 40)
-                            .background(Circle().fill(BevelColors.glassChromeFill))
-                            .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
-                    }
-
-                    Button {
-                        showMemorySheet = true
-                    } label: {
-                        ZStack(alignment: .topTrailing) {
-                            Image(systemName: "brain.head.profile")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundColor(BevelColors.skyBlue)
-                                .frame(width: 40, height: 40)
-                                .background(Circle().fill(BevelColors.glassChromeFill))
-                                .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
-                            let activeMemCount = store.activeCoachMemoryCount
-                            if activeMemCount > 0 {
-                                Text("\(min(activeMemCount, 99))")
-                                    .font(.system(size: 9, weight: .bold, design: .rounded))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 4.5)
-                                    .padding(.vertical, 1.5)
-                                    .background(Capsule().fill(BevelColors.greenPrimary))
-                                    .offset(x: 3, y: -3)
-                            }
-                        }
-                    }
-                    .accessibilityLabel("Conciencia del Coach")
-
-                    Spacer(minLength: 4)
-
-                    Button {
-                        personalitySheetInitialTab = 0
-                        showPersonalityArchiveSheet = true
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: store.coachPersonalityTone.icon)
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundColor(hasKey ? BevelColors.greenPrimary : BevelColors.skyBlue)
-                            Text("\(store.coachPersonalityTone.rawValue) · \(store.coachDetailLevel.rawValue)")
-                                .font(ImprovingFont.caption(11.5))
-                                .fontWeight(.semibold)
-                                .foregroundColor(BevelColors.textPrimary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.82)
-                        }
-                        .padding(.horizontal, 10)
-                        .frame(height: 34)
-                        .background(Capsule().fill(BevelColors.glassChromeFill))
-                        .overlay(Capsule().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
-                    }
-
-                    Button {
-                        personalitySheetInitialTab = 1
-                        showPersonalityArchiveSheet = true
-                    } label: {
-                        Image(systemName: "archivebox")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(BevelColors.textPrimary)
-                            .frame(width: 36, height: 36)
-                            .background(Circle().fill(BevelColors.glassChromeFill))
-                            .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
-                    }
-                    .accessibilityLabel("Archivo de insights del Coach")
-
-                    Spacer(minLength: 4)
-
-                    Button(action: onClose) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(BevelColors.textPrimary)
-                            .frame(width: 40, height: 40)
-                            .background(Circle().fill(BevelColors.glassChromeFill))
-                            .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 10)
+                topNavigationBar(hasKey: hasKey)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 6)
 
                 if !hasUserConversation {
-                    VStack(spacing: 18) {
-                        Spacer()
-                        BevelMascotOrb(size: 92)
-                        VStack(spacing: 6) {
-                            Text(store.dateLabel)
-                                .font(ImprovingFont.caption(14))
-                                .foregroundColor(BevelColors.textSecondary)
-                            Text(userName == "tú" ? "Hola, ¿qué necesitas?" : "Hola, \(userName).")
-                                .font(ImprovingFont.displayLarge(28))
-                                .foregroundColor(BevelColors.textPrimary)
-                            Text("Pregúntame lo que sea o pídeme crear, editar o borrar entrenos con series y FC real, registrar comidas o hábitos, o configurar toda la app a tu gusto.")
-                                .font(ImprovingFont.body(13.5))
-                                .foregroundColor(BevelColors.textSecondary)
-                                .multilineTextAlignment(.center)
-                                .padding(.horizontal, 34)
-
-                            Button {
-                                launchLiveVoiceCall()
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "waveform")
-                                        .font(.system(size: 14, weight: .bold))
-                                        .foregroundColor(.white)
-                                        .frame(width: 26, height: 26)
-                                        .background(
-                                            Circle().fill(
-                                                LinearGradient(
-                                                    colors: [BevelColors.greenPrimary, BevelColors.skyBlue],
-                                                    startPoint: .topLeading,
-                                                    endPoint: .bottomTrailing
-                                                )
-                                            )
-                                        )
-                                    Text("Iniciar llamada de voz")
-                                        .font(ImprovingFont.cardTitle(13.5))
-                                        .foregroundColor(BevelColors.textPrimary)
-                                    Image(systemName: "phone.fill")
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundColor(BevelColors.greenPrimary)
-                                }
-                                .padding(.leading, 8)
-                                .padding(.trailing, 14)
-                                .padding(.vertical, 8)
-                                .background(Capsule().fill(BevelColors.glassChromeFill))
-                                .overlay(
-                                    Capsule().strokeBorder(
-                                        LinearGradient(
-                                            colors: [BevelColors.greenPrimary.opacity(0.45), BevelColors.skyBlue.opacity(0.35)],
-                                            startPoint: .leading,
-                                            endPoint: .trailing
-                                        ),
-                                        lineWidth: 1
-                                    )
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .padding(.top, 8)
-                            .accessibilityLabel("Iniciar llamada de voz en vivo con Improving IA")
-                        }
-                        Spacer()
-                        Spacer()
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                    }
+                    emptyHeroView(userName: userName)
                 } else {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            LazyVStack(spacing: 14) {
-                                ForEach(store.coachMessages) { msg in
-                                    coachMessageRow(msg)
-                                        .id(msg.id)
-                                }
-
-                                if store.isCoachThinking && (store.coachMessages.last?.text.isEmpty ?? true) {
-                                    HStack(spacing: 10) {
-                                        BevelMascotOrb(size: 26)
-                                        HStack(spacing: 8) {
-                                            ProgressView().scaleEffect(0.85)
-                                            Text("Analizando tus últimos 30 días y constantes...")
-                                                .font(ImprovingFont.caption(12.5))
-                                                .foregroundColor(BevelColors.textSecondary)
-                                        }
-                                        .padding(12)
-                                        .background(RoundedRectangle(cornerRadius: 16).fill(BevelColors.card))
-                                        Spacer()
-                                    }
-                                    .id("thinking_indicator")
-                                }
-                            }
-                            .padding(16)
-                        }
-                        .scrollDismissesKeyboard(.interactively)
-                        .onChange(of: store.coachMessages.last?.text ?? "") { _, _ in
-                            if store.isCoachThinking, let last = store.coachMessages.last {
-                                proxy.scrollTo(last.id, anchor: .bottom)
-                            }
-                        }
-                        .onChange(of: store.coachMessages.count) { _, _ in
-                            DispatchQueue.main.async {
-                                if store.isCoachThinking {
-                                    withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo("thinking_indicator", anchor: .bottom) }
-                                } else if let last = store.coachMessages.last {
-                                    withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(last.id, anchor: .bottom) }
-                                }
-                            }
-                        }
-                        .onChange(of: store.isCoachThinking) { _, thinking in
-                            DispatchQueue.main.async {
-                                if thinking {
-                                    withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo("thinking_indicator", anchor: .bottom) }
-                                } else if let last = store.coachMessages.last {
-                                    withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(last.id, anchor: .bottom) }
-                                }
-                            }
-                        }
-                    }
+                    activeConversationScrollView
                 }
 
-                // Dynamic Data-Aware Suggestion Cards (only evaluated when conversation is empty — NEVER per streamed token/keystroke!)
+                // Dynamic Data-Aware 2-Up Suggestion Cards (only on empty state)
                 if !hasUserConversation {
                     let suggestions = store.dynamicCoachSuggestions
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
-                            ForEach(suggestions) { item in
-                                suggestionCard(icon: item.icon, title: item.title, subtitle: item.subtitle) {
+                        HStack(spacing: 11) {
+                            ForEach(Array(suggestions.enumerated()), id: \.element.id) { idx, item in
+                                suggestionCard(
+                                    index: idx,
+                                    icon: item.icon,
+                                    title: item.title,
+                                    subtitle: item.subtitle
+                                ) {
+                                    AppHaptics.selection()
                                     store.sendCoachPrompt(item.prompt)
                                 }
                             }
                         }
                         .padding(.horizontal, 16)
-                        .padding(.bottom, 10)
+                        .padding(.bottom, 12)
                     }
                 }
 
                 if let errBanner = store.lastCoachErrorMessage {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 13))
-                            .foregroundColor(BevelColors.amberStart)
-                        Text(errBanner)
-                            .font(ImprovingFont.caption(11.5))
-                            .foregroundColor(BevelColors.textSecondary)
-                            .lineLimit(2)
-                        Spacer(minLength: 4)
-                        if let lastUser = store.coachMessages.last(where: { $0.isUser })?.text {
-                            Button("Reintentar") {
-                                store.lastCoachErrorMessage = nil
-                                store.sendCoachPrompt(lastUser)
-                            }
-                            .font(ImprovingFont.caption(11.5))
-                            .fontWeight(.bold)
-                            .foregroundColor(BevelColors.indigoEnd)
-                        }
-                        Button {
-                            store.lastCoachErrorMessage = nil
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundColor(BevelColors.textMuted)
-                                .frame(width: 28, height: 28)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(RoundedRectangle(cornerRadius: 14).fill(BevelColors.amberSoftBg))
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 6)
+                    coachErrorBanner(errBanner)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 8)
                 }
 
-                // Frosted Glass Open-Ended Multimodal Composer Box
-                VStack(alignment: .leading, spacing: 10) {
-                    if let img = pendingImage {
-                        HStack(spacing: 10) {
-                            ZStack(alignment: .topTrailing) {
-                                Image(uiImage: img)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(width: 62, height: 62)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                Button {
-                                    pendingImage = nil
-                                    pendingJpegData = nil
-                                    selectedPhotoItem = nil
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.system(size: 18))
-                                        .foregroundColor(.white)
-                                        .shadow(radius: 3)
-                                        .offset(x: 5, y: -5)
-                                }
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Imagen adjunta")
-                                    .font(ImprovingFont.cardTitle(12.5))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                Text("Gemini la analizará junto con tus métricas")
-                                    .font(ImprovingFont.caption(11))
-                                    .foregroundColor(BevelColors.textSecondary)
-                            }
-                            Spacer()
-                        }
-                    }
-
-                    TextField("Pregunta a Improving lo que sea", text: $inputText, axis: .vertical)
-                        .lineLimit(1...4)
-                        .font(ImprovingFont.body(15))
-                        .foregroundColor(BevelColors.textPrimary)
-                        .onSubmit { sendCurrentInput() }
-
-                    if let voiceErr = speechRecognizer.errorMessage {
-                        HStack(spacing: 8) {
-                            Image(systemName: "mic.slash.fill")
-                                .font(.system(size: 11.5))
-                                .foregroundColor(BevelColors.amberStart)
-                            Text(voiceErr)
-                                .font(ImprovingFont.caption(11.5))
-                                .foregroundColor(BevelColors.amberStart)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer()
-                            Button("Ajustes") {
-                                if let url = URL(string: UIApplication.openSettingsURLString) {
-                                    UIApplication.shared.open(url)
-                                }
-                            }
-                            .font(ImprovingFont.caption(11.5))
-                            .fontWeight(.bold)
-                            .foregroundColor(BevelColors.skyBlue)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.amberSoftBg))
-                    }
-
-                    if store.coachAIEngine == .appleIntelligence && pendingImage != nil {
-                        HStack(spacing: 8) {
-                            Image(systemName: "info.circle.fill")
-                                .font(.system(size: 12))
-                                .foregroundColor(BevelColors.amberStart)
-                            Text("Apple Intelligence local solo procesa texto. Usa Híbrido para fotos.")
-                                .font(ImprovingFont.caption(11))
-                                .foregroundColor(BevelColors.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 4)
-                            Button("Usar Híbrido") {
-                                AppHaptics.selection()
-                                store.setCoachAIEngine(.hybrid)
-                            }
-                            .font(ImprovingFont.caption(11))
-                            .fontWeight(.bold)
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(Capsule().fill(BevelColors.skyBlue))
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(RoundedRectangle(cornerRadius: 11).fill(BevelColors.amberSoftBg.opacity(0.65)))
-                    }
-
-                    HStack(spacing: 8) {
-                        PhotosPicker(selection: $selectedPhotoItem, matching: .images, photoLibrary: .shared()) {
-                            HStack(spacing: 5) {
-                                Image(systemName: "photo.badge.plus")
-                                    .font(.system(size: 13, weight: .semibold))
-                                Text("Foto")
-                                    .font(ImprovingFont.caption(12))
-                                    .fontWeight(.semibold)
-                            }
-                            .foregroundColor(pendingImage != nil ? BevelColors.greenPrimary : BevelColors.textPrimary)
-                            .padding(.horizontal, 11)
-                            .frame(height: 34)
-                            .background(Capsule().fill(Color.white.opacity(0.08)))
-                        }
-
-                        Menu {
-                            ForEach([CoachAIEngine.gemini, .hybrid, .appleIntelligence]) { eng in
-                                Button {
-                                    AppHaptics.selection()
-                                    store.setCoachAIEngine(eng)
-                                } label: {
-                                    if store.coachAIEngine == eng {
-                                        Label(eng.fullTitle, systemImage: "checkmark")
-                                    } else {
-                                        Label(eng.fullTitle, systemImage: eng.icon)
-                                    }
-                                }
-                            }
-                            Divider()
-                            Button(role: .destructive) {
-                                AppHaptics.selection()
-                                store.setCoachAIEngine(.disabled)
-                                onClose()
-                            } label: {
-                                Label("Desactivar IA (Modo Sin IA)", systemImage: "eye.slash.fill")
-                            }
-                            Divider()
-                            Button(action: onOpenSettings) {
-                                Label("Configurar API Key y Ajustes", systemImage: "key.fill")
-                            }
-                        } label: {
-                            let engineColor: Color = {
-                                switch store.coachAIEngine {
-                                case .gemini: return hasKey ? BevelColors.greenPrimary : BevelColors.textSecondary
-                                case .hybrid: return BevelColors.skyBlue
-                                case .appleIntelligence: return AppleIntelligenceCoachService.isAvailableNow ? BevelColors.greenPrimary : BevelColors.amberStart
-                                case .disabled: return BevelColors.textMuted
-                                }
-                            }()
-                            let engineLabel: String = {
-                                switch store.coachAIEngine {
-                                case .gemini: return hasKey ? "Gemini" : "API Key"
-                                case .hybrid: return "Híbrido"
-                                case .appleIntelligence: return "Apple Int."
-                                case .disabled: return "Sin IA"
-                                }
-                            }()
-                            HStack(spacing: 5) {
-                                Image(systemName: store.coachAIEngine.icon).font(.system(size: 11, weight: .semibold))
-                                Text(engineLabel)
-                                    .font(ImprovingFont.caption(12))
-                                    .fontWeight(.semibold)
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 8.5, weight: .bold))
-                                    .opacity(0.7)
-                            }
-                            .foregroundColor(engineColor)
-                            .padding(.horizontal, 11)
-                            .frame(height: 34)
-                            .background(Capsule().fill(Color.white.opacity(0.08)))
-                        }
-
-                        Button {
-                            AppHaptics.selection()
-                            if !speechRecognizer.isRecording {
-                                dictationBasePrefix = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
-                            }
-                            speechRecognizer.toggleRecording { transcript in
-                                if dictationBasePrefix.isEmpty {
-                                    inputText = transcript
-                                } else {
-                                    inputText = dictationBasePrefix + " " + transcript
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: speechRecognizer.isRecording ? "waveform.circle.fill" : "mic.fill")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                Text(speechRecognizer.isRecording ? "Escuchando…" : "Voz")
-                                    .font(ImprovingFont.caption(12))
-                                    .fontWeight(.semibold)
-                            }
-                            .foregroundColor(speechRecognizer.isRecording ? .white : BevelColors.skyBlue)
-                            .padding(.horizontal, 11)
-                            .frame(height: 34)
-                            .background(Capsule().fill(speechRecognizer.isRecording ? BevelColors.coralHigh : Color.white.opacity(0.08)))
-                        }
-                        .accessibilityLabel("Dictar por voz")
-
-                        Spacer()
-
-                        if store.isCoachThinking {
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                store.cancelCoachReply()
-                            } label: {
-                                Image(systemName: "stop.fill")
-                                    .font(.system(size: 13, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .frame(width: 40, height: 40)
-                                    .background(Circle().fill(BevelColors.coralHigh))
-                            }
-                            .accessibilityLabel("Detener respuesta")
-                        } else {
-                            let canSend = !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pendingJpegData != nil
-                            if canSend {
-                                Button(action: sendCurrentInput) {
-                                    Image(systemName: "arrow.up")
-                                        .font(.system(size: 15, weight: .bold))
-                                        .foregroundColor(BevelColors.isDarkMode ? .black : .white)
-                                        .frame(width: 40, height: 40)
-                                        .background(Circle().fill(BevelColors.isDarkMode ? Color.white : BevelColors.floatingDarkButton))
-                                }
-                                .accessibilityLabel("Enviar mensaje")
-                            } else {
-                                Button(action: launchLiveVoiceCall) {
-                                    Image(systemName: "waveform")
-                                        .font(.system(size: 16, weight: .bold))
-                                        .foregroundColor(.white)
-                                        .frame(width: 40, height: 40)
-                                        .background(
-                                            Circle().fill(
-                                                LinearGradient(
-                                                    colors: [BevelColors.greenPrimary, BevelColors.skyBlue, BevelColors.indigoEnd],
-                                                    startPoint: .topLeading,
-                                                    endPoint: .bottomTrailing
-                                                )
-                                            )
-                                        )
-                                        .shadow(color: BevelColors.skyBlue.opacity(0.35), radius: 8, y: 2)
-                                }
-                                .accessibilityLabel("Iniciar llamada de voz en vivo")
-                            }
-                        }
-                    }
-                }
-                .padding(14)
-                .background(
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .fill(BevelColors.glassChromeFill)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.9)
-                )
-                .padding(.horizontal, 14)
-                .padding(.bottom, 10)
+                composerCard(hasKey: hasKey)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
             }
+
+            // Full-Height Slide-Over Navigation Drawer (Zero Sheet Collisions!)
+            if showDrawer {
+                CoachNavigationDrawerView(
+                    store: store,
+                    onSelectThread: { id in
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.90)) {
+                            showDrawer = false
+                        }
+                        store.selectCoachThread(id)
+                    },
+                    onNewChat: {
+                        AppHaptics.selection()
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.90)) {
+                            showDrawer = false
+                        }
+                        store.startNewCleanChat()
+                    },
+                    onOpenConsciousness: {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.90)) {
+                            showDrawer = false
+                        }
+                        showMemorySheet = true
+                    },
+                    onOpenStyle: {
+                        personalitySheetInitialTab = 0
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.90)) {
+                            showDrawer = false
+                        }
+                        showPersonalityArchiveSheet = true
+                    },
+                    onOpenArchive: {
+                        personalitySheetInitialTab = 1
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.90)) {
+                            showDrawer = false
+                        }
+                        showPersonalityArchiveSheet = true
+                    },
+                    onOpenSettings: {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.90)) {
+                            showDrawer = false
+                        }
+                        onOpenSettings()
+                    },
+                    onClose: {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.90)) {
+                            showDrawer = false
+                        }
+                    }
+                )
+                .transition(.move(edge: .leading).combined(with: .opacity))
+                .zIndex(20)
+            }
+        }
+        .onAppear {
+            lastObservedActionCount = totalAppliedActionsCount
+        }
+        .onChange(of: totalAppliedActionsCount) { _, newCount in
+            if newCount > lastObservedActionCount {
+                triggerGoalCelebration()
+            }
+            lastObservedActionCount = newCount
         }
         .onChange(of: selectedPhotoItem) { _, newItem in
             guard let newItem else { return }
@@ -587,20 +175,6 @@ struct AskBevelScreen: View {
                     }
                 }
             }
-        }
-        .sheet(isPresented: $showHistorySheet) {
-            CoachChatHistorySheet(
-                store: store,
-                onSelect: { id in
-                    store.selectCoachThread(id)
-                    showHistorySheet = false
-                },
-                onNewChat: {
-                    store.startNewCleanChat()
-                    showHistorySheet = false
-                },
-                onClose: { showHistorySheet = false }
-            )
         }
         .sheet(isPresented: $showMemorySheet) {
             CoachLongTermMemorySheet(store: store, onClose: { showMemorySheet = false })
@@ -630,6 +204,559 @@ struct AskBevelScreen: View {
             }
         }
     }
+
+    // MARK: - Top Navigation Bar
+
+    private func topNavigationBar(hasKey: Bool) -> some View {
+        ZStack {
+            // Centered Style Pill (`✨ Científico · Breve`)
+            Button {
+                AppHaptics.selection()
+                personalitySheetInitialTab = 0
+                showPersonalityArchiveSheet = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(hasKey ? AiRedesignPalette.activeGreen : AiRedesignPalette.primaryAccent)
+                    Text("\(store.coachPersonalityTone.rawValue) · \(store.coachDetailLevel.rawValue)")
+                        .font(ImprovingFont.caption(13))
+                        .fontWeight(.semibold)
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .padding(.horizontal, 15)
+                .frame(height: 40)
+                .background(
+                    Capsule()
+                        .fill(AiRedesignPalette.card)
+                        .shadow(color: AiRedesignPalette.cardShadow, radius: 8, x: 0, y: 2)
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9)
+                )
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 92)
+            .accessibilityLabel("Estilo del Coach IA")
+
+            // Leading & Trailing Action Buttons
+            HStack(spacing: 8) {
+                AiCircleIconButton(
+                    systemName: "line.3.horizontal",
+                    size: 40,
+                    iconSize: 15.5,
+                    foreground: AiRedesignPalette.textPrimary
+                ) {
+                    isComposerFocused = false
+                    AppHaptics.selection()
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
+                        showDrawer = true
+                    }
+                }
+                .accessibilityLabel("Menú del Coach e historial")
+
+                AiCircleIconButton(
+                    systemName: "chevron.left",
+                    size: 38,
+                    iconSize: 13.5,
+                    foreground: AiRedesignPalette.textSecondary
+                ) {
+                    AppHaptics.selection()
+                    onClose()
+                }
+                .accessibilityLabel("Volver")
+
+                Spacer(minLength: 0)
+
+                if hasUserConversation {
+                    AiCircleIconButton(
+                        systemName: "square.and.pencil",
+                        size: 38,
+                        iconSize: 14,
+                        foreground: AiRedesignPalette.textSecondary
+                    ) {
+                        AppHaptics.selection()
+                        store.startNewCleanChat()
+                    }
+                    .accessibilityLabel("Nueva conversación")
+                }
+
+                AiCircleIconButton(
+                    systemName: "phone",
+                    size: 40,
+                    iconSize: 15.5,
+                    foreground: AiRedesignPalette.activeGreen
+                ) {
+                    launchLiveVoiceCall()
+                }
+                .accessibilityLabel("Iniciar llamada de voz en directo")
+            }
+        }
+    }
+
+    // MARK: - Empty Hero State with Interactive CORE Biometric Mascot
+
+    private func emptyHeroView(userName: String) -> some View {
+        VStack(spacing: 10) {
+            Spacer(minLength: 10)
+
+            CoreMascotView(
+                state: liveCoreState,
+                height: 154,
+                gazeOffset: isComposerFocused ? CGSize(width: 0, height: 5.5) : .zero,
+                interactive: true
+            )
+
+            VStack(spacing: 7) {
+                Text(store.dateLabel)
+                    .font(ImprovingFont.caption(13.5))
+                    .foregroundColor(AiRedesignPalette.textSecondary)
+
+                Text(userName == "tú" ? "Hola, ¿qué necesitas?" : "Hola, \(userName).")
+                    .font(.system(size: 30, weight: .bold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .multilineTextAlignment(.center)
+
+                Text("Pregúntame lo que sea o pídeme crear entrenos con series, registrar comidas o ajustar tu plan diario.")
+                    .font(ImprovingFont.body(14))
+                    .foregroundColor(AiRedesignPalette.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(2)
+                    .padding(.horizontal, 32)
+            }
+
+            Spacer(minLength: 14)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            isComposerFocused = false
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
+    }
+
+    // MARK: - Active Conversation Feed
+
+    private var activeConversationScrollView: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 14) {
+                    ForEach(store.coachMessages) { msg in
+                        coachMessageRow(msg)
+                            .id(msg.id)
+                    }
+
+                    if store.isCoachThinking && (store.coachMessages.last?.text.isEmpty ?? true) {
+                        HStack(alignment: .center, spacing: 10) {
+                            CoreMascotView(
+                                state: .analyzing,
+                                height: 34,
+                                interactive: false
+                            )
+                            .frame(width: 34, height: 38)
+
+                            HStack(spacing: 9) {
+                                ProgressView()
+                                    .scaleEffect(0.82)
+                                    .tint(AiRedesignPalette.primaryAccent)
+                                Text("Analizando tus últimos 30 días y constantes…")
+                                    .font(ImprovingFont.caption(12.5))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 11)
+                            .background(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .fill(AiRedesignPalette.card)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.8)
+                            )
+                            Spacer()
+                        }
+                        .id("thinking_indicator")
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: store.coachMessages.last?.text ?? "") { _, _ in
+                if store.isCoachThinking, let last = store.coachMessages.last {
+                    proxy.scrollTo(last.id, anchor: .bottom)
+                }
+            }
+            .onChange(of: store.coachMessages.count) { _, _ in
+                DispatchQueue.main.async {
+                    if store.isCoachThinking {
+                        withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo("thinking_indicator", anchor: .bottom) }
+                    } else if let last = store.coachMessages.last {
+                        withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(last.id, anchor: .bottom) }
+                    }
+                }
+            }
+            .onChange(of: store.isCoachThinking) { _, thinking in
+                DispatchQueue.main.async {
+                    if thinking {
+                        withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo("thinking_indicator", anchor: .bottom) }
+                    } else if let last = store.coachMessages.last {
+                        withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(last.id, anchor: .bottom) }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Unified Multimodal Composer Card
+
+    private func composerCard(hasKey: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let img = pendingImage {
+                HStack(spacing: 10) {
+                    ZStack(alignment: .topTrailing) {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 60, height: 60)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        Button {
+                            pendingImage = nil
+                            pendingJpegData = nil
+                            selectedPhotoItem = nil
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 18))
+                                .foregroundColor(.white)
+                                .shadow(radius: 3)
+                                .offset(x: 5, y: -5)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Imagen adjunta")
+                            .font(ImprovingFont.cardTitle(12.5))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                        Text("El Coach la analizará junto con tus métricas")
+                            .font(ImprovingFont.caption(11))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                    }
+                    Spacer()
+                }
+            }
+
+            TextField(
+                "",
+                text: $inputText,
+                prompt: Text("Pregunta a Improving lo que sea").foregroundColor(AiRedesignPalette.textSecondary),
+                axis: .vertical
+            )
+            .focused($isComposerFocused)
+            .lineLimit(1...4)
+            .font(ImprovingFont.body(15.5))
+            .foregroundColor(AiRedesignPalette.textPrimary)
+            .tint(AiRedesignPalette.primaryAccent)
+            .onSubmit { sendCurrentInput() }
+            .padding(.horizontal, 2)
+            .padding(.top, 2)
+
+            if let voiceErr = speechRecognizer.errorMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "mic.slash.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(AiRedesignPalette.amberPillFg)
+                    Text(voiceErr)
+                        .font(ImprovingFont.caption(11.5))
+                        .foregroundColor(AiRedesignPalette.amberPillFg)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Ajustes") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                    .font(ImprovingFont.caption(11.5))
+                    .fontWeight(.bold)
+                    .foregroundColor(AiRedesignPalette.primaryAccent)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(AiRedesignPalette.amberPillBg))
+            }
+
+            if store.coachAIEngine == .appleIntelligence && pendingImage != nil {
+                HStack(spacing: 8) {
+                    Image(systemName: "info.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundColor(AiRedesignPalette.amberPillFg)
+                    Text("Apple Intelligence local solo procesa texto. Usa Híbrido para fotos.")
+                        .font(ImprovingFont.caption(11))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("Usar Híbrido") {
+                        AppHaptics.selection()
+                        store.setCoachAIEngine(.hybrid)
+                    }
+                    .font(ImprovingFont.caption(11))
+                    .fontWeight(.bold)
+                    .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(AiRedesignPalette.primaryAccent))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(AiRedesignPalette.amberPillBg))
+            }
+
+            HStack(spacing: 7) {
+                PhotosPicker(selection: $selectedPhotoItem, matching: .images, photoLibrary: .shared()) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "photo.badge.plus")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Foto")
+                            .font(ImprovingFont.caption(12))
+                            .fontWeight(.medium)
+                    }
+                    .foregroundColor(pendingImage != nil ? AiRedesignPalette.activeGreen : AiRedesignPalette.textPrimary)
+                    .padding(.horizontal, 11)
+                    .frame(height: 34)
+                    .background(Capsule().fill(AiRedesignPalette.nestedTile))
+                    .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+                }
+
+                Menu {
+                    ForEach([CoachAIEngine.gemini, .hybrid, .appleIntelligence]) { eng in
+                        Button {
+                            AppHaptics.selection()
+                            store.setCoachAIEngine(eng)
+                        } label: {
+                            if store.coachAIEngine == eng {
+                                Label(eng.fullTitle, systemImage: "checkmark")
+                            } else {
+                                Label(eng.fullTitle, systemImage: eng.icon)
+                            }
+                        }
+                    }
+                    Divider()
+                    Button(role: .destructive) {
+                        AppHaptics.selection()
+                        store.setCoachAIEngine(.disabled)
+                        onClose()
+                    } label: {
+                        Label("Desactivar IA (Modo Sin IA)", systemImage: "eye.slash.fill")
+                    }
+                    Divider()
+                    Button(action: onOpenSettings) {
+                        Label("Configurar API Key y Ajustes", systemImage: "key.fill")
+                    }
+                } label: {
+                    let engineColor: Color = {
+                        switch store.coachAIEngine {
+                        case .gemini: return hasKey ? AiRedesignPalette.activeGreen : AiRedesignPalette.textSecondary
+                        case .hybrid: return AiRedesignPalette.primaryAccent
+                        case .appleIntelligence: return AppleIntelligenceCoachService.isAvailableNow ? AiRedesignPalette.activeGreen : AiRedesignPalette.amberPillFg
+                        case .disabled: return AiRedesignPalette.textMuted
+                        }
+                    }()
+                    let engineLabel: String = {
+                        switch store.coachAIEngine {
+                        case .gemini: return hasKey ? "Gemini" : "API Key"
+                        case .hybrid: return "Híbrido"
+                        case .appleIntelligence: return "Apple Int."
+                        case .disabled: return "Sin IA"
+                        }
+                    }()
+                    HStack(spacing: 5) {
+                        Image(systemName: store.coachAIEngine.icon)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(engineColor)
+                        Text(engineLabel)
+                            .font(ImprovingFont.caption(12))
+                            .fontWeight(.medium)
+                            .foregroundColor(AiRedesignPalette.isDark ? engineColor : AiRedesignPalette.textPrimary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundColor(AiRedesignPalette.textMuted)
+                    }
+                    .padding(.horizontal, 11)
+                    .frame(height: 34)
+                    .background(Capsule().fill(AiRedesignPalette.nestedTile))
+                    .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+                }
+
+                Button {
+                    AppHaptics.selection()
+                    if !speechRecognizer.isRecording {
+                        dictationBasePrefix = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    speechRecognizer.toggleRecording { transcript in
+                        if dictationBasePrefix.isEmpty {
+                            inputText = transcript
+                        } else {
+                            inputText = dictationBasePrefix + " " + transcript
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: speechRecognizer.isRecording ? "waveform.circle.fill" : "mic")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundColor(speechRecognizer.isRecording ? .white : AiRedesignPalette.primaryAccent)
+                        Text(speechRecognizer.isRecording ? "Escuchando…" : "Voz")
+                            .font(ImprovingFont.caption(12))
+                            .fontWeight(.medium)
+                            .foregroundColor(speechRecognizer.isRecording ? .white : AiRedesignPalette.textPrimary)
+                    }
+                    .padding(.horizontal, 11)
+                    .frame(height: 34)
+                    .background(Capsule().fill(speechRecognizer.isRecording ? AiRedesignPalette.coralAccent : AiRedesignPalette.nestedTile))
+                    .overlay(Capsule().strokeBorder(speechRecognizer.isRecording ? Color.clear : AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dictar por voz")
+
+                Spacer(minLength: 2)
+
+                if store.isCoachThinking {
+                    Button {
+                        AppHaptics.lightImpact()
+                        store.cancelCoachReply()
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(.white)
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(AiRedesignPalette.coralAccent))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Detener respuesta")
+                } else {
+                    let canSend = !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pendingJpegData != nil
+                    if canSend {
+                        Button(action: sendCurrentInput) {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 15.5, weight: .bold))
+                                .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
+                                .frame(width: 40, height: 40)
+                                .background(Circle().fill(AiRedesignPalette.primaryAccent))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Enviar mensaje")
+                    } else {
+                        Button(action: launchLiveVoiceCall) {
+                            Image(systemName: "waveform")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
+                                .frame(width: 40, height: 40)
+                                .background(Circle().fill(AiRedesignPalette.primaryAccent))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Iniciar llamada de voz en vivo")
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 15)
+        .padding(.vertical, 14)
+        .background(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(AiRedesignPalette.card)
+                .shadow(color: AiRedesignPalette.cardShadow, radius: 12, x: 0, y: 4)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9)
+        )
+    }
+
+    private func coachErrorBanner(_ errBanner: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 13))
+                .foregroundColor(AiRedesignPalette.amberPillFg)
+            Text(errBanner)
+                .font(ImprovingFont.caption(11.5))
+                .foregroundColor(AiRedesignPalette.textSecondary)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+            if let lastUser = store.coachMessages.last(where: { $0.isUser })?.text {
+                Button("Reintentar") {
+                    store.lastCoachErrorMessage = nil
+                    store.sendCoachPrompt(lastUser)
+                }
+                .font(ImprovingFont.caption(11.5))
+                .fontWeight(.bold)
+                .foregroundColor(AiRedesignPalette.primaryAccent)
+            }
+            Button {
+                store.lastCoachErrorMessage = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(AiRedesignPalette.textMuted)
+                    .frame(width: 28, height: 28)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.amberPillBg))
+    }
+
+    // MARK: - Suggestion Cards (2-Up Compact Rounded Cards)
+
+    private func suggestionCard(index: Int, icon: String, title: String, subtitle: String, action: @escaping () -> Void) -> some View {
+        let badgeStyle: (bg: Color, fg: Color) = {
+            switch index % 4 {
+            case 0: return (AiRedesignPalette.bluePillBg, AiRedesignPalette.bluePillFg)
+            case 1: return (AiRedesignPalette.emeraldPillBg, AiRedesignPalette.emeraldPillFg)
+            case 2: return (AiRedesignPalette.amberPillBg, AiRedesignPalette.amberPillFg)
+            default: return (AiRedesignPalette.coralPillBg, AiRedesignPalette.coralPillFg)
+            }
+        }()
+
+        return Button(action: action) {
+            HStack(alignment: .top, spacing: 11) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(badgeStyle.fg)
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(badgeStyle.bg))
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(2)
+                    Text(subtitle)
+                        .font(ImprovingFont.caption(11.5))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 14)
+            .frame(width: 184, alignment: .topLeading)
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(AiRedesignPalette.card)
+                    .shadow(color: AiRedesignPalette.cardShadow, radius: 10, x: 0, y: 3)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Message Rows & Tool Action Cards
 
     @ViewBuilder
     private func coachMessageRow(_ msg: CoachChatMessage) -> some View {
@@ -661,11 +788,11 @@ struct AskBevelScreen: View {
                                             .font(ImprovingFont.caption(11.5))
                                             .fontWeight(.semibold)
                                     }
-                                    .foregroundColor(BevelColors.skyBlue)
+                                    .foregroundColor(AiRedesignPalette.primaryAccent)
                                     .padding(.horizontal, 11)
                                     .padding(.vertical, 7)
-                                    .background(Capsule().fill(BevelColors.skySoftBg))
-                                    .overlay(Capsule().strokeBorder(BevelColors.skyBlue.opacity(0.28), lineWidth: 0.7))
+                                    .background(Capsule().fill(AiRedesignPalette.bluePillBg))
+                                    .overlay(Capsule().strokeBorder(AiRedesignPalette.primaryAccent.opacity(0.24), lineWidth: 0.7))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -682,24 +809,24 @@ struct AskBevelScreen: View {
         return HStack(spacing: 7) {
             Image(systemName: ev.isUndone ? "brain" : "brain.head.profile")
                 .font(.system(size: 11, weight: .bold))
-                .foregroundColor(ev.isUndone ? BevelColors.textMuted : catColor)
+                .foregroundColor(ev.isUndone ? AiRedesignPalette.textMuted : catColor)
 
             VStack(alignment: .leading, spacing: 1.5) {
                 HStack(spacing: 4) {
                     Text(memoryEventVerb(ev))
                         .font(ImprovingFont.caption(10.5))
                         .fontWeight(.bold)
-                        .foregroundColor(ev.isUndone ? BevelColors.textMuted : catColor)
+                        .foregroundColor(ev.isUndone ? AiRedesignPalette.textMuted : catColor)
                     if let ttl = ev.ttlDays, ttl > 0, !ev.isUndone {
                         Text("· \(ttl)d")
                             .font(ImprovingFont.caption(10))
                             .fontWeight(.semibold)
-                            .foregroundColor(BevelColors.amberStart)
+                            .foregroundColor(AiRedesignPalette.amberPillFg)
                     }
                 }
                 Text(ev.summaryText)
                     .font(ImprovingFont.caption(11.5))
-                    .foregroundColor(ev.isUndone ? BevelColors.textMuted : BevelColors.textSecondary)
+                    .foregroundColor(ev.isUndone ? AiRedesignPalette.textMuted : AiRedesignPalette.textSecondary)
                     .strikethrough(ev.isUndone)
                     .lineLimit(2)
             }
@@ -712,7 +839,7 @@ struct AskBevelScreen: View {
             if ev.isUndone {
                 Text("Olvidado")
                     .font(ImprovingFont.caption(10))
-                    .foregroundColor(BevelColors.textMuted)
+                    .foregroundColor(AiRedesignPalette.textMuted)
             } else if ev.kind == .proposed && !ev.isAccepted {
                 Button {
                     AppHaptics.selection()
@@ -730,10 +857,10 @@ struct AskBevelScreen: View {
                     Text(acceptLabel)
                         .font(ImprovingFont.caption(10.5))
                         .fontWeight(.bold)
-                        .foregroundColor(.white)
+                        .foregroundColor(AiRedesignPalette.activeGreenOnSolid)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(Capsule().fill(BevelColors.greenPrimary))
+                        .background(Capsule().fill(AiRedesignPalette.activeGreen))
                 }
                 .buttonStyle(.plain)
 
@@ -744,7 +871,7 @@ struct AskBevelScreen: View {
                 } label: {
                     Text("Ignorar")
                         .font(ImprovingFont.caption(10.5))
-                        .foregroundColor(BevelColors.textMuted)
+                        .foregroundColor(AiRedesignPalette.textMuted)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 4)
                 }
@@ -759,24 +886,24 @@ struct AskBevelScreen: View {
                     Text(ev.kind == .resolved ? "Restaurar" : "Olvidar")
                         .font(ImprovingFont.caption(10.5))
                         .fontWeight(.semibold)
-                        .foregroundColor(BevelColors.textSecondary)
+                        .foregroundColor(AiRedesignPalette.textSecondary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(Capsule().fill(BevelColors.cardSubtle))
-                        .overlay(Capsule().strokeBorder(BevelColors.cardBorder, lineWidth: 0.6))
+                        .background(Capsule().fill(AiRedesignPalette.nestedTile))
+                        .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(BevelColors.cardSubtle.opacity(0.85))
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(AiRedesignPalette.card)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder((ev.isUndone ? BevelColors.cardBorder : catColor.opacity(0.28)), lineWidth: 0.7)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder((ev.isUndone ? AiRedesignPalette.cardBorder : catColor.opacity(0.28)), lineWidth: 0.8)
         )
     }
 
@@ -802,23 +929,23 @@ struct AskBevelScreen: View {
                 if let photoName = msg.attachedPhotoFilename, !photoName.isEmpty {
                     AsyncCachedMealPhotoView(filename: photoName, maxPixelSize: 510) {
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(BevelColors.cardSubtle)
+                            .fill(AiRedesignPalette.nestedTile)
                     }
                     .frame(width: 170, height: 120)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8)
+                            .strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9)
                     )
                 }
                 Text(msg.text)
                     .font(ImprovingFont.body(14.5))
-                    .foregroundColor(.white)
+                    .foregroundColor(AiRedesignPalette.isDark ? Color.white : Color.white)
                     .padding(.horizontal, 15)
                     .padding(.vertical, 11)
                     .background(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .fill(BevelColors.indigoEnd)
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(AiRedesignPalette.isDark ? Color(hex: 0x264166) : AiRedesignPalette.primaryAccent)
                     )
                     .contextMenu {
                         Button {
@@ -841,19 +968,19 @@ struct AskBevelScreen: View {
 
     private func assistantMessageBubble(_ msg: CoachChatMessage) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            BevelMascotOrb(size: 28)
+            CoreMascotMiniBadge(size: 28, state: liveCoreState)
                 .padding(.top, 4)
 
             VStack(alignment: .leading, spacing: 9) {
                 if let title = msg.verdictTitle, !title.isEmpty {
                     Text(title)
                         .font(ImprovingFont.microLabel(11))
-                        .foregroundColor(BevelColors.greenPrimary)
+                        .foregroundColor(AiRedesignPalette.activeGreen)
                 }
 
                 Text(msg.text)
                     .font(ImprovingFont.body(14.5))
-                    .foregroundColor(BevelColors.textPrimary)
+                    .foregroundColor(AiRedesignPalette.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
 
                 if !msg.appliedActions.isEmpty {
@@ -870,12 +997,12 @@ struct AskBevelScreen: View {
                         ForEach(msg.bullets, id: \.self) { b in
                             HStack(alignment: .top, spacing: 7) {
                                 Circle()
-                                    .fill(BevelColors.periwinkleStart)
+                                    .fill(AiRedesignPalette.primaryAccent)
                                     .frame(width: 5, height: 5)
                                     .padding(.top, 7)
                                 Text(b)
                                     .font(ImprovingFont.caption(13))
-                                    .foregroundColor(BevelColors.textSecondary)
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
@@ -888,12 +1015,13 @@ struct AskBevelScreen: View {
             .padding(.horizontal, 15)
             .padding(.vertical, 13)
             .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(BevelColors.card)
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(AiRedesignPalette.card)
+                    .shadow(color: AiRedesignPalette.cardShadow, radius: 8, x: 0, y: 2)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(BevelColors.cardBorder, lineWidth: 0.8)
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9)
             )
             .contextMenu {
                 Button {
@@ -917,12 +1045,12 @@ struct AskBevelScreen: View {
                     Label("Quitar mensaje", systemImage: "trash")
                 }
             }
-            Spacer(minLength: 16)
+            Spacer(minLength: 14)
         }
     }
 
     private func appliedActionRow(_ act: CoachAppliedAction, messageId: String) -> some View {
-        let tint: Color = act.isUndone ? BevelColors.textMuted : Color(hex: act.badgeColorHex)
+        let tint: Color = act.isUndone ? AiRedesignPalette.textMuted : Color(hex: act.badgeColorHex)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Image(systemName: act.isUndone ? "arrow.uturn.backward.circle" : act.icon)
@@ -935,10 +1063,10 @@ struct AskBevelScreen: View {
                     Text(act.isUndone ? "\(act.title) · Deshecho" : act.title)
                         .font(ImprovingFont.caption(12))
                         .fontWeight(.bold)
-                        .foregroundColor(act.isUndone ? BevelColors.textMuted : BevelColors.textPrimary)
+                        .foregroundColor(act.isUndone ? AiRedesignPalette.textMuted : AiRedesignPalette.textPrimary)
                     Text(act.detail)
                         .font(ImprovingFont.caption(11.5))
-                        .foregroundColor(BevelColors.textSecondary)
+                        .foregroundColor(AiRedesignPalette.textSecondary)
                         .lineLimit(2)
                 }
                 Spacer(minLength: 4)
@@ -948,10 +1076,10 @@ struct AskBevelScreen: View {
                         Text("Deshecho")
                             .font(ImprovingFont.caption(10.5))
                             .fontWeight(.semibold)
-                            .foregroundColor(BevelColors.textMuted)
+                            .foregroundColor(AiRedesignPalette.textMuted)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
-                            .background(Capsule().fill(Color.white.opacity(0.05)))
+                            .background(Capsule().fill(AiRedesignPalette.neutralPillBg))
                     } else {
                         Button {
                             withAnimation(.easeInOut(duration: 0.2)) {
@@ -965,12 +1093,13 @@ struct AskBevelScreen: View {
                                     .font(ImprovingFont.caption(11))
                                     .fontWeight(.bold)
                             }
-                            .foregroundColor(BevelColors.textPrimary)
+                            .foregroundColor(AiRedesignPalette.textPrimary)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 5)
-                            .background(Capsule().fill(Color.white.opacity(0.10)))
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7))
+                            .background(Capsule().fill(AiRedesignPalette.card))
+                            .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.8))
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -987,10 +1116,10 @@ struct AskBevelScreen: View {
                             .font(ImprovingFont.caption(12))
                             .fontWeight(.bold)
                     }
-                    .foregroundColor(.white)
+                    .foregroundColor(AiRedesignPalette.activeGreenOnSolid)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
-                    .background(Capsule().fill(BevelColors.emeraldEnd))
+                    .background(Capsule().fill(AiRedesignPalette.activeGreen))
                 }
                 .buttonStyle(.plain)
             }
@@ -1007,10 +1136,10 @@ struct AskBevelScreen: View {
                             .font(ImprovingFont.caption(12))
                             .fontWeight(.bold)
                     }
-                    .foregroundColor(.white)
+                    .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
-                    .background(Capsule().fill(BevelColors.indigoEnd))
+                    .background(Capsule().fill(AiRedesignPalette.primaryAccent))
                 }
                 .buttonStyle(.plain)
             }
@@ -1024,17 +1153,17 @@ struct AskBevelScreen: View {
                                 Text(opt.title)
                                     .font(ImprovingFont.caption(12.5))
                                     .fontWeight(.bold)
-                                    .foregroundColor(BevelColors.textPrimary)
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
                                 if !opt.description.isEmpty {
                                     Text(opt.description)
                                         .font(ImprovingFont.caption(11))
-                                        .foregroundColor(BevelColors.textSecondary)
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
                                         .lineLimit(2)
                                 }
                                 Text("\(opt.kcal) kcal · \(opt.proteinG)g P · \(opt.carbsG)g C · \(opt.fatG)g G")
                                     .font(ImprovingFont.caption(11))
                                     .monospacedDigit()
-                                    .foregroundColor(BevelColors.skyBlue)
+                                    .foregroundColor(AiRedesignPalette.primaryAccent)
                             }
                             Spacer(minLength: 4)
                             Button {
@@ -1043,66 +1172,66 @@ struct AskBevelScreen: View {
                                 Text(opt.isLogged ? "✓ Deshacer" : "+ Registrar")
                                     .font(ImprovingFont.caption(11))
                                     .fontWeight(.bold)
-                                    .foregroundColor(opt.isLogged ? BevelColors.greenPrimary : .white)
+                                    .foregroundColor(opt.isLogged ? AiRedesignPalette.emeraldPillFg : AiRedesignPalette.primaryAccentOnSolid)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
-                                    .background(Capsule().fill(opt.isLogged ? BevelColors.greenSoftBg : BevelColors.indigoEnd))
+                                    .background(Capsule().fill(opt.isLogged ? AiRedesignPalette.emeraldPillBg : AiRedesignPalette.primaryAccent))
                             }
                             .buttonStyle(.plain)
                         }
                         .padding(9)
-                        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(BevelColors.card))
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(AiRedesignPalette.card))
                     }
                 }
             }
 
             if let sim = act.simulationResult {
                 HStack(spacing: 6) {
-                    Text(String(format: "VFC %+.1f ms", locale: Locale(identifier: "es_ES"), sim.hrvDeltaMs))
+                    Text(String(format: "VFC %+.1f ms", locale: AppFormatters.esLocale, sim.hrvDeltaMs))
                         .font(ImprovingFont.caption(10.5))
                         .fontWeight(.bold)
-                        .foregroundColor(sim.hrvDeltaMs >= 0 ? BevelColors.greenPrimary : BevelColors.coralHigh)
+                        .foregroundColor(sim.hrvDeltaMs >= 0 ? AiRedesignPalette.activeGreen : AiRedesignPalette.coralAccent)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(Capsule().fill(BevelColors.card))
+                        .background(Capsule().fill(AiRedesignPalette.card))
                     Text(String(format: "Profundo %+d min", sim.deepSleepDeltaMin))
                         .font(ImprovingFont.caption(10.5))
                         .fontWeight(.bold)
-                        .foregroundColor(sim.deepSleepDeltaMin >= 0 ? BevelColors.greenPrimary : BevelColors.coralHigh)
+                        .foregroundColor(sim.deepSleepDeltaMin >= 0 ? AiRedesignPalette.activeGreen : AiRedesignPalette.coralAccent)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(Capsule().fill(BevelColors.card))
-                    Text(String(format: "FCR %+.1f ppm", locale: Locale(identifier: "es_ES"), sim.rhrDeltaBpm))
+                        .background(Capsule().fill(AiRedesignPalette.card))
+                    Text(String(format: "FCR %+.1f ppm", locale: AppFormatters.esLocale, sim.rhrDeltaBpm))
                         .font(ImprovingFont.caption(10.5))
                         .fontWeight(.bold)
-                        .foregroundColor(sim.rhrDeltaBpm <= 0 ? BevelColors.greenPrimary : BevelColors.coralHigh)
+                        .foregroundColor(sim.rhrDeltaBpm <= 0 ? AiRedesignPalette.activeGreen : AiRedesignPalette.coralAccent)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(Capsule().fill(BevelColors.card))
+                        .background(Capsule().fill(AiRedesignPalette.card))
                 }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.cardSubtle))
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
         .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(tint.opacity(act.isUndone ? 0.14 : 0.32), lineWidth: 0.8)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(tint.opacity(act.isUndone ? 0.14 : 0.30), lineWidth: 0.8)
         )
     }
 
     private func assistantMessageFooter(_ msg: CoachChatMessage) -> some View {
         let isCopied = copiedMessageId == msg.id
         let isSpeaking = voiceSynth.speakingMessageId == msg.id
-        return HStack(spacing: 8) {
+        return HStack(spacing: 7) {
             if let model = msg.modelUsed, !model.isEmpty {
                 Text("\(msg.timestampLabel) · \(model)")
                     .font(ImprovingFont.caption(10.5))
-                    .foregroundColor(BevelColors.textMuted)
+                    .foregroundColor(AiRedesignPalette.textMuted)
             } else {
                 Text(msg.timestampLabel)
                     .font(ImprovingFont.caption(10.5))
-                    .foregroundColor(BevelColors.textMuted)
+                    .foregroundColor(AiRedesignPalette.textMuted)
             }
             Spacer()
             Button {
@@ -1116,19 +1245,20 @@ struct AskBevelScreen: View {
                         .font(ImprovingFont.caption(10.5))
                         .fontWeight(.semibold)
                 }
-                .foregroundColor(isSpeaking ? BevelColors.coralHigh : BevelColors.skyBlue)
+                .foregroundColor(isSpeaking ? AiRedesignPalette.coralAccent : AiRedesignPalette.primaryAccent)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
-                .background(Capsule().fill(Color.white.opacity(0.06)))
+                .background(Capsule().fill(AiRedesignPalette.nestedTile))
             }
             .buttonStyle(.plain)
+
             Button {
                 var full = msg.text
                 if !msg.bullets.isEmpty {
                     full += "\n" + msg.bullets.map { "• \($0)" }.joined(separator: "\n")
                 }
                 UIPasteboard.general.string = full
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                AppHaptics.lightImpact()
                 withAnimation(.easeInOut(duration: 0.2)) {
                     copiedMessageId = msg.id
                 }
@@ -1147,11 +1277,13 @@ struct AskBevelScreen: View {
                         .font(ImprovingFont.caption(10.5))
                         .fontWeight(.semibold)
                 }
-                .foregroundColor(isCopied ? BevelColors.greenPrimary : BevelColors.textMuted)
+                .foregroundColor(isCopied ? AiRedesignPalette.activeGreen : AiRedesignPalette.textMuted)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
-                .background(Capsule().fill(Color.white.opacity(0.06)))
+                .background(Capsule().fill(AiRedesignPalette.nestedTile))
             }
+            .buttonStyle(.plain)
+
             Button {
                 if voiceSynth.speakingMessageId == msg.id {
                     voiceSynth.stop()
@@ -1163,10 +1295,10 @@ struct AskBevelScreen: View {
             } label: {
                 Image(systemName: "trash")
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundColor(BevelColors.textMuted)
+                    .foregroundColor(AiRedesignPalette.textMuted)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 5)
-                    .background(Capsule().fill(Color.white.opacity(0.06)))
+                    .background(Capsule().fill(AiRedesignPalette.nestedTile))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Quitar mensaje")
@@ -1174,7 +1306,17 @@ struct AskBevelScreen: View {
         .padding(.top, 2)
     }
 
+    // MARK: - Actions
+
+    private func triggerGoalCelebration() {
+        justCompletedGoal = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) {
+            justCompletedGoal = false
+        }
+    }
+
     private func launchLiveVoiceCall() {
+        isComposerFocused = false
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         if speechRecognizer.isRecording {
             speechRecognizer.stopRecording()
@@ -1200,109 +1342,317 @@ struct AskBevelScreen: View {
         selectedPhotoItem = nil
         store.sendCoachPrompt(q, jpegImageData: jpg, attachedPhotoFilename: savedName)
     }
-
-    private func suggestionCard(icon: String, title: String, subtitle: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .font(.system(size: 18))
-                    .foregroundColor(BevelColors.skyBlue)
-                    .frame(width: 38, height: 38)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(ImprovingFont.cardTitle(13.5)).foregroundColor(BevelColors.textPrimary)
-                    Text(subtitle).font(ImprovingFont.caption(12)).foregroundColor(BevelColors.textSecondary)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            .background(RoundedRectangle(cornerRadius: 18).fill(BevelColors.glassChromeFill))
-            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
-        }
-    }
 }
 
-private struct CoachChatHistorySheet: View {
+// MARK: - Redesigned Slide-Over Coach Drawer (Matches Light & Dark Mockups 1:1)
+
+private struct CoachNavigationDrawerView: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
-    let onSelect: (String) -> Void
+    let onSelectThread: (String) -> Void
     let onNewChat: () -> Void
+    let onOpenConsciousness: () -> Void
+    let onOpenStyle: () -> Void
+    let onOpenArchive: () -> Void
+    let onOpenSettings: () -> Void
     let onClose: () -> Void
+
+    @State private var searchQuery: String = ""
     @State private var pendingDeleteThread: CoachChatThread? = nil
 
+    private var filteredThreads: [CoachChatThread] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return store.coachThreads }
+        let needle = q.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale)
+        return store.coachThreads.filter { thread in
+            let titleMatch = thread.title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale).contains(needle)
+            if titleMatch { return true }
+            return thread.messages.contains {
+                $0.text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: AppFormatters.esLocale).contains(needle)
+            }
+        }
+    }
+
+    private func formattedThreadDate(_ iso: String) -> String {
+        if let dt = AppFormatters.parseIsoDay(iso) {
+            return AppFormatters.spanishShortDayMonth(from: dt)
+        }
+        return iso
+    }
+
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    Button(action: onNewChat) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "plus.bubble.fill")
-                            Text("Nueva conversación")
-                                .font(ImprovingFont.cardTitle(14.5))
+        let _ = colorScheme
+        let userName = store.userProfile.displayFirstName.isEmpty ? "Perfil" : store.userProfile.displayFirstName
+        let initialLetter = String(userName.prefix(1)).uppercased()
+        let hasKey = !store.geminiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        let engineStatusText: String = {
+            switch store.coachAIEngine {
+            case .gemini: return hasKey ? "Gemini activo" : "Configurar IA"
+            case .hybrid: return "Híbrido activo"
+            case .appleIntelligence: return AppleIntelligenceCoachService.isAvailableNow ? "Apple Int. activo" : "Apple Int."
+            case .disabled: return "IA desactivada"
+            }
+        }()
+
+        ZStack {
+            AiRedesignPalette.canvas
+                .ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                // Top Search Capsule + Close Circle
+                HStack(spacing: 10) {
+                    HStack(spacing: 9) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                        TextField(
+                            "",
+                            text: $searchQuery,
+                            prompt: Text("Buscar en conversaciones...").foregroundColor(AiRedesignPalette.textSecondary)
+                        )
+                        .font(ImprovingFont.body(14.5))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .tint(AiRedesignPalette.primaryAccent)
+                        if !searchQuery.isEmpty {
+                            Button { searchQuery = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 14))
+                                    .foregroundColor(AiRedesignPalette.textMuted)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .foregroundColor(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background(Capsule().fill(BevelColors.indigoEnd))
                     }
+                    .padding(.horizontal, 14)
+                    .frame(height: 44)
+                    .background(
+                        Capsule()
+                            .fill(AiRedesignPalette.card)
+                            .shadow(color: AiRedesignPalette.cardShadow, radius: 6, x: 0, y: 2)
+                    )
+                    .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
 
-                    if store.coachThreads.isEmpty {
-                        BevelCard(cornerRadius: 18) {
-                            Text("Tus conversaciones con el Coach IA se guardarán automáticamente aquí para que puedas retomarlas cuando quieras.")
-                                .font(ImprovingFont.body(13.5))
-                                .foregroundColor(BevelColors.textSecondary)
-                                .padding(16)
+                    AiCircleIconButton(
+                        systemName: "xmark",
+                        size: 44,
+                        iconSize: 15,
+                        foreground: AiRedesignPalette.textPrimary,
+                        action: onClose
+                    )
+                    .accessibilityLabel("Cerrar menú")
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 14)
+
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        // Full-Width New Conversation Pill
+                        Button(action: onNewChat) {
+                            HStack(spacing: 11) {
+                                Image(systemName: "square.and.pencil")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundColor(AiRedesignPalette.primaryAccent)
+                                Text("Nueva conversación")
+                                    .font(.system(size: 15.5, weight: .semibold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.primaryAccent)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(AiRedesignPalette.textMuted)
+                            }
+                            .padding(.horizontal, 16)
+                            .frame(height: 52)
+                            .background(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .fill(AiRedesignPalette.card)
+                                    .shadow(color: AiRedesignPalette.cardShadow, radius: 8, x: 0, y: 2)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9)
+                            )
                         }
-                    } else {
-                        ForEach(store.coachThreads) { thread in
-                            let isActive = store.activeCoachThreadId == thread.id
-                            BevelCard(cornerRadius: 18) {
-                                HStack(spacing: 12) {
-                                    Button { onSelect(thread.id) } label: {
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            HStack(spacing: 6) {
-                                                if isActive {
-                                                    Circle().fill(BevelColors.greenPrimary).frame(width: 7, height: 7)
-                                                }
-                                                Text(thread.title)
-                                                    .font(ImprovingFont.cardTitle(14.5))
-                                                    .foregroundColor(BevelColors.textPrimary)
-                                                    .lineLimit(1)
-                                            }
-                                            Text("\(thread.dateIso) · \(thread.updatedAtLabel) · \(thread.messages.count) mensajes")
-                                                .font(ImprovingFont.caption(12))
-                                                .foregroundColor(BevelColors.textSecondary)
-                                        }
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                    }
-                                    .buttonStyle(.plain)
+                        .buttonStyle(.plain)
 
-                                    Button {
-                                        pendingDeleteThread = thread
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .font(.system(size: 13.5))
-                                            .foregroundColor(BevelColors.textMuted)
-                                            .frame(width: 44, height: 44)
-                                    }
-                                    .accessibilityLabel("Eliminar conversación")
+                        // Coach IA Hub Card (Conciencia, Estilo, Archivo)
+                        VStack(alignment: .leading, spacing: 9) {
+                            Text("Coach IA")
+                                .font(ImprovingFont.caption(12.5))
+                                .fontWeight(.semibold)
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                                .padding(.leading, 4)
+
+                            AiSurfaceCard(cornerRadius: 22) {
+                                VStack(spacing: 0) {
+                                    drawerFeatureRow(
+                                        icon: "brain.head.profile",
+                                        iconBg: AiRedesignPalette.bluePillBg,
+                                        iconFg: AiRedesignPalette.bluePillFg,
+                                        title: "Conciencia del Coach",
+                                        subtitle: "\(store.coachAutoMemoryMode.displayName) · Recuerdos activos",
+                                        trailingPill: "\(store.activeCoachMemoryCount)/\(CoachConsciousnessEngine.maxActiveMemories)",
+                                        showChevron: false,
+                                        action: onOpenConsciousness
+                                    )
+
+                                    Divider().overlay(AiRedesignPalette.divider).padding(.leading, 66)
+
+                                    drawerFeatureRow(
+                                        icon: "slider.horizontal.3",
+                                        iconBg: AiRedesignPalette.emeraldPillBg,
+                                        iconFg: AiRedesignPalette.emeraldPillFg,
+                                        title: "Estilo del Coach",
+                                        subtitle: "\(store.coachPersonalityTone.rawValue) · Nivel \(store.coachDetailLevel.rawValue.lowercased())",
+                                        trailingPill: nil,
+                                        showChevron: true,
+                                        action: onOpenStyle
+                                    )
+
+                                    Divider().overlay(AiRedesignPalette.divider).padding(.leading, 66)
+
+                                    drawerFeatureRow(
+                                        icon: "archivebox",
+                                        iconBg: AiRedesignPalette.neutralPillBg,
+                                        iconFg: AiRedesignPalette.textSecondary,
+                                        title: "Archivo de Insights",
+                                        subtitle: "Valoraciones y resúmenes",
+                                        trailingPill: "\(store.archivedAiInsights.count)",
+                                        showChevron: false,
+                                        action: onOpenArchive
+                                    )
                                 }
-                                .padding(14)
+                            }
+                        }
+
+                        // Recent Conversations Card
+                        VStack(alignment: .leading, spacing: 9) {
+                            HStack {
+                                Text("Recientes")
+                                    .font(ImprovingFont.caption(12.5))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                Spacer()
+                                Text("\(filteredThreads.count) \(filteredThreads.count == 1 ? "chat" : "chats")")
+                                    .font(ImprovingFont.caption(12))
+                                    .monospacedDigit()
+                                    .foregroundColor(AiRedesignPalette.textMuted)
+                            }
+                            .padding(.horizontal, 4)
+
+                            AiSurfaceCard(cornerRadius: 22) {
+                                if filteredThreads.isEmpty {
+                                    Text(store.coachThreads.isEmpty
+                                         ? "Tus conversaciones con el Coach IA se guardarán automáticamente aquí para retomarlas cuando quieras."
+                                         : "No se encontraron chats para «\(searchQuery)».")
+                                        .font(ImprovingFont.caption(13))
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
+                                        .padding(16)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                } else {
+                                    VStack(spacing: 2) {
+                                        ForEach(filteredThreads) { thread in
+                                            let isActive = store.activeCoachThreadId == thread.id
+                                            let msgCount = thread.messages.count
+                                            HStack(spacing: 10) {
+                                                Button {
+                                                    AppHaptics.selection()
+                                                    onSelectThread(thread.id)
+                                                } label: {
+                                                    VStack(alignment: .leading, spacing: 3) {
+                                                        Text(thread.title)
+                                                            .font(.system(size: 14.5, weight: isActive ? .semibold : .medium, design: .rounded))
+                                                            .foregroundColor(AiRedesignPalette.textPrimary)
+                                                            .lineLimit(1)
+                                                        Text("\(formattedThreadDate(thread.dateIso)) · \(msgCount) \(msgCount == 1 ? "mensaje" : "mensajes")")
+                                                            .font(ImprovingFont.caption(11.5))
+                                                            .foregroundColor(AiRedesignPalette.textSecondary)
+                                                    }
+                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                                    .contentShape(Rectangle())
+                                                }
+                                                .buttonStyle(.plain)
+
+                                                Button {
+                                                    AppHaptics.selection()
+                                                    pendingDeleteThread = thread
+                                                } label: {
+                                                    Image(systemName: "trash")
+                                                        .font(.system(size: 13.5))
+                                                        .foregroundColor(AiRedesignPalette.textMuted)
+                                                        .frame(width: 34, height: 34)
+                                                }
+                                                .buttonStyle(.plain)
+                                                .accessibilityLabel("Eliminar conversación")
+                                            }
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 11)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                                    .fill(isActive ? AiRedesignPalette.nestedTile : Color.clear)
+                                            )
+                                        }
+                                    }
+                                    .padding(8)
+                                }
                             }
                         }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 18)
                 }
-                .padding(16)
-            }
-            .background(BevelColors.canvas)
-            .navigationTitle("Historial Coach IA")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Cerrar", action: onClose)
+
+                // Pinned Bottom User Profile & Active Engine Bar
+                Button(action: onOpenSettings) {
+                    HStack(spacing: 12) {
+                        Text(initialLetter)
+                            .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(AiRedesignPalette.primaryAccent))
+
+                        Text(userName)
+                            .font(.system(size: 15, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .lineLimit(1)
+
+                        Spacer()
+
+                        HStack(spacing: 5) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text(engineStatusText)
+                                .font(ImprovingFont.caption(12.5))
+                                .fontWeight(.semibold)
+                        }
+                        .foregroundColor(hasKey || store.coachAIEngine == .appleIntelligence ? AiRedesignPalette.activeGreen : AiRedesignPalette.textSecondary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(AiRedesignPalette.card)
+                            .shadow(color: AiRedesignPalette.cardShadow, radius: 10, x: 0, y: 3)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9)
+                    )
                 }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 12)
             }
         }
-        .presentationDetents([.medium, .large])
+        .gesture(
+            DragGesture(minimumDistance: 36, coordinateSpace: .local)
+                .onEnded { value in
+                    if value.translation.width < -70 && abs(value.translation.height) < 60 {
+                        onClose()
+                    }
+                }
+        )
         .confirmationDialog(
             "¿Eliminar esta conversación?",
             isPresented: Binding(
@@ -1322,11 +1672,67 @@ private struct CoachChatHistorySheet: View {
             Text("Se eliminará permanentemente «\(pendingDeleteThread?.title ?? "")».")
         }
     }
+
+    private func drawerFeatureRow(
+        icon: String,
+        iconBg: Color,
+        iconFg: Color,
+        title: String,
+        subtitle: String,
+        trailingPill: String?,
+        showChevron: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            AppHaptics.selection()
+            action()
+        } label: {
+            HStack(spacing: 13) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(iconFg)
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(iconBg))
+
+                VStack(alignment: .leading, spacing: 2.5) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                    Text(subtitle)
+                        .font(ImprovingFont.caption(12))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                }
+
+                Spacer(minLength: 6)
+
+                if let pill = trailingPill {
+                    Text(pill)
+                        .font(ImprovingFont.caption(12))
+                        .fontWeight(.semibold)
+                        .monospacedDigit()
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(AiRedesignPalette.nestedTile))
+                        .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+                } else if showChevron {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(AiRedesignPalette.textMuted)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
 }
 
-// MARK: - Long-Term Coach Memory Sheet & Native iOS Speech Dictation Controller (Apartado 1.4)
+// MARK: - Redesigned Long-Term Coach Consciousness Sheet (Matches Light & Dark Mockups 1:1)
 
 struct CoachLongTermMemorySheet: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let onClose: () -> Void
 
@@ -1360,437 +1766,524 @@ struct CoachLongTermMemorySheet: View {
         }
     }
 
+    private func categorySoftColors(_ cat: CoachMemoryCategory) -> (bg: Color, fg: Color) {
+        switch cat {
+        case .healthInjury: return (AiRedesignPalette.coralPillBg, AiRedesignPalette.coralPillFg)
+        case .goals: return (AiRedesignPalette.emeraldPillBg, AiRedesignPalette.emeraldPillFg)
+        case .nutrition: return (AiRedesignPalette.amberPillBg, AiRedesignPalette.amberPillFg)
+        case .training: return (AiRedesignPalette.bluePillBg, AiRedesignPalette.bluePillFg)
+        case .lifestyle: return (AiRedesignPalette.bluePillBg, AiRedesignPalette.bluePillFg)
+        case .temporaryContext: return (AiRedesignPalette.amberPillBg, AiRedesignPalette.amberPillFg)
+        case .coachPreferences: return (AiRedesignPalette.bluePillBg, AiRedesignPalette.bluePillFg)
+        }
+    }
+
     var body: some View {
+        let _ = colorScheme
         let activeAll = store.activeCoachMemories
         let archivedAll = store.archivedCoachMemories
         let recentEpisodes = CoachConsciousnessEngine.recentValidEpisodes(store.coachEpisodes, maxCount: 6)
 
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    // 1. Automatic Consciousness Mode Selector
-                    BevelCard(cornerRadius: 18) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "brain.head.profile")
-                                    .foregroundColor(BevelColors.skyBlue)
-                                Text("CONCIENCIA AUTOMÁTICA DEL COACH")
-                                    .font(ImprovingFont.microLabel(10))
-                                    .foregroundColor(BevelColors.textMuted)
-                                Spacer()
-                                Text("\(activeAll.count)/\(CoachConsciousnessEngine.maxActiveMemories)")
-                                    .font(ImprovingFont.caption(11))
-                                    .monospacedDigit()
-                                    .foregroundColor(BevelColors.textMuted)
-                            }
+        ZStack {
+            AiRedesignPalette.canvas.ignoresSafeArea()
 
-                            Picker("Modo de memoria", selection: Binding(
-                                get: { store.coachAutoMemoryMode },
-                                set: { store.setCoachAutoMemoryMode($0) }
-                            )) {
-                                ForEach(CoachAutoMemoryMode.allCases) { mode in
-                                    Text(mode.displayName).tag(mode)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-
-                            Text(store.coachAutoMemoryMode.subtitle)
-                                .font(ImprovingFont.caption(12))
-                                .foregroundColor(BevelColors.textSecondary)
-                        }
-                        .padding(14)
+            VStack(spacing: 0) {
+                // Custom Header (`<` | Conciencia del Coach | `Cerrar`)
+                HStack {
+                    AiCircleIconButton(
+                        systemName: "chevron.left",
+                        size: 40,
+                        iconSize: 14,
+                        foreground: AiRedesignPalette.textPrimary,
+                        action: onClose
+                    )
+                    Spacer()
+                    Text("Conciencia del Coach")
+                        .font(.system(size: 17, weight: .semibold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                    Spacer()
+                    Button(action: onClose) {
+                        Text("Cerrar")
+                            .font(ImprovingFont.caption(13.5))
+                            .fontWeight(.semibold)
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .padding(.horizontal, 16)
+                            .frame(height: 36)
+                            .background(Capsule().fill(AiRedesignPalette.card))
+                            .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
                     }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 12)
 
-                    // 2. Manual Add Card with Category & Optional Expiration
-                    BevelCard(cornerRadius: 18) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("AÑADIR RECUERDO MANUALMENTE")
-                                .font(ImprovingFont.microLabel(10))
-                                .foregroundColor(BevelColors.textMuted)
-
-                            HStack(spacing: 8) {
-                                TextField("Ej. Preparo media maratón en noviembre…", text: $draftNote)
-                                    .font(ImprovingFont.body(13.5))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .padding(10)
-                                    .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
-                                Button {
-                                    let cat: CoachMemoryCategory = draftIsTemporal ? .temporaryContext : draftCategory
-                                    _ = store.addStructuredCoachMemory(
-                                        content: draftNote,
-                                        category: cat,
-                                        importance: (cat == .healthInjury || cat == .goals) ? .high : .normal,
-                                        origin: .userManual,
-                                        ttlDays: draftIsTemporal ? draftTtlDays : nil
-                                    )
-                                    draftNote = ""
-                                    AppHaptics.selection()
-                                } label: {
-                                    Text("Añadir")
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        // 1. Automatic Consciousness Mode Selector Card
+                        AiSurfaceCard(cornerRadius: 22) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "brain.head.profile")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundColor(AiRedesignPalette.primaryAccent)
+                                    Text("Conciencia automática")
+                                        .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                                        .foregroundColor(AiRedesignPalette.textPrimary)
+                                    Spacer()
+                                    Text("\(activeAll.count)/\(CoachConsciousnessEngine.maxActiveMemories)")
                                         .font(ImprovingFont.caption(12.5))
-                                        .fontWeight(.bold)
-                                        .foregroundColor(.white)
-                                        .padding(.horizontal, 13)
-                                        .padding(.vertical, 10)
-                                        .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.indigoEnd))
+                                        .monospacedDigit()
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
                                 }
-                                .disabled(draftNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            }
 
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 6) {
-                                    ForEach(CoachMemoryCategory.allCases.filter { $0 != .temporaryContext }) { cat in
-                                        let isSel = !draftIsTemporal && draftCategory == cat
+                                // Custom sleek 3-segment mode pill
+                                HStack(spacing: 4) {
+                                    ForEach(CoachAutoMemoryMode.allCases) { mode in
+                                        let isSel = store.coachAutoMemoryMode == mode
                                         Button {
-                                            draftIsTemporal = false
-                                            draftCategory = cat
                                             AppHaptics.selection()
-                                        } label: {
-                                            HStack(spacing: 4) {
-                                                Image(systemName: cat.icon).font(.system(size: 10))
-                                                Text(cat.shortName).font(ImprovingFont.caption(11)).fontWeight(.semibold)
+                                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                                store.setCoachAutoMemoryMode(mode)
                                             }
-                                            .foregroundColor(isSel ? .white : BevelColors.textSecondary)
-                                            .padding(.horizontal, 9)
-                                            .padding(.vertical, 5)
-                                            .background(Capsule().fill(isSel ? Color(hex: cat.accentHex) : BevelColors.cardSubtle))
+                                        } label: {
+                                            Text(mode.displayName)
+                                                .font(ImprovingFont.caption(12.5))
+                                                .fontWeight(isSel ? .semibold : .medium)
+                                                .foregroundColor(isSel ? AiRedesignPalette.textPrimary : AiRedesignPalette.textSecondary)
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 9)
+                                                .background(
+                                                    Capsule()
+                                                        .fill(isSel ? AiRedesignPalette.card : Color.clear)
+                                                        .shadow(color: isSel ? AiRedesignPalette.cardShadow : Color.clear, radius: 4, x: 0, y: 1)
+                                                )
+                                                .overlay(
+                                                    Capsule()
+                                                        .strokeBorder(isSel ? AiRedesignPalette.cardBorder : Color.clear, lineWidth: 0.8)
+                                                )
                                         }
                                         .buttonStyle(.plain)
                                     }
+                                }
+                                .padding(4)
+                                .background(Capsule().fill(AiRedesignPalette.trackFill))
+
+                                Text(store.coachAutoMemoryMode.subtitle)
+                                    .font(ImprovingFont.caption(12.5))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                    .lineSpacing(2)
+                            }
+                            .padding(16)
+                        }
+
+                        // 2. Manual Add Card with Category Chips & Optional Expiration
+                        AiSurfaceCard(cornerRadius: 22) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text("Añadir recuerdo manualmente")
+                                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+
+                                HStack(spacing: 9) {
+                                    TextField(
+                                        "",
+                                        text: $draftNote,
+                                        prompt: Text("Ej. Preparo media maratón en nov...").foregroundColor(AiRedesignPalette.textMuted)
+                                    )
+                                    .font(ImprovingFont.body(14))
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                    .tint(AiRedesignPalette.primaryAccent)
+                                    .padding(.horizontal, 14)
+                                    .frame(height: 44)
+                                    .background(Capsule().fill(AiRedesignPalette.nestedTile))
+                                    .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+
                                     Button {
-                                        draftIsTemporal.toggle()
+                                        let cat: CoachMemoryCategory = draftIsTemporal ? .temporaryContext : draftCategory
+                                        _ = store.addStructuredCoachMemory(
+                                            content: draftNote,
+                                            category: cat,
+                                            importance: (cat == .healthInjury || cat == .goals) ? .high : .normal,
+                                            origin: .userManual,
+                                            ttlDays: draftIsTemporal ? draftTtlDays : nil
+                                        )
+                                        draftNote = ""
                                         AppHaptics.selection()
                                     } label: {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: "hourglass").font(.system(size: 10))
-                                            Text(draftIsTemporal ? "Temporal (\(draftTtlDays)d)" : "Temporal")
-                                                .font(ImprovingFont.caption(11))
-                                                .fontWeight(.semibold)
-                                        }
-                                        .foregroundColor(draftIsTemporal ? .white : BevelColors.amberStart)
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 5)
-                                        .background(Capsule().fill(draftIsTemporal ? BevelColors.amberStart : BevelColors.cardSubtle))
+                                        Text("Añadir")
+                                            .font(ImprovingFont.caption(13.5))
+                                            .fontWeight(.semibold)
+                                            .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
+                                            .padding(.horizontal, 18)
+                                            .frame(height: 44)
+                                            .background(Capsule().fill(AiRedesignPalette.primaryAccent))
                                     }
                                     .buttonStyle(.plain)
+                                    .disabled(draftNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                    .opacity(draftNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.55 : 1.0)
                                 }
-                            }
 
-                            if draftIsTemporal {
-                                HStack(spacing: 8) {
-                                    Text("Caduca automáticamente en:")
-                                        .font(ImprovingFont.caption(11.5))
-                                        .foregroundColor(BevelColors.textSecondary)
-                                    Spacer()
-                                    ForEach([3, 7, 14, 30], id: \.self) { d in
+                                // Clean Category Pills (2 neat scrollable/wrapped rows)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 7) {
+                                        ForEach(CoachMemoryCategory.allCases.filter { $0 != .temporaryContext }) { cat in
+                                            let isSel = !draftIsTemporal && draftCategory == cat
+                                            let colors = categorySoftColors(cat)
+                                            Button {
+                                                draftIsTemporal = false
+                                                draftCategory = cat
+                                                AppHaptics.selection()
+                                            } label: {
+                                                HStack(spacing: 5) {
+                                                    Image(systemName: cat.icon).font(.system(size: 10.5, weight: .semibold))
+                                                    Text(cat.shortName).font(ImprovingFont.caption(11.5)).fontWeight(.semibold)
+                                                }
+                                                .foregroundColor(isSel ? colors.fg : AiRedesignPalette.textSecondary)
+                                                .padding(.horizontal, 11)
+                                                .padding(.vertical, 7)
+                                                .background(Capsule().fill(isSel ? colors.bg : AiRedesignPalette.nestedTile))
+                                                .overlay(Capsule().strokeBorder(isSel ? colors.fg.opacity(0.32) : AiRedesignPalette.nestedBorder, lineWidth: 0.8))
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
                                         Button {
-                                            draftTtlDays = d
+                                            draftIsTemporal.toggle()
+                                            AppHaptics.selection()
                                         } label: {
-                                            Text("\(d)d")
-                                                .font(ImprovingFont.caption(11))
-                                                .fontWeight(.bold)
-                                                .foregroundColor(draftTtlDays == d ? .white : BevelColors.textPrimary)
-                                                .padding(.horizontal, 8)
-                                                .padding(.vertical, 4)
-                                                .background(Capsule().fill(draftTtlDays == d ? BevelColors.amberStart : BevelColors.cardSubtle))
+                                            HStack(spacing: 5) {
+                                                Image(systemName: "hourglass").font(.system(size: 10.5, weight: .semibold))
+                                                Text(draftIsTemporal ? "Temporal (\(draftTtlDays)d)" : "Temporal")
+                                                    .font(ImprovingFont.caption(11.5))
+                                                    .fontWeight(.semibold)
+                                            }
+                                            .foregroundColor(draftIsTemporal ? AiRedesignPalette.amberPillFg : AiRedesignPalette.textSecondary)
+                                            .padding(.horizontal, 11)
+                                            .padding(.vertical, 7)
+                                            .background(Capsule().fill(draftIsTemporal ? AiRedesignPalette.amberPillBg : AiRedesignPalette.nestedTile))
+                                            .overlay(Capsule().strokeBorder(draftIsTemporal ? AiRedesignPalette.amberPillFg.opacity(0.35) : AiRedesignPalette.nestedBorder, lineWidth: 0.8))
                                         }
                                         .buttonStyle(.plain)
                                     }
                                 }
-                            }
-                        }
-                        .padding(14)
-                    }
 
-                    // 3. Search & Category Filter Chips
-                    if !activeAll.isEmpty {
-                        HStack(spacing: 8) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 12))
-                                .foregroundColor(BevelColors.textMuted)
-                            TextField("Buscar en la conciencia…", text: $searchQuery)
-                                .font(ImprovingFont.caption(13))
-                                .foregroundColor(BevelColors.textPrimary)
-                            if !searchQuery.isEmpty {
-                                Button { searchQuery = "" } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.system(size: 13))
-                                        .foregroundColor(BevelColors.textMuted)
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.card))
-                        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(BevelColors.cardBorder, lineWidth: 0.6))
-
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                filterChip(title: "Todos (\(activeAll.count))", isSelected: selectedFilter == nil, tint: BevelColors.skyBlue) {
-                                    selectedFilter = nil
-                                }
-                                ForEach(CoachMemoryCategory.allCases) { cat in
-                                    let cnt = activeAll.filter { $0.category == cat }.count
-                                    if cnt > 0 {
-                                        filterChip(
-                                            title: "\(cat.shortName) (\(cnt))",
-                                            isSelected: selectedFilter == cat,
-                                            tint: Color(hex: cat.accentHex)
-                                        ) {
-                                            selectedFilter = (selectedFilter == cat) ? nil : cat
+                                if draftIsTemporal {
+                                    HStack(spacing: 8) {
+                                        Text("Caduca automáticamente en:")
+                                            .font(ImprovingFont.caption(11.5))
+                                            .foregroundColor(AiRedesignPalette.textSecondary)
+                                        Spacer()
+                                        ForEach([3, 7, 14, 30], id: \.self) { d in
+                                            Button {
+                                                draftTtlDays = d
+                                            } label: {
+                                                Text("\(d)d")
+                                                    .font(ImprovingFont.caption(11))
+                                                    .fontWeight(.bold)
+                                                    .foregroundColor(draftTtlDays == d ? AiRedesignPalette.amberPillFg : AiRedesignPalette.textPrimary)
+                                                    .padding(.horizontal, 9)
+                                                    .padding(.vertical, 5)
+                                                    .background(Capsule().fill(draftTtlDays == d ? AiRedesignPalette.amberPillBg : AiRedesignPalette.nestedTile))
+                                            }
+                                            .buttonStyle(.plain)
                                         }
                                     }
                                 }
                             }
+                            .padding(16)
                         }
-                    }
 
-                    // 4. Active Memories List
-                    Text("Recuerdos activos (\(filteredActiveMemories.count))")
-                        .font(ImprovingFont.sectionTitle(16))
-                        .foregroundColor(BevelColors.textPrimary)
-                        .padding(.top, 2)
-
-                    if filteredActiveMemories.isEmpty {
-                        BevelCard(cornerRadius: 16) {
-                            Text(activeAll.isEmpty
-                                 ? "Aún no hay recuerdos guardados. Habla con el Coach con normalidad: guardará automáticamente lesiones, objetivos, alergias o situaciones temporales relevantes."
-                                 : "Ningún recuerdo coincide con este filtro.")
-                                .font(ImprovingFont.caption(12.5))
-                                .foregroundColor(BevelColors.textSecondary)
-                                .padding(14)
-                        }
-                    } else {
-                        ForEach(filteredActiveMemories) { mem in
-                            memoryRecordCard(mem)
-                        }
-                    }
-
-                    // 5. Quick Templates (only when few memories exist)
-                    if activeAll.count < 5 {
-                        Text("Sugerencias rápidas")
-                            .font(ImprovingFont.caption(12))
-                            .foregroundColor(BevelColors.textMuted)
-                            .padding(.top, 4)
-
-                        ForEach(quickTemplates, id: \.0) { tpl, cat in
-                            if !activeAll.contains(where: { CoachConsciousnessEngine.normalizeText($0.content) == CoachConsciousnessEngine.normalizeText(tpl) }) {
-                                Button {
-                                    _ = store.addStructuredCoachMemory(content: tpl, category: cat, importance: .high, origin: .userManual)
-                                    AppHaptics.selection()
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: "plus.circle.fill")
-                                            .foregroundColor(Color(hex: cat.accentHex))
-                                        Text(tpl)
-                                            .font(ImprovingFont.caption(12.5))
-                                            .foregroundColor(BevelColors.textPrimary)
-                                            .multilineTextAlignment(.leading)
-                                        Spacer()
-                                    }
-                                    .padding(11)
-                                    .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.card))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-
-                    // 6. Recent Episodic Continuity (Last Conversations)
-                    if !recentEpisodes.isEmpty {
-                        Text("Continuidad reciente (\(recentEpisodes.count))")
-                            .font(ImprovingFont.sectionTitle(15))
-                            .foregroundColor(BevelColors.textPrimary)
-                            .padding(.top, 6)
-
-                        ForEach(recentEpisodes) { ep in
-                            BevelCard(cornerRadius: 14) {
-                                HStack(alignment: .top, spacing: 10) {
-                                    Image(systemName: "clock.arrow.circlepath")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundColor(BevelColors.skyBlue)
-                                        .padding(.top, 2)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(ep.dateIso)
-                                            .font(ImprovingFont.caption(10.5))
-                                            .foregroundColor(BevelColors.textMuted)
-                                        Text(ep.summary)
-                                            .font(ImprovingFont.caption(12.5))
-                                            .foregroundColor(BevelColors.textPrimary)
-                                    }
-                                    Spacer(minLength: 4)
-                                    Button {
-                                        store.deleteCoachEpisode(id: ep.id)
-                                    } label: {
-                                        Image(systemName: "xmark")
-                                            .font(.system(size: 11, weight: .bold))
-                                            .foregroundColor(BevelColors.textMuted)
+                        // 3. Search Capsule & Category Filter Chips
+                        if !activeAll.isEmpty {
+                            HStack(spacing: 9) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                TextField(
+                                    "",
+                                    text: $searchQuery,
+                                    prompt: Text("Buscar en la conciencia...").foregroundColor(AiRedesignPalette.textSecondary)
+                                )
+                                .font(ImprovingFont.body(14))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                if !searchQuery.isEmpty {
+                                    Button { searchQuery = "" } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.system(size: 14))
+                                            .foregroundColor(AiRedesignPalette.textMuted)
                                     }
                                     .buttonStyle(.plain)
                                 }
-                                .padding(12)
                             }
-                        }
-                    }
+                            .padding(.horizontal, 14)
+                            .frame(height: 44)
+                            .background(Capsule().fill(AiRedesignPalette.card))
+                            .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.9))
 
-                    // 7. Archived & Expired History (Collapsible)
-                    if !archivedAll.isEmpty {
-                        DisclosureGroup(isExpanded: $showArchived) {
-                            VStack(spacing: 8) {
-                                ForEach(archivedAll) { mem in
-                                    BevelCard(cornerRadius: 14) {
-                                        HStack(alignment: .top, spacing: 10) {
-                                            VStack(alignment: .leading, spacing: 4) {
-                                                Text(mem.content)
-                                                    .font(ImprovingFont.caption(12.5))
-                                                    .foregroundColor(BevelColors.textSecondary)
-                                                Text(mem.archivedReason ?? (mem.isExpired() ? "Caducado automáticamente" : "Archivado"))
-                                                    .font(ImprovingFont.caption(10.5))
-                                                    .foregroundColor(BevelColors.textMuted)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    filterChip(title: "Todos (\(activeAll.count))", isSelected: selectedFilter == nil) {
+                                        selectedFilter = nil
+                                    }
+                                    ForEach(CoachMemoryCategory.allCases) { cat in
+                                        let cnt = activeAll.filter { $0.category == cat }.count
+                                        if cnt > 0 {
+                                            filterChip(
+                                                title: "\(cat.shortName) (\(cnt))",
+                                                isSelected: selectedFilter == cat
+                                            ) {
+                                                selectedFilter = (selectedFilter == cat) ? nil : cat
                                             }
-                                            Spacer(minLength: 6)
-                                            Button {
-                                                store.restoreCoachMemory(id: mem.id)
-                                                AppHaptics.selection()
-                                            } label: {
-                                                Text("Restaurar")
-                                                    .font(ImprovingFont.caption(11))
-                                                    .fontWeight(.semibold)
-                                                    .foregroundColor(BevelColors.skyBlue)
-                                            }
-                                            .buttonStyle(.plain)
-                                            Button {
-                                                store.deleteCoachMemoryPermanently(id: mem.id)
-                                            } label: {
-                                                Image(systemName: "trash")
-                                                    .font(.system(size: 12))
-                                                    .foregroundColor(BevelColors.coralHigh)
-                                            }
-                                            .buttonStyle(.plain)
                                         }
-                                        .padding(12)
                                     }
                                 }
                             }
-                            .padding(.top, 6)
-                        } label: {
-                            Text("Archivados y caducados (\(archivedAll.count))")
+                        }
+
+                        // 4. Active Memories List
+                        Text("Recuerdos activos (\(filteredActiveMemories.count))")
+                            .font(.system(size: 17, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .padding(.top, 2)
+
+                        if filteredActiveMemories.isEmpty {
+                            AiSurfaceCard(cornerRadius: 20) {
+                                Text(activeAll.isEmpty
+                                     ? "Aún no hay recuerdos guardados. Habla con el Coach con normalidad: guardará automáticamente lesiones, objetivos, alergias o situaciones temporales relevantes."
+                                     : "Ningún recuerdo coincide con este filtro.")
+                                    .font(ImprovingFont.caption(13))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                    .padding(16)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        } else {
+                            ForEach(filteredActiveMemories) { mem in
+                                memoryRecordCard(mem)
+                            }
+                        }
+
+                        // 5. Quick Templates (only when few memories exist)
+                        if activeAll.count < 5 {
+                            Text("Sugerencias rápidas")
                                 .font(ImprovingFont.caption(12.5))
                                 .fontWeight(.semibold)
-                                .foregroundColor(BevelColors.textMuted)
-                        }
-                        .padding(.top, 4)
-                    }
-                }
-                .padding(16)
-            }
-            .background(BevelColors.canvas)
-            .navigationTitle("Conciencia del Coach")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Cerrar", action: onClose)
-                }
-            }
-            .sheet(item: $editingMemory) { target in
-                NavigationStack {
-                    Form {
-                        Section("Recuerdo") {
-                            TextField("Contenido", text: $editContent, axis: .vertical)
-                                .lineLimit(2...5)
-                        }
-                        Section("Categoría e importancia") {
-                            Picker("Categoría", selection: $editCategory) {
-                                ForEach(CoachMemoryCategory.allCases) { cat in
-                                    Label(cat.displayName, systemImage: cat.icon).tag(cat)
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                                .padding(.top, 4)
+
+                            ForEach(quickTemplates, id: \.0) { tpl, cat in
+                                if !activeAll.contains(where: { CoachConsciousnessEngine.normalizeText($0.content) == CoachConsciousnessEngine.normalizeText(tpl) }) {
+                                    let colors = categorySoftColors(cat)
+                                    Button {
+                                        _ = store.addStructuredCoachMemory(content: tpl, category: cat, importance: .high, origin: .userManual)
+                                        AppHaptics.selection()
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: "plus.circle.fill")
+                                                .foregroundColor(colors.fg)
+                                            Text(tpl)
+                                                .font(ImprovingFont.caption(13))
+                                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                                .multilineTextAlignment(.leading)
+                                            Spacer()
+                                        }
+                                        .padding(13)
+                                        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(AiRedesignPalette.card))
+                                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.8))
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
-                            Picker("Importancia", selection: $editImportance) {
-                                Text("Crítica").tag(CoachMemoryImportance.critical)
-                                Text("Alta").tag(CoachMemoryImportance.high)
-                                Text("Normal").tag(CoachMemoryImportance.normal)
+                        }
+
+                        // 6. Recent Episodic Continuity
+                        if !recentEpisodes.isEmpty {
+                            Text("Continuidad reciente (\(recentEpisodes.count))")
+                                .font(.system(size: 16, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                .padding(.top, 6)
+
+                            ForEach(recentEpisodes) { ep in
+                                AiSurfaceCard(cornerRadius: 18) {
+                                    HStack(alignment: .top, spacing: 10) {
+                                        Image(systemName: "clock.arrow.circlepath")
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .foregroundColor(AiRedesignPalette.primaryAccent)
+                                            .padding(.top, 2)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(ep.dateIso)
+                                                .font(ImprovingFont.caption(11))
+                                                .foregroundColor(AiRedesignPalette.textMuted)
+                                            Text(ep.summary)
+                                                .font(ImprovingFont.caption(13))
+                                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                        }
+                                        Spacer(minLength: 4)
+                                        Button {
+                                            store.deleteCoachEpisode(id: ep.id)
+                                        } label: {
+                                            Image(systemName: "xmark")
+                                                .font(.system(size: 11, weight: .bold))
+                                                .foregroundColor(AiRedesignPalette.textMuted)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    .padding(13)
+                                }
                             }
+                        }
+
+                        // 7. Archived & Expired History (Collapsible)
+                        if !archivedAll.isEmpty {
+                            DisclosureGroup(isExpanded: $showArchived) {
+                                VStack(spacing: 8) {
+                                    ForEach(archivedAll) { mem in
+                                        AiSurfaceCard(cornerRadius: 18) {
+                                            HStack(alignment: .top, spacing: 10) {
+                                                VStack(alignment: .leading, spacing: 4) {
+                                                    Text(mem.content)
+                                                        .font(ImprovingFont.caption(13))
+                                                        .foregroundColor(AiRedesignPalette.textSecondary)
+                                                    Text(mem.archivedReason ?? (mem.isExpired() ? "Caducado automáticamente" : "Archivado"))
+                                                        .font(ImprovingFont.caption(11))
+                                                        .foregroundColor(AiRedesignPalette.textMuted)
+                                                }
+                                                Spacer(minLength: 6)
+                                                Button {
+                                                    store.restoreCoachMemory(id: mem.id)
+                                                    AppHaptics.selection()
+                                                } label: {
+                                                    Text("Restaurar")
+                                                        .font(ImprovingFont.caption(11.5))
+                                                        .fontWeight(.semibold)
+                                                        .foregroundColor(AiRedesignPalette.primaryAccent)
+                                                }
+                                                .buttonStyle(.plain)
+                                                Button {
+                                                    store.deleteCoachMemoryPermanently(id: mem.id)
+                                                } label: {
+                                                    Image(systemName: "trash")
+                                                        .font(.system(size: 12.5))
+                                                        .foregroundColor(AiRedesignPalette.coralAccent)
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                            .padding(13)
+                                        }
+                                    }
+                                }
+                                .padding(.top, 8)
+                            } label: {
+                                Text("Archivados y caducados (\(archivedAll.count))")
+                                    .font(ImprovingFont.caption(13))
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                            }
+                            .tint(AiRedesignPalette.textSecondary)
+                            .padding(.top, 4)
                         }
                     }
-                    .navigationTitle("Editar recuerdo")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button("Cancelar") { editingMemory = nil }
-                        }
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("Guardar") {
-                                store.updateCoachMemory(
-                                    id: target.id,
-                                    content: editContent,
-                                    category: editCategory,
-                                    importance: editImportance,
-                                    makePermanent: editCategory != .temporaryContext
-                                )
-                                editingMemory = nil
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 28)
+                }
+            }
+        }
+        .sheet(item: $editingMemory) { target in
+            NavigationStack {
+                Form {
+                    Section("Recuerdo") {
+                        TextField("Contenido", text: $editContent, axis: .vertical)
+                            .lineLimit(2...5)
+                    }
+                    Section("Categoría e importancia") {
+                        Picker("Categoría", selection: $editCategory) {
+                            ForEach(CoachMemoryCategory.allCases) { cat in
+                                Label(cat.displayName, systemImage: cat.icon).tag(cat)
                             }
-                            .fontWeight(.bold)
-                            .disabled(editContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                        Picker("Importancia", selection: $editImportance) {
+                            Text("Crítica").tag(CoachMemoryImportance.critical)
+                            Text("Alta").tag(CoachMemoryImportance.high)
+                            Text("Normal").tag(CoachMemoryImportance.normal)
                         }
                     }
                 }
-                .presentationDetents([.medium])
+                .navigationTitle("Editar recuerdo")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Cancelar") { editingMemory = nil }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Guardar") {
+                            store.updateCoachMemory(
+                                id: target.id,
+                                content: editContent,
+                                category: editCategory,
+                                importance: editImportance,
+                                makePermanent: editCategory != .temporaryContext
+                            )
+                            editingMemory = nil
+                        }
+                        .fontWeight(.bold)
+                        .disabled(editContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
             }
+            .presentationDetents([.medium])
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
     }
 
-    private func filterChip(title: String, isSelected: Bool, tint: Color, action: @escaping () -> Void) -> some View {
+    private func filterChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
         Button {
             AppHaptics.selection()
             action()
         } label: {
             Text(title)
-                .font(ImprovingFont.caption(11.5))
+                .font(ImprovingFont.caption(12.5))
                 .fontWeight(.semibold)
-                .foregroundColor(isSelected ? .white : BevelColors.textSecondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(isSelected ? tint : BevelColors.card))
-                .overlay(Capsule().strokeBorder(isSelected ? tint : BevelColors.cardBorder, lineWidth: 0.6))
+                .foregroundColor(isSelected ? AiRedesignPalette.primaryAccentOnSolid : AiRedesignPalette.textSecondary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Capsule().fill(isSelected ? AiRedesignPalette.primaryAccent : AiRedesignPalette.card))
+                .overlay(Capsule().strokeBorder(isSelected ? Color.clear : AiRedesignPalette.cardBorder, lineWidth: 0.8))
         }
         .buttonStyle(.plain)
     }
 
     private func memoryRecordCard(_ mem: CoachMemoryRecord) -> some View {
-        let catColor = Color(hex: mem.category.accentHex)
+        let colors = categorySoftColors(mem.category)
         let daysLeft = mem.daysRemaining()
-        return BevelCard(cornerRadius: 16) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .center, spacing: 6) {
+        return AiSurfaceCard(cornerRadius: 20) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 7) {
                     HStack(spacing: 4) {
                         Image(systemName: mem.category.icon)
-                            .font(.system(size: 10, weight: .bold))
+                            .font(.system(size: 10.5, weight: .semibold))
                         Text(mem.category.shortName)
-                            .font(ImprovingFont.caption(10.5))
-                            .fontWeight(.bold)
+                            .font(ImprovingFont.caption(11))
+                            .fontWeight(.semibold)
                     }
-                    .foregroundColor(catColor)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(catColor.opacity(0.14)))
-
-                    Text(mem.origin.badgeText)
-                        .font(ImprovingFont.caption(10))
-                        .foregroundColor(BevelColors.textMuted)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2.5)
-                        .background(Capsule().fill(BevelColors.cardSubtle))
+                    .foregroundColor(colors.fg)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(colors.bg))
 
                     if let days = daysLeft {
-                        HStack(spacing: 3) {
-                            Image(systemName: "hourglass")
-                                .font(.system(size: 9))
-                            Text("Caduca en \(days)d")
-                                .font(ImprovingFont.caption(10))
-                                .fontWeight(.semibold)
-                        }
-                        .foregroundColor(BevelColors.amberStart)
+                        Text("Caduca en \(days)d")
+                            .font(ImprovingFont.caption(10.5))
+                            .fontWeight(.medium)
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(AiRedesignPalette.nestedTile))
+                    } else {
+                        Text(mem.origin.badgeText)
+                            .font(ImprovingFont.caption(10.5))
+                            .fontWeight(.medium)
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(AiRedesignPalette.nestedTile))
                     }
 
                     Spacer()
@@ -1800,8 +2293,9 @@ struct CoachLongTermMemorySheet: View {
                         store.togglePinCoachMemory(id: mem.id)
                     } label: {
                         Image(systemName: mem.isPinned ? "pin.fill" : "pin")
-                            .font(.system(size: 12))
-                            .foregroundColor(mem.isPinned ? BevelColors.amberStart : BevelColors.textMuted)
+                            .font(.system(size: 13))
+                            .foregroundColor(mem.isPinned ? AiRedesignPalette.amberPillFg : AiRedesignPalette.textSecondary)
+                            .frame(width: 26, height: 26)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(mem.isPinned ? "Desfijar recuerdo" : "Fijar recuerdo")
@@ -1813,8 +2307,9 @@ struct CoachLongTermMemorySheet: View {
                         editingMemory = mem
                     } label: {
                         Image(systemName: "pencil")
-                            .font(.system(size: 12))
-                            .foregroundColor(BevelColors.textMuted)
+                            .font(.system(size: 13))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .frame(width: 26, height: 26)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Editar recuerdo")
@@ -1824,35 +2319,37 @@ struct CoachLongTermMemorySheet: View {
                         store.archiveCoachMemory(id: mem.id)
                     } label: {
                         Image(systemName: "trash")
-                            .font(.system(size: 12))
-                            .foregroundColor(BevelColors.coralHigh)
+                            .font(.system(size: 13))
+                            .foregroundColor(AiRedesignPalette.coralAccent)
+                            .frame(width: 26, height: 26)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Archivar recuerdo")
                 }
 
                 Text(mem.content)
-                    .font(ImprovingFont.body(13.5))
-                    .foregroundColor(BevelColors.textPrimary)
+                    .font(ImprovingFont.body(14.5))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .lineSpacing(2)
 
                 if daysLeft != nil {
                     Button {
                         AppHaptics.selection()
                         store.makeCoachMemoryPermanent(id: mem.id)
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             Image(systemName: "infinity")
-                                .font(.system(size: 10, weight: .bold))
+                                .font(.system(size: 11, weight: .semibold))
                             Text("Hacer permanente")
-                                .font(ImprovingFont.caption(11))
+                                .font(ImprovingFont.caption(12))
                                 .fontWeight(.semibold)
                         }
-                        .foregroundColor(BevelColors.skyBlue)
+                        .foregroundColor(AiRedesignPalette.primaryAccent)
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(13)
+            .padding(16)
         }
     }
 }

@@ -66,47 +66,22 @@ extension View {
     }
 }
 
-// MARK: - Signature Glowing Two-Eyed Mascot Orb (Literal Match to Screenshots 02–75)
+// MARK: - Signature CORE Smoked-Glass Capsule Mascot Badge (Global Replacement)
 
 struct BevelMascotOrb: View {
     var size: CGFloat = 28
+    var state: CoreMascotState = .defaultState
 
     var body: some View {
-        ZStack {
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [
-                            Color(hex: 0xC7D2FE),
-                            Color(hex: 0x818CF8),
-                            Color(hex: 0x5B63B7),
-                            Color(hex: 0x3D437D)
-                        ],
-                        center: UnitPoint(x: 0.42, y: 0.25),
-                        startRadius: size * 0.05,
-                        endRadius: size * 0.65
-                    )
-                )
-                .shadow(color: Color(hex: 0x818CF8).opacity(0.45), radius: size * 0.24, y: 0)
-
-            HStack(spacing: size * 0.14) {
-                Capsule()
-                    .fill(Color.white.opacity(0.94))
-                    .frame(width: size * 0.16, height: size * 0.27)
-                Capsule()
-                    .fill(Color.white.opacity(0.94))
-                    .frame(width: size * 0.16, height: size * 0.27)
-            }
-            .offset(y: -size * 0.03)
-        }
-        .frame(width: size, height: size)
+        CoreMascotMiniBadge(size: size, state: state)
     }
 }
 
 struct IridescentPearlOrb: View {
     var size: CGFloat = 34
+    var state: CoreMascotState = .defaultState
     var body: some View {
-        BevelMascotOrb(size: size)
+        CoreMascotMiniBadge(size: size, state: state)
     }
 }
 
