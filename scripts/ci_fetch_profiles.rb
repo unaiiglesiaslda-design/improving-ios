@@ -105,7 +105,7 @@ puts ">> Bundle IDs encontrados: main=#{main_bid_id} (#{main_bundle_id}), widget
 
 # Auto-enable Sign in with Apple (APPLE_ID_AUTH) capability on the main iOS Bundle ID if not yet present
 begin
-  caps_resp = asc_request("GET", "/v1/bundleIds/#{main_bid_id}/bundleIdCapabilities?limit=50", jwt)
+  caps_resp = asc_request("GET", "/v1/bundleIds/#{main_bid_id}/bundleIdCapabilities", jwt)
   caps = caps_resp["data"] || []
   has_apple_signin = caps.any? { |c| c.dig("attributes", "capabilityType") == "APPLE_ID_AUTH" }
   if has_apple_signin
@@ -119,7 +119,15 @@ begin
       {
         data: {
           type: "bundleIdCapabilities",
-          attributes: { capabilityType: "APPLE_ID_AUTH" },
+          attributes: {
+            capabilityType: "APPLE_ID_AUTH",
+            settings: [
+              {
+                key: "APPLE_ID_AUTH_APP_CONSENT",
+                options: [{ key: "PRIMARY_APP_CONSENT" }],
+              },
+            ],
+          },
           relationships: {
             bundleId: { data: { type: "bundleIds", id: main_bid_id } },
           },
