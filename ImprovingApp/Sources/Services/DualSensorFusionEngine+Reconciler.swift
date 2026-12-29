@@ -79,6 +79,20 @@ extension DualSensorFusionEngine {
         }
     }
 
+    /// Robust 30-night trimmed nocturnal skin-temperature baseline (matching Zepp / OpenStrap / Apple Watch):
+    /// filters out fever or loose-strap outlier nights (`|t - median| > 1.0 °C` once `>= 4` nights exist)
+    /// and averages the clean core so seasonal drift (60d) and single cold/warm outliers never bias deltas!
+    static func computeCleanTempBaseline(pool: [Double], windowSize: Int = 30) -> Double? {
+        let recent = Array(pool.suffix(max(windowSize, 1))).filter { $0.isFinite && (29.5...41.0).contains($0) }
+        guard !recent.isEmpty else { return nil }
+        let cleaned: [Double] = {
+            guard recent.count >= 4, let med = WhoopPhysiologyEngine.robustMedian(recent) else { return recent }
+            let kept = recent.filter { abs($0 - med) <= 1.0 }
+            return kept.count >= max(3, recent.count / 2) ? kept : recent
+        }()
+        return cleaned.reduce(0.0, +) / Double(cleaned.count)
+    }
+
     /// **Single Authoritative Reconciler** over immutable `watchRawByDate` + `whoopCacheByDate` + preserved manual user records.
     ///
     /// Guarantees:
@@ -157,7 +171,8 @@ extension DualSensorFusionEngine {
         var priorRhrWatch: [Double] = []
         var priorResp: [Double] = []
         var priorTempWatch: [Double] = []
-        var priorTempHelio: [Double] = []
+        var priorTempHelioBle: [Double] = []
+        var priorTempHelioHk: [Double] = []
         var priorWhoop4TempRaw: [Double] = []
         var priorWhoop5TempRaw: [Double] = []
         var priorDaytimeHr: [Double] = []
@@ -242,7 +257,7 @@ extension DualSensorFusionEngine {
                     if let rr = legacy.respRateRpm { priorResp.append(rr) }
                     if let t = legacy.wristTempAbsoluteC {
                         if legacyIsHelio {
-                            priorTempHelio.append(t)
+                            priorTempHelioHk.append(t)
                         } else {
                             priorTempWatch.append(t)
                         }
@@ -293,9 +308,16 @@ extension DualSensorFusionEngine {
                 }
                 return hkDeviceLabel
             }()
-            let hkTempIsHelio: Bool = watchRaw?.wristTempSourceIsHelio
-                ?? ((hkSleepDeviceLabel.uppercased().contains("HELIO") || hkSleepDeviceLabel.uppercased().contains("AMAZFIT"))
-                    || (watchRaw?.primaryWearableSourceLabel?.uppercased().contains("HELIO") == true))
+            let hkTempIsHelio: Bool = {
+                if let explicit = watchRaw?.wristTempSourceIsHelio { return explicit }
+                // Legacy pre-attribution rows: Apple Watch sleeping wrist temp sits ~35.4–37.2 °C with Watch wear signal.
+                if let t = watchRaw?.wristTempAbsoluteC, t >= 35.4, watchRaw?.latestWatchWearEpoch != nil {
+                    return false
+                }
+                return (hkSleepDeviceLabel.uppercased().contains("HELIO") || hkSleepDeviceLabel.uppercased().contains("AMAZFIT"))
+                    || (watchRaw?.primaryWearableSourceLabel?.uppercased().contains("HELIO") == true)
+            }()
+            var dayTempIsVerifiedHelioBle = false
 
             if let wr = watchRaw {
                 d.liveHrBpm = wr.liveHrBpm
@@ -317,17 +339,75 @@ extension DualSensorFusionEngine {
                 }
                 d.respRateRpm = wr.respRateRpm
                 d.spo2Percent = wr.spo2Percent
-                if let tAbs = wr.wristTempAbsoluteC {
+
+                // Cross-midnight union of persisted 5-min Helio BLE Type 46 skin temp (`prevIso` + `wr`) inside
+                // `[sleepStart, sleepEnd]` so bedtime pre-midnight minutes (e.g. 23:00–23:59) & split night syncs
+                // ALWAYS produce the complete 100% full-night average matching Zepp!
+                var resolvedTempAbs: Double? = wr.wristTempAbsoluteC
+                var resolvedTempSamples: Int? = wr.wristTempSampleCount
+                if hkTempIsHelio,
+                   let sess = wr.sleepSession,
+                   let sEp = sess.startEpochSec, let eEp = sess.endEpochSec, eEp > sEp {
+                    var combinedTempBins = wr.helioDirectNightTemp5m
+                    if let pIso = prevIso, let prevBins = watchRawByDate[pIso]?.helioDirectNightTemp5m, !prevBins.isEmpty {
+                        combinedTempBins.append(contentsOf: prevBins)
+                    }
+                    if !combinedTempBins.isEmpty {
+                        var byBin: [Int: TimedBiometricPoint] = [:]
+                        for pt in combinedTempBins {
+                            guard let ep = pt.epochSec, ep >= sEp, ep <= eEp, (29.5...40.5).contains(pt.value) else { continue }
+                            byBin[Int(ep / 300)] = pt
+                        }
+                        let awakeSpans: [ClosedRange<Int64>] = sess.stages
+                            .filter { $0.stage == .awake && $0.endEpochSec > $0.startEpochSec }
+                            .map { $0.startEpochSec...$0.endEpochSec }
+                        let allSleepBins = byBin.keys.sorted().compactMap { byBin[$0] }
+                        let asleepBins = awakeSpans.isEmpty
+                            ? allSleepBins
+                            : allSleepBins.filter { pt in
+                                guard let ep = pt.epochSec else { return true }
+                                return !awakeSpans.contains { $0.contains(ep) }
+                            }
+                        let chosenBins = asleepBins.count >= 6 ? asleepBins : allSleepBins
+                        let estMinutes = chosenBins.count * 5
+                        if chosenBins.count >= 6 {
+                            dayTempIsVerifiedHelioBle = true
+                            if resolvedTempAbs == nil || resolvedTempSamples == nil || estMinutes > (resolvedTempSamples ?? 0) + 10 {
+                                let vals = chosenBins.map(\.value)
+                                let cleaned: [Double] = {
+                                    guard vals.count >= 6, let med = WhoopPhysiologyEngine.robustMedian(vals) else { return vals }
+                                    let mad = WhoopPhysiologyEngine.robustMedian(vals.map { abs($0 - med) }) ?? 0.2
+                                    let tol = max(2.5 * 1.4826 * mad, 0.75)
+                                    let keep = vals.filter { abs($0 - med) <= tol }
+                                    return keep.count >= max(6, vals.count / 2) ? keep : vals
+                                }()
+                                let meanT = cleaned.reduce(0.0, +) / Double(cleaned.count)
+                                resolvedTempAbs = (meanT * 100.0).rounded() / 100.0
+                                resolvedTempSamples = max(resolvedTempSamples ?? 0, cleaned.count * 5)
+                            }
+                        }
+                    }
+                }
+                if hkTempIsHelio && (resolvedTempSamples ?? 0) >= 30 {
+                    dayTempIsVerifiedHelioBle = true
+                }
+
+                if let tAbs = resolvedTempAbs {
                     d.wristTempAbsoluteC = tAbs
-                    // Strictly isolate Helio skin temp (~33.5 °C) from Apple Watch wrist temp (~36.2 °C) so switching wearables NEVER triggers false ±2.8 °C fever deltas!
-                    // For Helio Strap, align with Zepp/OpenStrap: 60-night rolling baseline excluding fever/loose-strap outliers (|t - med| > 1.2 °C).
-                    let tempPool = hkTempIsHelio ? Array(priorTempHelio.suffix(60)) : Array(priorTempWatch.suffix(30))
-                    let cleanPool: [Double] = {
-                        guard tempPool.count >= 5, let med = WhoopPhysiologyEngine.robustMedian(tempPool) else { return tempPool }
-                        let filtered = tempPool.filter { abs($0 - med) <= 1.2 }
-                        return filtered.count >= 3 ? filtered : tempPool
+                    // Strictly isolate verified direct Helio BLE Type 46 (~33.5 °C), legacy/HealthKit Helio, and Apple Watch (~36.2 °C)
+                    // over a 30-night trimmed rolling window (matching Zepp & OpenStrap without 60d seasonal drift or scale mixing!).
+                    let chosenPool: [Double] = {
+                        if !hkTempIsHelio { return priorTempWatch }
+                        if dayTempIsVerifiedHelioBle {
+                            if priorTempHelioBle.count >= 2 { return priorTempHelioBle }
+                            // During initial 1–2 verified BLE nights, only borrow compatible legacy Helio nights within ±1.2 °C
+                            // so a different HealthKit scale or corrupted awake night NEVER triggers a false +1.2 °C jump!
+                            let compatibleLegacy = priorTempHelioHk.suffix(14).filter { abs($0 - tAbs) <= 1.2 }
+                            return priorTempHelioBle + compatibleLegacy
+                        }
+                        return !priorTempHelioHk.isEmpty ? priorTempHelioHk : priorTempHelioBle
                     }()
-                    let tBase = WhoopPhysiologyEngine.robustMedian(cleanPool) ?? tAbs
+                    let tBase = DualSensorFusionEngine.computeCleanTempBaseline(pool: chosenPool, windowSize: 30) ?? tAbs
                     d.wristTempDeltaC = AppleHealthExportImporter.round1(tAbs - tBase)
                 } else if let tDelta = wr.wristTempDeltaC {
                     d.wristTempDeltaC = tDelta
@@ -1347,11 +1427,32 @@ extension DualSensorFusionEngine {
                 }
             }
             if let rr = d.respRateRpm { priorResp.append(rr) }
-            if d.hasRecordedSleep, let t = d.wristTempAbsoluteC, (30.0...41.0).contains(t) {
+            if d.hasRecordedSleep, let t = d.wristTempAbsoluteC, (29.5...41.0).contains(t) {
+                // Exclude extreme fever/loose-strap outlier nights (|t - baseline| > 1.2 °C once >= 5 nights exist)
+                // so a bad night never biases future baselines (matching OpenStrap BodySignals & Zepp!).
                 if hkTempIsHelio {
-                    priorTempHelio.append(t)
+                    if dayTempIsVerifiedHelioBle {
+                        let refBase = priorTempHelioBle.count >= 5
+                            ? DualSensorFusionEngine.computeCleanTempBaseline(pool: priorTempHelioBle, windowSize: 30)
+                            : nil
+                        if refBase == nil || abs(t - refBase!) <= 1.2 {
+                            priorTempHelioBle.append(t)
+                        }
+                    } else {
+                        let refBase = priorTempHelioHk.count >= 5
+                            ? DualSensorFusionEngine.computeCleanTempBaseline(pool: priorTempHelioHk, windowSize: 30)
+                            : nil
+                        if refBase == nil || abs(t - refBase!) <= 1.2 {
+                            priorTempHelioHk.append(t)
+                        }
+                    }
                 } else {
-                    priorTempWatch.append(t)
+                    let refBase = priorTempWatch.count >= 5
+                        ? DualSensorFusionEngine.computeCleanTempBaseline(pool: priorTempWatch, windowSize: 30)
+                        : nil
+                    if refBase == nil || abs(t - refBase!) <= 1.2 {
+                        priorTempWatch.append(t)
+                    }
                 }
             }
             if let l = d.liveHrBpm, l > 35 { priorDaytimeHr.append(Double(l)) }

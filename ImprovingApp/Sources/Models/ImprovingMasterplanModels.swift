@@ -167,6 +167,9 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
     var spo2Percent: Double? = nil
     var wristTempAbsoluteC: Double? = nil
     var wristTempDeltaC: Double? = nil
+    /// Valid worn asleep minute count behind `wristTempAbsoluteC` (e.g. Helio BLE Type 46 full-night samples >= 30).
+    /// Prevents sparse incremental 5–20 min edge syncs from overwriting a full-night temperature average!
+    var wristTempSampleCount: Int? = nil
     var sleepNoiseOver50Db: Bool? = nil
     var stepsCount: Int? = nil
     var activeKcal: Int? = nil
@@ -195,6 +198,9 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
     /// Dedicated overnight direct BLE R-R RMSSD 5-min curve (e.g. Helio Strap / BLE HR sensor with R-R support),
     /// stored independently of `sleepSession` so overnight captures survive until morning Zepp sleep sync!
     var helioDirectNightHrv5m: [TimedBiometricPoint] = []
+    /// Compact 5-minute worn skin temperature curve downloaded from Helio Strap GDSP Type 46 (`epochSec` preserved),
+    /// so cross-midnight sleep & multi-part incremental syncs union cleanly to the full-night average with 0.00 °C drift!
+    var helioDirectNightTemp5m: [TimedBiometricPoint] = []
     /// Direct 24h native stress 5-min curve downloaded from Amazfit Helio Strap (`stressAllDay` GDSP type 19).
     var helioDirectStress5m: [TimedBiometricPoint] = []
     /// Preserved Apple Watch native 5-zone active minutes (`[Z1..Z5]`) and Z0 minutes.
@@ -216,11 +222,11 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         case sleepSession, healthKitNaps
         case hrvMs, hrvMethodLabel, hrvSampleCount
         case restingHrBpm, sleepingMeanHrBpm, liveHrBpm
-        case respRateRpm, spo2Percent, wristTempAbsoluteC, wristTempDeltaC, sleepNoiseOver50Db
+        case respRateRpm, spo2Percent, wristTempAbsoluteC, wristTempDeltaC, wristTempSampleCount, sleepNoiseOver50Db
         case stepsCount, activeKcal, basalKcal, daylightMinutes
         case vo2MaxMlKgMin, hrRecoveryBpm
         case bodyWeightKg, bodyFatPct, leanMassKg, systolicBp, diastolicBp
-        case workouts, intradayHr5m, stepBuckets5m, activeKcalBuckets5m, daytimeHrvSamples, daytimeSpo2Samples, daytimeRespSamples, helioDirectNightHrv5m, helioDirectStress5m
+        case workouts, intradayHr5m, stepBuckets5m, activeKcalBuckets5m, daytimeHrvSamples, daytimeSpo2Samples, daytimeRespSamples, helioDirectNightHrv5m, helioDirectNightTemp5m, helioDirectStress5m
         case hrZoneMinutes, hrZone0Minutes, latestWatchWearEpoch
         case latestHelioHealthKitEpoch, primaryWearableSourceLabel, wristTempSourceIsHelio
     }
@@ -246,6 +252,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         spo2Percent: Double? = nil,
         wristTempAbsoluteC: Double? = nil,
         wristTempDeltaC: Double? = nil,
+        wristTempSampleCount: Int? = nil,
         sleepNoiseOver50Db: Bool? = nil,
         stepsCount: Int? = nil,
         activeKcal: Int? = nil,
@@ -266,6 +273,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         daytimeSpo2Samples: [TimedBiometricPoint] = [],
         daytimeRespSamples: [TimedBiometricPoint] = [],
         helioDirectNightHrv5m: [TimedBiometricPoint] = [],
+        helioDirectNightTemp5m: [TimedBiometricPoint] = [],
         helioDirectStress5m: [TimedBiometricPoint] = [],
         hrZoneMinutes: [Int] = [0, 0, 0, 0, 0],
         hrZone0Minutes: Int? = nil,
@@ -294,6 +302,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         self.spo2Percent = spo2Percent
         self.wristTempAbsoluteC = wristTempAbsoluteC
         self.wristTempDeltaC = wristTempDeltaC
+        self.wristTempSampleCount = wristTempSampleCount
         self.sleepNoiseOver50Db = sleepNoiseOver50Db
         self.stepsCount = stepsCount
         self.activeKcal = activeKcal
@@ -314,6 +323,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         self.daytimeSpo2Samples = daytimeSpo2Samples
         self.daytimeRespSamples = daytimeRespSamples
         self.helioDirectNightHrv5m = helioDirectNightHrv5m
+        self.helioDirectNightTemp5m = helioDirectNightTemp5m
         self.helioDirectStress5m = helioDirectStress5m
         self.hrZoneMinutes = hrZoneMinutes
         self.hrZone0Minutes = hrZone0Minutes
@@ -345,6 +355,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         spo2Percent = try c.decodeIfPresent(Double.self, forKey: .spo2Percent)
         wristTempAbsoluteC = try c.decodeIfPresent(Double.self, forKey: .wristTempAbsoluteC)
         wristTempDeltaC = try c.decodeIfPresent(Double.self, forKey: .wristTempDeltaC)
+        wristTempSampleCount = try c.decodeIfPresent(Int.self, forKey: .wristTempSampleCount)
         sleepNoiseOver50Db = try c.decodeIfPresent(Bool.self, forKey: .sleepNoiseOver50Db)
         stepsCount = try c.decodeIfPresent(Int.self, forKey: .stepsCount)
         activeKcal = try c.decodeIfPresent(Int.self, forKey: .activeKcal)
@@ -365,6 +376,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
         daytimeSpo2Samples = try c.decodeIfPresent([TimedBiometricPoint].self, forKey: .daytimeSpo2Samples) ?? []
         daytimeRespSamples = try c.decodeIfPresent([TimedBiometricPoint].self, forKey: .daytimeRespSamples) ?? []
         helioDirectNightHrv5m = try c.decodeIfPresent([TimedBiometricPoint].self, forKey: .helioDirectNightHrv5m) ?? []
+        helioDirectNightTemp5m = try c.decodeIfPresent([TimedBiometricPoint].self, forKey: .helioDirectNightTemp5m) ?? []
         helioDirectStress5m = try c.decodeIfPresent([TimedBiometricPoint].self, forKey: .helioDirectStress5m) ?? []
         hrZoneMinutes = try c.decodeIfPresent([Int].self, forKey: .hrZoneMinutes) ?? [0, 0, 0, 0, 0]
         hrZone0Minutes = try c.decodeIfPresent(Int.self, forKey: .hrZone0Minutes)
@@ -391,6 +403,7 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
             || respRateRpm != nil
             || spo2Percent != nil
             || wristTempAbsoluteC != nil
+            || !helioDirectNightTemp5m.isEmpty
             || (stepsCount ?? 0) > 0
             || (activeKcal ?? 0) > 0
             || !workouts.isEmpty
@@ -499,12 +512,20 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
             let incomingIsDirectHelioBle = incomingIsHelioTemp && incoming.primaryWearableSourceLabel == "Amazfit Helio Strap" && incoming.latestWatchWearEpoch == nil
             let existingIsDirectHelioBle = out.wristTempSourceIsHelio == true && out.primaryWearableSourceLabel == "Amazfit Helio Strap" && out.latestWatchWearEpoch == nil
             // Never overwrite Apple Watch sleeping wrist temp (~36.3 °C) with Helio peripheral skin temp (~33.4 °C)
-            // on Watch-sleep days, and never let a coarse HealthKit read overwrite direct 0.01 °C Helio BLE Type 46 temp.
+            // on Watch-sleep days, never let a coarse HealthKit read overwrite direct 0.01 °C Helio BLE Type 46 temp,
+            // and NEVER let a sparse incremental Helio BLE fragment overwrite a fuller verified night average!
             let preserveExistingWatch = existingIsWatchTemp && incomingIsHelioTemp && !allowExplicitClear
             let preserveDirectHelio = existingIsDirectHelioBle && incomingIsHelioTemp && !incomingIsDirectHelioBle && !allowExplicitClear
-            if !preserveExistingWatch && !preserveDirectHelio {
+            let preserveFullerDirectHelio: Bool = {
+                guard existingIsDirectHelioBle && incomingIsDirectHelioBle && !allowExplicitClear else { return false }
+                guard let prevCnt = out.wristTempSampleCount, prevCnt >= 30 else { return false }
+                let nextCnt = incoming.wristTempSampleCount ?? 0
+                return nextCnt < max(prevCnt - 15, 30)
+            }()
+            if !preserveExistingWatch && !preserveDirectHelio && !preserveFullerDirectHelio {
                 out.wristTempAbsoluteC = tAbs
                 out.wristTempSourceIsHelio = incomingIsHelioTemp
+                out.wristTempSampleCount = incoming.wristTempSampleCount
             }
         }
         if let tDelta = incoming.wristTempDeltaC { out.wristTempDeltaC = tDelta }
@@ -642,6 +663,51 @@ struct WatchRawDaySnapshot: Codable, Equatable, Sendable {
                 byBin[bin] = p
             }
             out.helioDirectNightHrv5m = byBin.keys.sorted().compactMap { byBin[$0] }
+        }
+        if !incoming.helioDirectNightTemp5m.isEmpty {
+            var byBin = Dictionary(
+                out.helioDirectNightTemp5m.map { (Int(($0.epochSec ?? Int64($0.minuteOfDay * 60)) / 300), $0) },
+                uniquingKeysWith: { _, latest in latest }
+            )
+            for p in incoming.helioDirectNightTemp5m {
+                let bin = Int((p.epochSec ?? Int64(p.minuteOfDay * 60)) / 300)
+                byBin[bin] = p
+            }
+            out.helioDirectNightTemp5m = byBin.keys.sorted().compactMap { byBin[$0] }
+        }
+        // Re-aggregate full-night Helio BLE skin temperature from unioned 5-min bins whenever sleep span exists
+        // and multi-part / incremental syncs expand sleep temperature coverage beyond the previous sample count.
+        if !out.helioDirectNightTemp5m.isEmpty,
+           let sess = out.sleepSession,
+           let sEp = sess.startEpochSec, let eEp = sess.endEpochSec, eEp > sEp,
+           (sess.sourceName?.lowercased().contains("helio") == true || sess.sourceName?.lowercased().contains("amazfit") == true || out.wristTempSourceIsHelio == true) {
+            let awakeSpans: [ClosedRange<Int64>] = sess.stages
+                .filter { $0.stage == .awake && $0.endEpochSec > $0.startEpochSec }
+                .map { $0.startEpochSec...$0.endEpochSec }
+            let inSleepBins = out.helioDirectNightTemp5m.filter { pt in
+                guard let ep = pt.epochSec, ep >= sEp, ep <= eEp, (29.5...40.5).contains(pt.value) else { return false }
+                return true
+            }
+            let asleepBins = inSleepBins.filter { pt in
+                guard let ep = pt.epochSec else { return true }
+                return !awakeSpans.contains { $0.contains(ep) }
+            }
+            let chosenBins = asleepBins.count >= 6 ? asleepBins : inSleepBins
+            let estMinutes = chosenBins.count * 5
+            if chosenBins.count >= 6 && (out.wristTempSampleCount == nil || estMinutes > (out.wristTempSampleCount ?? 0) + 10) {
+                let vals = chosenBins.map(\.value)
+                let cleaned: [Double] = {
+                    guard vals.count >= 6, let med = WhoopPhysiologyEngine.robustMedian(vals) else { return vals }
+                    let mad = WhoopPhysiologyEngine.robustMedian(vals.map { abs($0 - med) }) ?? 0.2
+                    let tol = max(2.5 * 1.4826 * mad, 0.75)
+                    let keep = vals.filter { abs($0 - med) <= tol }
+                    return keep.count >= max(6, vals.count / 2) ? keep : vals
+                }()
+                let meanT = cleaned.reduce(0, +) / Double(cleaned.count)
+                out.wristTempAbsoluteC = (meanT * 100.0).rounded() / 100.0
+                out.wristTempSampleCount = max(out.wristTempSampleCount ?? 0, cleaned.count * 5)
+                out.wristTempSourceIsHelio = true
+            }
         }
         if !incoming.helioDirectStress5m.isEmpty {
             var byBin = Dictionary(

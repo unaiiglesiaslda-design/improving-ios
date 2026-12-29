@@ -1512,20 +1512,27 @@ final class ImprovingStore {
         }
         if let tAbs = d.wristTempAbsoluteC, tAbs.isFinite {
             let anchor = isoFormatter.date(from: d.dateIso) ?? selectedDate
-            let isHelioDay = (watchRawByDate[d.dateIso]?.wristTempSourceIsHelio == true)
+            let rawDay = watchRawByDate[d.dateIso]
+            let isHelioDay = (rawDay?.wristTempSourceIsHelio == true)
                 || (d.sleepSourceLabel?.uppercased().contains("HELIO") == true)
                 || (d.sleepSourceLabel?.uppercased().contains("AMAZFIT") == true)
-            let trailingAbs = trailingCalendarSummaries(days: isHelioDay ? 60 : 30, endingAt: anchor)
+            let isVerifiedBle = isHelioDay && ((rawDay?.wristTempSampleCount ?? 0) >= 30 || (rawDay?.helioDirectNightTemp5m.count ?? 0) >= 6)
+            let trailingAbs = trailingCalendarSummaries(days: 30, endingAt: anchor)
                 .dropLast()
                 .compactMap { item -> Double? in
-                    guard let sum = item.summary, let t = sum.wristTempAbsoluteC, (28.0...41.0).contains(t) else { return nil }
-                    let itemIsHelio = (watchRawByDate[item.iso]?.wristTempSourceIsHelio == true)
+                    guard let sum = item.summary, let t = sum.wristTempAbsoluteC, (29.5...41.0).contains(t) else { return nil }
+                    let rItem = watchRawByDate[item.iso]
+                    let itemIsHelio = (rItem?.wristTempSourceIsHelio == true)
                         || (sum.sleepSourceLabel?.uppercased().contains("HELIO") == true)
                         || (sum.sleepSourceLabel?.uppercased().contains("AMAZFIT") == true)
                     guard itemIsHelio == isHelioDay else { return nil }
+                    if isVerifiedBle {
+                        let itemVerified = (rItem?.wristTempSampleCount ?? 0) >= 30 || (rItem?.helioDirectNightTemp5m.count ?? 0) >= 6
+                        if !itemVerified && abs(t - tAbs) > 1.2 { return nil }
+                    }
                     return t
                 }
-            let base = WhoopPhysiologyEngine.robustMedian(trailingAbs) ?? tAbs
+            let base = DualSensorFusionEngine.computeCleanTempBaseline(pool: trailingAbs, windowSize: 30) ?? tAbs
             return AppleHealthExportImporter.round1(tAbs - base)
         }
         return nil

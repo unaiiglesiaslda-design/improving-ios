@@ -1139,8 +1139,9 @@ final class HelioAuthenticatedSession {
 
         let nowSec = Int64(Date().timeIntervalSince1970)
         let defaultLookbackSec: Int64 = fullResync ? (14 * 86_400) : (7 * 86_400)
-        // Sleep & Skin Temperature live up to 60+ days on strap flash and drive the multi-week thermal baseline (matching Zepp!)
-        let longBaselineLookbackSec: Int64 = fullResync ? (60 * 86_400) : (30 * 86_400)
+        // Sleep, RHR & Skin Temperature drive the multi-week personal baseline (matching Zepp ~30d rolling norm).
+        // Type 46 streams 30-min chunks (48/day -> 35d <= 1,680 chunks < 2,500 cap), so every sync reaches TODAY!
+        let longBaselineLookbackSec: Int64 = fullResync ? (35 * 86_400) : (30 * 86_400)
         let tz = TimeZone.current
         var bundle = HelioDirectSyncBundle()
         bundle.updatedCursorsByType = savedCursors
@@ -1245,12 +1246,12 @@ final class HelioAuthenticatedSession {
             var prevCursor: Int64? = nil
             var prevHeaderTime: Int64? = nil
             var retriesForChannel = 0
-            // Hardware Type 46 (skinTemperature) streams 30-min chunks (240 B each): 48 chunks stopped after 24 h!
-            // Allow up to 512 chunks for skinTemperature so 30–60d backfill finishes cleanly up to TODAY.
+            // Hardware Type 46 (skinTemperature) streams 30-min chunks (48/day): 512 chunks stopped after 10.6 days
+            // (~19 days BEFORE TODAY on a 30d backfill!). Allow up to 2,500 chunks (>52 days) so Type 46 ALWAYS reaches TODAY.
             let maxChunks: Int = {
                 switch hType {
-                case .skinTemperature: return 512
-                case .stressAllDay, .activity: return 128
+                case .skinTemperature: return 2500
+                case .stressAllDay, .activity: return 256
                 default: return 64
                 }
             }()

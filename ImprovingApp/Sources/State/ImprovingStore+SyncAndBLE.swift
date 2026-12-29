@@ -3919,6 +3919,7 @@ extension ImprovingStore {
     // MARK: - Direct Encrypted Helio Strap Sync (Zepp OS v2 Auth Key + GDSP 0x004B)
 
     private static let helioGdspCursorsDefaultsKey = "improving_helio_gdsp_cursors_v1"
+    private static let helioTempBackfillV2DefaultsKey = "improving_helio_temp_baseline_backfill_v2"
     private static let helioPlacementBicepDefaultsKey = "improving_helio_placement_bicep_v1"
     private static let helioAutoExportHkDefaultsKey = "improving_helio_auto_export_hk_v1"
     private static let helioLastExportHkDefaultsKey = "improving_helio_last_export_hk_epoch_v1"
@@ -4230,8 +4231,9 @@ extension ImprovingStore {
         let todayIso = AppFormatters.isoDayString(from: now, calendar: cal)
         let hour = cal.component(.hour, from: now)
         let missingMorningSleep = (hour >= 5) && (realHistory[todayIso]?.hasRecordedSleep != true)
+        let needsTempBackfill = !UserDefaults.standard.bool(forKey: Self.helioTempBackfillV2DefaultsKey)
         let cooldownSec: TimeInterval = missingMorningSleep ? 180.0 : 900.0
-        if let last = helioTelemetry.lastDirectSyncDate, now.timeIntervalSince(last) < cooldownSec {
+        if !needsTempBackfill, let last = helioTelemetry.lastDirectSyncDate, now.timeIntervalSince(last) < cooldownSec {
             return
         }
         appendHelioBleLog("🔄 Auto-sincronización directa Helio (\(reason))…")
@@ -4247,16 +4249,12 @@ extension ImprovingStore {
         for (k, v) in raw {
             if let code = UInt8(k) { out[code] = v.int64Value }
         }
-        // One-time 30-day automatic backfill of Helio Skin Temperature (46) & Sleep (72) for users whose
-        // earlier 48-chunk cap truncated Type 46 after 24 h, so thermal baseline aligns 1:1 with Zepp!
-        let backfillKey = "improving_helio_temp_baseline_backfill_v1"
-        if !UserDefaults.standard.bool(forKey: backfillKey) {
-            let helioTempDays = watchRawByDate.values.filter { $0.wristTempAbsoluteC != nil && $0.wristTempSourceIsHelio == true }.count
-            if helioTempDays < 14 {
-                out.removeValue(forKey: HelioHistoryType.skinTemperature.rawValue)
-                out.removeValue(forKey: HelioHistoryType.sleepResult.rawValue)
-            }
-            UserDefaults.standard.set(true, forKey: backfillKey)
+        // One-time v2 clean backfill of Helio Skin Temperature (46) & Sleep (72):
+        // earlier 512-chunk cap truncated Type 46 ~19 days before today and incremental 3-sample slices could
+        // overwrite full-night averages. Keep retrying until real Type 46 samples actually land in `ingestHelioDirectHistoryBundle`!
+        if !UserDefaults.standard.bool(forKey: Self.helioTempBackfillV2DefaultsKey) {
+            out.removeValue(forKey: HelioHistoryType.skinTemperature.rawValue)
+            out.removeValue(forKey: HelioHistoryType.sleepResult.rawValue)
         }
         return out
     }
@@ -4318,6 +4316,9 @@ extension ImprovingStore {
     func ingestHelioDirectHistoryBundle(_ bundle: HelioDirectSyncBundle) {
         if !bundle.updatedCursorsByType.isEmpty {
             saveHelioGdspCursors(bundle.updatedCursorsByType)
+        }
+        if customPersistenceURL == nil && !bundle.skinTemp.isEmpty {
+            UserDefaults.standard.set(true, forKey: Self.helioTempBackfillV2DefaultsKey)
         }
         let nowEp = Date().timeIntervalSince1970
         var knownSleepSpans: [String: ClosedRange<Int64>] = [:]

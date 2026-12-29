@@ -9241,4 +9241,123 @@ final class P3ServicesAndIntegrationTests: XCTestCase {
         // All 7 cases covered
         XCTAssertEqual(CoreMascotState.allCases.count, 7)
     }
+
+    // MARK: - v1.19.1: Helio Strap Skin Temperature Full-Night Protection, Cross-Midnight Union & Isolated Baseline
+
+    func testV1191HelioSkinTempProtectionAndBaselineParity() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+
+        // 1. Sparse incremental waking-edge fragment (15 min) must NEVER overwrite a full 420-min verified night!
+        let sleepStart: Int64 = 1_798_502_400 // 2026-12-29 00:00:00 UTC
+        let sleepEnd: Int64 = sleepStart + 7 * 3600 // 07:00:00 UTC
+        var fullNightTemps: [HelioSkinTempRecord] = []
+        for m in 0..<420 {
+            let ts = sleepStart + Int64(m * 60)
+            // Realistic stable nocturnal skin temp ~34.00 °C
+            fullNightTemps.append(HelioSkinTempRecord(timestamp: ts, skinCelsius: 34.00, ambientCelsius: nil))
+        }
+        let fullCalc = HelioHistoryDayAggregator.computeNocturnalHelioSkinTemp(
+            allTemp: fullNightTemps,
+            sleepStart: sleepStart,
+            sleepEnd: sleepEnd,
+            stages: [],
+            offWristEpochs: []
+        )
+        XCTAssertNotNil(fullCalc)
+        XCTAssertEqual(fullCalc?.meanC ?? 0, 34.00, accuracy: 0.01)
+        XCTAssertEqual(fullCalc?.sampleCount, 420)
+
+        // Sparse 15-min waking edge fragment must be rejected (< 30 min minimum)
+        var sparseEdgeTemps: [HelioSkinTempRecord] = []
+        for m in 405..<420 {
+            sparseEdgeTemps.append(HelioSkinTempRecord(timestamp: sleepStart + Int64(m * 60), skinCelsius: 35.30, ambientCelsius: nil))
+        }
+        let sparseCalc = HelioHistoryDayAggregator.computeNocturnalHelioSkinTemp(
+            allTemp: sparseEdgeTemps,
+            sleepStart: sleepStart,
+            sleepEnd: sleepEnd,
+            stages: [],
+            offWristEpochs: []
+        )
+        XCTAssertNil(sparseCalc)
+
+        // 2. Non-regressive merge protects fuller verified night even if an incoming snapshot has fewer samples
+        let existingFull = WatchRawDaySnapshot(
+            dateIso: "2026-12-29",
+            wristTempAbsoluteC: 34.00,
+            wristTempSampleCount: 420,
+            primaryWearableSourceLabel: "Amazfit Helio Strap",
+            wristTempSourceIsHelio: true
+        )
+        let incomingSparse = WatchRawDaySnapshot(
+            dateIso: "2026-12-29",
+            wristTempAbsoluteC: 35.20,
+            wristTempSampleCount: 35,
+            primaryWearableSourceLabel: "Amazfit Helio Strap",
+            wristTempSourceIsHelio: true
+        )
+        let merged = WatchRawDaySnapshot.mergeNonRegressively(existing: existingFull, incoming: incomingSparse)
+        XCTAssertEqual(merged.wristTempAbsoluteC ?? 0, 34.00, accuracy: 0.01)
+        XCTAssertEqual(merged.wristTempSampleCount, 420)
+
+        // 3. Reconciler isolates verified direct Helio BLE nights from corrupted legacy cold nights (32.8 °C -> no fake +1.2 °C!)
+        var watchRaw: [String: WatchRawDaySnapshot] = [:]
+        // 5 legacy unverified cold-contaminated nights at 32.8 °C (wristTempSampleCount == nil)
+        for day in 18...22 {
+            let iso = String(format: "2026-12-%02d", day)
+            let dt = AppFormatters.parseIsoDay(iso, calendar: cal)!
+            let sEp = Int64(dt.timeIntervalSince1970)
+            let eEp = sEp + 7 * 3600
+            watchRaw[iso] = WatchRawDaySnapshot(
+                dateIso: iso,
+                asleepMinutes: 420,
+                inBedMinutes: 430,
+                deepMinutes: 90,
+                remMinutes: 100,
+                coreMinutes: 230,
+                awakeMinutes: 10,
+                sleepSession: SleepSessionDetail(startEpochSec: sEp, endEpochSec: eEp, sourceName: "Amazfit Helio Strap"),
+                wristTempAbsoluteC: 32.80,
+                wristTempSampleCount: nil,
+                primaryWearableSourceLabel: "Amazfit Helio Strap",
+                wristTempSourceIsHelio: true
+            )
+        }
+        // 5 verified direct Helio BLE nights at 34.00 °C + tonight at 34.10 °C -> must show +0.1 °C (NOT +1.2 °C!)
+        for day in 23...28 {
+            let iso = String(format: "2026-12-%02d", day)
+            let dt = AppFormatters.parseIsoDay(iso, calendar: cal)!
+            let sEp = Int64(dt.timeIntervalSince1970)
+            let eEp = sEp + 7 * 3600
+            let tempC = (day == 28) ? 34.10 : 34.00
+            watchRaw[iso] = WatchRawDaySnapshot(
+                dateIso: iso,
+                asleepMinutes: 420,
+                inBedMinutes: 430,
+                deepMinutes: 90,
+                remMinutes: 100,
+                coreMinutes: 230,
+                awakeMinutes: 10,
+                sleepSession: SleepSessionDetail(startEpochSec: sEp, endEpochSec: eEp, sourceName: "Amazfit Helio Strap"),
+                wristTempAbsoluteC: tempC,
+                wristTempSampleCount: 420,
+                primaryWearableSourceLabel: "Amazfit Helio Strap",
+                wristTempSourceIsHelio: true
+            )
+        }
+        let reconciled = DualSensorFusionEngine.reconcileHistory(
+            watchRawByDate: watchRaw,
+            whoopCacheByDate: [:],
+            existingHistory: [:],
+            config: DualSensorFusionEngine.ReconcileConfig(
+                profile: UserPhysiologyProfile(),
+                fusionMode: .appleWatchPrimary,
+                hrvMethod: .bevel,
+                calendar: cal,
+                nowEpoch: Double(sleepEnd + 3600)
+            )
+        )
+        XCTAssertEqual(reconciled["2026-12-28"]?.wristTempDeltaC ?? 99.0, 0.1, accuracy: 0.05)
+    }
 }

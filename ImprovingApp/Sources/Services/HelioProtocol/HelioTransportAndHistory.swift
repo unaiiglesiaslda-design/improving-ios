@@ -1444,6 +1444,49 @@ enum HelioHistoryDayAggregator {
         return bmrDay / 1440.0
     }
 
+    /// Computes MAD-cleaned nocturnal skin temperature for Amazfit Helio Strap strictly inside `[sleepStart, sleepEnd]`.
+    /// Matches Zepp & OpenStrap hardware validation:
+    /// - Rejects off-wrist minutes (`offWristEpochs`) and implausible cold/ambient readings (`< 29.5 °C` or `> 40.5 °C`).
+    /// - Excludes `.awake` sleep stages when at least 30 asleep readings exist (prevents brief out-of-bed cold dips).
+    /// - Requires `>= 30` valid readings (never lets a 3–19 min waking-edge fragment replace a full night!).
+    static func computeNocturnalHelioSkinTemp(
+        allTemp: [HelioSkinTempRecord],
+        sleepStart: Int64,
+        sleepEnd: Int64,
+        stages: [SleepStageBlock],
+        offWristEpochs: Set<Int64>
+    ) -> (meanC: Double, sampleCount: Int)? {
+        guard sleepEnd > sleepStart else { return nil }
+        let awakeSpans: [ClosedRange<Int64>] = stages
+            .filter { $0.stage == .awake && $0.endEpochSec > $0.startEpochSec }
+            .map { $0.startEpochSec...$0.endEpochSec }
+        let inSleepWorn: [(ts: Int64, temp: Double)] = allTemp.compactMap { t in
+            guard t.timestamp >= sleepStart, t.timestamp <= sleepEnd,
+                  !offWristEpochs.contains(t.timestamp),
+                  let c = t.plausibleSkinCelsius, (29.5...40.5).contains(c) else { return nil }
+            return (t.timestamp, c)
+        }
+        guard inSleepWorn.count >= 30 else { return nil }
+        let asleepOnly = awakeSpans.isEmpty
+            ? inSleepWorn
+            : inSleepWorn.filter { rec in !awakeSpans.contains { $0.contains(rec.ts) } }
+        let baseVals = (asleepOnly.count >= 30 ? asleepOnly : inSleepWorn).map(\.temp)
+        let cleaned: [Double] = {
+            guard baseVals.count >= 10,
+                  let med = WhoopPhysiologyEngine.robustMedian(baseVals) else {
+                return baseVals
+            }
+            let devs = baseVals.map { abs($0 - med) }
+            let mad = WhoopPhysiologyEngine.robustMedian(devs) ?? 0.2
+            let tol = max(2.5 * 1.4826 * mad, 0.75)
+            let keep = baseVals.filter { abs($0 - med) <= tol }
+            return keep.count >= max(30, baseVals.count / 2) ? keep : baseVals
+        }()
+        guard cleaned.count >= 30 else { return nil }
+        let meanT = cleaned.reduce(0, +) / Double(cleaned.count)
+        return (((meanT * 100.0).rounded() / 100.0), cleaned.count)
+    }
+
     /// Converts a raw direct BLE `HelioDirectSyncBundle` into clean per-day `WatchRawDaySnapshot` patches
     /// ready to merge non-regressively into `ImprovingStore.watchRawByDate` and flow through `DualSensorFusionEngine`.
     ///
@@ -1511,6 +1554,9 @@ enum HelioHistoryDayAggregator {
         var kcalTotalByDay: [String: Int] = [:]
         var stressByDayBin5m: [String: [Int: [Double]]] = [:]
         var stressEpochByDayBin5m: [String: [Int: Int64]] = [:]
+        var tempByDayBin5m: [String: [Int: [Double]]] = [:]
+        var tempEpochByDayBin5m: [String: [Int: Int64]] = [:]
+        var offWristEpochs: Set<Int64> = []
         var rhrByDay: [String: [Double]] = [:]
         var actByDay: [String: [HelioActivityRecord]] = [:]
         var allDayIsos: Set<String> = []
@@ -1519,6 +1565,9 @@ enum HelioHistoryDayAggregator {
             let iso = isoFor(act.timestamp)
             allDayIsos.insert(iso)
             actByDay[iso, default: []].append(act)
+            if !act.isWorn {
+                offWristEpochs.insert(act.timestamp)
+            }
             let mod = minuteOfDayFor(act.timestamp)
             let bin = min(max(mod / 5, 0), 287)
             if act.isWorn, let hr = act.heartRate {
@@ -1529,6 +1578,16 @@ enum HelioHistoryDayAggregator {
                 stepsByDayBin5m[iso, default: [:]][bin, default: 0] += Int(act.steps)
                 stepsTotalByDay[iso, default: 0] += Int(act.steps)
             }
+        }
+        for t in allTemp {
+            guard !offWristEpochs.contains(t.timestamp),
+                  let c = t.plausibleSkinCelsius, (29.5...40.5).contains(c) else { continue }
+            let iso = isoFor(t.timestamp)
+            allDayIsos.insert(iso)
+            let mod = minuteOfDayFor(t.timestamp)
+            let bin = min(max(mod / 5, 0), 287)
+            tempByDayBin5m[iso, default: [:]][bin, default: []].append(c)
+            tempEpochByDayBin5m[iso, default: [:]][bin] = t.timestamp
         }
         for ext in allTodayExt {
             let iso = isoFor(ext.timestamp)
@@ -1775,26 +1834,16 @@ enum HelioHistoryDayAggregator {
                     }
 
                     // Slice nocturnal Skin Temperature (Type 46) across the full sleep session [sEp...eEp] using
-                    // MAD-cleaned arithmetic mean — matching Zepp & hardware-verified OpenStrap nightly skin temp!
-                    let rawNightTemps: [Double] = allTemp.compactMap { t -> Double? in
-                        guard t.timestamp >= sEp, t.timestamp <= eEp,
-                              let c = t.plausibleSkinCelsius, (28.0...41.0).contains(c) else { return nil }
-                        return c
-                    }
-                    if rawNightTemps.count >= 3 {
-                        let cleanedTemps: [Double] = {
-                            guard rawNightTemps.count >= 8,
-                                  let med = WhoopPhysiologyEngine.robustMedian(rawNightTemps) else {
-                                return rawNightTemps
-                            }
-                            let devs = rawNightTemps.map { abs($0 - med) }
-                            let mad = WhoopPhysiologyEngine.robustMedian(devs) ?? 0.2
-                            let tol = max(3.0 * 1.4826 * mad, 0.9)
-                            let keep = rawNightTemps.filter { abs($0 - med) <= tol }
-                            return keep.count >= max(3, rawNightTemps.count / 2) ? keep : rawNightTemps
-                        }()
-                        let meanT = cleanedTemps.reduce(0, +) / Double(cleanedTemps.count)
-                        snap.wristTempAbsoluteC = (meanT * 100.0).rounded() / 100.0
+                    // worn asleep readings (>= 30 min) + MAD-cleaned mean — matching Zepp & OpenStrap 1:1!
+                    if let nightTemp = computeNocturnalHelioSkinTemp(
+                        allTemp: allTemp,
+                        sleepStart: sEp,
+                        sleepEnd: eEp,
+                        stages: mappedStages,
+                        offWristEpochs: offWristEpochs
+                    ) {
+                        snap.wristTempAbsoluteC = nightTemp.meanC
+                        snap.wristTempSampleCount = nightTemp.sampleCount
                         snap.wristTempSourceIsHelio = true
                     }
 
@@ -1944,30 +1993,19 @@ enum HelioHistoryDayAggregator {
                         snap.respRateRpm = (meanResp * 10.0).rounded() / 10.0
                     }
 
-                    let incTemps: [Double] = {
-                        if let sp = resolvedSleepSpan {
-                            return allTemp.compactMap { t -> Double? in
-                                guard t.timestamp >= sp.lowerBound, t.timestamp <= sp.upperBound,
-                                      let c = t.plausibleSkinCelsius, (28.0...41.0).contains(c) else { return nil }
-                                return c
-                            }
-                        }
-                        return allTemp.compactMap { t -> Double? in
-                            guard nw.contains(t.timestamp), let c = t.plausibleSkinCelsius, (28.0...41.0).contains(c) else { return nil }
-                            return c
-                        }
-                    }()
-                    if incTemps.count >= 3 {
-                        let cleanedInc: [Double] = {
-                            guard incTemps.count >= 8,
-                                  let med = WhoopPhysiologyEngine.robustMedian(incTemps) else { return incTemps }
-                            let mad = WhoopPhysiologyEngine.robustMedian(incTemps.map { abs($0 - med) }) ?? 0.2
-                            let tol = max(3.0 * 1.4826 * mad, 0.9)
-                            let keep = incTemps.filter { abs($0 - med) <= tol }
-                            return keep.count >= max(3, incTemps.count / 2) ? keep : incTemps
-                        }()
-                        let meanT = cleanedInc.reduce(0, +) / Double(cleanedInc.count)
-                        snap.wristTempAbsoluteC = (meanT * 100.0).rounded() / 100.0
+                    // ONLY compute incremental nocturnal skin temp when an explicit sleep span exists AND >= 30 worn
+                    // minutes are present (NEVER fall back to 21:00–11:00 awake wrist temps, which are ~1.2 °C colder!).
+                    // Compact 5-min `helioDirectNightTemp5m` below still persists every synced bin for lossless unioning!
+                    if let sp = resolvedSleepSpan,
+                       let incTemp = computeNocturnalHelioSkinTemp(
+                            allTemp: allTemp,
+                            sleepStart: sp.lowerBound,
+                            sleepEnd: sp.upperBound,
+                            stages: [],
+                            offWristEpochs: offWristEpochs
+                       ) {
+                        snap.wristTempAbsoluteC = incTemp.meanC
+                        snap.wristTempSampleCount = incTemp.sampleCount
                         snap.wristTempSourceIsHelio = true
                     }
                 }
@@ -2013,6 +2051,17 @@ enum HelioHistoryDayAggregator {
                         minuteOfDay: bin * 5,
                         value: min(max(mean.rounded(), 1.0), 100.0),
                         epochSec: stressEpochByDayBin5m[iso]?[bin]
+                    )
+                }
+            }
+            if let tBins = tempByDayBin5m[iso], !tBins.isEmpty {
+                snap.helioDirectNightTemp5m = tBins.keys.sorted().compactMap { bin in
+                    guard let vals = tBins[bin], !vals.isEmpty else { return nil }
+                    let mean = vals.reduce(0, +) / Double(vals.count)
+                    return TimedBiometricPoint(
+                        minuteOfDay: bin * 5,
+                        value: (mean * 100.0).rounded() / 100.0,
+                        epochSec: tempEpochByDayBin5m[iso]?[bin]
                     )
                 }
             }

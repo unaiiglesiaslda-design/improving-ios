@@ -1,9 +1,10 @@
 import SwiftUI
 import AppleWatchReader
 
-// MARK: - 4. Estrés Detail Screen (5-Minute High-Res + Real Computed Zone Durations)
+// MARK: - 4. Estrés Detail Screen (v1.19.1 Light & OLED Dark Redesign — 5-Min High-Res + 4-Zone Radial Dial)
 
 struct EstresScreen: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let onBack: () -> Void
     var onOpenTrend: ((EffortTrendItem) -> Void)? = nil
@@ -16,13 +17,22 @@ struct EstresScreen: View {
         String(format: "%d:%02d:00", mins / 60, mins % 60)
     }
 
+    private func stressSemanticColor(score: Int, hasData: Bool) -> Color {
+        guard hasData else { return AiRedesignPalette.textMuted }
+        if score <= 25 { return DetailSemanticColors.sleepBlue }
+        if score <= 50 { return DetailSemanticColors.recoveryGreen }
+        if score <= 75 { return DetailSemanticColors.strainWarm }
+        return DetailSemanticColors.hrCoral
+    }
+
     var body: some View {
+        let _ = colorScheme
         let samples = store.stressSamplesToday
         let workoutOverlays = store.workoutTimelineOverlaysToday
         let avail = store.dataAvailability
         let has5mSamples = !(store.currentDaySummary?.stressSamples5m.isEmpty ?? true)
         let stepMin = samples.isEmpty ? 0 : (has5mSamples ? 5 : 60)
-        // M3: 4 Bevel-calibrated stress bands in a single unified view (0–25 Descanso, 26–50 Bajo, 51–75 Moderado, 76–100 Alto)
+        // 4 Bevel-calibrated physiological stress bands (0–25 Descanso, 26–50 Bajo, 51–75 Moderado, 76–100 Alto)
         let highBins = samples.filter { $0.value > 75 }.count
         let modBins = samples.filter { $0.value > 50 && $0.value <= 75 }.count
         let lowBins = samples.filter { $0.value > 25 && $0.value <= 50 }.count
@@ -38,184 +48,133 @@ struct EstresScreen: View {
         let lowPct = samples.isEmpty ? 0 : Int((Double(lowBins) / Double(totalBins) * 100.0).rounded())
         let restPct = samples.isEmpty ? 0 : max(0, 100 - highPct - modPct - lowPct)
 
+        let avgHrVal: Int? = {
+            if let rhr = store.currentDaySummary?.restingHrBpm, store.dayOffset > 0 {
+                return Int(rhr.rounded())
+            }
+            return store.activeLiveBandHrBpm ?? store.liveHrBpm
+        }()
+
+        let headerRangeSummary: String? = {
+            guard avail.hasStressData else { return nil }
+            let parts: [String] = [
+                store.stressMin.map { "Mín \(store.formatStressScore($0))" },
+                "Med \(store.formatStressScore(store.stressAvg ?? store.stressScore))",
+                store.stressMax.map { "Máx \(store.formatStressScore($0))" }
+            ].compactMap { $0 }
+            return parts.joined(separator: " · ")
+        }()
+
+        let cleanSensorSource: String? = {
+            guard let src = store.currentDaySummary?.stressSourceLabel, !src.isEmpty else { return nil }
+            return src.replacingOccurrences(of: " BLE", with: "")
+        }()
+
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                AtmosphericHeroHeader(
-                    title: "Estrés",
-                    subtitle: store.fullDateLabel,
-                    style: .stress,
+                // 1. Floating Pillar Top Bar
+                DetailPillarTopBar(
+                    dateLabel: store.fullDateLabel,
+                    canGoNextDay: store.dayOffset > 0,
                     onBack: onBack,
                     onPrevDay: { store.shiftDay(1) },
                     onNextDay: { if store.dayOffset > 0 { store.shiftDay(-1) } },
-                    canGoNextDay: store.dayOffset > 0,
+                    rightPrimaryIcon: "square.and.arrow.up",
                     onRightPrimary: { showShareSheet = true },
+                    rightSecondaryIcon: "info.circle",
                     onRightSecondary: { showInfoSheet = true }
-                ) {
-                    VStack(spacing: 10) {
-                        StressRadialDial(
-                            score: store.displayStressScore,
-                            statusLabel: store.stressStatusLabel,
-                            size: 176,
-                            isHeroGauge: true,
-                            hasData: avail.hasStressData,
-                            useWhoopScale: store.usesWhoopStressScale
-                        )
-                        if avail.hasStressData {
-                            let labelPrefix = store.dayOffset == 0
-                                ? (store.lastStressSampleTimeLabel.map { "Actual \($0)" } ?? "Actual")
-                                : "Media del día"
-                            let avgTxt = store.formatStressScore(store.stressAvg ?? store.stressScore)
-                            let rangeParts: [String] = [
-                                "\(labelPrefix) · Media \(avgTxt)",
-                                store.stressMax.map { "Máx \(store.formatStressScore($0))" },
-                                store.stressMin.map { "Mín \(store.formatStressScore($0))" }
-                            ].compactMap { $0 }
-                            Text(rangeParts.joined(separator: " · "))
-                                .font(ImprovingFont.caption(12))
-                                .monospacedDigit()
-                                .foregroundColor(BevelColors.textSecondary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 5)
-                                .background(Capsule().fill(BevelColors.cardSubtle))
-                        }
+                )
+                .padding(.top, 6)
+
+                // 2. Title + Mín / Med / Máx Summary Row
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Estrés")
+                        .font(.system(size: 25, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if let summary = headerRangeSummary {
+                        Text(summary)
+                            .font(ImprovingFont.caption(12.5))
+                            .fontWeight(.medium)
+                            .monospacedDigit()
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    } else {
+                        Text("Sin mediciones")
+                            .font(ImprovingFont.caption(12))
+                            .foregroundColor(AiRedesignPalette.textMuted)
                     }
                 }
-                .padding(.bottom, 2)
+                .padding(.top, 2)
 
-                Group {
-                    HStack(spacing: 12) {
-                        HeaderedMetricCard(
-                            icon: "waveform.path.ecg",
-                            title: "VFC media",
-                            value: avail.hasHrvData ? String(format: "%.1f", locale: Locale(identifier: "es_ES"), store.hrvMs) : "--",
-                            unit: "ms"
-                        )
-                        let avgHrVal: Int? = {
-                            if let rhr = store.currentDaySummary?.restingHrBpm, store.dayOffset > 0 {
-                                return Int(rhr.rounded())
-                            }
-                            return store.activeLiveBandHrBpm ?? store.liveHrBpm
-                        }()
-                        HeaderedMetricCard(
-                            icon: "heart.fill",
-                            title: store.dayOffset == 0 ? "FC actual" : "FC en reposo",
-                            value: avgHrVal.map { "\($0)" } ?? "--",
-                            unit: "ppm"
-                        )
+                // 3. Asymmetric Hero: Left 4-Zone Radial Dial + Right Stacked VFC / FC Cards
+                stressHeroSplit(
+                    hasStressData: avail.hasStressData,
+                    hasHrvData: avail.hasHrvData,
+                    hrvMs: store.hrvMs,
+                    hrVal: avgHrVal
+                )
+
+                // 4. Inline AI Coaching Card
+                DetailInlineAiCoachingCard(
+                    section: .estres,
+                    store: store,
+                    accentTint: AiRedesignPalette.primaryAccent,
+                    accentSoftBg: AiRedesignPalette.bluePillBg,
+                    iconName: "brain.head.profile"
+                )
+
+                // 5. Unified "Evolución del día" Card (24h Chart + Nested 2x2 Zones + Coverage Footer)
+                stressEvolutionCard(
+                    samples: samples,
+                    has5mSamples: has5mSamples,
+                    workoutOverlays: workoutOverlays,
+                    sensorSource: cleanSensorSource,
+                    restPct: restPct, restMin: restMin,
+                    lowPct: lowPct, lowMin: lowMin,
+                    modPct: modPct, modMin: modMin,
+                    highPct: highPct, highMin: highMin,
+                    totalMin: totalMin
+                )
+
+                // 6. Optional Workout Stress Breakdown
+                if !workoutOverlays.isEmpty {
+                    Text("Estrés en entrenamientos")
+                        .font(.system(size: 18, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .padding(.top, 4)
+
+                    ForEach(workoutOverlays) { ov in
+                        workoutStressRow(ov)
                     }
+                }
 
-                    LiveAiCoachingCard(section: .estres, store: store)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(alignment: .center, spacing: 8) {
-                            Text(store.fullDateLabel)
-                                .font(ImprovingFont.cardTitle(16))
-                                .foregroundColor(BevelColors.textPrimary)
-                            Spacer()
-                            if let src = store.currentDaySummary?.stressSourceLabel, !src.isEmpty {
-                                let cleanSrc = src.replacingOccurrences(of: " BLE", with: "")
-                                let isHelioSrc = cleanSrc.uppercased().contains("HELIO") || cleanSrc.uppercased().contains("AMAZFIT")
-                                let isWhoopSrc = cleanSrc.uppercased().contains("WHOOP")
-                                HStack(spacing: 4) {
-                                    Image(systemName: (isWhoopSrc || isHelioSrc) ? "waveform.path.ecg" : "applewatch")
-                                        .font(.system(size: 9.5, weight: .bold))
-                                    Text(cleanSrc)
-                                        .font(ImprovingFont.microLabel(9.5))
-                                }
-                                .foregroundColor(isWhoopSrc ? BevelColors.emeraldEnd : (isHelioSrc ? BevelColors.skyBlue : BevelColors.textSecondary))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3.5)
-                                .background(
-                                    Capsule().fill(
-                                        isWhoopSrc
-                                            ? BevelColors.emeraldEnd.opacity(0.15)
-                                            : (isHelioSrc ? BevelColors.skyBlue.opacity(0.15) : BevelColors.cardSubtle)
-                                    )
-                                )
-                            }
-                        }
-                        Text("\(store.dayOffset == 0 ? "ESTRÉS DE HOY" : "ESTRÉS DEL DÍA") (\(has5mSamples ? "DETALLE CADA 5 MIN" : "RESUMEN HORARIO"))")
-                            .font(ImprovingFont.microLabel(11))
-                            .foregroundColor(BevelColors.textMuted)
-                    }
-                    .padding(.top, 4)
-
-                    Timeline24hChart(
-                        samples: samples,
-                        isEnergy: false,
-                        sleepWindowMinutes: store.sleepWindowMinutes,
-                        workoutWindows: workoutOverlays
-                    )
-
-                    if store.sleepWindowMinutes != nil || !workoutOverlays.isEmpty {
-                        HStack(spacing: 14) {
-                            if store.sleepWindowMinutes != nil {
-                                HStack(spacing: 5) {
-                                    Circle().fill(Color(hex: 0x7A90EE)).frame(width: 7, height: 7)
-                                    Text("Sueño").font(ImprovingFont.caption(11.5)).foregroundColor(BevelColors.textSecondary)
-                                }
-                            }
-                            if !workoutOverlays.isEmpty {
-                                HStack(spacing: 5) {
-                                    Circle().fill(Color(hex: 0xF97316)).frame(width: 7, height: 7)
-                                    Text("Entreno (estrés físico)").font(ImprovingFont.caption(11.5)).foregroundColor(BevelColors.textSecondary)
-                                }
-                            }
-                            Spacer()
-                        }
-                    }
-
-                    if !samples.isEmpty {
-                        HStack {
-                            Text("\(samples.count) mediciones reales")
-                                .font(ImprovingFont.caption(12))
-                                .foregroundColor(BevelColors.textMuted)
-                            Spacer()
-                            Text("Cobertura: ")
-                                .font(ImprovingFont.caption(12.5))
-                                .foregroundColor(BevelColors.textMuted)
-                            Text(formatHM(totalMin))
-                                .font(ImprovingFont.cardTitle(13.5))
-                                .monospacedDigit()
-                                .foregroundColor(BevelColors.textPrimary)
-                        }
-
-                        stressZonePill(label: "Alto", pct: highPct, duration: formatHM(highMin), color: BevelColors.redAlert)
-                        stressZonePill(label: "Moderado", pct: modPct, duration: formatHM(modMin), color: BevelColors.amberStart)
-                        stressZonePill(label: "Bajo", pct: lowPct, duration: formatHM(lowMin), color: BevelColors.tealLow)
-                        stressZonePill(label: "Descanso", pct: restPct, duration: formatHM(restMin), color: BevelColors.skyBlue)
-                    }
-
-                    if !workoutOverlays.isEmpty {
-                        Text("Estrés en entrenamientos")
-                            .font(ImprovingFont.sectionTitle(18))
-                            .foregroundColor(BevelColors.textPrimary)
-                            .padding(.top, 4)
-
-                        ForEach(workoutOverlays) { ov in
-                            workoutStressRow(ov)
-                        }
-                    }
-
+                // 7. Tendencias 2-Column Grid (Estrés global + Estrés sueño)
+                if !store.stressTrends.isEmpty {
                     Text("Tendencias")
-                        .font(ImprovingFont.sectionTitle(18))
-                        .foregroundColor(BevelColors.textPrimary)
-                        .padding(.top, 6)
+                        .font(.system(size: 18, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .padding(.top, 4)
 
-                    let stressIcons = ["speedometer", "moon.zzz.fill"]
-                    ForEach(Array(store.stressTrends.enumerated()), id: \.element.id) { idx, item in
-                        BevelTrendLightCard(
-                            trend: item,
-                            systemIcon: stressIcons[idx % stressIcons.count],
-                            onClick: { onOpenTrend?(item) }
-                        )
+                    LazyVGrid(
+                        columns: [
+                            GridItem(.flexible(), spacing: 12),
+                            GridItem(.flexible(), spacing: 12)
+                        ],
+                        spacing: 12
+                    ) {
+                        ForEach(store.stressTrends) { item in
+                            stressTrendCard(item)
+                        }
                     }
                 }
-                .padding(.horizontal, 16)
             }
+            .padding(.horizontal, 16)
             .padding(.bottom, 150)
         }
-        .background(BevelColors.canvas)
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
         .sheet(isPresented: $showShareSheet) {
             ShareSummaryCardSheet(store: store, kind: .stress, onClose: { showShareSheet = false })
         }
@@ -224,66 +183,379 @@ struct EstresScreen: View {
         }
     }
 
-    private func stressZonePill(label: String, pct: Int, duration: String, color: Color) -> some View {
-        BevelCard(cornerRadius: 16) {
-            HStack(spacing: 10) {
-                Text(label)
-                    .font(ImprovingFont.cardTitle(14))
-                    .foregroundColor(BevelColors.textPrimary)
-                    .frame(width: 76, alignment: .leading)
+    @ViewBuilder
+    private func stressHeroSplit(
+        hasStressData: Bool,
+        hasHrvData: Bool,
+        hrvMs: Double,
+        hrVal: Int?
+    ) -> some View {
+        let score = store.displayStressScore
+        let statusTint = stressSemanticColor(score: score, hasData: hasStressData)
 
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(color.opacity(0.18)).frame(height: 8)
-                        if pct > 0 {
-                            Capsule().fill(color).frame(width: max(6, geo.size.width * CGFloat(pct) / 100.0), height: 8)
+        HStack(alignment: .center, spacing: 14) {
+            EstresSegmentedDial(
+                score: score,
+                statusLabel: store.stressStatusLabel,
+                statusColor: statusTint,
+                hasData: hasStressData,
+                useWhoopScale: store.usesWhoopStressScale
+            )
+            .frame(width: 152, height: 156)
+
+            VStack(spacing: 10) {
+                AiSurfaceCard(cornerRadius: 20) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "waveform.path.ecg")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                            Text("VFC media")
+                                .font(ImprovingFont.caption(12.5))
+                                .fontWeight(.medium)
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text(hasHrvData ? String(format: "%.1f", locale: Locale(identifier: "es_ES"), hrvMs) : "--")
+                                .font(.system(size: 24, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                            Text("ms")
+                                .font(ImprovingFont.caption(13))
+                                .fontWeight(.medium)
+                                .foregroundColor(AiRedesignPalette.textSecondary)
                         }
                     }
-                    .frame(maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 13)
                 }
-                .frame(height: 16)
 
-                Text("\(pct)%")
-                    .font(ImprovingFont.cardTitle(14))
-                    .monospacedDigit()
-                    .foregroundColor(BevelColors.textPrimary)
-                    .frame(width: 38, alignment: .trailing)
-
-                Text(duration)
-                    .font(ImprovingFont.caption(13.5))
-                    .monospacedDigit()
-                    .foregroundColor(BevelColors.textSecondary)
-                    .frame(width: 62, alignment: .trailing)
+                AiSurfaceCard(cornerRadius: 20) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "heart")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(DetailSemanticColors.hrCoral)
+                            Text(store.dayOffset == 0 ? "FC actual" : "FC en reposo")
+                                .font(ImprovingFont.caption(12.5))
+                                .fontWeight(.medium)
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text(hrVal.map { "\($0)" } ?? "--")
+                                .font(.system(size: 24, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                            Text("ppm")
+                                .font(ImprovingFont.caption(13))
+                                .fontWeight(.medium)
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 13)
+                }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity)
         }
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private func stressEvolutionCard(
+        samples: [TimedBiometricPoint],
+        has5mSamples: Bool,
+        workoutOverlays: [TimelineWorkoutOverlay],
+        sensorSource: String?,
+        restPct: Int, restMin: Int,
+        lowPct: Int, lowMin: Int,
+        modPct: Int, modMin: Int,
+        highPct: Int, highMin: Int,
+        totalMin: Int
+    ) -> some View {
+        AiSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Evolución del día")
+                            .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                        Text(samples.isEmpty
+                             ? "Detalle cada 5 min · Sin mediciones"
+                             : "\(has5mSamples ? "Detalle cada 5 min" : "Resumen horario") · \(samples.count) mediciones")
+                            .font(ImprovingFont.caption(11.5))
+                            .monospacedDigit()
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                    }
+                    Spacer(minLength: 4)
+                    if let src = sensorSource {
+                        let up = src.uppercased()
+                        let isHelio = up.contains("HELIO") || up.contains("AMAZFIT")
+                        let isWhoop = up.contains("WHOOP")
+                        let badgeFg: Color = isWhoop
+                            ? AiRedesignPalette.emeraldPillFg
+                            : (isHelio ? AiRedesignPalette.primaryAccent : AiRedesignPalette.textSecondary)
+                        let badgeBg: Color = isWhoop
+                            ? AiRedesignPalette.emeraldPillBg
+                            : (isHelio ? AiRedesignPalette.bluePillBg : AiRedesignPalette.nestedTile)
+                        HStack(spacing: 5) {
+                            Image(systemName: (isWhoop || isHelio) ? "waveform.path.ecg" : "applewatch")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text(src)
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                .lineLimit(1)
+                        }
+                        .foregroundColor(badgeFg)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(badgeBg))
+                    }
+                }
+
+                Timeline24hChart(
+                    samples: samples,
+                    isEnergy: false,
+                    sleepWindowMinutes: store.sleepWindowMinutes,
+                    workoutWindows: workoutOverlays,
+                    fillArea: false
+                )
+
+                if !samples.isEmpty {
+                    VStack(spacing: 10) {
+                        HStack(spacing: 10) {
+                            stressZoneGridTile(
+                                label: "Descanso",
+                                pct: restPct,
+                                mins: restMin,
+                                color: DetailSemanticColors.sleepBlue
+                            )
+                            stressZoneGridTile(
+                                label: "Bajo",
+                                pct: lowPct,
+                                mins: lowMin,
+                                color: DetailSemanticColors.recoveryGreen
+                            )
+                        }
+                        HStack(spacing: 10) {
+                            stressZoneGridTile(
+                                label: "Moderado",
+                                pct: modPct,
+                                mins: modMin,
+                                color: DetailSemanticColors.strainWarm
+                            )
+                            stressZoneGridTile(
+                                label: "Alto",
+                                pct: highPct,
+                                mins: highMin,
+                                color: DetailSemanticColors.hrCoral
+                            )
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+
+                // Footer row: Sleep / Workouts legend + Coverage duration
+                HStack(spacing: 10) {
+                    if store.sleepWindowMinutes != nil {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(DetailSemanticColors.sleepBlue)
+                                .frame(width: 7.5, height: 7.5)
+                            Text("Sueño")
+                                .font(ImprovingFont.caption(11.5))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                        }
+                    }
+                    if !workoutOverlays.isEmpty {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(DetailSemanticColors.strainWarm)
+                                .frame(width: 7.5, height: 7.5)
+                            Text("Entreno")
+                                .font(ImprovingFont.caption(11.5))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    if !samples.isEmpty {
+                        HStack(spacing: 3) {
+                            Text("Cobertura:")
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                            Text(formatHM(totalMin))
+                                .fontWeight(.semibold)
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                        }
+                        .font(ImprovingFont.caption(11.5))
+                        .monospacedDigit()
+                    }
+                }
+                .padding(.top, 2)
+            }
+            .padding(16)
+        }
+    }
+
+    private func stressZoneGridTile(label: String, pct: Int, mins: Int, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(label)
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text("\(pct)%")
+                    .font(ImprovingFont.caption(12))
+                    .fontWeight(.medium)
+                    .monospacedDigit()
+                    .foregroundColor(AiRedesignPalette.textSecondary)
+            }
+
+            GeometryReader { geo in
+                let w = max(geo.size.width, 1)
+                let fillW: CGFloat = {
+                    if pct > 0 { return max(8, w * CGFloat(min(pct, 100)) / 100.0) }
+                    if mins > 0 { return 5 }
+                    return 0
+                }()
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(AiRedesignPalette.trackFill)
+                        .frame(height: 6)
+                    if fillW > 0 {
+                        Capsule()
+                            .fill(color)
+                            .frame(width: fillW, height: 6)
+                    }
+                }
+                .frame(maxHeight: .infinity)
+            }
+            .frame(height: 8)
+
+            Text(formatHM(mins))
+                .font(ImprovingFont.caption(11.5))
+                .monospacedDigit()
+                .foregroundColor(AiRedesignPalette.textSecondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .fill(AiRedesignPalette.nestedTile)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7)
+        )
+    }
+
+    private func stressTrendCard(_ item: EffortTrendItem) -> some View {
+        let lineColor = DetailSemanticColors.harmonizedTrendLineColor(hex: item.lineColorHex)
+        let statusColor = DetailSemanticColors.trendStatusColor(item.statusTone, lineHex: item.lineColorHex)
+        let realCount = item.points.compactMap { $0 }.count
+
+        return Button {
+            AppHaptics.selection()
+            onOpenTrend?(item)
+        } label: {
+            AiSurfaceCard(cornerRadius: 20) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 4) {
+                        Text(item.title)
+                            .font(ImprovingFont.caption(13))
+                            .fontWeight(.medium)
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(AiRedesignPalette.textMuted)
+                    }
+
+                    if realCount >= 2 {
+                        TrendSparklineWithBand(
+                            optionalPoints: item.points,
+                            bandLow: item.bandLow,
+                            bandHigh: item.bandHigh,
+                            lineColor: lineColor,
+                            fillUnder: false,
+                            showBand: true,
+                            showGlowDot: true
+                        )
+                        .frame(height: 36)
+                    } else {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(AiRedesignPalette.nestedTile)
+                            .frame(height: 36)
+                            .overlay(
+                                Text("Sin histórico")
+                                    .font(ImprovingFont.caption(10.5))
+                                    .foregroundColor(AiRedesignPalette.textMuted)
+                            )
+                    }
+
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(item.hasData ? item.valueText : "--")
+                            .font(.system(size: 22, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        if item.hasData && !item.unitText.isEmpty {
+                            Text(item.unitText)
+                                .font(ImprovingFont.caption(11))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                        }
+                        Spacer(minLength: 4)
+                        Text(item.statusText)
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .foregroundColor(statusColor)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                }
+                .padding(14)
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     private func workoutStressRow(_ ov: TimelineWorkoutOverlay) -> some View {
         Button {
+            AppHaptics.selection()
             onOpenWorkout?(ov.workout)
         } label: {
-            BevelCard(cornerRadius: 18) {
+            AiSurfaceCard(cornerRadius: 20) {
                 HStack(spacing: 12) {
                     Image(systemName: ov.sfSymbol)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(Color(hex: 0xFB923C))
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundColor(DetailSemanticColors.strainWarm)
                         .frame(width: 40, height: 40)
-                        .background(Circle().fill(Color(hex: 0xF97316).opacity(0.16)))
+                        .background(Circle().fill(DetailSemanticColors.strainWarm.opacity(0.16)))
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(ov.timeRange)
                             .font(ImprovingFont.caption(11.5))
                             .monospacedDigit()
-                            .foregroundColor(BevelColors.textMuted)
+                            .foregroundColor(AiRedesignPalette.textMuted)
                         Text(ov.title)
-                            .font(ImprovingFont.cardTitle(14.5))
-                            .foregroundColor(BevelColors.textPrimary)
+                            .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
                             .lineLimit(1)
                         Text("\(ov.durationMin) min · Esfuerzo \(ov.strainPct)%")
                             .font(ImprovingFont.caption(12))
-                            .foregroundColor(BevelColors.textSecondary)
+                            .foregroundColor(AiRedesignPalette.textSecondary)
                     }
 
                     Spacer(minLength: 6)
@@ -291,19 +563,19 @@ struct EstresScreen: View {
                     VStack(alignment: .trailing, spacing: 2) {
                         if let avg = ov.avgWorkoutStress {
                             Text("Prom. \(avg)")
-                                .font(ImprovingFont.cardTitle(14.5))
+                                .font(.system(size: 14.5, weight: .bold, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundColor(avg >= 68 ? BevelColors.coralHigh : Color(hex: 0xFB923C))
+                                .foregroundColor(avg >= 68 ? DetailSemanticColors.hrCoral : DetailSemanticColors.strainWarm)
                         } else {
                             Text("Sin FC")
                                 .font(ImprovingFont.caption(12))
-                                .foregroundColor(BevelColors.textMuted)
+                                .foregroundColor(AiRedesignPalette.textMuted)
                         }
                         if let pk = ov.peakWorkoutStress {
                             Text("Pico \(pk)")
                                 .font(ImprovingFont.caption(11.5))
                                 .monospacedDigit()
-                                .foregroundColor(BevelColors.textSecondary)
+                                .foregroundColor(AiRedesignPalette.textSecondary)
                         }
                     }
                 }
@@ -311,6 +583,113 @@ struct EstresScreen: View {
             }
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// 4-zone segmented radial tick gauge tailored for `EstresScreen` Light & OLED Dark redesign.
+private struct EstresSegmentedDial: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let score: Int
+    let statusLabel: String
+    let statusColor: Color
+    let hasData: Bool
+    let useWhoopScale: Bool
+
+    private func tickZoneColor(fraction f: Double) -> Color {
+        if f < 0.25 { return DetailSemanticColors.sleepBlue }
+        if f < 0.50 { return DetailSemanticColors.recoveryGreen }
+        if f < 0.75 { return DetailSemanticColors.strainWarm }
+        return DetailSemanticColors.hrCoral
+    }
+
+    var body: some View {
+        let dark = (colorScheme == .dark)
+        let clampedScore = min(max(score, 0), 100)
+        let progress = hasData ? Double(clampedScore) / 100.0 : 0.0
+        let tickCount = 36
+        let startDeg = 135.0
+        let sweepDeg = 270.0
+        let displayText: String = {
+            guard hasData else { return "--" }
+            if useWhoopScale {
+                let w = Double(clampedScore) * 3.0 / 100.0
+                return String(format: "%.1f", locale: Locale(identifier: "es_ES"), w)
+            }
+            return "\(clampedScore)"
+        }()
+
+        ZStack {
+            Canvas { ctx, size in
+                let center = CGPoint(x: size.width / 2.0, y: size.height / 2.0)
+                let outerR = min(size.width, size.height) * 0.48
+                let innerR = outerR - 11.5
+                let litLimit = Int((progress * Double(tickCount)).rounded())
+
+                for i in 0..<tickCount {
+                    let frac = Double(i) / Double(max(tickCount - 1, 1))
+                    let deg = startDeg + frac * sweepDeg
+                    let rad = deg * .pi / 180.0
+                    let c = CGFloat(cos(rad))
+                    let s = CGFloat(sin(rad))
+                    let p0 = CGPoint(x: center.x + c * innerR, y: center.y + s * innerR)
+                    let p1 = CGPoint(x: center.x + c * outerR, y: center.y + s * outerR)
+
+                    var seg = Path()
+                    seg.move(to: p0)
+                    seg.addLine(to: p1)
+
+                    let isLit = hasData && i < litLimit
+                    let zColor = tickZoneColor(fraction: frac)
+                    let strokeColor = isLit
+                        ? zColor
+                        : zColor.opacity(dark ? 0.16 : 0.18)
+                    ctx.stroke(
+                        seg,
+                        with: .color(strokeColor),
+                        style: StrokeStyle(lineWidth: 2.8, lineCap: .round)
+                    )
+                }
+            }
+            .frame(width: 146, height: 146)
+
+            // Center readout + dynamic status + subtle pointer triangle
+            VStack(spacing: 2) {
+                Text(displayText)
+                    .font(.system(size: 36, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+
+                HStack(spacing: 3) {
+                    Text(hasData ? statusLabel : "Sin datos")
+                        .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                        .foregroundColor(statusColor)
+                        .lineLimit(1)
+                    if hasData {
+                        Image(systemName: "arrowtriangle.up.fill")
+                            .font(.system(size: 7.5, weight: .bold))
+                            .foregroundColor(statusColor)
+                            .rotationEffect(.degrees(progress >= 0.5 ? 0 : 135))
+                            .offset(y: 1)
+                    }
+                }
+            }
+            .offset(y: 2)
+
+            // Bottom arc range markers ("0" and "100" / "3,0")
+            HStack {
+                Text("0")
+                Spacer()
+                Text(useWhoopScale ? "3,0" : "100")
+            }
+            .font(ImprovingFont.caption(10.5))
+            .fontWeight(.medium)
+            .monospacedDigit()
+            .foregroundColor(AiRedesignPalette.textMuted)
+            .frame(width: 82)
+            .offset(y: 63)
+        }
     }
 }
 

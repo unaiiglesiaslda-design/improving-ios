@@ -562,6 +562,7 @@ struct DetailInlineAiCoachingCard: View {
     var store: ImprovingStore
     var accentTint: Color = AiRedesignPalette.primaryAccent
     var accentSoftBg: Color = AiRedesignPalette.bluePillBg
+    var iconName: String = "sparkles"
 
     @State private var clockTick: Int = 0
     @State private var lastShownCard: SectionCoachingCard? = nil
@@ -576,7 +577,7 @@ struct DetailInlineAiCoachingCard: View {
             AiSurfaceCard(cornerRadius: 22) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .center, spacing: 10) {
-                        Image(systemName: "sparkles")
+                        Image(systemName: iconName)
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundColor(accentTint)
                             .frame(width: 30, height: 30)
