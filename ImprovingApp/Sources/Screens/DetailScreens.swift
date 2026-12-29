@@ -150,60 +150,101 @@ enum PillarInfoKind: String, Identifiable {
 }
 
 struct MetricMethodologyInfoSheet: View {
+    @Environment(\.colorScheme) private var colorScheme
     let kind: PillarInfoKind
     let onClose: () -> Void
 
+    private var harmonizedAccent: Color {
+        switch kind {
+        case .strain: return DetailSemanticColors.strainWarm
+        case .recovery, .biologicalAge: return DetailSemanticColors.recoveryGreen
+        case .sleep: return DetailSemanticColors.sleepBlue
+        case .stress: return AiRedesignPalette.primaryAccent
+        case .energy: return DetailSemanticColors.recoveryGreen
+        }
+    }
+
+    private func bulletTint(for index: Int) -> Color {
+        switch index % 3 {
+        case 0: return harmonizedAccent
+        case 1: return AiRedesignPalette.primaryAccent
+        default: return DetailSemanticColors.recoveryGreen
+        }
+    }
+
     var body: some View {
-        NavigationStack {
-            ScrollView {
+        let _ = colorScheme
+        VStack(spacing: 0) {
+            // Custom Glossy Liquid Glass Modal Top Bar (Mockups 5 & 6)
+            ZStack {
+                Text(kind.navTitle)
+                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .lineLimit(1)
+                HStack {
+                    Spacer()
+                    Button {
+                        AppHaptics.selection()
+                        onClose()
+                    } label: {
+                        Text("Cerrar")
+                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .padding(.horizontal, 15)
+                            .padding(.vertical, 7.5)
+                            .background(AiLiquidGlassCapsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+
+            ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 14) {
-                    BevelCard(cornerRadius: 20) {
+                    AiSurfaceCard(cornerRadius: 22, ambientTint: harmonizedAccent) {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(kind.headline)
-                                .font(ImprovingFont.sectionTitle(18))
-                                .foregroundColor(BevelColors.textPrimary)
+                                .font(.system(size: 17.5, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
                             Text(kind.summary)
-                                .font(ImprovingFont.body(14))
-                                .foregroundColor(BevelColors.textSecondary)
+                                .font(ImprovingFont.body(13.5))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                                .lineSpacing(3)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(18)
                     }
 
-                    ForEach(Array(kind.bullets.enumerated()), id: \.offset) { _, b in
-                        BevelCard(cornerRadius: 18) {
-                            HStack(alignment: .top, spacing: 12) {
-                                Image(systemName: b.icon)
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundColor(kind.accent)
-                                    .frame(width: 34, height: 34)
-                                    .background(Circle().fill(kind.accent.opacity(0.15)))
-                                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(kind.bullets.enumerated()), id: \.offset) { idx, b in
+                        let tint = bulletTint(for: idx)
+                        AiSurfaceCard(cornerRadius: 22) {
+                            HStack(alignment: .top, spacing: 13) {
+                                AiGlassIconBadge(systemName: b.icon, tint: tint, size: 38, iconSize: 16)
+                                VStack(alignment: .leading, spacing: 4) {
                                     Text(b.title)
-                                        .font(ImprovingFont.cardTitle(14.5))
-                                        .foregroundColor(BevelColors.textPrimary)
+                                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                                        .foregroundColor(AiRedesignPalette.textPrimary)
                                     Text(b.detail)
                                         .font(ImprovingFont.body(13))
-                                        .foregroundColor(BevelColors.textSecondary)
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
+                                        .lineSpacing(2.5)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
                                 Spacer(minLength: 0)
                             }
-                            .padding(14)
+                            .padding(16)
                         }
                     }
                 }
-                .padding(16)
-            }
-            .background(BevelColors.canvas)
-            .navigationTitle(kind.navTitle)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Cerrar", action: onClose)
-                }
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 30)
             }
         }
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
         .presentationDetents([.medium, .large])
     }
 }

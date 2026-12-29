@@ -1127,9 +1127,9 @@ struct BioDotRangeSlider: View {
     var onTap: (() -> Void)? = nil
 
     private var zoneSegments: [(start: Double, end: Double, color: Color)] {
-        let badRed = Color(hex: 0xEF4444)
-        let normalGreen = BevelColors.greenPrimary
-        let optimalBlue = BevelColors.skyBlue
+        let badRed = DetailSemanticColors.hrCoral
+        let normalGreen = DetailSemanticColors.recoveryGreen
+        let optimalBlue = DetailSemanticColors.sleepBlue
         let lo = min(max(fillStartFrac, 0.08), 0.85)
         let hi = min(max(fillEndFrac, lo + 0.06), 0.96)
 
@@ -1167,16 +1167,12 @@ struct BioDotRangeSlider: View {
         let content = VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text(title)
-                    .font(ImprovingFont.cardTitle(14.5))
-                    .foregroundColor(BevelColors.textPrimary)
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: 6)
                 if onTap != nil {
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(accentColor)
-                        .frame(width: 24, height: 24)
-                        .background(Circle().fill(accentColor.opacity(0.13)))
+                    AiGlassIconBadge(systemName: "arrow.right", tint: accentColor, size: 26, iconSize: 11)
                 }
             }
 
@@ -1187,17 +1183,17 @@ struct BioDotRangeSlider: View {
                         .fontWeight(.semibold)
                         .foregroundColor(accentColor)
                     Text("·")
-                        .foregroundColor(BevelColors.textMuted)
+                        .foregroundColor(AiRedesignPalette.textMuted)
                     Text(valueLabel)
                         .font(ImprovingFont.caption(13))
                         .fontWeight(.bold)
-                        .foregroundColor(BevelColors.textPrimary)
+                        .foregroundColor(AiRedesignPalette.textPrimary)
                 }
             }
 
             HStack(alignment: .bottom, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    // Prominent floating numeric value callout aligned dynamically with the chart cursor below!
+                    // Prominent floating glossy numeric value callout aligned dynamically with the chart cursor below!
                     GeometryReader { geo in
                         let w = max(geo.size.width, 1)
                         let estHalfW = min(max(CGFloat(valueLabel.count) * 4.4 + 16, 30), w * 0.42)
@@ -1207,29 +1203,20 @@ struct BioDotRangeSlider: View {
 
                         ZStack(alignment: .topLeading) {
                             Text(valueLabel)
-                                .font(ImprovingFont.cardTitle(13.5))
-                                .fontWeight(.bold)
+                                .font(.system(size: 12.5, weight: .bold, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundColor(BevelColors.isDarkMode ? .white : BevelColors.textPrimary)
+                                .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.85)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
-                                .background(
-                                    Capsule(style: .continuous)
-                                        .fill(accentColor.opacity(BevelColors.isDarkMode ? 0.28 : 0.16))
-                                )
-                                .overlay(
-                                    Capsule(style: .continuous)
-                                        .strokeBorder(accentColor.opacity(0.75), lineWidth: 1.1)
-                                )
-                                .shadow(color: accentColor.opacity(0.24), radius: 6, y: 2)
+                                .background(AiLiquidPrimaryPill(tint: accentColor))
                                 .position(x: pillX, y: 12)
 
                             Path { p in
-                                p.move(to: CGPoint(x: pointerX - 4.5, y: 24))
-                                p.addLine(to: CGPoint(x: pointerX + 4.5, y: 24))
-                                p.addLine(to: CGPoint(x: pointerX, y: 29))
+                                p.move(to: CGPoint(x: pointerX - 4.0, y: 24))
+                                p.addLine(to: CGPoint(x: pointerX + 4.0, y: 24))
+                                p.addLine(to: CGPoint(x: pointerX, y: 28.5))
                                 p.closeSubpath()
                             }
                             .fill(accentColor)
@@ -1268,14 +1255,14 @@ struct BioDotRangeSlider: View {
                         }
 
                         if !trackPath.isEmpty {
-                            ctx.fill(trackPath, with: .color(BevelColors.chartTrackSubtle))
+                            ctx.fill(trackPath, with: .color(AiRedesignPalette.trackFill))
                         }
                         if !bandPath.isEmpty {
-                            ctx.fill(bandPath, with: .color(accentColor.opacity(0.62)))
+                            ctx.fill(bandPath, with: .color(accentColor.opacity(AiRedesignPalette.isDark ? 0.52 : 0.48)))
                         }
                         if !cursorPath.isEmpty {
                             ctx.drawLayer { layer in
-                                layer.addFilter(.shadow(color: accentColor.opacity(0.75), radius: 4))
+                                layer.addFilter(.shadow(color: accentColor.opacity(AiRedesignPalette.isDark ? 0.78 : 0.42), radius: 4))
                                 layer.fill(cursorPath, with: .color(accentColor))
                             }
                         }
@@ -1302,29 +1289,29 @@ struct BioDotRangeSlider: View {
                             Text(minLabel)
                                 .font(ImprovingFont.caption(10.5))
                                 .monospacedDigit()
-                                .foregroundColor(BevelColors.textMuted)
+                                .foregroundColor(AiRedesignPalette.textMuted)
 
                             Spacer(minLength: 4)
 
                             HStack(spacing: 6) {
                                 if zoneMode == .lowerIsBetter {
                                     Text("Óptimo")
-                                        .foregroundColor(BevelColors.skyBlue)
-                                    Text("·").foregroundColor(BevelColors.textMuted.opacity(0.6))
+                                        .foregroundColor(DetailSemanticColors.sleepBlue)
+                                    Text("·").foregroundColor(AiRedesignPalette.textMuted.opacity(0.6))
                                     Text("Normal")
-                                        .foregroundColor(BevelColors.greenPrimary)
-                                    Text("·").foregroundColor(BevelColors.textMuted.opacity(0.6))
+                                        .foregroundColor(DetailSemanticColors.recoveryGreen)
+                                    Text("·").foregroundColor(AiRedesignPalette.textMuted.opacity(0.6))
                                     Text("Malo")
-                                        .foregroundColor(Color(hex: 0xEF4444))
+                                        .foregroundColor(DetailSemanticColors.hrCoral)
                                 } else {
                                     Text("Malo")
-                                        .foregroundColor(Color(hex: 0xEF4444))
-                                    Text("·").foregroundColor(BevelColors.textMuted.opacity(0.6))
+                                        .foregroundColor(DetailSemanticColors.hrCoral)
+                                    Text("·").foregroundColor(AiRedesignPalette.textMuted.opacity(0.6))
                                     Text("Normal")
-                                        .foregroundColor(BevelColors.greenPrimary)
-                                    Text("·").foregroundColor(BevelColors.textMuted.opacity(0.6))
+                                        .foregroundColor(DetailSemanticColors.recoveryGreen)
+                                    Text("·").foregroundColor(AiRedesignPalette.textMuted.opacity(0.6))
                                     Text("Óptimo")
-                                        .foregroundColor(BevelColors.skyBlue)
+                                        .foregroundColor(DetailSemanticColors.sleepBlue)
                                 }
                             }
                             .font(.system(size: 9.8, weight: .semibold, design: .rounded))
@@ -1336,7 +1323,7 @@ struct BioDotRangeSlider: View {
                             Text(maxLabel)
                                 .font(ImprovingFont.caption(10.5))
                                 .monospacedDigit()
-                                .foregroundColor(BevelColors.textMuted)
+                                .foregroundColor(AiRedesignPalette.textMuted)
                         }
                     }
                 }
@@ -1344,13 +1331,13 @@ struct BioDotRangeSlider: View {
                 if !deltaText.isEmpty {
                     VStack(alignment: .trailing, spacing: 0) {
                         Text(deltaText)
-                            .font(ImprovingFont.cardTitle(16))
+                            .font(.system(size: 15.5, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .foregroundColor(deltaColor ?? accentColor)
                         if !deltaUnit.isEmpty {
                             Text(deltaUnit)
-                                .font(ImprovingFont.caption(11.5))
-                                .foregroundColor(BevelColors.textSecondary)
+                                .font(ImprovingFont.caption(11))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
                         }
                     }
                     .frame(minWidth: 48, alignment: .trailing)

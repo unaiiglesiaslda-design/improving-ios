@@ -4,9 +4,10 @@ import PDFKit
 import UniformTypeIdentifiers
 import UIKit
 
-// MARK: - P2. Dedicated Body Composition & Blood Pressure History Detail Screen
+// MARK: - P2. Dedicated Body Composition & Blood Pressure History Detail Screen (Glossy Liquid Glass)
 
 struct BodyCompositionDetailScreen: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let kind: BodyCompositionMetricKind
     let onBack: () -> Void
@@ -26,7 +27,17 @@ struct BodyCompositionDetailScreen: View {
         }
     }
 
+    private var harmonizedAccent: Color {
+        switch kind {
+        case .weight: return DetailSemanticColors.sleepBlue
+        case .bodyFat: return DetailSemanticColors.strainWarm
+        case .leanMass: return DetailSemanticColors.recoveryGreen
+        case .bloodPressure: return DetailSemanticColors.hrCoral
+        }
+    }
+
     var body: some View {
+        let _ = colorScheme
         let span = spanDays(for: selectedRange)
         let series = store.bodyMetricSeries(for: kind, spanDays: span, windowPageOffset: windowOffset)
         let entries = store.bodyMetricHistoryEntries(for: kind, limit: 30)
@@ -38,6 +49,7 @@ struct BodyCompositionDetailScreen: View {
             guard realVals.count >= 2, let first = realVals.first, let last = realVals.last else { return nil }
             return last - first
         }()
+        let accent = harmonizedAccent
 
         let latestText: String = {
             switch kind {
@@ -53,97 +65,150 @@ struct BodyCompositionDetailScreen: View {
         }()
 
         VStack(spacing: 0) {
-            DetailSheetHeader(
-                title: kind.rawValue,
-                onBack: onBack,
-                rightSystemIcon: "plus",
-                onRightAction: { showManualScaleSheet = true }
-            )
+            // Custom Glossy Top Bar (`✕` | Title | `+`)
+            HStack {
+                AiCircleIconButton(
+                    systemName: "xmark",
+                    size: 40,
+                    iconSize: 14,
+                    foreground: AiRedesignPalette.textPrimary,
+                    action: onBack
+                )
+                Spacer()
+                Text(kind.rawValue)
+                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .lineLimit(1)
+                Spacer()
+                AiCircleIconButton(
+                    systemName: "plus",
+                    size: 40,
+                    iconSize: 15,
+                    foreground: AiRedesignPalette.textPrimary,
+                    action: {
+                        AppHaptics.selection()
+                        showManualScaleSheet = true
+                    }
+                )
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 10)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    // Range selector pills
-                    HStack(spacing: 8) {
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 14) {
+                    // 4-Segment Glossy Capsule Range Selector (`30 d | 3 M | 6 M | 1 A`)
+                    HStack(spacing: 3) {
                         ForEach(ranges, id: \.self) { r in
+                            let active = selectedRange == r
                             Button {
-                                UISelectionFeedbackGenerator().selectionChanged()
-                                selectedRange = r
-                                windowOffset = 0
+                                AppHaptics.selection()
+                                withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                                    selectedRange = r
+                                    windowOffset = 0
+                                }
                             } label: {
                                 Text(r)
-                                    .font(ImprovingFont.caption(12.5))
-                                    .fontWeight(.bold)
-                                    .foregroundColor(selectedRange == r ? .white : BevelColors.textSecondary)
+                                    .font(.system(size: 12.5, weight: active ? .bold : .medium, design: .rounded))
+                                    .foregroundColor(active ? AiRedesignPalette.textPrimary : AiRedesignPalette.textSecondary)
                                     .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(Capsule().fill(selectedRange == r ? kind.accentColor : BevelColors.card))
+                                    .padding(.vertical, 8.5)
+                                    .background(
+                                        Group {
+                                            if active {
+                                                AiLiquidGlassCapsule()
+                                            }
+                                        }
+                                    )
                             }
+                            .buttonStyle(.plain)
                         }
                     }
+                    .padding(4)
+                    .background(Capsule(style: .continuous).fill(AiRedesignPalette.trackFill))
+                    .overlay(Capsule(style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.8))
 
-                    // Hero Value & Paginated Chart Card
-                    BevelCard(cornerRadius: 22) {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack {
+                    // Hero Value, Paginated Glossy Line Chart & 3-Column Stat Pocket Card
+                    AiSurfaceCard(cornerRadius: 24, ambientTint: accent) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack(alignment: .top) {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text("ÚLTIMA LECTURA")
-                                        .font(ImprovingFont.microLabel(10.5))
-                                        .foregroundColor(BevelColors.textMuted)
+                                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                        .tracking(0.6)
+                                        .foregroundColor(AiRedesignPalette.textMuted)
                                     Text(latestText)
-                                        .font(ImprovingFont.displayLarge(30))
+                                        .font(.system(size: 32, weight: .bold, design: .rounded))
                                         .monospacedDigit()
-                                        .foregroundColor(BevelColors.textPrimary)
+                                        .foregroundColor(latestText == "--" ? AiRedesignPalette.textMuted : AiRedesignPalette.textPrimary)
                                 }
-                                Spacer()
+                                Spacer(minLength: 6)
                                 if let delta = deltaVal {
                                     let fmt = String(format: "%+.1f %@", locale: Locale(identifier: "es_ES"), delta, kind.unit)
                                     Text(fmt)
-                                        .font(ImprovingFont.caption(12.5))
-                                        .fontWeight(.bold)
-                                        .foregroundColor(kind.accentColor)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(Capsule().fill(kind.accentColor.opacity(0.16)))
+                                        .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundColor(AiRedesignPalette.bluePillFg)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 5.5)
+                                        .background(Capsule().fill(AiRedesignPalette.bluePillBg))
+                                        .overlay(Capsule().strokeBorder(AiRedesignPalette.bluePillFg.opacity(0.24), lineWidth: 0.7))
                                 }
                             }
 
                             HStack {
                                 Button {
-                                    if series.canStepBackward { windowOffset += 1 }
+                                    if series.canStepBackward {
+                                        AppHaptics.selection()
+                                        windowOffset += 1
+                                    }
                                 } label: {
                                     Image(systemName: "chevron.left")
                                         .font(.system(size: 12, weight: .bold))
-                                        .foregroundColor(series.canStepBackward ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.3))
+                                        .foregroundColor(series.canStepBackward ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted.opacity(0.32))
+                                        .frame(width: 28, height: 28)
                                 }
+                                .buttonStyle(.plain)
                                 .disabled(!series.canStepBackward)
+
                                 Spacer()
+
                                 Text(series.windowRangeLabel)
-                                    .font(ImprovingFont.caption(12))
-                                    .foregroundColor(BevelColors.textSecondary)
+                                    .font(ImprovingFont.caption(12.5))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+
                                 Spacer()
+
                                 Button {
-                                    if series.canStepForward { windowOffset = max(0, windowOffset - 1) }
+                                    if series.canStepForward {
+                                        AppHaptics.selection()
+                                        windowOffset = max(0, windowOffset - 1)
+                                    }
                                 } label: {
                                     Image(systemName: "chevron.right")
                                         .font(.system(size: 12, weight: .bold))
-                                        .foregroundColor(series.canStepForward ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.3))
+                                        .foregroundColor(series.canStepForward ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted.opacity(0.32))
+                                        .frame(width: 28, height: 28)
                                 }
+                                .buttonStyle(.plain)
                                 .disabled(!series.canStepForward)
                             }
 
                             if realVals.count >= 2 {
-                                TrendSparklineWithBand(
+                                BodyMetricGlossyLineChart(
                                     optionalPoints: series.values,
-                                    lineColor: kind.accentColor,
-                                    fillUnder: true,
-                                    showGlowDot: true
+                                    lineColor: accent
                                 )
-                                .frame(height: 150)
+                                .frame(height: 144)
                             } else {
-                                Text("Registra al menos 2 mediciones en esta ventana para dibujar la curva de tendencia.")
-                                    .font(ImprovingFont.body(13))
-                                    .foregroundColor(BevelColors.textSecondary)
-                                    .frame(maxWidth: .infinity, minHeight: 90, alignment: .center)
+                                AiGlassInsetTile(cornerRadius: 14) {
+                                    Text("Registra al menos 2 mediciones en esta ventana para dibujar la curva de tendencia.")
+                                        .font(ImprovingFont.body(13))
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
+                                        .multilineTextAlignment(.center)
+                                        .frame(maxWidth: .infinity, minHeight: 84)
+                                        .padding(.horizontal, 14)
+                                }
                             }
 
                             HStack(spacing: 10) {
@@ -155,98 +220,236 @@ struct BodyCompositionDetailScreen: View {
                         .padding(16)
                     }
 
-                    // Explanation Card
-                    BevelCard(cornerRadius: 18) {
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: kind.systemIcon)
-                                .font(.system(size: 16))
-                                .foregroundColor(kind.accentColor)
+                    // Description Info Banner Card
+                    AiSurfaceCard(cornerRadius: 20) {
+                        HStack(alignment: .center, spacing: 12) {
+                            AiGlassIconBadge(systemName: kind.systemIcon, tint: accent, size: 38, iconSize: 16)
                             Text(kind.explanation)
                                 .font(ImprovingFont.body(13))
-                                .foregroundColor(BevelColors.textSecondary)
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                                .lineSpacing(2.5)
                                 .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
                         }
                         .padding(14)
                     }
 
-                    // Quick Log CTA
-                    Button { showManualScaleSheet = true } label: {
-                        Label("Añadir medición manual", systemImage: "plus.circle.fill")
-                            .font(ImprovingFont.cardTitle(14.5))
-                            .foregroundColor(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 13)
-                            .background(Capsule().fill(BevelColors.emeraldEnd))
-                    }
-
-                    // Recorded History List
-                    Text("Mediciones registradas")
-                        .font(ImprovingFont.sectionTitle(17))
-                        .foregroundColor(BevelColors.textPrimary)
-
-                    if entries.isEmpty {
-                        BevelCard(cornerRadius: 18) {
-                            Text("Todavía no hay registros para \(kind.rawValue.lowercased()). Pulsa «Añadir medición manual» o sincroniza tu báscula en Apple Salud.")
-                                .font(ImprovingFont.body(13.5))
-                                .foregroundColor(BevelColors.textSecondary)
-                                .padding(16)
+                    // Full-Width Glossy Emerald CTA
+                    Button {
+                        AppHaptics.selection()
+                        showManualScaleSheet = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "plus.circle")
+                                .font(.system(size: 15, weight: .bold))
+                            Text("Añadir medición manual")
+                                .font(.system(size: 15, weight: .bold, design: .rounded))
                         }
-                    } else {
-                        BevelCard(cornerRadius: 20) {
-                            VStack(spacing: 0) {
-                                ForEach(Array(entries.enumerated()), id: \.offset) { idx, item in
-                                    HStack {
-                                        Text(item.dateIso)
-                                            .font(ImprovingFont.caption(13))
-                                            .monospacedDigit()
-                                            .foregroundColor(BevelColors.textSecondary)
-                                        Spacer()
-                                        VStack(alignment: .trailing, spacing: 1) {
-                                            Text(item.primary)
-                                                .font(ImprovingFont.cardTitle(14.5))
-                                                .monospacedDigit()
-                                                .foregroundColor(BevelColors.textPrimary)
-                                            if let sec = item.secondary {
-                                                Text(sec)
-                                                    .font(ImprovingFont.caption(11))
-                                                    .foregroundColor(BevelColors.textMuted)
+                        .foregroundColor(AiRedesignPalette.activeGreenOnSolid)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 15)
+                        .background(AiLiquidPrimaryPill(tint: AiRedesignPalette.activeGreen))
+                    }
+                    .buttonStyle(.plain)
+
+                    // Recorded History Card with Recessed Glass Rows
+                    AiSurfaceCard(cornerRadius: 22) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Mediciones registradas")
+                                .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                .padding(.bottom, 2)
+
+                            if entries.isEmpty {
+                                AiGlassInsetTile(cornerRadius: 14) {
+                                    Text("Todavía no hay registros para \(kind.rawValue.lowercased()). Pulsa «Añadir medición manual» o sincroniza tu báscula en Apple Salud.")
+                                        .font(ImprovingFont.body(13))
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
+                                        .padding(14)
+                                }
+                            } else {
+                                VStack(spacing: 8) {
+                                    ForEach(Array(entries.enumerated()), id: \.offset) { _, item in
+                                        AiGlassInsetTile(cornerRadius: 14) {
+                                            HStack {
+                                                Text(item.dateIso)
+                                                    .font(.system(size: 13.5, weight: .medium, design: .rounded))
+                                                    .monospacedDigit()
+                                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                                Spacer()
+                                                VStack(alignment: .trailing, spacing: 1) {
+                                                    Text(item.primary)
+                                                        .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                                        .monospacedDigit()
+                                                        .foregroundColor(AiRedesignPalette.textPrimary)
+                                                    if let sec = item.secondary {
+                                                        Text(sec)
+                                                            .font(ImprovingFont.caption(11))
+                                                            .foregroundColor(AiRedesignPalette.textMuted)
+                                                    }
+                                                }
                                             }
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 12)
                                         }
-                                    }
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 12)
-                                    if idx < entries.count - 1 {
-                                        Divider().background(BevelColors.divider).padding(.horizontal, 16)
                                     }
                                 }
                             }
                         }
+                        .padding(16)
                     }
                 }
-                .padding(16)
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
                 .padding(.bottom, 140)
             }
         }
-        .background(BevelColors.canvas.ignoresSafeArea())
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
         .sheet(isPresented: $showManualScaleSheet) {
             ManualScaleLoggerSheet(store: store, onClose: { showManualScaleSheet = false })
         }
     }
 
     private func statChip(_ label: String, val: String) -> some View {
-        VStack(spacing: 2) {
-            Text(label).font(ImprovingFont.caption(11)).foregroundColor(BevelColors.textMuted)
-            Text(val).font(ImprovingFont.cardTitle(15)).monospacedDigit().foregroundColor(BevelColors.textPrimary)
+        AiGlassInsetTile(cornerRadius: 14) {
+            VStack(spacing: 3) {
+                Text(label)
+                    .font(ImprovingFont.caption(11.5))
+                    .foregroundColor(AiRedesignPalette.textSecondary)
+                Text(val)
+                    .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 11)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
     }
 }
 
-// MARK: - N6A. Manual Scale & Blood Pressure Logger Sheet
+/// Crisp minimalist line chart with dashed grid, right Y-axis labels, and luminous data nodes (Mockups 9 & 10).
+private struct BodyMetricGlossyLineChart: View {
+    let optionalPoints: [Double?]
+    let lineColor: Color
+
+    var body: some View {
+        let indexed: [(idx: Int, val: Double)] = optionalPoints.enumerated().compactMap { idx, v in
+            guard let v else { return nil }
+            return (idx, v)
+        }
+        let realVals = indexed.map(\.val)
+        let rawMin = realVals.min() ?? 0
+        let rawMax = realVals.max() ?? 1
+        let pad = max((rawMax - rawMin) * 0.25, 0.2)
+        let lo = rawMin - pad
+        let hi = rawMax + pad
+        let mid = (lo + hi) * 0.5
+        let span = max(hi - lo, 0.2)
+        let dark = AiRedesignPalette.isDark
+
+        HStack(spacing: 8) {
+            Canvas { ctx, sz in
+                let w = max(sz.width, 1)
+                let h = max(sz.height, 1)
+                let topY: CGFloat = 12
+                let botY: CGFloat = h - 12
+                let plotH = max(botY - topY, 1)
+
+                // Dashed horizontal guides (top, mid, bottom)
+                for frac in [0.0, 0.5, 1.0] {
+                    let y = topY + plotH * CGFloat(frac)
+                    var guide = Path()
+                    guide.move(to: CGPoint(x: 0, y: y))
+                    guide.addLine(to: CGPoint(x: w, y: y))
+                    ctx.stroke(
+                        guide,
+                        with: .color(AiRedesignPalette.divider),
+                        style: StrokeStyle(lineWidth: 0.9, dash: [3, 4])
+                    )
+                }
+
+                guard indexed.count >= 2 else { return }
+                let firstIdx = indexed.first!.idx
+                let lastIdx = indexed.last!.idx
+                let idxSpan = max(lastIdx - firstIdx, 1)
+                let leftPad: CGFloat = 8
+                let rightPad: CGFloat = 8
+                let plotW = max(w - leftPad - rightPad, 1)
+
+                let coords: [CGPoint] = indexed.map { pt in
+                    let x = leftPad + CGFloat(pt.idx - firstIdx) / CGFloat(idxSpan) * plotW
+                    let norm = CGFloat((pt.val - lo) / span)
+                    let y = botY - norm * plotH
+                    return CGPoint(x: x, y: y)
+                }
+
+                // Soft gradient area under line
+                var area = Path()
+                area.move(to: CGPoint(x: coords.first!.x, y: botY))
+                for p in coords { area.addLine(to: p) }
+                area.addLine(to: CGPoint(x: coords.last!.x, y: botY))
+                area.closeSubpath()
+                ctx.fill(
+                    area,
+                    with: .linearGradient(
+                        Gradient(colors: [lineColor.opacity(dark ? 0.22 : 0.14), Color.clear]),
+                        startPoint: CGPoint(x: 0, y: topY),
+                        endPoint: CGPoint(x: 0, y: botY)
+                    )
+                )
+
+                // Smooth line path
+                var line = Path()
+                line.move(to: coords[0])
+                for p in coords.dropFirst() { line.addLine(to: p) }
+                ctx.stroke(
+                    line,
+                    with: .color(lineColor),
+                    style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round)
+                )
+
+                // Crisp circular nodes on recorded measurements (sparse or recent)
+                let nodePts = coords.count <= 14 ? coords : [coords.first!, coords.last!]
+                for (i, p) in nodePts.enumerated() {
+                    let isLast = (i == nodePts.count - 1)
+                    let r: CGFloat = isLast ? 4.8 : 3.6
+                    if isLast {
+                        ctx.fill(
+                            Path(ellipseIn: CGRect(x: p.x - 8, y: p.y - 8, width: 16, height: 16)),
+                            with: .color(lineColor.opacity(dark ? 0.28 : 0.18))
+                        )
+                    }
+                    ctx.fill(
+                        Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)),
+                        with: .color(lineColor)
+                    )
+                    ctx.stroke(
+                        Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)),
+                        with: .color(AiRedesignPalette.card),
+                        lineWidth: 1.4
+                    )
+                }
+            }
+
+            VStack(alignment: .trailing) {
+                Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), hi))
+                Spacer()
+                Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), mid))
+                Spacer()
+                Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), lo))
+            }
+            .font(ImprovingFont.caption(10.5))
+            .monospacedDigit()
+            .foregroundColor(AiRedesignPalette.textMuted)
+            .padding(.vertical, 6)
+        }
+    }
+}
+
+// MARK: - N6A. Manual Scale & Blood Pressure Logger Sheet (Glossy Liquid Glass)
 
 struct ManualScaleLoggerSheet: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let onClose: () -> Void
 
@@ -262,20 +465,50 @@ struct ManualScaleLoggerSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
+        let _ = colorScheme
+        VStack(spacing: 0) {
+            ZStack {
+                Text("Registrar báscula")
+                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                HStack {
+                    Spacer()
+                    Button {
+                        AppHaptics.selection()
+                        onClose()
+                    } label: {
+                        Text("Cerrar")
+                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .padding(.horizontal, 15)
+                            .padding(.vertical, 7.5)
+                            .background(AiLiquidGlassCapsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+
+            ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 14) {
-                    BevelCard(cornerRadius: 20) {
+                    AiSurfaceCard(cornerRadius: 22, ambientTint: DetailSemanticColors.sleepBlue) {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("BÁSCULA Y COMPOSICIÓN CORPORAL")
-                                .font(ImprovingFont.microLabel(10.5))
-                                .foregroundColor(BevelColors.skyBlue)
+                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                .tracking(0.6)
+                                .foregroundColor(DetailSemanticColors.sleepBlue)
 
-                            DatePicker("Fecha", selection: $date, in: ...Date(), displayedComponents: [.date])
-                                .font(ImprovingFont.body(14))
-                                .foregroundColor(BevelColors.textPrimary)
-                                .tint(BevelColors.emeraldEnd)
-                                .environment(\.locale, Locale(identifier: "es_ES"))
+                            AiGlassInsetTile(cornerRadius: 13) {
+                                DatePicker("Fecha", selection: $date, in: ...Date(), displayedComponents: [.date])
+                                    .font(ImprovingFont.body(14))
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                    .tint(DetailSemanticColors.recoveryGreen)
+                                    .environment(\.locale, Locale(identifier: "es_ES"))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                            }
 
                             rowField("Peso corporal (kg)", placeholder: "Ej: 71,4", text: $weightText, decimal: true)
                             rowField("Grasa corporal (%)", placeholder: "Opcional · Ej: 14,5", text: $fatText, decimal: true)
@@ -284,11 +517,12 @@ struct ManualScaleLoggerSheet: View {
                         .padding(16)
                     }
 
-                    BevelCard(cornerRadius: 20) {
+                    AiSurfaceCard(cornerRadius: 22) {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("TENSIÓN ARTERIAL (OPCIONAL)")
-                                .font(ImprovingFont.microLabel(10.5))
-                                .foregroundColor(BevelColors.coralHigh)
+                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                .tracking(0.6)
+                                .foregroundColor(DetailSemanticColors.hrCoral)
 
                             HStack(spacing: 10) {
                                 rowField("Sistólica", placeholder: "118", text: $sysText, decimal: false)
@@ -313,52 +547,56 @@ struct ManualScaleLoggerSheet: View {
                             systolicBp: s,
                             diastolicBp: d
                         )
-                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                        AppHaptics.success()
                         onClose()
                     } label: {
                         Text("Guardar medición")
-                            .font(ImprovingFont.cardTitle(15))
-                            .foregroundColor(.white)
+                            .font(.system(size: 15, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.activeGreenOnSolid)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .background(Capsule().fill(BevelColors.emeraldEnd))
+                            .padding(.vertical, 15)
+                            .background(AiLiquidPrimaryPill(tint: AiRedesignPalette.activeGreen))
                     }
+                    .buttonStyle(.plain)
                 }
-                .padding(16)
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 30)
             }
-            .background(BevelColors.canvas)
-            .navigationTitle("Registrar báscula")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button("Cerrar", action: onClose) }
-            }
-            .onAppear {
-                if let w = store.latestBodyWeightKg {
-                    weightText = String(format: "%.1f", w)
-                }
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
+        .onAppear {
+            if let w = store.latestBodyWeightKg {
+                weightText = String(format: "%.1f", w)
             }
         }
         .presentationDetents([.medium, .large])
     }
 
     private func rowField(_ label: String, placeholder: String, text: Binding<String>, decimal: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(ImprovingFont.caption(12)).foregroundColor(BevelColors.textSecondary)
-            TextField(placeholder, text: text)
-                .keyboardType(decimal ? .decimalPad : .numberPad)
-                .keyboardDoneToolbar()
-                .font(ImprovingFont.cardTitle(15))
-                .monospacedDigit()
-                .foregroundColor(BevelColors.textPrimary)
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label)
+                .font(ImprovingFont.caption(12))
+                .foregroundColor(AiRedesignPalette.textSecondary)
+            AiGlassInsetTile(cornerRadius: 13) {
+                TextField(placeholder, text: text)
+                    .keyboardType(decimal ? .decimalPad : .numberPad)
+                    .keyboardDoneToolbar()
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 11)
+            }
         }
     }
 }
 
-// MARK: - N6B. Blood Test / Lab Report AI Scanner Sheet (Photo or PDF via PDFKit + Gemini Vision!)
+// MARK: - N6B. Blood Test / Lab Report AI Scanner Sheet (Mockups 1 & 2 — Glossy Liquid Glass)
 
 struct LabReportScannerSheet: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let onClose: () -> Void
 
@@ -380,19 +618,47 @@ struct LabReportScannerSheet: View {
     @State private var manualStatus: LabBiomarkerStatus = .normal
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
+        let _ = colorScheme
+        VStack(spacing: 0) {
+            // Custom Glossy Top Bar (`Analítica de sangre IA` + right `Cerrar` capsule)
+            ZStack {
+                Text(store.isAIEnabled ? "Analítica de sangre IA" : "Analítica de sangre")
+                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .lineLimit(1)
+                HStack {
+                    Spacer()
+                    Button {
+                        AppHaptics.selection()
+                        onClose()
+                    } label: {
+                        Text("Cerrar")
+                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .padding(.horizontal, 15)
+                            .padding(.vertical, 7.5)
+                            .background(AiLiquidGlassCapsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+
+            ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 14) {
-                    // 1. Upload Photo or PDF Card
-                    BevelCard(cornerRadius: 20) {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack(spacing: 7) {
+                    // 1. Upload Photo or PDF Glossy Card
+                    AiSurfaceCard(cornerRadius: 24, ambientTint: DetailSemanticColors.recoveryGreen) {
+                        VStack(alignment: .leading, spacing: 13) {
+                            HStack(spacing: 8) {
                                 Image(systemName: "doc.text.viewfinder")
-                                    .font(.system(size: 15, weight: .bold))
-                                    .foregroundColor(BevelColors.bioTeal)
+                                    .font(.system(size: 15.5, weight: .bold))
+                                    .foregroundColor(DetailSemanticColors.recoveryGreen)
                                 Text(store.isAIEnabled ? "LECTOR DE ANALÍTICAS IA" : "IMPORTAR PDF DE ANALÍTICA (LOCAL)")
-                                    .font(ImprovingFont.microLabel(11))
-                                    .foregroundColor(BevelColors.bioTeal)
+                                    .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                    .tracking(0.6)
+                                    .foregroundColor(DetailSemanticColors.recoveryGreen)
                             }
 
                             Text(
@@ -400,42 +666,61 @@ struct LabReportScannerSheet: View {
                                     ? "Sube una foto o el PDF de tu analítica de sangre para extraer Vitamina D, Ferritina, Glucosa, HbA1c, Colesterol, TSH, Testosterona y rangos óptimos."
                                     : "Importa un PDF con texto seleccionable de tu analítica para extraer valores en local, o añádelos manualmente abajo."
                             )
-                                .font(ImprovingFont.caption(12.5))
-                                .foregroundColor(BevelColors.textSecondary)
+                            .font(ImprovingFont.body(13))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .lineSpacing(2.5)
+                            .fixedSize(horizontal: false, vertical: true)
 
                             HStack(spacing: 10) {
                                 if store.isAIEnabled {
                                     PhotosPicker(selection: $selectedPhotoItem, matching: .images, photoLibrary: .shared()) {
-                                        Label("Foto analítica", systemImage: "photo.on.rectangle")
-                                            .font(ImprovingFont.caption(13))
-                                            .fontWeight(.semibold)
-                                            .foregroundColor(BevelColors.textPrimary)
+                                        AiGlassInsetTile(cornerRadius: 15) {
+                                            HStack(spacing: 7) {
+                                                Image(systemName: "photo.on.rectangle")
+                                                    .font(.system(size: 13.5, weight: .semibold))
+                                                Text("Foto analítica")
+                                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                            }
+                                            .foregroundColor(AiRedesignPalette.textPrimary)
                                             .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 11)
-                                            .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+                                            .padding(.vertical, 12.5)
+                                        }
                                     }
+                                    .buttonStyle(.plain)
                                 }
 
-                                Button { showPdfImporter = true } label: {
-                                    Label("Importar PDF", systemImage: "doc.richtext.fill")
-                                        .font(ImprovingFont.caption(13))
-                                        .fontWeight(.semibold)
-                                        .foregroundColor(BevelColors.textPrimary)
+                                Button {
+                                    AppHaptics.selection()
+                                    showPdfImporter = true
+                                } label: {
+                                    AiGlassInsetTile(cornerRadius: 15) {
+                                        HStack(spacing: 7) {
+                                            Image(systemName: "doc.richtext")
+                                                .font(.system(size: 13.5, weight: .semibold))
+                                            Text("Importar PDF")
+                                                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                        }
+                                        .foregroundColor(AiRedesignPalette.textPrimary)
                                         .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 11)
-                                        .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.cardSubtle))
+                                        .padding(.vertical, 12.5)
+                                    }
                                 }
+                                .buttonStyle(.plain)
                             }
 
                             if !selectedSourceName.isEmpty {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundColor(BevelColors.greenPrimary)
-                                    Text(selectedSourceName)
-                                        .font(ImprovingFont.caption(12.5))
-                                        .foregroundColor(BevelColors.textPrimary)
-                                        .lineLimit(1)
-                                    Spacer()
+                                AiGlassInsetTile(cornerRadius: 13, borderAccent: DetailSemanticColors.recoveryGreen) {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundColor(DetailSemanticColors.recoveryGreen)
+                                        Text(selectedSourceName)
+                                            .font(ImprovingFont.caption(12.5))
+                                            .foregroundColor(AiRedesignPalette.textPrimary)
+                                            .lineLimit(1)
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 9)
                                 }
                             }
 
@@ -445,34 +730,45 @@ struct LabReportScannerSheet: View {
                                     .scaledToFill()
                                     .frame(maxWidth: .infinity)
                                     .frame(height: 140)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .strokeBorder(AiRedesignPalette.glassRimGradient(), lineWidth: 0.8)
+                                    )
                             }
 
                             let canRunExtraction = store.isAIEnabled
                                 ? (!pageJpegs.isEmpty || !extractedPdfText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                 : !extractedPdfText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            Button { runLabExtraction() } label: {
+
+                            Button {
+                                AppHaptics.lightImpact()
+                                runLabExtraction()
+                            } label: {
                                 HStack(spacing: 8) {
                                     if isAnalyzing {
-                                        ProgressView().tint(.white)
+                                        ProgressView().tint(AiRedesignPalette.primaryAccentOnSolid)
                                         Text(store.isAIEnabled ? "Extrayendo biomarcadores…" : "Leyendo PDF en local…")
                                     } else {
                                         Image(systemName: store.isAIEnabled ? "sparkles" : "doc.text.magnifyingglass")
+                                            .font(.system(size: 14, weight: .bold))
                                         Text(store.isAIEnabled ? "Analizar analítica con IA" : "Extraer biomarcadores del PDF")
                                     }
                                 }
-                                .font(ImprovingFont.cardTitle(14))
-                                .foregroundColor(.white)
+                                .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.primaryAccentOnSolid)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(Capsule().fill(canRunExtraction ? BevelColors.indigoEnd : Color.gray.opacity(0.45)))
+                                .padding(.vertical, 14)
+                                .background(AiLiquidPrimaryPill(tint: AiRedesignPalette.primaryAccent))
                             }
+                            .buttonStyle(.plain)
                             .disabled(isAnalyzing || !canRunExtraction)
+                            .opacity((isAnalyzing || !canRunExtraction) ? 0.56 : 1.0)
 
                             if let err = errorMsg {
                                 Text(err)
                                     .font(ImprovingFont.caption(12))
-                                    .foregroundColor(BevelColors.amberStart)
+                                    .foregroundColor(DetailSemanticColors.strainWarm)
                             }
                         }
                         .padding(16)
@@ -480,16 +776,16 @@ struct LabReportScannerSheet: View {
 
                     // 2. Extracted Draft Review & Save
                     if let rep = draftReport {
-                        BevelCard(cornerRadius: 20) {
+                        AiSurfaceCard(cornerRadius: 22, ambientTint: DetailSemanticColors.recoveryGreen) {
                             VStack(alignment: .leading, spacing: 12) {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(rep.title)
-                                            .font(ImprovingFont.sectionTitle(16.5))
-                                            .foregroundColor(BevelColors.textPrimary)
+                                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                                            .foregroundColor(AiRedesignPalette.textPrimary)
                                         Text("\(rep.dateIso) · \(rep.biomarkers.count) biomarcadores · \(rep.sourceLabel)")
                                             .font(ImprovingFont.caption(12))
-                                            .foregroundColor(BevelColors.textSecondary)
+                                            .foregroundColor(AiRedesignPalette.textSecondary)
                                     }
                                     Spacer()
                                 }
@@ -497,7 +793,7 @@ struct LabReportScannerSheet: View {
                                 if !rep.summary.isEmpty {
                                     Text(rep.summary)
                                         .font(ImprovingFont.body(13))
-                                        .foregroundColor(BevelColors.textSecondary)
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
                                 }
 
                                 ForEach(rep.biomarkers) { item in
@@ -506,57 +802,70 @@ struct LabReportScannerSheet: View {
 
                                 Button {
                                     store.saveLabReport(rep)
-                                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                                    AppHaptics.success()
                                     onClose()
                                 } label: {
                                     Text("Guardar analítica en Biología (\(rep.biomarkers.count) marcadores)")
-                                        .font(ImprovingFont.cardTitle(14.5))
-                                        .foregroundColor(.white)
+                                        .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                        .foregroundColor(AiRedesignPalette.activeGreenOnSolid)
                                         .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 13)
-                                        .background(Capsule().fill(BevelColors.emeraldEnd))
+                                        .padding(.vertical, 14)
+                                        .background(AiLiquidPrimaryPill(tint: AiRedesignPalette.activeGreen))
                                 }
+                                .buttonStyle(.plain)
                             }
                             .padding(16)
                         }
                     }
 
-                    // 3. Quick Manual Biomarker Entry
-                    BevelCard(cornerRadius: 20) {
-                        VStack(alignment: .leading, spacing: 10) {
+                    // 3. Quick Manual Biomarker Entry Glossy Card
+                    AiSurfaceCard(cornerRadius: 24) {
+                        VStack(alignment: .leading, spacing: 11) {
                             Text("AÑADIR BIOMARCADOR MANUAL")
-                                .font(ImprovingFont.microLabel(10.5))
-                                .foregroundColor(BevelColors.textMuted)
+                                .font(.system(size: 11, weight: .bold, design: .rounded))
+                                .tracking(0.6)
+                                .foregroundColor(AiRedesignPalette.textSecondary)
 
-                            TextField("Ej: Vitamina D, Ferritina, Glucosa, TSH…", text: $manualName)
-                                .font(ImprovingFont.body(14))
-                                .foregroundColor(BevelColors.textPrimary)
-                                .padding(10)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                            AiGlassInsetTile(cornerRadius: 14) {
+                                TextField("Ej: Vitamina D, Ferritina, Glucosa, TSH…", text: $manualName)
+                                    .font(ImprovingFont.body(14))
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 12)
+                            }
 
                             HStack(spacing: 8) {
-                                TextField("Valor", text: $manualValue)
-                                    .keyboardType(.decimalPad)
-                                    .keyboardDoneToolbar()
-                                    .font(ImprovingFont.cardTitle(14.5))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .padding(10)
-                                    .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
-
-                                TextField("Unidad", text: $manualUnit)
-                                    .font(ImprovingFont.body(14))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .frame(width: 96)
-                                    .padding(10)
-                                    .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
-
-                                Picker("Estado", selection: $manualStatus) {
-                                    ForEach(LabBiomarkerStatus.allCases, id: \.self) { st in
-                                        Text(st.rawValue).tag(st)
-                                    }
+                                AiGlassInsetTile(cornerRadius: 14) {
+                                    TextField("Valor", text: $manualValue)
+                                        .keyboardType(.decimalPad)
+                                        .keyboardDoneToolbar()
+                                        .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundColor(AiRedesignPalette.textPrimary)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 11.5)
                                 }
-                                .pickerStyle(.menu)
-                                .tint(manualStatus.color)
+
+                                AiGlassInsetTile(cornerRadius: 14) {
+                                    TextField("Unidad", text: $manualUnit)
+                                        .font(ImprovingFont.body(14))
+                                        .foregroundColor(AiRedesignPalette.textPrimary)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 11.5)
+                                }
+                                .frame(width: 96)
+
+                                AiGlassInsetTile(cornerRadius: 14) {
+                                    Picker("Estado", selection: $manualStatus) {
+                                        ForEach(LabBiomarkerStatus.allCases, id: \.self) { st in
+                                            Text(st.rawValue).tag(st)
+                                        }
+                                    }
+                                    .pickerStyle(.menu)
+                                    .tint(AiRedesignPalette.primaryAccent)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 6)
+                                }
                             }
 
                             Button {
@@ -578,57 +887,57 @@ struct LabReportScannerSheet: View {
                                 store.addManualBiomarker(item)
                                 manualName = ""
                                 manualValue = ""
-                                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                                AppHaptics.success()
                                 onClose()
                             } label: {
                                 Text("Guardar biomarcador manual")
-                                    .font(ImprovingFont.cardTitle(14))
-                                    .foregroundColor(.white)
+                                    .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.activeGreenOnSolid)
                                     .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 11)
-                                    .background(Capsule().fill(BevelColors.floatingDarkButton))
+                                    .padding(.vertical, 14)
+                                    .background(AiLiquidPrimaryPill(tint: AiRedesignPalette.activeGreen))
                             }
+                            .buttonStyle(.plain)
+                            .padding(.top, 2)
                         }
                         .padding(16)
                     }
                 }
-                .padding(16)
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 32)
             }
-            .background(BevelColors.canvas)
-            .navigationTitle(store.isAIEnabled ? "Analítica de sangre IA" : "Analítica de sangre")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button("Cerrar", action: onClose) }
-            }
-            .onChange(of: selectedPhotoItem) { _, item in
-                guard let item else { return }
-                Task {
-                    guard let raw = try? await item.loadTransferable(type: Data.self) else { return }
-                    let prepared: (UIImage, Data)? = await Task.detached(priority: .userInitiated) {
-                        guard let img = UIImage(data: raw),
-                              let jpg = MealPhotoStorage.prepareJpegData(from: img, maxDimension: 1500, quality: 0.82) else {
-                            return nil
-                        }
-                        let preview = UIImage(data: jpg)?.preparingForDisplay() ?? img
-                        return (preview, jpg)
-                    }.value
-                    if let (preview, jpg) = prepared {
-                        pageImages = [preview]
-                        pageJpegs = [jpg]
-                        extractedPdfText = ""
-                        selectedSourceName = "Foto cargada (1 página)"
-                        errorMsg = nil
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
+        .onChange(of: selectedPhotoItem) { _, item in
+            guard let item else { return }
+            Task {
+                guard let raw = try? await item.loadTransferable(type: Data.self) else { return }
+                let prepared: (UIImage, Data)? = await Task.detached(priority: .userInitiated) {
+                    guard let img = UIImage(data: raw),
+                          let jpg = MealPhotoStorage.prepareJpegData(from: img, maxDimension: 1500, quality: 0.82) else {
+                        return nil
                     }
+                    let preview = UIImage(data: jpg)?.preparingForDisplay() ?? img
+                    return (preview, jpg)
+                }.value
+                if let (preview, jpg) = prepared {
+                    pageImages = [preview]
+                    pageJpegs = [jpg]
+                    extractedPdfText = ""
+                    selectedSourceName = "Foto cargada (1 página)"
+                    errorMsg = nil
                 }
             }
-            .fileImporter(isPresented: $showPdfImporter, allowedContentTypes: [.pdf], allowsMultipleSelection: false) { result in
-                switch result {
-                case .success(let urls):
-                    guard let url = urls.first else { return }
-                    loadPdfDocument(url: url)
-                case .failure(let err):
-                    errorMsg = err.localizedDescription
-                }
+        }
+        .fileImporter(isPresented: $showPdfImporter, allowedContentTypes: [.pdf], allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                loadPdfDocument(url: url)
+            case .failure(let err):
+                errorMsg = err.localizedDescription
             }
         }
     }
@@ -718,7 +1027,6 @@ struct LabBiomarkerBarRow: View {
     var onTap: (() -> Void)? = nil
 
     private var pointerFraction: Double {
-        // Align piecewise to exact visual 3-segment track: Low [0.00..0.20], Green [0.20..0.76], High [0.76..1.00]
         if let lo = item.refMin, let hi = item.refMax, hi > lo {
             let span = hi - lo
             let margin = max(span * 0.35, 1e-6)
@@ -741,63 +1049,67 @@ struct LabBiomarkerBarRow: View {
         }
     }
 
+    private var statusAccent: Color {
+        switch item.status {
+        case .optimal, .normal: return DetailSemanticColors.recoveryGreen
+        case .low: return DetailSemanticColors.strainWarm
+        case .high: return DetailSemanticColors.hrCoral
+        }
+    }
+
     private func formattedDelta(_ d: Double) -> String {
         if abs(d) < 0.05 { return "0,0 años" }
         return String(format: "%+.1f años", locale: Locale(identifier: "es_ES"), d)
     }
 
     private func deltaTint(_ d: Double) -> Color {
-        if d <= -0.05 { return BevelColors.bioTeal }
-        if d >= 0.05 { return BevelColors.coralHigh }
-        return BevelColors.textMuted
+        if d <= -0.05 { return DetailSemanticColors.recoveryGreen }
+        if d >= 0.05 { return DetailSemanticColors.hrCoral }
+        return AiRedesignPalette.textMuted
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let accent = statusAccent
+        VStack(alignment: .leading, spacing: 7) {
             HStack {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(item.name)
-                        .font(ImprovingFont.cardTitle(14))
-                        .foregroundColor(BevelColors.textPrimary)
+                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
                     if let lo = item.refMin, let hi = item.refMax {
                         Text(String(format: "Ref: %.1f – %.1f %@", locale: Locale(identifier: "es_ES"), lo, hi, item.unit))
                             .font(ImprovingFont.caption(11))
-                            .foregroundColor(BevelColors.textMuted)
+                            .foregroundColor(AiRedesignPalette.textMuted)
                     } else {
                         Text(item.category)
                             .font(ImprovingFont.caption(11))
-                            .foregroundColor(BevelColors.textMuted)
+                            .foregroundColor(AiRedesignPalette.textMuted)
                     }
                 }
                 Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
+                VStack(alignment: .trailing, spacing: 2.5) {
                     HStack(spacing: 6) {
                         Text(String(format: "%.1f %@", locale: Locale(identifier: "es_ES"), item.value, item.unit))
-                            .font(ImprovingFont.cardTitle(14.5))
-                            .fontWeight(.bold)
+                            .font(.system(size: 14, weight: .bold, design: .rounded))
                             .monospacedDigit()
-                            .foregroundColor(BevelColors.textPrimary)
+                            .foregroundColor(AiRedesignPalette.textPrimary)
                         if onTap != nil {
-                            Image(systemName: "arrow.right")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundColor(item.status.color)
-                                .frame(width: 21, height: 21)
-                                .background(Circle().fill(item.status.color.opacity(0.14)))
+                            AiGlassIconBadge(systemName: "arrow.right", tint: accent, size: 22, iconSize: 10)
                         }
                     }
                     HStack(spacing: 6) {
                         Text(item.status.rawValue)
                             .font(ImprovingFont.caption(10.5))
                             .fontWeight(.bold)
-                            .foregroundColor(item.status.color)
+                            .foregroundColor(accent)
                         if let delta = ageDeltaYears {
                             Text(formattedDelta(delta))
                                 .font(ImprovingFont.caption(10.5))
                                 .fontWeight(.bold)
                                 .monospacedDigit()
                                 .foregroundColor(deltaTint(delta))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1.5)
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 2)
                                 .background(Capsule().fill(deltaTint(delta).opacity(0.14)))
                         }
                     }
@@ -806,19 +1118,16 @@ struct LabBiomarkerBarRow: View {
 
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    HStack(spacing: 2) {
-                        Capsule().fill(BevelColors.amberStart.opacity(0.28)).frame(width: geo.size.width * 0.20, height: 6)
-                        Capsule().fill(BevelColors.greenPrimary.opacity(0.35)).frame(width: geo.size.width * 0.56, height: 6)
-                        Capsule().fill(BevelColors.coralHigh.opacity(0.28)).frame(maxWidth: .infinity, maxHeight: 6)
+                    HStack(spacing: 2.5) {
+                        Capsule().fill(DetailSemanticColors.strainWarm.opacity(0.32)).frame(width: geo.size.width * 0.20, height: 6)
+                        Capsule().fill(DetailSemanticColors.recoveryGreen.opacity(0.38)).frame(width: geo.size.width * 0.56, height: 6)
+                        Capsule().fill(DetailSemanticColors.hrCoral.opacity(0.32)).frame(maxWidth: .infinity, maxHeight: 6)
                     }
-                    Circle()
-                        .fill(item.status.color)
-                        .frame(width: 11, height: 11)
-                        .overlay(Circle().strokeBorder(Color.white, lineWidth: 1.5))
-                        .offset(x: max(0, min(geo.size.width - 11, geo.size.width * CGFloat(pointerFraction) - 5.5)))
+                    AiLiquidThumb(tint: accent, size: 13)
+                        .offset(x: max(0, min(geo.size.width - 13, geo.size.width * CGFloat(pointerFraction) - 6.5)))
                 }
             }
-            .frame(height: 12)
+            .frame(height: 14)
         }
         .padding(.vertical, 4)
         .contentShape(Rectangle())
@@ -831,7 +1140,7 @@ struct LabBiomarkerBarRow: View {
     }
 }
 
-// MARK: - 4. Dedicated Longevity Biomarker Detail Screen (Steps & Circadian Sleep Consistency)
+// MARK: - 4. Dedicated Longevity Biomarker Detail Screen (Steps & Circadian Sleep Consistency — Glossy Liquid Glass)
 
 enum BioLongevityMetricKind: String, CaseIterable, Identifiable, Hashable {
     case dailySteps = "Número de pasos"
@@ -848,8 +1157,8 @@ enum BioLongevityMetricKind: String, CaseIterable, Identifiable, Hashable {
 
     var accentColor: Color {
         switch self {
-        case .dailySteps: return BevelColors.bioTeal
-        case .sleepConsistency: return BevelColors.periwinkleStart
+        case .dailySteps: return DetailSemanticColors.recoveryGreen
+        case .sleepConsistency: return DetailSemanticColors.sleepBlue
         }
     }
 
@@ -877,6 +1186,7 @@ enum BioLongevityMetricKind: String, CaseIterable, Identifiable, Hashable {
 }
 
 struct BioLongevityMetricDetailScreen: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let kind: BioLongevityMetricKind
     let onBack: () -> Void
@@ -888,14 +1198,7 @@ struct BioLongevityMetricDetailScreen: View {
     @State private var inspectedDate: String? = nil
 
     private var spanDays: Int {
-        switch selectedRange {
-        case "7 d": return 7
-        case "30 d": return 30
-        case "3 M": return 90
-        case "6 M": return 180
-        case "1 A": return 365
-        default: return 30
-        }
+        FitnessRangeControlBar.spanDays(for: selectedRange, anchorDate: store.selectedDate)
     }
 
     private func formatValue(_ val: Double) -> String {
@@ -908,8 +1211,7 @@ struct BioLongevityMetricDetailScreen: View {
         }
     }
 
-    /// Single-pass O(N) sliding-window computation of circadian sleep consistency across all recorded dates
-    /// (eliminates repeated per-day calendar scans in 6 M / 1 A charts & multi-period trend tables).
+    /// Single-pass O(N) sliding-window computation of circadian sleep consistency across all recorded dates.
     private func buildSleepConsistencyByIso() -> [String: Double] {
         let method = store.hrvCalculationMethod
         let cal = Calendar.current
@@ -951,6 +1253,7 @@ struct BioLongevityMetricDetailScreen: View {
     }
 
     var body: some View {
+        let _ = colorScheme
         let norms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: store.userProfile)
         let bioSnap = store.biologicalAgeSnapshot()
         let bioEval = bioSnap.eval
@@ -989,42 +1292,54 @@ struct BioLongevityMetricDetailScreen: View {
             extractor: extractor
         )
         let ageDelta = kind == .dailySteps ? bioEval.activityDelta : bioEval.sleepConsistencyDelta
-        let ageDeltaColor: Color = ageDelta <= -0.05 ? BevelColors.bioTeal : (ageDelta >= 0.05 ? BevelColors.coralHigh : BevelColors.textSecondary)
+        let ageDeltaColor: Color = ageDelta <= -0.05 ? DetailSemanticColors.recoveryGreen : (ageDelta >= 0.05 ? DetailSemanticColors.hrCoral : AiRedesignPalette.textSecondary)
 
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
+        VStack(spacing: 0) {
+            HStack {
+                AiCircleIconButton(systemName: "xmark", size: 40, iconSize: 14, foreground: AiRedesignPalette.textPrimary, action: onBack)
+                Spacer()
+                Text(kind.shortTitle)
+                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .lineLimit(1)
+                Spacer()
+                Spacer().frame(width: 40)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 10)
+
+            ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 14) {
-                    DetailSheetHeader(title: kind.shortTitle, onBack: onBack)
-
+                    // Hero Value & Target Row
                     HStack(alignment: .bottom) {
                         VStack(alignment: .leading, spacing: 2) {
                             if let val = displayVal {
                                 Text(formatValue(val))
-                                    .font(ImprovingFont.displayLarge(31))
+                                    .font(.system(size: 31, weight: .bold, design: .rounded))
                                     .monospacedDigit()
-                                    .foregroundColor(BevelColors.textPrimary)
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
                             } else {
                                 Text("Sin datos")
-                                    .font(ImprovingFont.displayLarge(28))
-                                    .foregroundColor(BevelColors.textMuted)
+                                    .font(.system(size: 28, weight: .bold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textMuted)
                             }
                             Text(inspectedDate ?? window.windowRangeLabel)
-                                .font(ImprovingFont.caption(13))
-                                .foregroundColor(BevelColors.textSecondary)
+                                .font(ImprovingFont.caption(12.5))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 3) {
                             Text("Objetivo longevidad")
-                                .font(ImprovingFont.cardTitle(12.5))
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                                 .foregroundColor(accent)
                             Text("\(formatValue(bandLow)) – \(formatValue(bandHigh))")
                                 .font(ImprovingFont.caption(11.5))
                                 .fontWeight(.semibold)
                                 .monospacedDigit()
-                                .foregroundColor(BevelColors.textPrimary)
+                                .foregroundColor(AiRedesignPalette.textPrimary)
                         }
                     }
-                    .padding(.horizontal, 16)
 
                     let bioRollingBand = RollingTrendBandEngine.compute(
                         priorValues: window.priorValues,
@@ -1034,168 +1349,127 @@ struct BioLongevityMetricDetailScreen: View {
                         upperBound: kind == .sleepConsistency ? 100.0 : nil
                     )
 
-                    HealthMetricBaselineChart(
-                        optionalPoints: window.values,
-                        dates: window.dates,
-                        bandLow: bandLow,
-                        bandHigh: bandHigh,
-                        priorPoints: window.priorValues,
-                        rollingBandLow: bioRollingBand.lows,
-                        rollingBandHigh: bioRollingBand.highs,
-                        averageText: avgVal.map { "Prom. \(formatValue($0))" } ?? "",
-                        accentColor: accent,
-                        valueFormatter: { formatValue($0) },
-                        onPointSelected: { _, v, d in
-                            withAnimation(.easeOut(duration: 0.18)) {
-                                inspectedFloat = v
-                                inspectedDate = d
-                            }
-                        }
-                    )
-                    .padding(.horizontal, 14)
+                    AiSurfaceCard(cornerRadius: 22) {
+                        VStack(spacing: 14) {
+                            HealthMetricBaselineChart(
+                                optionalPoints: window.values,
+                                dates: window.dates,
+                                bandLow: bandLow,
+                                bandHigh: bandHigh,
+                                priorPoints: window.priorValues,
+                                rollingBandLow: bioRollingBand.lows,
+                                rollingBandHigh: bioRollingBand.highs,
+                                averageText: avgVal.map { "Prom. \(formatValue($0))" } ?? "",
+                                accentColor: accent,
+                                valueFormatter: { formatValue($0) },
+                                onPointSelected: { _, v, d in
+                                    withAnimation(.easeOut(duration: 0.18)) {
+                                        inspectedFloat = v
+                                        inspectedDate = d
+                                    }
+                                }
+                            )
 
-                    HStack(spacing: 6) {
-                        Button {
-                            if window.canStepBackward {
-                                AppHaptics.selection()
-                                inspectedFloat = nil
-                                inspectedDate = nil
-                                windowPageOffset += 1
-                            }
-                        } label: {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(window.canStepBackward ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
-                                .frame(width: 32, height: 32)
-                                .background(Circle().fill(window.canStepBackward ? BevelColors.cardSubtle : BevelColors.cardSubtle.opacity(0.45)))
-                        }
-                        .disabled(!window.canStepBackward)
-
-                        HStack(spacing: 2) {
-                            ForEach(["7 d", "30 d", "3 M", "6 M", "1 A"], id: \.self) { r in
-                                let active = selectedRange == r
-                                Button {
-                                    AppHaptics.selection()
+                            FitnessRangeControlBar(
+                                selectedRange: $selectedRange,
+                                canStepBackward: window.canStepBackward,
+                                canStepForward: window.canStepForward,
+                                onStepBackward: {
+                                    inspectedFloat = nil
+                                    inspectedDate = nil
+                                    windowPageOffset += 1
+                                },
+                                onStepForward: {
+                                    inspectedFloat = nil
+                                    inspectedDate = nil
+                                    windowPageOffset = max(0, windowPageOffset - 1)
+                                },
+                                onRangeChanged: {
                                     inspectedFloat = nil
                                     inspectedDate = nil
                                     windowPageOffset = 0
-                                    selectedRange = r
-                                } label: {
-                                    Text(r)
-                                        .font(ImprovingFont.caption(11.5))
-                                        .fontWeight(.semibold)
-                                        .foregroundColor(active ? .white : BevelColors.textSecondary)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 6)
-                                        .background(Capsule().fill(active ? Color(hex: 0x6A6E7A) : .clear))
                                 }
-                            }
+                            )
                         }
-                        .padding(3)
-                        .background(Capsule().fill(BevelColors.cardSubtle))
-
-                        Button {
-                            if window.canStepForward {
-                                AppHaptics.selection()
-                                inspectedFloat = nil
-                                inspectedDate = nil
-                                windowPageOffset = max(0, windowPageOffset - 1)
-                            }
-                        } label: {
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(window.canStepForward ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
-                                .frame(width: 32, height: 32)
-                                .background(Circle().fill(window.canStepForward ? BevelColors.cardSubtle : BevelColors.cardSubtle.opacity(0.45)))
-                        }
-                        .disabled(!window.canStepForward)
+                        .padding(16)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 16)
-                }
-                .background(BevelColors.sheetHeaderBg)
 
-                VStack(alignment: .leading, spacing: 16) {
                     // Biological Age Impact Callout
-                    BevelCard(cornerRadius: 18) {
+                    AiSurfaceCard(cornerRadius: 20, ambientTint: ageDeltaColor) {
                         HStack(spacing: 12) {
-                            Image(systemName: kind.systemIcon)
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundColor(accent)
-                                .frame(width: 38, height: 38)
-                                .background(Circle().fill(accent.opacity(0.15)))
+                            AiGlassIconBadge(systemName: kind.systemIcon, tint: accent, size: 38, iconSize: 16)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Impacto en tu Edad Biológica")
-                                    .font(ImprovingFont.cardTitle(14.5))
-                                    .foregroundColor(BevelColors.textPrimary)
+                                    .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
                                 Text(ageDelta <= -0.05 ? "Este biomarcador te rejuvenece actualmente" : (ageDelta >= 0.05 ? "Hay margen de mejora para restar años biológicos" : "Impacto neutro respecto a tu edad cronológica"))
                                     .font(ImprovingFont.caption(12))
-                                    .foregroundColor(BevelColors.textSecondary)
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
                             }
-                            Spacer()
+                            Spacer(minLength: 4)
                             Text(abs(ageDelta) < 0.05 ? "0,0 años" : String(format: "%+.1f años", locale: Locale(identifier: "es_ES"), ageDelta))
-                                .font(ImprovingFont.cardTitle(14))
-                                .fontWeight(.bold)
+                                .font(.system(size: 13, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundColor(ageDeltaColor)
-                                .padding(.horizontal, 9)
+                                .padding(.horizontal, 9.5)
                                 .padding(.vertical, 5)
                                 .background(Capsule().fill(ageDeltaColor.opacity(0.14)))
                         }
                         .padding(14)
                     }
 
-                    // Average / Max / Min summary pills
                     HStack(spacing: 10) {
                         longevityStatPill(label: "Promedio", value: avgVal.map(formatValue) ?? "--", color: accent)
-                        longevityStatPill(label: "Máximo", value: maxVal.map(formatValue) ?? "--", color: BevelColors.textPrimary)
-                        longevityStatPill(label: "Mínimo", value: minVal.map(formatValue) ?? "--", color: BevelColors.textSecondary)
+                        longevityStatPill(label: "Máximo", value: maxVal.map(formatValue) ?? "--", color: AiRedesignPalette.textPrimary)
+                        longevityStatPill(label: "Mínimo", value: minVal.map(formatValue) ?? "--", color: AiRedesignPalette.textSecondary)
                     }
 
                     if kind == .sleepConsistency, let openSleep = onOpenSleepDetail {
-                        Button(action: openSleep) {
-                            BevelCard(cornerRadius: 18) {
+                        Button {
+                            AppHaptics.selection()
+                            openSleep()
+                        } label: {
+                            AiSurfaceCard(cornerRadius: 18) {
                                 HStack(spacing: 10) {
-                                    Image(systemName: "moon.stars.fill")
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundColor(BevelColors.periwinkleStart)
+                                    AiGlassIconBadge(systemName: "moon.stars.fill", tint: DetailSemanticColors.sleepBlue, size: 34, iconSize: 14)
                                     Text("Abrir análisis completo de Sueño y horario")
-                                        .font(ImprovingFont.cardTitle(14))
-                                        .foregroundColor(BevelColors.textPrimary)
+                                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                        .foregroundColor(AiRedesignPalette.textPrimary)
                                     Spacer()
-                                    Image(systemName: "arrow.right")
+                                    Image(systemName: "chevron.right")
                                         .font(.system(size: 12, weight: .semibold))
-                                        .foregroundColor(BevelColors.textMuted)
+                                        .foregroundColor(AiRedesignPalette.textMuted)
                                 }
-                                .padding(15)
+                                .padding(14)
                             }
                         }
                         .buttonStyle(.plain)
                     }
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Tendencias por período")
-                            .font(ImprovingFont.sectionTitle(17.5))
-                            .foregroundColor(BevelColors.textPrimary)
+                    AiSurfaceCard(cornerRadius: 22) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Tendencias por período")
+                                .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                .padding(.bottom, 2)
 
-                        BevelCard(cornerRadius: 18) {
-                            VStack(spacing: 0) {
-                                ForEach(Array(multiTrends.enumerated()), id: \.element.id) { idx, row in
-                                    let latestVal = row.sparklinePoints.last
+                            ForEach(multiTrends) { row in
+                                let latestVal = row.sparklinePoints.last
+                                AiGlassInsetTile(cornerRadius: 13) {
                                     HStack {
                                         Text(row.label)
-                                            .font(ImprovingFont.body(13.5))
-                                            .foregroundColor(BevelColors.textSecondary)
+                                            .font(ImprovingFont.body(13))
+                                            .foregroundColor(AiRedesignPalette.textSecondary)
                                         Spacer()
                                         Text(latestVal.map(formatValue) ?? "--")
-                                            .font(ImprovingFont.cardTitle(13.5))
+                                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
                                             .monospacedDigit()
-                                            .foregroundColor(BevelColors.textPrimary)
+                                            .foregroundColor(AiRedesignPalette.textPrimary)
                                         if let delta = row.delta {
                                             let dTxt = kind == .dailySteps
                                                 ? String(format: "%+d", Int(delta.rounded()))
                                                 : String(format: "%+.0f%%", delta)
-                                            let col: Color = abs(delta) < 0.5 ? BevelColors.textMuted : (delta > 0 ? BevelColors.greenPrimary : BevelColors.coralHigh)
+                                            let col: Color = abs(delta) < 0.5 ? AiRedesignPalette.textMuted : (delta > 0 ? DetailSemanticColors.recoveryGreen : DetailSemanticColors.hrCoral)
                                             Text(dTxt)
                                                 .font(ImprovingFont.caption(12))
                                                 .fontWeight(.semibold)
@@ -1205,34 +1479,33 @@ struct BioLongevityMetricDetailScreen: View {
                                         } else {
                                             Text("--")
                                                 .font(ImprovingFont.caption(12))
-                                                .foregroundColor(BevelColors.textMuted)
+                                                .foregroundColor(AiRedesignPalette.textMuted)
                                                 .frame(width: 64, alignment: .trailing)
                                         }
                                     }
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 12)
-                                    if idx < multiTrends.count - 1 {
-                                        Divider().background(BevelColors.divider).padding(.horizontal, 14)
-                                    }
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 11)
                                 }
                             }
                         }
+                        .padding(16)
                     }
 
-                    BevelCard(cornerRadius: 18) {
+                    AiSurfaceCard(cornerRadius: 20) {
                         VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 6) {
+                            HStack(spacing: 7) {
                                 Image(systemName: "info.circle")
-                                    .font(.system(size: 13.5))
-                                    .foregroundColor(BevelColors.textSecondary)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundColor(AiRedesignPalette.primaryAccent)
                                 Text(kind.rawValue)
-                                    .font(ImprovingFont.cardTitle(14.5))
-                                    .foregroundColor(BevelColors.textPrimary)
+                                    .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
                             }
                             ForEach(kind.educationalParagraphs, id: \.self) { para in
                                 Text(para)
-                                    .font(ImprovingFont.body(13.5))
-                                    .foregroundColor(BevelColors.textSecondary)
+                                    .font(ImprovingFont.body(13))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                    .lineSpacing(2.5)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
@@ -1241,21 +1514,21 @@ struct BioLongevityMetricDetailScreen: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 140)
             }
-            .padding(.bottom, 140)
         }
-        .background(BevelColors.canvas)
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
     }
 
     private func longevityStatPill(label: String, value: String, color: Color) -> some View {
-        BevelCard(cornerRadius: 14) {
+        AiSurfaceCard(cornerRadius: 16) {
             VStack(spacing: 4) {
                 Text(label)
                     .font(ImprovingFont.caption(11))
-                    .foregroundColor(BevelColors.textMuted)
+                    .foregroundColor(AiRedesignPalette.textMuted)
                 Text(value)
-                    .font(ImprovingFont.cardTitle(13))
+                    .font(.system(size: 13.5, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundColor(color)
                     .lineLimit(1)
@@ -1268,42 +1541,77 @@ struct BioLongevityMetricDetailScreen: View {
     }
 }
 
-// MARK: - 5. Blood Lab Biomarker Detail Sheet (Tapping any Lab Biomarker Row)
+// MARK: - 5. Blood Lab Biomarker Detail Sheet (Tapping any Lab Biomarker Row — Glossy Liquid Glass)
 
 struct LabBiomarkerDetailSheet: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let biomarker: LabBiomarkerItem
     let ageDeltaYears: Double?
     let onAddNew: () -> Void
     let onClose: () -> Void
 
+    private var statusAccent: Color {
+        switch biomarker.status {
+        case .optimal, .normal: return DetailSemanticColors.recoveryGreen
+        case .low: return DetailSemanticColors.strainWarm
+        case .high: return DetailSemanticColors.hrCoral
+        }
+    }
+
     var body: some View {
+        let _ = colorScheme
+        let accent = statusAccent
         let historyRows: [(dateIso: String, reportTitle: String, item: LabBiomarkerItem)] = store.labReports.compactMap { rep in
             guard let found = rep.biomarkers.first(where: { $0.name.localizedCaseInsensitiveCompare(biomarker.name) == .orderedSame }) else { return nil }
             return (rep.dateIso, rep.title, found)
         }.sorted { $0.dateIso > $1.dateIso }
 
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    BevelCard(cornerRadius: 20) {
+        VStack(spacing: 0) {
+            ZStack {
+                Text(biomarker.name)
+                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .lineLimit(1)
+                HStack {
+                    Spacer()
+                    Button {
+                        AppHaptics.selection()
+                        onClose()
+                    } label: {
+                        Text("Listo")
+                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .padding(.horizontal, 15)
+                            .padding(.vertical, 7.5)
+                            .background(AiLiquidGlassCapsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 14) {
+                    AiSurfaceCard(cornerRadius: 22, ambientTint: accent) {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack(alignment: .firstTextBaseline) {
                                 Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), biomarker.value))
-                                    .font(ImprovingFont.displayLarge(34))
+                                    .font(.system(size: 34, weight: .bold, design: .rounded))
                                     .monospacedDigit()
-                                    .foregroundColor(BevelColors.textPrimary)
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
                                 Text(biomarker.unit)
-                                    .font(ImprovingFont.sectionTitle(18))
-                                    .foregroundColor(BevelColors.textSecondary)
+                                    .font(.system(size: 17, weight: .semibold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
                                 Spacer()
                                 Text(biomarker.status.rawValue)
-                                    .font(ImprovingFont.caption(12))
-                                    .fontWeight(.bold)
-                                    .foregroundColor(biomarker.status.color)
+                                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                                    .foregroundColor(accent)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
-                                    .background(Capsule().fill(biomarker.status.color.opacity(0.15)))
+                                    .background(Capsule().fill(accent.opacity(0.15)))
                             }
 
                             LabBiomarkerBarRow(item: biomarker, ageDeltaYears: ageDeltaYears)
@@ -1311,43 +1619,42 @@ struct LabBiomarkerDetailSheet: View {
                             if let lo = biomarker.refMin, let hi = biomarker.refMax {
                                 Text(String(format: "Rango clínico de referencia: %.1f – %.1f %@ · Categoría: %@", locale: Locale(identifier: "es_ES"), lo, hi, biomarker.unit, biomarker.category))
                                     .font(ImprovingFont.caption(12))
-                                    .foregroundColor(BevelColors.textSecondary)
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
                             }
                         }
                         .padding(16)
                     }
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Historial en tus analíticas (\(historyRows.count))")
-                            .font(ImprovingFont.sectionTitle(17))
-                            .foregroundColor(BevelColors.textPrimary)
+                    AiSurfaceCard(cornerRadius: 22) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Historial en tus analíticas (\(historyRows.count))")
+                                .font(.system(size: 16, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
 
-                        BevelCard(cornerRadius: 18) {
-                            VStack(spacing: 0) {
-                                ForEach(Array(historyRows.enumerated()), id: \.offset) { idx, row in
+                            ForEach(Array(historyRows.enumerated()), id: \.offset) { _, row in
+                                AiGlassInsetTile(cornerRadius: 13) {
                                     HStack {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(row.reportTitle)
-                                                .font(ImprovingFont.cardTitle(14))
-                                                .foregroundColor(BevelColors.textPrimary)
+                                                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                                .foregroundColor(AiRedesignPalette.textPrimary)
                                             Text(row.dateIso)
                                                 .font(ImprovingFont.caption(11.5))
-                                                .foregroundColor(BevelColors.textMuted)
+                                                .monospacedDigit()
+                                                .foregroundColor(AiRedesignPalette.textMuted)
                                         }
                                         Spacer()
                                         Text(String(format: "%.1f %@", locale: Locale(identifier: "es_ES"), row.item.value, row.item.unit))
-                                            .font(ImprovingFont.cardTitle(14.5))
+                                            .font(.system(size: 14.5, weight: .bold, design: .rounded))
                                             .monospacedDigit()
                                             .foregroundColor(row.item.status.color)
                                     }
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 12)
-                                    if idx < historyRows.count - 1 {
-                                        Divider().background(BevelColors.divider).padding(.horizontal, 14)
-                                    }
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 11)
                                 }
                             }
                         }
+                        .padding(16)
                     }
 
                     Button {
@@ -1357,25 +1664,20 @@ struct LabBiomarkerDetailSheet: View {
                             onAddNew()
                         }
                     } label: {
-                        Label("Añadir nueva analítica o medición", systemImage: "plus.circle.fill")
-                            .font(ImprovingFont.cardTitle(14.5))
-                            .foregroundColor(.white)
+                        Label("Añadir nueva analítica o medición", systemImage: "plus.circle")
+                            .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.activeGreenOnSolid)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 13)
-                            .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(BevelColors.bioTeal))
+                            .padding(.vertical, 14)
+                            .background(AiLiquidPrimaryPill(tint: AiRedesignPalette.activeGreen))
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(16)
-            }
-            .background(BevelColors.canvas)
-            .navigationTitle(biomarker.name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Listo", action: onClose).fontWeight(.semibold)
-                }
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 30)
             }
         }
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
     }
 }

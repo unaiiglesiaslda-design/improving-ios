@@ -331,6 +331,132 @@ struct AiLiquidPrimaryPill: View {
     }
 }
 
+/// Recessed glossy crystal inset tile for sub-cards, metric pockets, accordion rows & form fields inside `AiSurfaceCard`.
+struct AiGlassInsetTile<Content: View>: View {
+    var cornerRadius: CGFloat = 15
+    var borderAccent: Color? = nil
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let dark = AiRedesignPalette.isDark
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content()
+            .background(
+                ZStack {
+                    shape.fill(
+                        LinearGradient(
+                            colors: dark
+                                ? [Color(hex: 0x11151C), Color(hex: 0x0A0D12)]
+                                : [Color(hex: 0xE4E1DA), Color(hex: 0xDCD9D1)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    shape.fill(
+                        LinearGradient(
+                            colors: [dark ? Color.white.opacity(0.042) : Color(hex: 0xFAF8F4, alpha: 0.38), Color.clear],
+                            startPoint: .top,
+                            endPoint: .center
+                        )
+                    )
+                }
+            )
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            borderAccent?.opacity(dark ? 0.45 : 0.40) ?? (dark ? Color.white.opacity(0.14) : Color(hex: 0xFAF8F4, alpha: 0.64)),
+                            borderAccent?.opacity(dark ? 0.18 : 0.18) ?? AiRedesignPalette.nestedBorder
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: borderAccent != nil ? 0.95 : 0.8
+                )
+            )
+    }
+}
+
+/// Glossy 3D refractive crystalline thumb ring for horizontal liquid sliders (Biological Age, Pace of Aging, Training Load).
+struct AiLiquidThumb: View {
+    let tint: Color
+    var size: CGFloat = 16
+
+    var body: some View {
+        let dark = AiRedesignPalette.isDark
+        ZStack {
+            Circle()
+                .fill(dark ? Color(hex: 0x0A0D12) : Color(hex: 0xEFECE6))
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            tint.opacity(dark ? 0.36 : 0.22),
+                            Color.clear
+                        ],
+                        center: .center,
+                        startRadius: 0,
+                        endRadius: size * 0.55
+                    )
+                )
+            Circle()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(dark ? 0.85 : 0.95), tint, tint.opacity(0.85)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: max(2.2, size * 0.16)
+                )
+            Circle()
+                .fill(Color.white.opacity(dark ? 0.55 : 0.72))
+                .frame(width: size * 0.26, height: size * 0.26)
+                .offset(x: -size * 0.14, y: -size * 0.16)
+        }
+        .frame(width: size, height: size)
+        .shadow(color: tint.opacity(dark ? 0.55 : 0.30), radius: dark ? 6 : 4, x: 0, y: 1)
+    }
+}
+
+/// Glossy circular icon badge with top dome specular sheen and delicate chromatic rim light.
+struct AiGlassIconBadge: View {
+    let systemName: String
+    let tint: Color
+    var size: CGFloat = 36
+    var iconSize: CGFloat = 15
+
+    var body: some View {
+        let dark = AiRedesignPalette.isDark
+        ZStack {
+            Circle()
+                .fill(tint.opacity(dark ? 0.18 : 0.14))
+            Circle()
+                .fill(
+                    LinearGradient(
+                        colors: [dark ? Color.white.opacity(0.14) : Color(hex: 0xFAF8F4, alpha: 0.45), Color.clear],
+                        startPoint: .top,
+                        endPoint: .center
+                    )
+                )
+            Image(systemName: systemName)
+                .font(.system(size: iconSize, weight: .semibold))
+                .foregroundColor(tint)
+        }
+        .frame(width: size, height: size)
+        .overlay(
+            Circle()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [tint.opacity(dark ? 0.38 : 0.30), tint.opacity(0.08)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.8
+                )
+        )
+    }
+}
+
 // MARK: - CORE Biometric Mascot State Model (7 Real-Data Physiological & AI States)
 
 enum CoreMascotState: String, CaseIterable, Equatable, Sendable {

@@ -1194,19 +1194,18 @@ struct FitnessWhoopBioLabBar: View {
     let onOpenOrthostatic: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Button(action: onOpenCardioCoach) {
-                AiSurfaceCard(cornerRadius: 16, borderColor: bio.cardioActive ? DetailSemanticColors.recoveryGreen.opacity(0.50) : nil) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(bio.cardioActive ? DetailSemanticColors.recoveryGreen : AiRedesignPalette.primaryAccent.opacity(0.45))
-                                .frame(width: 6.5, height: 6.5)
-                            Text(bio.cardioActive ? "Cardio \(bio.cardioPreset.shortLabel)" : "Zonas FC")
-                                .font(.system(size: 12.5, weight: .bold, design: .rounded))
-                                .foregroundColor(AiRedesignPalette.textPrimary)
-                                .lineLimit(1)
-                        }
+                AiSurfaceCard(
+                    cornerRadius: 16,
+                    borderColor: bio.cardioActive ? DetailSemanticColors.recoveryGreen.opacity(0.55) : nil,
+                    ambientTint: bio.cardioActive ? DetailSemanticColors.recoveryGreen : nil
+                ) {
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        Text(bio.cardioActive ? "Cardio \(bio.cardioPreset.shortLabel)" : "Zonas FC")
+                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .lineLimit(1)
                         Text(bio.cardioActive ? "\(bio.cardioInZonePct)% en zona" : "Háptico cardio")
                             .font(ImprovingFont.caption(10.5))
                             .foregroundColor(bio.cardioActive ? DetailSemanticColors.recoveryGreen : AiRedesignPalette.textSecondary)
@@ -1220,20 +1219,19 @@ struct FitnessWhoopBioLabBar: View {
             .buttonStyle(.plain)
 
             Button(action: onOpenVagal) {
-                AiSurfaceCard(cornerRadius: 16, borderColor: bio.vagalActive ? DetailSemanticColors.recoveryGreen.opacity(0.50) : nil) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "wind")
-                                .font(.system(size: 10.5, weight: .bold))
-                                .foregroundColor(DetailSemanticColors.recoveryGreen)
-                            Text("Vagal")
-                                .font(.system(size: 12.5, weight: .bold, design: .rounded))
-                                .foregroundColor(AiRedesignPalette.textPrimary)
-                                .lineLimit(1)
-                        }
+                AiSurfaceCard(
+                    cornerRadius: 16,
+                    borderColor: bio.vagalActive ? DetailSemanticColors.recoveryGreen.opacity(0.55) : nil,
+                    ambientTint: bio.vagalActive ? DetailSemanticColors.recoveryGreen : nil
+                ) {
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        Text("Vagal")
+                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .lineLimit(1)
                         Text("PPG 437 Hz")
-                            .font(ImprovingFont.caption(10.5))
-                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(DetailSemanticColors.recoveryGreen)
                             .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1244,20 +1242,19 @@ struct FitnessWhoopBioLabBar: View {
             .buttonStyle(.plain)
 
             Button(action: onOpenOrthostatic) {
-                AiSurfaceCard(cornerRadius: 16, borderColor: bio.orthoActive ? AiRedesignPalette.primaryAccent.opacity(0.50) : nil) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "figure.stand")
-                                .font(.system(size: 10.5, weight: .bold))
-                                .foregroundColor(AiRedesignPalette.primaryAccent)
-                            Text("SNC")
-                                .font(.system(size: 12.5, weight: .bold, design: .rounded))
-                                .foregroundColor(AiRedesignPalette.textPrimary)
-                                .lineLimit(1)
-                        }
+                AiSurfaceCard(
+                    cornerRadius: 16,
+                    borderColor: bio.orthoActive ? AiRedesignPalette.primaryAccent.opacity(0.55) : nil,
+                    ambientTint: bio.orthoActive ? AiRedesignPalette.primaryAccent : nil
+                ) {
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        Text("SNC")
+                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .lineLimit(1)
                         Text("Ortostático")
-                            .font(ImprovingFont.caption(10.5))
-                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(DetailSemanticColors.sleepBlue)
                             .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
