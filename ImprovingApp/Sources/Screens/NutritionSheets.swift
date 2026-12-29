@@ -260,7 +260,6 @@ struct NutritionGoalsSheet: View {
     var body: some View {
         let _ = colorScheme
         let autoNorms = WhoopPhysiologyEngine.computePersonalizedNorms(profile: store.userProfile)
-        let currentK = max(0, Int(kcalText) ?? autoNorms.maintenanceCaloriesKcal)
         let currentF = max(0, Int(fatText) ?? 0)
         let currentC = max(0, Int(carbsText) ?? 0)
         let currentP = max(0, Int(protText) ?? 0)

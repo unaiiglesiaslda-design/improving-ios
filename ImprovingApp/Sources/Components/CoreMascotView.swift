@@ -1753,7 +1753,7 @@ struct CoreMascotMiniBadge: View {
                 inner.fill(
                     wave,
                     with: .linearGradient(
-                        Gradient(colors: [spec.primaryLiquid, spec.secondaryLiquid, spec.deepLiquid]),
+                        Gradient(colors: [spec.primaryLiquid, spec.secondaryLiquid, spec.deepBaseLiquid]),
                         startPoint: CGPoint(x: innerRect.minX, y: fillY),
                         endPoint: CGPoint(x: innerRect.maxX, y: innerRect.maxY)
                     )
