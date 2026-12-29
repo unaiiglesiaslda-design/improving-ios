@@ -760,7 +760,7 @@ struct HoyScreen: View {
             let compact = store.homeLayout.isCompactMode
             let ringSz: CGFloat = compact ? 78 : 86
             VStack(spacing: 18) {
-                // Open, breathable 3-ring row directly on the canvas (matches redesign!)
+                // Open, breathable 3-ring row directly on the canvas (with ALL original dynamic semantic colors!)
                 HStack(alignment: .top, spacing: 12) {
                     Button {
                         AppHaptics.lightImpact()
@@ -770,8 +770,9 @@ struct HoyScreen: View {
                             progress: store.displayEffortProgress,
                             centerText: store.displayEffortCenterText,
                             label: "Esfuerzo",
-                            accentColor: HomeRedesignPalette.strainAccent,
+                            kind: .strain,
                             diameter: ringSz,
+                            targetRange: store.optimalEffortRange,
                             hasData: avail.hasStrainData,
                             showSubtleZeroTick: true
                         )
@@ -789,7 +790,7 @@ struct HoyScreen: View {
                             progress: avail.hasRecoveryData ? Double(store.recoveryPercent) / 100.0 : 0.0,
                             centerText: avail.hasRecoveryData ? "\(store.recoveryPercent)%" : "--",
                             label: "Recuperación",
-                            accentColor: HomeRedesignPalette.recoveryAccent,
+                            kind: .recovery,
                             diameter: ringSz,
                             hasData: avail.hasRecoveryData,
                             showSubtleZeroTick: false
@@ -808,7 +809,7 @@ struct HoyScreen: View {
                             progress: avail.hasSleepData ? Double(store.displaySleepPercent) / 100.0 : 0.0,
                             centerText: avail.hasSleepData ? "\(store.displaySleepPercent)%" : "--",
                             label: "Sueño",
-                            accentColor: HomeRedesignPalette.sleepAccent,
+                            kind: .sleep,
                             diameter: ringSz,
                             hasData: avail.hasSleepData,
                             showSubtleZeroTick: false
@@ -940,11 +941,13 @@ struct HoyScreen: View {
                         }
                     }
 
-                    // Compact summary pill footer
+                    // Compact summary pill footer (preserves severe coral vs warning amber vs emerald!)
+                    let hasSevereAlert = recordedVitals.contains { $0.severity == .alertOutOfRange }
                     healthMonitorSummaryPill(
                         recordedCount: recordedVitals.count,
                         totalVisibleCount: visibleHealthKinds.count,
-                        outOfRangeCount: outOfRangeCount
+                        outOfRangeCount: outOfRangeCount,
+                        hasSevereAlert: hasSevereAlert
                     )
                 }
                 .padding(16)
@@ -1115,12 +1118,18 @@ struct HoyScreen: View {
     }
 
     @ViewBuilder
-    private func healthMonitorSummaryPill(recordedCount: Int, totalVisibleCount: Int, outOfRangeCount: Int) -> some View {
+    private func healthMonitorSummaryPill(recordedCount: Int, totalVisibleCount: Int, outOfRangeCount: Int, hasSevereAlert: Bool) -> some View {
         let isEmpty = recordedCount == 0
         let allNormal = !isEmpty && outOfRangeCount == 0
-        let fg: Color = isEmpty ? HomeRedesignPalette.textSecondary : (allNormal ? HomeRedesignPalette.emeraldPillFg : HomeRedesignPalette.amberPillFg)
-        let bg: Color = isEmpty ? HomeRedesignPalette.nestedTile : (allNormal ? HomeRedesignPalette.emeraldPillBg : HomeRedesignPalette.amberPillBg)
-        let icon: String = isEmpty ? "info.circle" : (allNormal ? "checkmark.circle" : "exclamationmark.triangle")
+        let fg: Color = isEmpty
+            ? HomeRedesignPalette.textSecondary
+            : (allNormal ? HomeRedesignPalette.emeraldPillFg : (hasSevereAlert ? HomeRedesignPalette.coralPillFg : HomeRedesignPalette.amberPillFg))
+        let bg: Color = isEmpty
+            ? HomeRedesignPalette.nestedTile
+            : (allNormal ? HomeRedesignPalette.emeraldPillBg : (hasSevereAlert ? HomeRedesignPalette.coralPillBg : HomeRedesignPalette.amberPillBg))
+        let icon: String = isEmpty
+            ? "info.circle"
+            : (allNormal ? "checkmark.circle" : (hasSevereAlert ? "exclamationmark.circle.fill" : "exclamationmark.triangle"))
         let label: String = {
             if isEmpty { return "Sin métricas registradas hoy" }
             if allNormal {
@@ -1269,31 +1278,77 @@ private struct HomeHeaderHeartRatePill: View {
             }
             .padding(.horizontal, 12)
             .frame(height: 36)
-            .background(Capsule(style: .continuous).fill(HomeRedesignPalette.pillFill))
-            .overlay(Capsule(style: .continuous).strokeBorder(HomeRedesignPalette.cardBorder, lineWidth: 0.9))
+            .background(
+                Capsule(style: .continuous)
+                    .fill(isCharging ? HomeRedesignPalette.emeraldPillBg : HomeRedesignPalette.pillFill)
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        isCharging ? HomeRedesignPalette.recoveryAccent.opacity(0.45) : HomeRedesignPalette.cardBorder,
+                        lineWidth: isCharging ? 1.0 : 0.9
+                    )
+            )
         }
         .buttonStyle(.plain)
         .accessibilityLabel(shownBpm.map { "Frecuencia cardíaca \($0) pulsaciones por minuto" } ?? "Sin frecuencia cardíaca")
     }
 }
 
-/// Open, refined circular gauge for Esfuerzo, Recuperación & Sueño matching the Light & Dark mockups.
+/// Open, refined circular gauge preserving 100% of Improving's dynamic semantic colors:
+/// - Recovery: Red (<34%), Amber (34–66%), Emerald (>=67%)
+/// - Strain: Optimal target-zone highlight + boundary ticks + dynamic amber -> orange -> red overreach shift!
+/// - Sleep: Calm slate/sky blue
 private struct HomeHeroRingGauge: View {
     let progress: Double
     let centerText: String
     let label: String
-    let accentColor: Color
+    let kind: GaugeKind
     let diameter: CGFloat
+    var targetRange: ClosedRange<Double>? = nil
     let hasData: Bool
     let showSubtleZeroTick: Bool
 
+    private var clampedProgress: Double {
+        min(max(progress, 0.0), 1.0)
+    }
+
+    private var overreachFraction: Double {
+        guard kind == .strain, hasData, let tr = targetRange, clampedProgress > tr.upperBound else { return 0 }
+        let headroom = max(1.0 - tr.upperBound, 0.08)
+        return min(max((clampedProgress - tr.upperBound) / headroom, 0), 1)
+    }
+
+    private var resolvedRingColor: Color {
+        switch kind {
+        case .strain:
+            if overreachFraction > 0 {
+                return Color.lerp(HomeRedesignPalette.strainAccent, BevelColors.coralHigh, t: min(overreachFraction * 1.15, 1.0))
+            }
+            return HomeRedesignPalette.strainAccent
+        case .recovery:
+            if hasData {
+                if clampedProgress < 0.34 {
+                    return HomeRedesignPalette.coralPillFg
+                }
+                if clampedProgress < 0.67 {
+                    return HomeRedesignPalette.strainAccent
+                }
+            }
+            return HomeRedesignPalette.recoveryAccent
+        case .sleep:
+            return HomeRedesignPalette.sleepAccent
+        }
+    }
+
     var body: some View {
-        let clamped = min(max(progress, 0.0), 1.0)
         let drawnProgress: Double = {
-            if !hasData { return 0.0 }
-            if clamped <= 0.0 && showSubtleZeroTick { return 0.03 }
-            return max(clamped, 0.04)
+            if !hasData { return showSubtleZeroTick ? 0.025 : 0.0 }
+            if clampedProgress <= 0.0 && showSubtleZeroTick { return 0.025 }
+            return max(clampedProgress, 0.035)
         }()
+        let ringColor = resolvedRingColor
+        let effectiveVisible = hasData || showSubtleZeroTick
 
         VStack(spacing: 10) {
             ZStack {
@@ -1301,11 +1356,43 @@ private struct HomeHeroRingGauge: View {
                     .stroke(HomeRedesignPalette.ringTrack, lineWidth: 8.5)
                     .frame(width: diameter, height: diameter)
 
-                if hasData && drawnProgress > 0 {
+                // Optimal target effort band & subtle boundary ticks on the Strain ring
+                if effectiveVisible, let tr = targetRange {
+                    let lo = min(max(tr.lowerBound, 0.0), 0.98)
+                    let hi = min(max(tr.upperBound, lo + 0.03), 1.0)
+                    Circle()
+                        .trim(from: CGFloat(lo), to: CGFloat(hi))
+                        .stroke(
+                            HomeRedesignPalette.strainAccent.opacity(HomeRedesignPalette.isDark ? 0.24 : 0.22),
+                            style: StrokeStyle(lineWidth: 8.5, lineCap: .butt)
+                        )
+                        .rotationEffect(.degrees(-90))
+                        .frame(width: diameter, height: diameter)
+
+                    Canvas { ctx, sz in
+                        let c = CGPoint(x: sz.width / 2, y: sz.height / 2)
+                        let r = diameter / 2
+                        for frac in [lo, hi] {
+                            let rad = (-90.0 + frac * 360.0) * .pi / 180.0
+                            var tick = Path()
+                            tick.move(to: CGPoint(x: c.x + (r - 4.2) * cos(rad), y: c.y + (r - 4.2) * sin(rad)))
+                            tick.addLine(to: CGPoint(x: c.x + (r + 4.2) * cos(rad), y: c.y + (r + 4.2) * sin(rad)))
+                            ctx.stroke(
+                                tick,
+                                with: .color(HomeRedesignPalette.textSecondary.opacity(0.55)),
+                                style: StrokeStyle(lineWidth: 1.4, lineCap: .round)
+                            )
+                        }
+                    }
+                    .frame(width: diameter + 10, height: diameter + 10)
+                    .allowsHitTesting(false)
+                }
+
+                if drawnProgress > 0 {
                     Circle()
                         .trim(from: 0, to: CGFloat(drawnProgress))
                         .stroke(
-                            accentColor,
+                            ringColor,
                             style: StrokeStyle(lineWidth: 8.5, lineCap: .round)
                         )
                         .rotationEffect(.degrees(-90))
@@ -1313,10 +1400,10 @@ private struct HomeHeroRingGauge: View {
                         .animation(.spring(response: 0.55, dampingFraction: 0.86), value: drawnProgress)
                 }
 
-                Text(centerText)
+                Text(effectiveVisible ? centerText : "--")
                     .font(ImprovingFont.metricTile(20))
                     .monospacedDigit()
-                    .foregroundColor(hasData ? HomeRedesignPalette.textPrimary : HomeRedesignPalette.textMuted)
+                    .foregroundColor(effectiveVisible ? HomeRedesignPalette.textPrimary : HomeRedesignPalette.textMuted)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             }
@@ -1460,9 +1547,9 @@ private struct HomeUnifiedStressAndBatteryCard: View {
 
     private var activeZoneIndex: Int {
         let score = min(max(store.displayStressScore, 0), 100)
-        if score < 25 { return 0 }
-        if score < 50 { return 1 }
-        if score < 75 { return 2 }
+        if score <= 25 { return 0 }
+        if score <= 50 { return 1 }
+        if score <= 75 { return 2 }
         return 3
     }
 
@@ -1488,9 +1575,9 @@ private struct HomeUnifiedStressAndBatteryCard: View {
     private var batteryTint: Color {
         guard hasEnergyData else { return HomeRedesignPalette.textMuted }
         let p = store.energyPercent
-        if p >= 50 { return HomeRedesignPalette.recoveryAccent }
+        if p >= 45 { return HomeRedesignPalette.recoveryAccent }
         if p >= 25 { return HomeRedesignPalette.strainAccent }
-        return HomeRedesignPalette.hrLine
+        return HomeRedesignPalette.coralPillFg
     }
 
     var body: some View {
@@ -1659,7 +1746,8 @@ private struct HomeHealthMiniTileView: View {
     private var statusColor: Color {
         switch evaluation.severity {
         case .noData: return HomeRedesignPalette.textMuted
-        case .optimalExcellent, .normal: return HomeRedesignPalette.emeraldPillFg
+        case .optimalExcellent: return HomeRedesignPalette.bluePillFg
+        case .normal: return HomeRedesignPalette.emeraldPillFg
         case .borderlineWarning: return HomeRedesignPalette.amberPillFg
         case .alertOutOfRange: return HomeRedesignPalette.coralPillFg
         }
@@ -1668,7 +1756,8 @@ private struct HomeHealthMiniTileView: View {
     private var shortStatusLabel: String {
         switch evaluation.severity {
         case .noData: return "Sin datos"
-        case .optimalExcellent, .normal: return "Normal"
+        case .optimalExcellent: return "Óptimo"
+        case .normal: return "Normal"
         case .borderlineWarning:
             return evaluation.isAboveBand ? "Alto" : (evaluation.isBelowBand ? "Bajo" : "Límite")
         case .alertOutOfRange:
@@ -1735,7 +1824,7 @@ private struct HomeHealthMiniTileView: View {
                     Text(shortStatusLabel)
                         .font(ImprovingFont.caption(11))
                         .fontWeight(.medium)
-                        .foregroundColor(evaluation.severity == .normal || evaluation.severity == .optimalExcellent
+                        .foregroundColor(evaluation.severity == .normal
                                          ? (HomeRedesignPalette.isDark ? HomeRedesignPalette.emeraldPillFg : HomeRedesignPalette.textSecondary)
                                          : statusColor)
                         .lineLimit(1)
@@ -1765,10 +1854,34 @@ private struct HomeCardioLoadCard: View {
 
     private var activeSegmentColor: Color {
         switch analysis.currentState {
-        case .calibrating, .detraining: return HomeRedesignPalette.sleepAccent
-        case .maintaining, .peaking, .productive: return HomeRedesignPalette.recoveryAccent
+        case .calibrating: return HomeRedesignPalette.textMuted
+        case .detraining: return HomeRedesignPalette.sleepAccent
+        case .peaking: return BevelColors.bioTeal
+        case .maintaining, .productive: return HomeRedesignPalette.recoveryAccent
         case .fatigued: return HomeRedesignPalette.strainAccent
-        case .overtraining: return HomeRedesignPalette.hrLine
+        case .overtraining: return HomeRedesignPalette.coralPillFg
+        }
+    }
+
+    private var stateBadgeBg: Color {
+        guard analysis.hasAnyData else { return HomeRedesignPalette.nestedTile }
+        switch analysis.currentState {
+        case .calibrating: return HomeRedesignPalette.nestedTile
+        case .detraining: return HomeRedesignPalette.bluePillBg
+        case .peaking, .maintaining, .productive: return HomeRedesignPalette.emeraldPillBg
+        case .fatigued: return HomeRedesignPalette.amberPillBg
+        case .overtraining: return HomeRedesignPalette.coralPillBg
+        }
+    }
+
+    private var stateBadgeFg: Color {
+        guard analysis.hasAnyData else { return HomeRedesignPalette.textSecondary }
+        switch analysis.currentState {
+        case .calibrating: return HomeRedesignPalette.textSecondary
+        case .detraining: return HomeRedesignPalette.bluePillFg
+        case .peaking, .maintaining, .productive: return HomeRedesignPalette.emeraldPillFg
+        case .fatigued: return HomeRedesignPalette.amberPillFg
+        case .overtraining: return HomeRedesignPalette.coralPillFg
         }
     }
 
@@ -1789,11 +1902,12 @@ private struct HomeCardioLoadCard: View {
 
                         Text(analysis.hasAnyData ? analysis.currentState.rawValue : "Sin datos")
                             .font(ImprovingFont.caption(11.5))
-                            .foregroundColor(HomeRedesignPalette.textSecondary)
+                            .fontWeight(.medium)
+                            .foregroundColor(stateBadgeFg)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 3.5)
-                            .background(Capsule(style: .continuous).fill(HomeRedesignPalette.nestedTile))
-                            .overlay(Capsule(style: .continuous).strokeBorder(HomeRedesignPalette.nestedBorder, lineWidth: 0.7))
+                            .background(Capsule(style: .continuous).fill(stateBadgeBg))
+                            .overlay(Capsule(style: .continuous).strokeBorder(stateBadgeFg.opacity(0.18), lineWidth: 0.7))
                             .lineLimit(1)
 
                         Spacer(minLength: 4)
@@ -1839,15 +1953,24 @@ private struct HomeNutritionRedesignCard: View {
         let protG = store.totalProteinToday
         let carbsG = store.totalCarbsToday
         let fatG = store.totalFatToday
-        let kcalFrac = min(max(Double(kcal) / Double(max(goals.kcal, 1)), 0.0), 1.0)
-        let protFrac = min(max(Double(protG) / Double(max(goals.proteinG, 1)), 0.0), 1.0)
-        let carbsFrac = min(max(Double(carbsG) / Double(max(goals.carbsG, 1)), 0.0), 1.0)
-        let fatFrac = min(max(Double(fatG) / Double(max(goals.fatG, 1)), 0.0), 1.0)
+        let rawKcalRatio = Double(kcal) / Double(max(goals.kcal, 1))
+        let kcalFrac = min(max(rawKcalRatio, 0.0), 1.0)
+        let rawProtRatio = Double(protG) / Double(max(goals.proteinG, 1))
+        let rawCarbsRatio = Double(carbsG) / Double(max(goals.carbsG, 1))
+        let rawFatRatio = Double(fatG) / Double(max(goals.fatG, 1))
+        let scoreOpt = store.foodQualityScore
+        let scoreStatus = store.nutritionScoreStatus(for: scoreOpt)
+        let kcalBarTint: Color = {
+            if rawKcalRatio > 1.15 { return HomeRedesignPalette.coralPillFg }
+            if rawKcalRatio > 1.04 { return HomeRedesignPalette.strainAccent }
+            if scoreOpt != nil { return scoreStatus.color }
+            return HomeRedesignPalette.recoveryAccent
+        }()
 
         Button(action: onTap) {
             HomeSurfaceCard(cornerRadius: 22) {
                 VStack(alignment: .leading, spacing: 13) {
-                    HStack(alignment: .center) {
+                    HStack(alignment: .center, spacing: 7) {
                         HStack(spacing: 6) {
                             Image(systemName: "fork.knife")
                                 .font(.system(size: 13, weight: .semibold))
@@ -1856,11 +1979,20 @@ private struct HomeNutritionRedesignCard: View {
                                 .font(ImprovingFont.cardTitle(16))
                                 .foregroundColor(HomeRedesignPalette.textPrimary)
                         }
+                        if let sc = scoreOpt {
+                            Text("\(sc)")
+                                .font(ImprovingFont.microLabel(10.5))
+                                .monospacedDigit()
+                                .foregroundColor(scoreStatus.color)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .background(Capsule(style: .continuous).fill(scoreStatus.color.opacity(0.14)))
+                        }
                         Spacer()
                         Text(kcal > 0 ? "\(kcal) kcal" : "- - kcal")
                             .font(ImprovingFont.caption(13))
                             .monospacedDigit()
-                            .foregroundColor(kcal > 0 ? HomeRedesignPalette.textPrimary : HomeRedesignPalette.textMuted)
+                            .foregroundColor(kcal > 0 ? (rawKcalRatio > 1.15 ? HomeRedesignPalette.coralPillFg : HomeRedesignPalette.textPrimary) : HomeRedesignPalette.textMuted)
                     }
 
                     GeometryReader { geo in
@@ -1869,7 +2001,7 @@ private struct HomeNutritionRedesignCard: View {
                                 .fill(HomeRedesignPalette.ringTrack)
                             if kcalFrac > 0 {
                                 Capsule(style: .continuous)
-                                    .fill(HomeRedesignPalette.recoveryAccent)
+                                    .fill(kcalBarTint)
                                     .frame(width: max(geo.size.width * CGFloat(kcalFrac), 6))
                             }
                         }
@@ -1877,9 +2009,9 @@ private struct HomeNutritionRedesignCard: View {
                     .frame(height: 6)
 
                     HStack(spacing: 8) {
-                        macroNestedPill(label: "Prot", grams: protG, frac: protFrac, tint: HomeRedesignPalette.sleepAccent)
-                        macroNestedPill(label: "Carbs", grams: carbsG, frac: carbsFrac, tint: HomeRedesignPalette.strainAccent)
-                        macroNestedPill(label: "Grasas", grams: fatG, frac: fatFrac, tint: HomeRedesignPalette.recoveryAccent)
+                        macroNestedPill(label: "Prot", icon: "flame.fill", grams: protG, ratio: rawProtRatio, tint: NutritionPalette.proteinPink)
+                        macroNestedPill(label: "Carbs", icon: "leaf.fill", grams: carbsG, ratio: rawCarbsRatio, tint: NutritionPalette.carbsAmber)
+                        macroNestedPill(label: "Grasas", icon: "drop.fill", grams: fatG, ratio: rawFatRatio, tint: NutritionPalette.fatBlue)
                     }
                 }
                 .padding(16)
@@ -1888,12 +2020,17 @@ private struct HomeNutritionRedesignCard: View {
         .buttonStyle(.plain)
     }
 
-    private func macroNestedPill(label: String, grams: Int, frac: Double, tint: Color) -> some View {
-        HomeNestedTile(cornerRadius: 13) {
+    private func macroNestedPill(label: String, icon: String, grams: Int, ratio: Double, tint: Color) -> some View {
+        let frac = min(max(ratio, 0.0), 1.0)
+        let activeBarColor = ratio > 1.18 ? HomeRedesignPalette.coralPillFg : tint
+        return HomeNestedTile(cornerRadius: 13) {
             VStack(spacing: 7) {
-                HStack(spacing: 4) {
+                HStack(spacing: 3.5) {
+                    Image(systemName: icon)
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundColor(grams > 0 ? tint : HomeRedesignPalette.textMuted)
                     Text(label)
-                        .font(ImprovingFont.caption(11.5))
+                        .font(ImprovingFont.caption(11))
                         .foregroundColor(HomeRedesignPalette.textSecondary)
                         .lineLimit(1)
                     Spacer(minLength: 2)
@@ -1911,14 +2048,14 @@ private struct HomeNutritionRedesignCard: View {
                             .fill(HomeRedesignPalette.ringTrack)
                         if frac > 0 {
                             Capsule(style: .continuous)
-                                .fill(tint)
+                                .fill(activeBarColor)
                                 .frame(width: max(geo.size.width * CGFloat(frac), 4))
                         }
                     }
                 }
                 .frame(height: 3)
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 9)
             .padding(.vertical, 9)
         }
         .frame(maxWidth: .infinity)
