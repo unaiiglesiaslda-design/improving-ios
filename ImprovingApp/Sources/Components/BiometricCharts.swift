@@ -769,54 +769,61 @@ struct FiveSegmentRangeBar: View {
     let footerDate: String
 
     var body: some View {
-        BevelCard(cornerRadius: 20) {
+        AiSurfaceCard(cornerRadius: 22) {
             VStack(alignment: .leading, spacing: 10) {
                 GeometryReader { geo in
-                    let segGap: CGFloat = 3
-                    let segW = (geo.size.width - segGap * 4) / 5.0
+                    let segGap: CGFloat = 6
+                    let segW = max(12, (geo.size.width - segGap * 4) / 5.0)
                     ZStack(alignment: .topLeading) {
                         HStack(spacing: segGap) {
                             ForEach(0..<5, id: \.self) { i in
-                                RoundedRectangle(cornerRadius: i == 0 || i == 4 ? 6 : 3)
-                                    .fill(i == activeSegmentIndex ? activeColor : activeColor.opacity(0.22))
-                                    .frame(width: segW, height: 14)
+                                let isActive = (i == activeSegmentIndex)
+                                let segColor: Color = {
+                                    if isActive { return activeColor }
+                                    if i == 0 && activeSegmentIndex > 0 {
+                                        return DetailSemanticColors.hrCoral.opacity(AiRedesignPalette.isDark ? 0.28 : 0.34)
+                                    }
+                                    return activeColor.opacity(AiRedesignPalette.isDark ? 0.24 : 0.24)
+                                }()
+                                Capsule()
+                                    .fill(segColor)
+                                    .frame(width: segW, height: 8.5)
                             }
                         }
-                        .padding(.top, 5)
+                        .padding(.top, 9)
 
                         Image(systemName: "arrowtriangle.down.fill")
-                            .font(.system(size: 10))
-                            .foregroundColor(BevelColors.textPrimary)
-                            .offset(x: max(4, min(geo.size.width - 14, geo.size.width * CGFloat(pointerFraction) - 5)), y: 0)
+                            .font(.system(size: 8.5))
+                            .foregroundColor(activeColor)
+                            .offset(x: max(4, min(geo.size.width - 12, geo.size.width * CGFloat(pointerFraction) - 4)), y: 0)
                     }
                 }
-                .frame(height: 22)
+                .frame(height: 20)
 
                 HStack {
                     ForEach(Array(labels.enumerated()), id: \.offset) { idx, lbl in
                         Text(lbl)
-                            .font(ImprovingFont.caption(11))
-                            .foregroundColor(BevelColors.textMuted)
+                            .font(.system(size: 11.5, weight: idx == activeSegmentIndex ? .semibold : .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(idx == activeSegmentIndex ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted)
                         if idx < labels.count - 1 { Spacer() }
                     }
                 }
 
                 HStack(spacing: 4) {
                     Text("Tu rango es")
-                        .font(ImprovingFont.cardTitle(14.5))
-                        .foregroundColor(BevelColors.textPrimary)
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
                     Text(rangeTitle)
-                        .font(ImprovingFont.cardTitle(14.5))
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
                         .foregroundColor(activeColor)
                 }
+                .padding(.top, 2)
 
-                Text(subtitle)
+                Text("\(subtitle) · \(footerDate)")
                     .font(ImprovingFont.caption(12))
-                    .foregroundColor(BevelColors.textSecondary)
-
-                Text(footerDate)
-                    .font(ImprovingFont.caption(11.5))
-                    .foregroundColor(BevelColors.textMuted)
+                    .foregroundColor(AiRedesignPalette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(16)
         }

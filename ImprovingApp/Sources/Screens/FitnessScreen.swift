@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct FitnessScreen: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let onNavigate: (OverlayRoute) -> Void
     let onOpenTrainingLoad: (TrainingLoadTab) -> Void
@@ -29,43 +30,60 @@ struct FitnessScreen: View {
         return "\(mins) min"
     }
 
+    private func loadStateSemanticColor(_ state: TrainingLoadState, fallback: Color) -> Color {
+        switch state {
+        case .productive, .maintaining, .peaking: return fallback
+        case .detraining: return DetailSemanticColors.sleepBlue
+        case .overtraining, .fatigued: return DetailSemanticColors.hrCoral
+        case .calibrating: return AiRedesignPalette.textSecondary
+        }
+    }
+
+    private func combinedLoadBadge(cardio: TrainingLoadAnalysis, muscular: TrainingLoadAnalysis) -> (text: String, color: Color) {
+        guard cardio.hasAnyData || muscular.hasAnyData else {
+            return ("Calibrando", AiRedesignPalette.textMuted)
+        }
+        if cardio.currentState == .overtraining || muscular.currentState == .overtraining ||
+            cardio.currentState == .fatigued || muscular.currentState == .fatigued {
+            return ("Alta carga", DetailSemanticColors.hrCoral)
+        }
+        if cardio.currentState == .productive || muscular.currentState == .productive ||
+            cardio.currentState == .peaking || muscular.currentState == .peaking {
+            return ("Productiva", DetailSemanticColors.recoveryGreen)
+        }
+        if cardio.currentState == .maintaining || muscular.currentState == .maintaining {
+            return ("Equilibrada", DetailSemanticColors.recoveryGreen)
+        }
+        return ("Recuperación", DetailSemanticColors.sleepBlue)
+    }
+
     var body: some View {
+        let _ = colorScheme
         let _ = calendarDayToken
         let earliestPastDays = store.earliestAvailablePastDays
 
-        // 1. Real 30-day current & previous period cumulative series (Zero Fabricated Numbers!)
+        // 1. Real 30-day cumulative workout totals
         let last60 = store.trailingCalendarSummaries(days: 62)
-        let prev31 = Array(last60.prefix(31))
         let cur31 = Array(last60.suffix(31))
 
-        let dailyDurCur = cur31.map { Double(($0.summary?.workouts ?? []).reduce(0) { $0 + $1.durationMin }) }
-        let dailyDurPrev = prev31.map { Double(($0.summary?.workouts ?? []).reduce(0) { $0 + $1.durationMin }) }
-        var runDurCur = 0.0
-        let cumDurCur = dailyDurCur.map { runDurCur += $0; return runDurCur }
-        var runDurPrev = 0.0
-        let cumDurPrev = dailyDurPrev.map { runDurPrev += $0; return runDurPrev }
-        let totalDurMin30 = Int(runDurCur.rounded())
-
-        let dailyKcalCur = cur31.map { Double(($0.summary?.workouts ?? []).reduce(0) { $0 + $1.kcal }) }
-        let dailyKcalPrev = prev31.map { Double(($0.summary?.workouts ?? []).reduce(0) { $0 + $1.kcal }) }
-        var runKcalCur = 0.0
-        let cumKcalCur = dailyKcalCur.map { runKcalCur += $0; return runKcalCur }
-        var runKcalPrev = 0.0
-        let cumKcalPrev = dailyKcalPrev.map { runKcalPrev += $0; return runKcalPrev }
-        let totalKcal30 = Int(runKcalCur.rounded())
+        let totalDurMin30 = cur31.reduce(0) { acc, item in
+            acc + (item.summary?.workouts ?? []).reduce(0) { $0 + $1.durationMin }
+        }
+        let totalKcal30 = cur31.reduce(0) { acc, item in
+            acc + (item.summary?.workouts ?? []).reduce(0) { $0 + $1.kcal }
+        }
 
         // 2. Real EWMA Cardio & Muscular Training Load
         let cardioLoad = store.trainingLoadAnalysis(tab: .cardio, spanDays: 31, windowPageOffset: 0)
         let muscularLoad = store.trainingLoadAnalysis(tab: .muscular, spanDays: 31, windowPageOffset: 0)
+        let loadBadge = combinedLoadBadge(cardio: cardioLoad, muscular: muscularLoad)
 
-        // 3. VO₂ máx. & HRR with age/sex standardized evaluations & real 30-day sparklines
+        // 3. VO₂ máx. & HRR with age/sex standardized evaluations
         let vo2Record = store.latestVo2MaxRecord
         let vo2Eval = vo2Record.map { WhoopPhysiologyEngine.standardizeVo2Max($0.value, profile: store.userProfile) }
-        let vo2Points30 = cur31.map { $0.summary?.vo2MaxMlKgMin }
 
         let hrrRecord = store.latestHrRecoveryRecord
         let hrrEval = hrrRecord.map { WhoopPhysiologyEngine.standardizeHrRecovery($0.value, profile: store.userProfile) }
-        let hrrPoints30 = cur31.map { $0.summary?.hrRecoveryBpm }
 
         // 4. 30-day Cardio Focus & 6-Zone HR Totals (Z0..Z5)
         let z0Sum = cur31.reduce(0) { $0 + ($1.summary?.hrZone0Minutes ?? 0) }
@@ -77,7 +95,7 @@ struct FitnessScreen: View {
         }
         let zones6 = [z0Sum] + z15Sums
         let totalZoneMin30 = zones6.reduce(0, +)
-        let topZoneIdx = zones6.enumerated().max(by: { $0.element < $1.element })?.offset ?? 1
+        let topZoneIdx = zones6.enumerated().max(by: { $0.element < $1.element })?.offset ?? 0
         let lowAeroMin = zones6[0] + zones6[1] + zones6[2]
         let highAeroMin = zones6[3] + zones6[4]
         let lowAeroPct = totalZoneMin30 > 0 ? Int((Double(lowAeroMin) / Double(totalZoneMin30) * 100.0).rounded()) : 0
@@ -91,34 +109,39 @@ struct FitnessScreen: View {
         }()
         let dominantFocusPct = max(lowAeroPct, max(highAeroPct, anaeroPct))
 
-        // 5. Real 30-day Strength Totals (logged sets + HealthKit strength sessions!)
+        // 5. Real 30-day Strength Totals
         let allSetsByDay = store.completedStrengthLogsByDate
-        let dailySetsCur: [Double] = cur31.map { item in
+        let totalSets30: Int = cur31.reduce(0) { acc, item in
             let logged = allSetsByDay[item.iso]?.count ?? 0
             let wkSets = (item.summary?.workouts ?? []).compactMap(\.totalSets).reduce(0, +)
-            return Double(max(logged, wkSets))
+            return acc + max(logged, wkSets)
         }
-        let dailyVolCur: [Double] = cur31.map { item in
+        let totalVolKg30: Int = Int(cur31.reduce(0.0) { acc, item in
             let logged = (allSetsByDay[item.iso] ?? []).reduce(0.0) { $0 + Double($1.reps) * $1.weightKg }
             let wkVol = (item.summary?.workouts ?? []).compactMap(\.totalVolumeKg).reduce(0, +)
-            return max(logged, wkVol)
-        }
-        var runSets = 0.0
-        let cumSetsCur = dailySetsCur.map { runSets += $0; return runSets }
-        var runVol = 0.0
-        let cumVolCur = dailyVolCur.map { runVol += $0; return runVol }
-        let totalSets30 = Int(runSets.rounded())
-        let totalVolKg30 = Int(runVol.rounded())
+            return acc + max(logged, wkVol)
+        }.rounded())
 
         let muscleSnaps = store.muscleGroupSnapshots()
         let recoveredMusclesCount = muscleSnaps.filter { $0.state == .recovered }.count
-        let fatiguedMusclesCount = muscleSnaps.filter { $0.state == .fatigued || $0.state == .exhausted }.count
+        let fatiguedMuscles = muscleSnaps.filter { $0.state == .fatigued || $0.state == .exhausted }
+        let fatiguedMusclesCount = fatiguedMuscles.count
+        let fatiguedSummaryText: String = {
+            if fatiguedMuscles.isEmpty {
+                return "Todos los grupos listos para entrenar"
+            }
+            let names = fatiguedMuscles.prefix(2).map(\.muscle.rawValue)
+            if names.count == 1 {
+                return "\(names[0]) en recuperación"
+            }
+            return "\(names[0]) y \(names[1].lowercased()) en recuperación"
+        }()
 
         let pinnedRoutines = store.workoutRoutines.filter(\.isPinned)
 
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
-                // 1. Warm Bronze Atmospheric Top Bar + Isolated Scrollable Day Workout Carousel
+            LazyVStack(alignment: .leading, spacing: 14) {
+                // 1. Clean Floating Top Bar + Compact 7-Day Strip
                 FitnessDayHeaderStrip(
                     store: store,
                     earliestPastDays: earliestPastDays,
@@ -132,90 +155,10 @@ struct FitnessScreen: View {
                         store.openLiveWorkout()
                     }
 
-                    // Unified 1-Tap Gym & Cardio Quick-Action Strip (Live VBT · Cardio Helio · Routines · Manual Log)
-                    HStack(spacing: 7) {
-                        Button {
-                            AppHaptics.lightImpact()
-                            store.openLiveWorkout()
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "dumbbell.fill")
-                                    .font(.system(size: 11.5, weight: .bold))
-                                Text("Fuerza")
-                                    .font(ImprovingFont.caption(11.5))
-                                    .fontWeight(.bold)
-                                    .lineLimit(1)
-                            }
-                            .foregroundColor(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10.5)
-                            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.emeraldEnd))
-                        }
-                        .buttonStyle(.plain)
+                    // 2. 4-Card Quick Action Row (Fuerza · Cardio · Rutinas · Manual)
+                    quickActionsRow()
 
-                        Button {
-                            AppHaptics.lightImpact()
-                            store.openHelioLiveWorkout()
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "figure.run")
-                                    .font(.system(size: 11.5, weight: .bold))
-                                Text("Cardio")
-                                    .font(ImprovingFont.caption(11.5))
-                                    .fontWeight(.bold)
-                                    .lineLimit(1)
-                            }
-                            .foregroundColor(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10.5)
-                            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.skyBlue))
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            AppHaptics.selection()
-                            showRoutinesLibrarySheet = true
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "list.bullet.rectangle.fill")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundColor(BevelColors.skyBlue)
-                                Text("Rutinas")
-                                    .font(ImprovingFont.caption(11.5))
-                                    .fontWeight(.semibold)
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10.5)
-                            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.card))
-                            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            AppHaptics.selection()
-                            showWorkoutLoggerSheet = true
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "plus.circle.fill")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundColor(BevelColors.amberStart)
-                                Text("Manual")
-                                    .font(ImprovingFont.caption(11.5))
-                                    .fontWeight(.semibold)
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10.5)
-                            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(BevelColors.card))
-                            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    // WHOOP 4.0 Live BioLab Quick Bar (Cardio Haptic Zones, Vagal Resonance 437 Hz, Orthostatic SNC)
+                    // 3. 3-Card Compact BioLab Bar (Zonas FC · Vagal · SNC)
                     FitnessWhoopBioLabBar(
                         bio: store.liveBiofeedback,
                         onOpenCardioCoach: {
@@ -232,470 +175,50 @@ struct FitnessScreen: View {
                         }
                     )
 
-                    // 2. 4-Hour Time-Aware Fitness-Focused Live AI Coaching Card
-                    LiveAiCoachingCard(
+                    // 4. Inline Live AI Fitness Performance / Coaching Card
+                    DetailInlineAiCoachingCard(
                         section: .fitness,
                         store: store,
-                        onAskMore: { onNavigate(.askBevel) }
+                        accentTint: AiRedesignPalette.primaryAccent,
+                        accentSoftBg: AiRedesignPalette.bluePillBg
                     )
 
-                    // 3. Actividad de hoy (Exact match to Screenshot 1!)
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(spacing: 8) {
-                            Text(store.dayOffset == 0 ? "Actividad de hoy" : "Actividad · \(store.dateLabel)")
-                                .font(ImprovingFont.sectionTitle(18))
-                                .foregroundColor(BevelColors.textPrimary)
-                            Spacer()
-                            if let kcal = store.currentDaySummary?.activeKcal, kcal > 0 {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "flame.fill")
-                                        .font(.system(size: 11))
-                                        .foregroundColor(BevelColors.orangeEnd)
-                                    Text("\(kcal) kcal")
-                                        .font(ImprovingFont.caption(12))
-                                        .fontWeight(.semibold)
-                                        .monospacedDigit()
-                                        .foregroundColor(BevelColors.textPrimary)
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(Capsule().fill(BevelColors.card))
-                                .overlay(Capsule().strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
-                            }
-                            Button { showWorkoutLoggerSheet = true } label: {
-                                Image(systemName: "plus")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .frame(width: 32, height: 32)
-                                    .background(Circle().fill(BevelColors.card))
-                                    .overlay(Circle().strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
-                            }
-                        }
+                    // 5. Unified Activity & Sessions Card (with Pinned Routines + Routine Anchors + All Activities Footer)
+                    activitySessionsCard(pinnedRoutines: pinnedRoutines)
 
-                        if !store.workoutsToday.isEmpty {
-                            ForEach(store.workoutsToday) { w in
-                                Button {
-                                    if let onOpenWorkout {
-                                        onOpenWorkout(w)
-                                    } else {
-                                        onOpenCardioMetric(.activitiesDuration)
-                                    }
-                                } label: {
-                                    FitnessActivityHistoryRow(workout: w, dateLabelOverride: w.timeRange)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        } else {
-                            HStack(spacing: 14) {
-                                ZStack {
-                                    Circle()
-                                        .fill(Color.white.opacity(0.06))
-                                        .frame(width: 42, height: 42)
-                                    Image(systemName: "zzz")
-                                        .font(.system(size: 16, weight: .semibold))
-                                        .foregroundColor(BevelColors.textSecondary)
-                                }
-                                Text("Día de descanso")
-                                    .font(ImprovingFont.cardTitle(15))
-                                    .foregroundColor(BevelColors.textSecondary)
-                                Spacer()
-                            }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 20)
-                            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(BevelColors.card.opacity(0.45)))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                    .strokeBorder(style: StrokeStyle(lineWidth: 1.2, dash: [4, 4]))
-                                    .foregroundColor(Color.white.opacity(0.12))
-                            )
-                        }
-                    }
+                    // 6. Unified Training Load Card (Cardio + Muscular Side-by-Side)
+                    trainingLoadCard(cardioLoad: cardioLoad, muscularLoad: muscularLoad, badge: loadBadge)
 
-                    // 4. Rutinas (Exact match to Screenshot 1: Editar anclas + Ver todo > + Pinned Routines!)
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(spacing: 8) {
-                            Text("Rutinas")
-                                .font(ImprovingFont.sectionTitle(18))
-                                .foregroundColor(BevelColors.textPrimary)
-                            Spacer()
-                            Button { showPinEditorSheet = true } label: {
-                                Image(systemName: "ellipsis")
-                                    .font(.system(size: 13, weight: .bold))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .frame(width: 32, height: 32)
-                                    .background(Circle().fill(BevelColors.card))
-                                    .overlay(Circle().strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
-                            }
-                            Button { showRoutinesLibrarySheet = true } label: {
-                                Image(systemName: "plus")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .frame(width: 32, height: 32)
-                                    .background(Circle().fill(BevelColors.card))
-                                    .overlay(Circle().strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
-                            }
-                        }
+                    // 7. Unified 2x3 Cardio Metrics Grid Card
+                    cardioOverviewGridCard(
+                        totalDurMin30: totalDurMin30,
+                        totalKcal30: totalKcal30,
+                        vo2Record: vo2Record,
+                        vo2Eval: vo2Eval,
+                        hrrRecord: hrrRecord,
+                        hrrEval: hrrEval,
+                        totalZoneMin30: totalZoneMin30,
+                        dominantFocusPct: dominantFocusPct,
+                        dominantFocusTitle: dominantFocusTitle,
+                        topZoneIdx: topZoneIdx,
+                        topZoneMinutes: zones6[topZoneIdx]
+                    )
 
-                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                            ForEach(pinnedRoutines.prefix(4)) { r in
-                                Button {
-                                    activeRoutineToRun = r
-                                } label: {
-                                    BevelCard(cornerRadius: 20) {
-                                        VStack(alignment: .leading, spacing: 8) {
-                                            HStack {
-                                                Image(systemName: r.iconName)
-                                                    .font(.system(size: 16, weight: .semibold))
-                                                    .foregroundColor(BevelColors.amberStart)
-                                                    .frame(width: 34, height: 34)
-                                                    .background(Circle().fill(BevelColors.amberSoftBg))
-                                                Spacer()
-                                                Image(systemName: "play.fill")
-                                                    .font(.system(size: 11))
-                                                    .foregroundColor(BevelColors.textMuted)
-                                            }
-                                            Spacer(minLength: 8)
-                                            Text(r.name)
-                                                .font(ImprovingFont.cardTitle(14.5))
-                                                .foregroundColor(BevelColors.textPrimary)
-                                                .lineLimit(2)
-                                                .multilineTextAlignment(.leading)
-                                            Text("\(r.exercises.count) ejercicios · \(r.category)")
-                                                .font(ImprovingFont.caption(11.5))
-                                                .foregroundColor(BevelColors.textSecondary)
-                                        }
-                                        .padding(14)
-                                        .frame(maxWidth: .infinity, minHeight: 132, alignment: .leading)
-                                    }
-                                }
-                            }
-
-                            Button { showPinEditorSheet = true } label: {
-                                VStack(spacing: 10) {
-                                    Image(systemName: "pencil")
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundColor(BevelColors.textSecondary)
-                                        .frame(width: 36, height: 36)
-                                        .background(Circle().fill(Color.white.opacity(0.07)))
-                                    Text("Editar anclas")
-                                        .font(ImprovingFont.cardTitle(14.5))
-                                        .foregroundColor(BevelColors.textPrimary)
-                                }
-                                .frame(maxWidth: .infinity, minHeight: 136)
-                                .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(BevelColors.card.opacity(0.45)))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                        .strokeBorder(style: StrokeStyle(lineWidth: 1.2, dash: [4, 4]))
-                                        .foregroundColor(Color.white.opacity(0.14))
-                                )
-                            }
-
-                            Button { showRoutinesLibrarySheet = true } label: {
-                                BevelCard(cornerRadius: 20) {
-                                    HStack(spacing: 6) {
-                                        Text("Ver todo")
-                                            .font(ImprovingFont.cardTitle(15))
-                                            .foregroundColor(BevelColors.textPrimary)
-                                        Image(systemName: "chevron.right")
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundColor(BevelColors.textPrimary)
-                                    }
-                                    .frame(maxWidth: .infinity, minHeight: 136)
-                                }
-                            }
-                        }
-                    }
-
-                    // 5. Carga de entrenamiento (Exact match to Screenshot 1!)
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Carga de entrenamiento")
-                            .font(ImprovingFont.sectionTitle(18))
-                            .foregroundColor(BevelColors.textPrimary)
-
-                        HStack(spacing: 12) {
-                            trainingLoadTile(analysis: cardioLoad, title: "Cardio") {
-                                onOpenTrainingLoad(.cardio)
-                            }
-                            trainingLoadTile(analysis: muscularLoad, title: "Muscular") {
-                                onOpenTrainingLoad(.muscular)
-                            }
-                        }
-                    }
-
-                    // 6. Cardio 2x3 Visual Sparkline & Bar Grid (Exact match to Screenshot 2!)
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Text("Cardio")
-                                .font(ImprovingFont.sectionTitle(18))
-                                .foregroundColor(BevelColors.textPrimary)
-                            Spacer()
-                            Button("Ver todo") { onOpenCardioMetric(.activitiesDuration) }
-                                .font(ImprovingFont.caption(13.5))
-                                .underline()
-                                .foregroundColor(BevelColors.textSecondary)
-                        }
-
-                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                            // Tile 1: Todas las actividades (Duración)
-                            Button { onOpenCardioMetric(.activitiesDuration) } label: {
-                                BevelCard(cornerRadius: 20) {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        tileHeader("Todas las actividades")
-                                        Text(totalDurMin30 > 0 ? formatHMS(totalDurMin30) : "--")
-                                            .font(ImprovingFont.metricTile(20))
-                                            .monospacedDigit()
-                                            .foregroundColor(totalDurMin30 > 0 ? BevelColors.textPrimary : BevelColors.textMuted)
-                                            .lineLimit(1)
-                                        Text("Duración de la actividad")
-                                            .font(ImprovingFont.caption(11.5))
-                                            .foregroundColor(BevelColors.textSecondary)
-                                            .lineLimit(1)
-                                        Spacer(minLength: 4)
-                                        MiniFitnessStepSparkline(
-                                            currentSeries: cumDurCur,
-                                            previousSeries: cumDurPrev,
-                                            accentStart: Color(hex: 0x3CC8E8),
-                                            accentEnd: BevelColors.cyanBright
-                                        )
-                                    }
-                                    .frame(maxWidth: .infinity, minHeight: 138, alignment: .leading)
-                                    .padding(14)
-                                }
-                            }
-
-                            // Tile 2: Todas las actividades (Energía)
-                            Button { onOpenCardioMetric(.activitiesEnergy) } label: {
-                                BevelCard(cornerRadius: 20) {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        tileHeader("Todas las actividades")
-                                        Text(totalKcal30 > 0 ? "\(totalKcal30) kcal" : "--")
-                                            .font(ImprovingFont.metricTile(20))
-                                            .monospacedDigit()
-                                            .foregroundColor(totalKcal30 > 0 ? BevelColors.textPrimary : BevelColors.textMuted)
-                                            .lineLimit(1)
-                                        Text("Energía en actividad")
-                                            .font(ImprovingFont.caption(11.5))
-                                            .foregroundColor(BevelColors.textSecondary)
-                                            .lineLimit(1)
-                                        Spacer(minLength: 4)
-                                        MiniFitnessStepSparkline(
-                                            currentSeries: cumKcalCur,
-                                            previousSeries: cumKcalPrev,
-                                            accentStart: Color(hex: 0x3CC8E8),
-                                            accentEnd: BevelColors.cyanBright
-                                        )
-                                    }
-                                    .frame(maxWidth: .infinity, minHeight: 138, alignment: .leading)
-                                    .padding(14)
-                                }
-                            }
-
-                            // Tile 3: VO₂ máx.
-                            Button { onOpenCardioMetric(.vo2Max) } label: {
-                                BevelCard(cornerRadius: 20) {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        tileHeader("VO₂ máx.")
-                                        Text(vo2Record.map { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0.value) } ?? "--")
-                                            .font(ImprovingFont.metricTile(21))
-                                            .monospacedDigit()
-                                            .foregroundColor(vo2Record != nil ? BevelColors.textPrimary : BevelColors.textMuted)
-                                        Text(vo2Eval?.categoryTitle ?? "Sin datos")
-                                            .font(ImprovingFont.caption(12))
-                                            .fontWeight(.semibold)
-                                            .foregroundColor(vo2Eval?.activeColor ?? BevelColors.textMuted)
-                                        Spacer(minLength: 4)
-                                        TrendSparklineWithBand(
-                                            optionalPoints: vo2Points30,
-                                            lineColor: vo2Eval?.activeColor ?? BevelColors.amberStart,
-                                            fillUnder: true,
-                                            showBand: false,
-                                            showGlowDot: true
-                                        )
-                                        .frame(height: 44)
-                                    }
-                                    .frame(maxWidth: .infinity, minHeight: 138, alignment: .leading)
-                                    .padding(14)
-                                }
-                            }
-
-                            // Tile 4: Recuperación de FC
-                            Button { onOpenCardioMetric(.hrRecovery) } label: {
-                                BevelCard(cornerRadius: 20) {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        tileHeader("Recuperación de FC")
-                                        Text(hrrRecord.map { "\(Int($0.value.rounded())) ppm" } ?? "--")
-                                            .font(ImprovingFont.metricTile(21))
-                                            .monospacedDigit()
-                                            .foregroundColor(hrrRecord != nil ? BevelColors.textPrimary : BevelColors.textMuted)
-                                        Text(hrrEval?.categoryTitle ?? "Sin datos")
-                                            .font(ImprovingFont.caption(12))
-                                            .fontWeight(.semibold)
-                                            .foregroundColor(hrrEval?.activeColor ?? BevelColors.textMuted)
-                                        Spacer(minLength: 4)
-                                        TrendSparklineWithBand(
-                                            optionalPoints: hrrPoints30,
-                                            lineColor: hrrEval?.activeColor ?? BevelColors.amberStart,
-                                            fillUnder: true,
-                                            showBand: false,
-                                            showGlowDot: true
-                                        )
-                                        .frame(height: 44)
-                                    }
-                                    .frame(maxWidth: .infinity, minHeight: 138, alignment: .leading)
-                                    .padding(14)
-                                }
-                            }
-
-                            // Tile 5: Foco cardiovascular
-                            Button { onOpenCardioMetric(.cardioFocus) } label: {
-                                BevelCard(cornerRadius: 20) {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        tileHeader("Foco cardiovascular")
-                                        Text(totalZoneMin30 > 0 ? "\(dominantFocusPct) %" : "--")
-                                            .font(ImprovingFont.metricTile(21))
-                                            .monospacedDigit()
-                                            .foregroundColor(totalZoneMin30 > 0 ? BevelColors.textPrimary : BevelColors.textMuted)
-                                        Text(dominantFocusTitle)
-                                            .font(ImprovingFont.caption(12))
-                                            .fontWeight(.semibold)
-                                            .foregroundColor(totalZoneMin30 > 0 ? Color(hex: 0x7CECE2) : BevelColors.textMuted)
-                                            .lineLimit(1)
-                                        Spacer(minLength: 4)
-                                        MiniCardioFocusBars(lowPct: lowAeroPct, highPct: highAeroPct, anaeroPct: anaeroPct)
-                                    }
-                                    .frame(maxWidth: .infinity, minHeight: 138, alignment: .leading)
-                                    .padding(14)
-                                }
-                            }
-
-                            // Tile 6: Zonas de frecuencia cardíaca
-                            Button { onOpenCardioMetric(.hrZones) } label: {
-                                BevelCard(cornerRadius: 20) {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        tileHeader("Zonas de frecuencia")
-                                        Text(totalZoneMin30 > 0 ? "Zona \(topZoneIdx)" : "--")
-                                            .font(ImprovingFont.metricTile(20))
-                                            .foregroundColor(totalZoneMin30 > 0 ? BevelColors.textPrimary : BevelColors.textMuted)
-                                        Text(totalZoneMin30 > 0 ? formatZoneDuration(zones6[topZoneIdx]) : "Sin datos")
-                                            .font(ImprovingFont.caption(12))
-                                            .fontWeight(.semibold)
-                                            .foregroundColor(totalZoneMin30 > 0 ? HrZonesSixBarChart.zoneColors[topZoneIdx] : BevelColors.textMuted)
-                                        Spacer(minLength: 4)
-                                        MiniHrZonesHistogram(minutes6: zones6)
-                                    }
-                                    .frame(maxWidth: .infinity, minHeight: 138, alignment: .leading)
-                                    .padding(14)
-                                }
-                            }
-                        }
-                    }
-
-                    // 7. Fuerza (Exact match to Screenshot 2 + Anatomical Muscle Groups entry!)
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Text("Fuerza")
-                                .font(ImprovingFont.sectionTitle(18))
-                                .foregroundColor(BevelColors.textPrimary)
-                            Spacer()
-                            Button("+ Registrar") { showWorkoutLoggerSheet = true }
-                                .font(ImprovingFont.caption(13.5))
-                                .underline()
-                                .foregroundColor(BevelColors.textSecondary)
-                        }
-
-                        HStack(spacing: 12) {
-                            Button { onOpenCardioMetric(.strengthSets) } label: {
-                                BevelCard(cornerRadius: 20) {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        tileHeader("Todos los músculos")
-                                        Text(totalSets30 > 0 ? "\(totalSets30)" : "0")
-                                            .font(ImprovingFont.metricTile(21))
-                                            .monospacedDigit()
-                                            .foregroundColor(BevelColors.textPrimary)
-                                        Text("Total series")
-                                            .font(ImprovingFont.caption(11.5))
-                                            .foregroundColor(BevelColors.textSecondary)
-                                        Spacer(minLength: 4)
-                                        MiniFitnessStepSparkline(
-                                            currentSeries: cumSetsCur,
-                                            previousSeries: Array(repeating: 0, count: cumSetsCur.count),
-                                            accentStart: Color(hex: 0xF07A5B),
-                                            accentEnd: BevelColors.strengthPink
-                                        )
-                                    }
-                                    .frame(maxWidth: .infinity, minHeight: 138, alignment: .leading)
-                                    .padding(14)
-                                }
-                            }
-
-                            Button { onOpenCardioMetric(.strengthVolume) } label: {
-                                BevelCard(cornerRadius: 20) {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        tileHeader("Todos los músculos")
-                                        Text("\(totalVolKg30) kg")
-                                            .font(ImprovingFont.metricTile(20))
-                                            .monospacedDigit()
-                                            .foregroundColor(BevelColors.textPrimary)
-                                        Text("Volumen total")
-                                            .font(ImprovingFont.caption(11.5))
-                                            .foregroundColor(BevelColors.textSecondary)
-                                        Spacer(minLength: 4)
-                                        MiniFitnessStepSparkline(
-                                            currentSeries: cumVolCur,
-                                            previousSeries: Array(repeating: 0, count: cumVolCur.count),
-                                            accentStart: Color(hex: 0xF07A5B),
-                                            accentEnd: BevelColors.strengthPink
-                                        )
-                                    }
-                                    .frame(maxWidth: .infinity, minHeight: 138, alignment: .leading)
-                                    .padding(14)
-                                }
-                            }
-                        }
-
-                        // Grupos musculares anatomical freshness card (Screenshots 29-33!)
-                        Button { onOpenCardioMetric(.muscleGroups) } label: {
-                            BevelCard(cornerRadius: 20) {
-                                HStack(spacing: 14) {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        HStack {
-                                            Text("Grupos musculares")
-                                                .font(ImprovingFont.cardTitle(15))
-                                                .foregroundColor(BevelColors.textPrimary)
-                                            Spacer()
-                                            Image(systemName: "arrow.right")
-                                                .font(.system(size: 12))
-                                                .foregroundColor(BevelColors.textMuted)
-                                        }
-                                        Text("Frescura y carga muscular")
-                                            .font(ImprovingFont.caption(12))
-                                            .foregroundColor(BevelColors.textSecondary)
-                                        HStack(spacing: 8) {
-                                            StatusDotPill(text: "\(recoveredMusclesCount) listos", dotColor: BevelColors.greenPrimary)
-                                            if fatiguedMusclesCount > 0 {
-                                                StatusDotPill(text: "\(fatiguedMusclesCount) fatigados", dotColor: BevelColors.amberStart)
-                                            }
-                                        }
-                                        .padding(.top, 2)
-                                    }
-
-                                    AnatomicalMuscleMapCanvas(
-                                        snapshots: muscleSnaps,
-                                        filterState: nil,
-                                        compact: true
-                                    )
-                                    .frame(width: 96, height: 92)
-                                }
-                                .padding(14)
-                            }
-                        }
-                    }
+                    // 8. Unified Strength & Anatomical Muscle Groups Card
+                    strengthSummaryCard(
+                        totalSets30: totalSets30,
+                        totalVolKg30: totalVolKg30,
+                        recoveredCount: recoveredMusclesCount,
+                        fatiguedCount: fatiguedMusclesCount,
+                        fatiguedSummaryText: fatiguedSummaryText,
+                        muscleSnaps: muscleSnaps
+                    )
                 }
                 .padding(.horizontal, 16)
             }
             .padding(.bottom, 155)
         }
-        .background(BevelColors.canvas)
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             calendarDayToken += 1
         }
@@ -731,53 +254,644 @@ struct FitnessScreen: View {
         }
     }
 
-    private func trainingLoadTile(analysis: TrainingLoadAnalysis, title: String, action: @escaping () -> Void) -> some View {
-        let maxG = max(Double(analysis.gaugeMax), 1.0)
-        return Button(action: action) {
-            BevelCard(cornerRadius: 20) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack {
-                        Text(title).font(ImprovingFont.cardTitle(14.5)).foregroundColor(BevelColors.textPrimary)
-                        Spacer()
-                        Image(systemName: "arrow.right").font(.system(size: 12)).foregroundColor(BevelColors.textMuted)
-                    }
-                    Text(analysis.hasAnyData ? analysis.currentState.rawValue : "Calibrando")
-                        .font(ImprovingFont.sectionTitle(16))
-                        .foregroundColor(analysis.hasAnyData ? analysis.currentState.accentColor : BevelColors.textSecondary)
-                        .lineLimit(1)
-                    TrainingLoadTickGauge(
-                        value: analysis.currentLoad,
-                        minVal: 0,
-                        maxVal: analysis.gaugeMax,
-                        optimalStartFrac: Double(analysis.optimalLow) / maxG,
-                        optimalEndFrac: Double(analysis.optimalHigh) / maxG,
-                        currentFrac: Double(analysis.currentLoad) / maxG,
-                        optimalRangeLabel: analysis.hasAnyData ? "Óptimo: \(analysis.optimalLow)-\(analysis.optimalHigh)" : "Calibrando base",
-                        hasData: analysis.hasAnyData
-                    )
-                }
-                .padding(14)
+    @ViewBuilder
+    private func quickActionsRow() -> some View {
+        HStack(spacing: 8) {
+            quickActionTile(
+                icon: "dumbbell.fill",
+                title: "Fuerza",
+                tint: DetailSemanticColors.recoveryGreen
+            ) {
+                AppHaptics.lightImpact()
+                store.openLiveWorkout()
+            }
+
+            quickActionTile(
+                icon: "figure.run",
+                title: "Cardio",
+                tint: DetailSemanticColors.hrCoral
+            ) {
+                AppHaptics.lightImpact()
+                store.openHelioLiveWorkout()
+            }
+
+            quickActionTile(
+                icon: "list.bullet.rectangle",
+                title: "Rutinas",
+                tint: AiRedesignPalette.primaryAccent
+            ) {
+                AppHaptics.selection()
+                showRoutinesLibrarySheet = true
+            }
+
+            quickActionTile(
+                icon: "square.and.pencil",
+                title: "Manual",
+                tint: AiRedesignPalette.textSecondary
+            ) {
+                AppHaptics.selection()
+                showWorkoutLoggerSheet = true
             }
         }
     }
 
-    private func tileHeader(_ title: String) -> some View {
-        HStack(spacing: 4) {
-            Text(title)
-                .font(ImprovingFont.cardTitle(13.5))
-                .foregroundColor(BevelColors.textPrimary)
-                .lineLimit(1)
-            Spacer(minLength: 2)
-            Image(systemName: "arrow.right")
-                .font(.system(size: 11))
-                .foregroundColor(BevelColors.textMuted)
+    private func quickActionTile(
+        icon: String,
+        title: String,
+        tint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            AiSurfaceCard(cornerRadius: 16) {
+                VStack(spacing: 5) {
+                    Image(systemName: icon)
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundColor(tint)
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 11)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func activitySessionsCard(pinnedRoutines: [WorkoutRoutineTemplate]) -> some View {
+        AiSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Actividad · \(store.dayOffset == 0 ? "Hoy" : store.dateLabel)")
+                            .font(ImprovingFont.caption(12))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                        Text("Sesiones registradas")
+                            .font(.system(size: 17, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                    }
+                    Spacer(minLength: 4)
+                    if let kcal = store.currentDaySummary?.activeKcal, kcal > 0 {
+                        Text("\(kcal) kcal")
+                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                    }
+                }
+
+                if !store.workoutsToday.isEmpty {
+                    VStack(spacing: 8) {
+                        ForEach(store.workoutsToday) { w in
+                            let st = WorkoutSportStyle.resolve(title: w.title, category: w.categoryLabel)
+                            let metaParts: [String] = [
+                                w.timeRange,
+                                "Esfuerzo \(w.strainPct)%",
+                                w.kcal > 0 ? "\(w.kcal) kcal" : nil
+                            ].compactMap { $0 }
+                            Button {
+                                AppHaptics.selection()
+                                if let onOpenWorkout {
+                                    onOpenWorkout(w)
+                                } else {
+                                    onOpenCardioMetric(.activitiesDuration)
+                                }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    ZStack {
+                                        Circle()
+                                            .fill(st.fg.opacity(AiRedesignPalette.isDark ? 0.18 : 0.13))
+                                            .frame(width: 40, height: 40)
+                                        Image(systemName: st.icon)
+                                            .font(.system(size: 15.5, weight: .semibold))
+                                            .foregroundColor(st.fg)
+                                    }
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(w.title)
+                                            .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                                            .foregroundColor(AiRedesignPalette.textPrimary)
+                                            .lineLimit(2)
+                                        Text(metaParts.joined(separator: " · "))
+                                            .font(ImprovingFont.caption(12))
+                                            .monospacedDigit()
+                                            .foregroundColor(AiRedesignPalette.textSecondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 4)
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(AiRedesignPalette.textMuted)
+                                }
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 12)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .fill(AiRedesignPalette.nestedTile)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                } else {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle()
+                                .fill(AiRedesignPalette.trackFill)
+                                .frame(width: 38, height: 38)
+                            Image(systemName: "zzz")
+                                .font(.system(size: 14.5, weight: .semibold))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Día de descanso")
+                                .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                            Text("Sin sesiones registradas este día")
+                                .font(ImprovingFont.caption(12))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 12)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(AiRedesignPalette.nestedTile)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7)
+                    )
+                }
+
+                if !pinnedRoutines.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(pinnedRoutines.prefix(4)) { r in
+                                Button {
+                                    AppHaptics.selection()
+                                    activeRoutineToRun = r
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "play.fill")
+                                            .font(.system(size: 9.5, weight: .bold))
+                                            .foregroundColor(DetailSemanticColors.recoveryGreen)
+                                        Text(r.name)
+                                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                            .foregroundColor(AiRedesignPalette.textPrimary)
+                                            .lineLimit(1)
+                                    }
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 7)
+                                    .background(Capsule().fill(AiRedesignPalette.nestedTile))
+                                    .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+
+                Divider().background(AiRedesignPalette.divider)
+
+                HStack {
+                    Button {
+                        AppHaptics.selection()
+                        showPinEditorSheet = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "pin")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text("Editar anclas de rutina")
+                                .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                        }
+                        .foregroundColor(AiRedesignPalette.primaryAccent)
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer(minLength: 4)
+
+                    Button {
+                        AppHaptics.selection()
+                        onOpenCardioMetric(.activitiesDuration)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("Todas las actividades")
+                                .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    @ViewBuilder
+    private func trainingLoadCard(
+        cardioLoad: TrainingLoadAnalysis,
+        muscularLoad: TrainingLoadAnalysis,
+        badge: (text: String, color: Color)
+    ) -> some View {
+        AiSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Carga de entrenamiento")
+                        .font(.system(size: 17, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                    Spacer()
+                    Text(badge.text)
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .foregroundColor(badge.color)
+                }
+
+                HStack(spacing: 10) {
+                    compactTrainingLoadTile(
+                        title: "Cardio",
+                        analysis: cardioLoad,
+                        baseAccent: DetailSemanticColors.sleepBlue
+                    ) {
+                        AppHaptics.selection()
+                        onOpenTrainingLoad(.cardio)
+                    }
+                    compactTrainingLoadTile(
+                        title: "Muscular",
+                        analysis: muscularLoad,
+                        baseAccent: DetailSemanticColors.recoveryGreen
+                    ) {
+                        AppHaptics.selection()
+                        onOpenTrainingLoad(.muscular)
+                    }
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    private func compactTrainingLoadTile(
+        title: String,
+        analysis: TrainingLoadAnalysis,
+        baseAccent: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        let accent = loadStateSemanticColor(analysis.currentState, fallback: baseAccent)
+        let frac = analysis.hasAnyData
+            ? min(max(Double(analysis.currentLoad) / max(Double(analysis.gaugeMax), 1.0), 0.06), 1.0)
+            : 0.0
+        let captionText = analysis.hasAnyData
+            ? "\(analysis.currentState.rawValue) · Óptimo \(analysis.optimalLow)–\(analysis.optimalHigh)"
+            : "Calibrando base"
+
+        return Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(title)
+                        .font(ImprovingFont.caption(12.5))
+                        .fontWeight(.medium)
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                    Spacer(minLength: 4)
+                    Text(analysis.hasAnyData ? "\(analysis.currentLoad)" : "--")
+                        .font(.system(size: 18, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                }
+
+                GeometryReader { geo in
+                    let w = max(geo.size.width, 1)
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(AiRedesignPalette.trackFill).frame(height: 5.5)
+                        if frac > 0 {
+                            Capsule().fill(accent).frame(width: max(8, w * CGFloat(frac)), height: 5.5)
+                        }
+                    }
+                    .frame(maxHeight: .infinity)
+                }
+                .frame(height: 7)
+
+                Text(captionText)
+                    .font(ImprovingFont.caption(11.5))
+                    .fontWeight(.medium)
+                    .foregroundColor(accent)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(AiRedesignPalette.nestedTile)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func cardioOverviewGridCard(
+        totalDurMin30: Int,
+        totalKcal30: Int,
+        vo2Record: (value: Double, dateIso: String)?,
+        vo2Eval: StandardizedBandEvaluation?,
+        hrrRecord: (value: Double, dateIso: String)?,
+        hrrEval: StandardizedBandEvaluation?,
+        totalZoneMin30: Int,
+        dominantFocusPct: Int,
+        dominantFocusTitle: String,
+        topZoneIdx: Int,
+        topZoneMinutes: Int
+    ) -> some View {
+        AiSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Cardio y rendimiento")
+                        .font(.system(size: 17, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                    Spacer()
+                    Button {
+                        AppHaptics.selection()
+                        onOpenCardioMetric(.activitiesDuration)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("30 días")
+                                .font(ImprovingFont.caption(12))
+                                .fontWeight(.medium)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                LazyVGrid(
+                    columns: [
+                        GridItem(.flexible(), spacing: 10),
+                        GridItem(.flexible(), spacing: 10)
+                    ],
+                    spacing: 10
+                ) {
+                    // 1. Duración
+                    cardioMetricTile(
+                        title: "Duración",
+                        value: totalDurMin30 > 0 ? formatHMS(totalDurMin30) : "--",
+                        subtitle: nil,
+                        badge: nil,
+                        badgeColor: AiRedesignPalette.textSecondary
+                    ) { onOpenCardioMetric(.activitiesDuration) }
+
+                    // 2. Energía
+                    cardioMetricTile(
+                        title: "Energía",
+                        value: totalKcal30 > 0 ? "\(totalKcal30) kcal" : "--",
+                        subtitle: nil,
+                        badge: nil,
+                        badgeColor: AiRedesignPalette.textSecondary
+                    ) { onOpenCardioMetric(.activitiesEnergy) }
+
+                    // 3. VO2 máx
+                    cardioMetricTile(
+                        title: "VO2 máx",
+                        value: vo2Record.map { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0.value) } ?? "--",
+                        subtitle: nil,
+                        badge: vo2Eval?.categoryTitle,
+                        badgeColor: vo2Eval?.activeColor ?? AiRedesignPalette.textMuted
+                    ) { onOpenCardioMetric(.vo2Max) }
+
+                    // 4. Recuperación de FC
+                    cardioMetricTile(
+                        title: "Recuperación de FC",
+                        value: hrrRecord.map { "\(Int($0.value.rounded())) ppm" } ?? "--",
+                        subtitle: nil,
+                        badge: hrrEval?.categoryTitle,
+                        badgeColor: hrrEval?.activeColor ?? AiRedesignPalette.textMuted
+                    ) { onOpenCardioMetric(.hrRecovery) }
+
+                    // 5. Foco cardiovascular
+                    cardioMetricTile(
+                        title: "Foco cardiovascular",
+                        value: totalZoneMin30 > 0 ? "\(dominantFocusPct)%" : "--",
+                        subtitle: dominantFocusTitle,
+                        badge: nil,
+                        badgeColor: DetailSemanticColors.recoveryGreen
+                    ) { onOpenCardioMetric(.cardioFocus) }
+
+                    // 6. Zonas de frecuencia
+                    cardioMetricTile(
+                        title: "Zonas de frecuencia",
+                        value: totalZoneMin30 > 0 ? "Zona \(topZoneIdx)" : "--",
+                        subtitle: totalZoneMin30 > 0 ? formatZoneDuration(topZoneMinutes) : "Sin datos",
+                        badge: nil,
+                        badgeColor: AiRedesignPalette.primaryAccent
+                    ) { onOpenCardioMetric(.hrZones) }
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    private func cardioMetricTile(
+        title: String,
+        value: String,
+        subtitle: String?,
+        badge: String?,
+        badgeColor: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            AppHaptics.selection()
+            action()
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title)
+                    .font(ImprovingFont.caption(12))
+                    .foregroundColor(AiRedesignPalette.textSecondary)
+                    .lineLimit(1)
+
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(value)
+                        .font(.system(size: 19, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundColor(value == "--" ? AiRedesignPalette.textMuted : AiRedesignPalette.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Spacer(minLength: 2)
+                    if let badge, !badge.isEmpty {
+                        Text(badge)
+                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(badgeColor)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                }
+
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(ImprovingFont.caption(11.5))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, minHeight: 74, alignment: .topLeading)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(AiRedesignPalette.nestedTile)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func strengthSummaryCard(
+        totalSets30: Int,
+        totalVolKg30: Int,
+        recoveredCount: Int,
+        fatiguedCount: Int,
+        fatiguedSummaryText: String,
+        muscleSnaps: [MuscleGroupSnapshot]
+    ) -> some View {
+        AiSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Fuerza")
+                        .font(.system(size: 17, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                    Spacer()
+                    Button {
+                        AppHaptics.selection()
+                        onOpenCardioMetric(.strengthVolume)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("Todos los músculos")
+                                .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundColor(AiRedesignPalette.primaryAccent)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        AppHaptics.selection()
+                        onOpenCardioMetric(.strengthSets)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Total series")
+                                .font(ImprovingFont.caption(12))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                            Text("\(totalSets30)")
+                                .font(.system(size: 21, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        AppHaptics.selection()
+                        onOpenCardioMetric(.strengthVolume)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Volumen total")
+                                .font(ImprovingFont.caption(12))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                            Text("\(totalVolKg30) kg")
+                                .font(.system(size: 21, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // Grupos musculares anatomical freshness card
+                Button {
+                    AppHaptics.selection()
+                    onOpenCardioMetric(.muscleGroups)
+                } label: {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text("Grupos musculares")
+                                .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+
+                            HStack(spacing: 6) {
+                                Text("\(recoveredCount) listos")
+                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.emeraldPillFg)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3.5)
+                                    .background(Capsule().fill(AiRedesignPalette.emeraldPillBg))
+
+                                if fatiguedCount > 0 {
+                                    Text("\(fatiguedCount) fatigados")
+                                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                        .foregroundColor(DetailSemanticColors.hrCoral)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3.5)
+                                        .background(Capsule().fill(DetailSemanticColors.hrCoral.opacity(AiRedesignPalette.isDark ? 0.18 : 0.13)))
+                                }
+                            }
+
+                            Text(fatiguedSummaryText)
+                                .font(ImprovingFont.caption(12))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        AnatomicalMuscleMapCanvas(
+                            snapshots: muscleSnaps,
+                            filterState: nil,
+                            compact: true
+                        )
+                        .frame(width: 82, height: 82)
+                    }
+                    .padding(13)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(16)
         }
     }
 }
 
-// MARK: - Shared Activity History Row (Exact Match to Screenshots 10, 11, 26, 27!)
+// MARK: - Shared Activity History Row (Nordic Light & OLED Dark Redesign)
 
 struct FitnessActivityHistoryRow: View {
+    @Environment(\.colorScheme) private var colorScheme
     let workout: EffortEventItem
     var dateLabelOverride: String? = nil
 
@@ -797,50 +911,39 @@ struct FitnessActivityHistoryRow: View {
     }
 
     var body: some View {
+        let _ = colorScheme
         let st = sportStyle
-        BevelCard(cornerRadius: 18) {
+        let summaryParts: [String] = [
+            "\(workout.strainPct)% esfuerzo",
+            workout.distanceKm.flatMap { $0 > 0 ? String(format: "%.2f km", locale: Locale(identifier: "es_ES"), $0) : nil },
+            workout.kcal > 0 ? "\(workout.kcal) kcal" : nil
+        ].compactMap { $0 }
+
+        AiSurfaceCard(cornerRadius: 20) {
             HStack(spacing: 13) {
                 ZStack {
-                    Circle().fill(st.bg).frame(width: 44, height: 44)
+                    Circle()
+                        .fill(st.fg.opacity(AiRedesignPalette.isDark ? 0.16 : 0.12))
+                        .frame(width: 44, height: 44)
                     Image(systemName: st.icon)
-                        .font(.system(size: 18, weight: .semibold))
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundColor(st.fg)
                 }
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(formattedTimestamp)
                         .font(ImprovingFont.caption(12))
-                        .foregroundColor(BevelColors.textMuted)
+                        .monospacedDigit()
+                        .foregroundColor(AiRedesignPalette.textSecondary)
                     Text(workout.title)
-                        .font(ImprovingFont.cardTitle(15))
-                        .foregroundColor(BevelColors.textPrimary)
+                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
                         .lineLimit(1)
-                    HStack(spacing: 12) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "circle.dashed")
-                                .font(.system(size: 11))
-                            Text("\(workout.strainPct)%")
-                                .monospacedDigit()
-                        }
-                        if let km = workout.distanceKm, km > 0 {
-                            HStack(spacing: 4) {
-                                Image(systemName: "point.topleft.down.curvedto.point.bottomright.up")
-                                    .font(.system(size: 11))
-                                Text(String(format: "%.2f km", locale: Locale(identifier: "es_ES"), km))
-                                    .monospacedDigit()
-                            }
-                        }
-                        if workout.kcal > 0 {
-                            HStack(spacing: 3) {
-                                Image(systemName: "flame.fill")
-                                    .font(.system(size: 10.5))
-                                Text("\(workout.kcal) kcal")
-                                    .monospacedDigit()
-                            }
-                        }
-                    }
-                    .font(ImprovingFont.caption(12.5))
-                    .foregroundColor(BevelColors.textSecondary)
+                    Text(summaryParts.joined(separator: " · "))
+                        .font(ImprovingFont.caption(12.5))
+                        .monospacedDigit()
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                        .lineLimit(1)
                 }
                 Spacer(minLength: 4)
             }
@@ -850,9 +953,10 @@ struct FitnessActivityHistoryRow: View {
     }
 }
 
-// MARK: - Interactive Strength & Routine Logger Sheet
+// MARK: - Interactive Strength & Routine Logger Sheet (Constructor de Fuerza — Light & OLED Dark)
 
 struct StrengthSessionLoggerSheet: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let routine: WorkoutRoutineTemplate?
     let onClose: () -> Void
@@ -872,42 +976,98 @@ struct StrengthSessionLoggerSheet: View {
     @State private var showCatalogPicker: Bool = false
 
     var body: some View {
+        let _ = colorScheme
         let perfSnap = store.exercisePerformanceSnapshot(for: newExerciseName)
-        NavigationStack {
+        let dark = (colorScheme == .dark)
+        let doneCount = setsDraft.filter(\.completed).count
+        let volKg = Int(setsDraft.filter(\.completed).reduce(0.0) { $0 + Double($1.reps) * $1.weightKg })
+
+        VStack(spacing: 0) {
+            // Custom Floating Header matching mockups
+            HStack {
+                Button(action: onClose) {
+                    Text("Cerrar")
+                        .font(.system(size: 13.5, weight: .medium, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(AiRedesignPalette.card))
+                        .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.7))
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Text("Constructor de Fuerza")
+                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+
+                Spacer()
+
+                // Balance right space cleanly
+                Text("Cerrar")
+                    .font(.system(size: 13.5, weight: .medium, design: .rounded))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .hidden()
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    BevelCard(cornerRadius: 16) {
-                        VStack(alignment: .leading, spacing: 10) {
+                    // 1. Sesión actual card
+                    AiSurfaceCard(cornerRadius: 22) {
+                        VStack(alignment: .leading, spacing: 12) {
                             HStack {
                                 Text("SESIÓN ACTUAL")
-                                    .font(ImprovingFont.microLabel(10.5))
-                                    .foregroundColor(BevelColors.textMuted)
+                                    .font(ImprovingFont.microLabel(11))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
                                 Spacer()
                                 LiveBleHrChipView(telemetry: store.liveBleTelemetry, helioTelemetry: store.helioTelemetry)
                             }
+
                             TextField("Nombre de la sesión", text: $sessionTitle)
-                                .font(ImprovingFont.cardTitle(15))
-                                .foregroundColor(BevelColors.textPrimary)
-                                .padding(10)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 12)
+                                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
 
-                            HStack(spacing: 10) {
-                                Stepper("Duración: \(durationMin) min", value: $durationMin, in: 5...240, step: 5)
-                                    .font(ImprovingFont.caption(12.5))
-                                    .foregroundColor(BevelColors.textPrimary)
+                            HStack {
+                                Text("Duración: \(durationMin) min")
+                                    .font(.system(size: 14, weight: .medium, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                Spacer()
+                                compactCapsuleStepper(
+                                    onMinus: { durationMin = max(5, durationMin - 5) },
+                                    onPlus: { durationMin = min(240, durationMin + 5) }
+                                )
                             }
-                            Stepper("Energía est.: \(kcalEstimate) kcal", value: $kcalEstimate, in: 0...2000, step: 20)
-                                .font(ImprovingFont.caption(12.5))
-                                .foregroundColor(BevelColors.textPrimary)
 
-                            Divider().background(BevelColors.divider)
+                            HStack {
+                                Text("Energía est.: \(kcalEstimate) kcal")
+                                    .font(.system(size: 14, weight: .medium, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                Spacer()
+                                compactCapsuleStepper(
+                                    onMinus: { kcalEstimate = max(0, kcalEstimate - 20) },
+                                    onPlus: { kcalEstimate = min(2000, kcalEstimate + 20) }
+                                )
+                            }
+
+                            Divider().background(AiRedesignPalette.divider)
 
                             rpeLiveStrainSection()
                         }
-                        .padding(14)
+                        .padding(16)
                     }
 
-                    // Live VBT Strength Mode shortcut (WHOOP 4.0 100 Hz + Apple Watch 50 Hz)
+                    // 2. Live VBT Strength Mode Card
                     Button {
                         AppHaptics.selection()
                         onClose()
@@ -915,77 +1075,89 @@ struct StrengthSessionLoggerSheet: View {
                             store.openLiveWorkout()
                         }
                     } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "waveform.path.ecg")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundColor(.white)
-                                .frame(width: 34, height: 34)
-                                .background(Circle().fill(BevelColors.emeraldEnd))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Ejercicio en directo (VBT)")
-                                    .font(ImprovingFont.cardTitle(14))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                Text("Gráfico concéntrica/excéntrica, reps, profundidad, RIR y descanso por FC.")
-                                    .font(ImprovingFont.caption(11))
-                                    .foregroundColor(BevelColors.textSecondary)
+                        AiSurfaceCard(cornerRadius: 22) {
+                            HStack(spacing: 13) {
+                                ZStack {
+                                    Circle()
+                                        .fill(dark ? DetailSemanticColors.recoveryGreen : Color(hex: 0x3D6249))
+                                        .frame(width: 42, height: 42)
+                                    Image(systemName: "heart.text.square")
+                                        .font(.system(size: 17, weight: .semibold))
+                                        .foregroundColor(dark ? Color(hex: 0x06130A) : .white)
+                                }
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Ejercicio en directo (VBT)")
+                                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                                        .foregroundColor(AiRedesignPalette.textPrimary)
+                                    Text("Gráfico concéntrica/excéntrica, repeticiones, profundidad, RIR y descanso por FC.")
+                                        .font(ImprovingFont.caption(12))
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 4)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundColor(AiRedesignPalette.textMuted)
                             }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundColor(BevelColors.emeraldEnd)
+                            .padding(15)
                         }
-                        .padding(12)
-                        .background(RoundedRectangle(cornerRadius: 16).fill(BevelColors.card))
-                        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(BevelColors.emeraldEnd.opacity(0.45), lineWidth: 1.0))
                     }
                     .buttonStyle(.plain)
 
-                    // Rest timer card (observes isolated RestTimerState so 1 Hz ticks never redraw the whole app)
+                    // 3. Rest timer card
                     RestTimerCardView(timer: store.restTimer) {
                         store.toggleRestTimer()
                     }
 
-                    // Add exercise set builder with Searchable Catalog, PR/1RM & Progressive Overload
-                    BevelCard(cornerRadius: 16) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
+                    // 4. Add exercise set builder with Searchable Catalog, PR/1RM & Progressive Overload
+                    AiSurfaceCard(cornerRadius: 22) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(alignment: .center) {
                                 Text("CONSTRUCTOR DE SERIES Y SOBRECARGA")
-                                    .font(ImprovingFont.microLabel(10.5))
-                                    .foregroundColor(BevelColors.textMuted)
-                                Spacer()
+                                    .font(ImprovingFont.microLabel(11))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                Spacer(minLength: 6)
                                 Button {
+                                    AppHaptics.selection()
                                     showCatalogPicker = true
                                 } label: {
-                                    HStack(spacing: 4) {
+                                    HStack(spacing: 5) {
                                         Image(systemName: "magnifyingglass")
-                                            .font(.system(size: 11, weight: .bold))
+                                            .font(.system(size: 11, weight: .semibold))
                                         Text("Catálogo (\(StrengthCatalogExercise.all.count))")
-                                            .font(ImprovingFont.caption(11.5))
-                                            .fontWeight(.bold)
+                                            .font(.system(size: 12, weight: .semibold, design: .rounded))
                                     }
-                                    .foregroundColor(BevelColors.skyBlue)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(Capsule().fill(BevelColors.skyBlue.opacity(0.14)))
+                                    .foregroundColor(AiRedesignPalette.primaryAccent)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(AiRedesignPalette.bluePillBg))
                                 }
+                                .buttonStyle(.plain)
                             }
 
                             TextField("Ejercicio (ej. Press inclinado, Dominadas…)", text: $newExerciseName)
-                                .font(ImprovingFont.body(14))
-                                .foregroundColor(BevelColors.textPrimary)
-                                .padding(10)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 12)
+                                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
 
                             progressiveOverloadBanner(perfSnap)
 
-                            HStack(spacing: 10) {
+                            HStack(spacing: 8) {
                                 Picker("Músculo", selection: $newMuscle) {
                                     ForEach(MuscleGroupKind.allCases) { m in
                                         Text(m.rawValue).tag(m)
                                     }
                                 }
                                 .pickerStyle(.menu)
-                                .tint(BevelColors.skyBlue)
+                                .tint(AiRedesignPalette.primaryAccent)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .frame(maxWidth: .infinity)
+                                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
 
                                 Picker("Tipo", selection: $newSetKind) {
                                     ForEach(StrengthSetKind.allCases) { k in
@@ -993,47 +1165,52 @@ struct StrengthSessionLoggerSheet: View {
                                     }
                                 }
                                 .pickerStyle(.menu)
-                                .tint(BevelColors.amberStart)
+                                .tint(DetailSemanticColors.strainWarm)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .frame(maxWidth: .infinity)
+                                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
 
-                                Spacer()
                                 Picker("RIR", selection: $newSetRir) {
                                     ForEach(0...4, id: \.self) { r in
                                         Text("RIR \(r)").tag(r)
                                     }
                                 }
                                 .pickerStyle(.menu)
-                                .tint(BevelColors.periwinkleStart)
+                                .tint(AiRedesignPalette.primaryAccent)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .frame(maxWidth: .infinity)
+                                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(AiRedesignPalette.nestedTile))
+                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
                             }
 
                             HStack(spacing: 10) {
-                                Stepper("\(newReps) reps", value: $newReps, in: 1...50)
-                                    .labelsHidden()
+                                compactCapsuleStepper(
+                                    onMinus: { newReps = max(1, newReps - 1) },
+                                    onPlus: { newReps = min(50, newReps + 1) }
+                                )
                                 Text("\(newReps) reps · \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), newWeight)) kg")
-                                    .font(ImprovingFont.cardTitle(13.5))
+                                    .font(.system(size: 14, weight: .bold, design: .rounded))
                                     .monospacedDigit()
-                                    .foregroundColor(BevelColors.textPrimary)
-                                Spacer()
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                Spacer(minLength: 4)
                                 let live1RM = newReps <= 1 ? newWeight : newWeight * (1.0 + Double(min(newReps, 20)) / 30.0)
                                 Text("1RM est. \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), live1RM)) kg")
                                     .font(ImprovingFont.caption(11.5))
                                     .monospacedDigit()
-                                    .foregroundColor(live1RM > perfSnap.bestOneRepMaxKg && perfSnap.bestOneRepMaxKg > 0 ? BevelColors.greenPrimary : BevelColors.textMuted)
+                                    .foregroundColor(live1RM > perfSnap.bestOneRepMaxKg && perfSnap.bestOneRepMaxKg > 0 ? DetailSemanticColors.recoveryGreen : AiRedesignPalette.textSecondary)
+                                    .lineLimit(1)
                             }
 
-                            HStack(spacing: 6) {
-                                Button("-2,5 kg") { newWeight = max(0, newWeight - 2.5) }
-                                    .font(ImprovingFont.caption(11.5)).foregroundColor(BevelColors.textPrimary)
-                                    .padding(.horizontal, 9).padding(.vertical, 6)
-                                    .background(Capsule().fill(BevelColors.cardSubtle))
-                                Button("+2,5 kg") { newWeight = min(450, newWeight + 2.5) }
-                                    .font(ImprovingFont.caption(11.5)).foregroundColor(BevelColors.textPrimary)
-                                    .padding(.horizontal, 9).padding(.vertical, 6)
-                                    .background(Capsule().fill(BevelColors.cardSubtle))
-                                Button("+5 kg") { newWeight = min(450, newWeight + 5) }
-                                    .font(ImprovingFont.caption(11.5)).foregroundColor(BevelColors.textPrimary)
-                                    .padding(.horizontal, 9).padding(.vertical, 6)
-                                    .background(Capsule().fill(BevelColors.cardSubtle))
-                                Spacer()
+                            HStack(spacing: 7) {
+                                weightQuickChip("-2,5 kg") { newWeight = max(0, newWeight - 2.5) }
+                                weightQuickChip("+2,5 kg") { newWeight = min(450, newWeight + 2.5) }
+                                weightQuickChip("+5 kg") { newWeight = min(450, newWeight + 5) }
+                                Spacer(minLength: 4)
                                 Button {
                                     let trimmed = newExerciseName.trimmingCharacters(in: .whitespacesAndNewlines)
                                     setsDraft.append(
@@ -1053,23 +1230,28 @@ struct StrengthSessionLoggerSheet: View {
                                     )
                                     AppHaptics.selection()
                                 } label: {
-                                    Text("+ Añadir serie")
-                                        .font(ImprovingFont.caption(12.5))
-                                        .fontWeight(.bold)
-                                        .foregroundColor(.white)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 8)
-                                        .background(Capsule().fill(BevelColors.indigoEnd))
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "plus")
+                                            .font(.system(size: 12, weight: .bold))
+                                        Text("Añadir serie")
+                                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                    }
+                                    .foregroundColor(dark ? Color(hex: 0x06101B) : .white)
+                                    .padding(.horizontal, 15)
+                                    .padding(.vertical, 10)
+                                    .background(Capsule().fill(AiRedesignPalette.primaryAccent))
                                 }
+                                .buttonStyle(.plain)
                             }
                         }
-                        .padding(14)
+                        .padding(16)
                     }
 
                     ForEach($setsDraft) { $s in
                         loggedSetCard(set: $s)
                     }
 
+                    // Bottom full-width Save Session CTA
                     Button {
                         store.logCompletedStrengthSession(
                             title: sessionTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Entrenamiento de fuerza tradicional" : sessionTitle,
@@ -1081,101 +1263,148 @@ struct StrengthSessionLoggerSheet: View {
                         AppHaptics.success()
                         onClose()
                     } label: {
-                        let doneCount = setsDraft.filter(\.completed).count
-                        let volKg = Int(setsDraft.filter(\.completed).reduce(0.0) { $0 + Double($1.reps) * $1.weightKg })
                         Text("Guardar sesión (\(doneCount) series · \(volKg) kg)")
-                            .font(ImprovingFont.cardTitle(14.5))
-                            .foregroundColor(.white)
+                            .font(.system(size: 15, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(dark ? Color(hex: 0x06150C) : .white)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .background(RoundedRectangle(cornerRadius: 16).fill(BevelColors.emeraldEnd))
-                    }
-                }
-                .padding(16)
-            }
-            .background(BevelColors.canvas)
-            .navigationTitle("Strength Builder")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Cerrar", action: onClose)
-                }
-            }
-            .sheet(isPresented: $showCatalogPicker) {
-                StrengthCatalogPickerSheet(store: store) { chosen in
-                    newExerciseName = chosen.name
-                    if let firstM = chosen.primaryMuscles.first {
-                        newMuscle = firstM
-                    }
-                    newSecondaryMuscles = chosen.secondaryMuscles
-                    let snap = store.exercisePerformanceSnapshot(for: chosen.name)
-                    newWeight = snap.suggestedWeightKg
-                    newReps = snap.suggestedReps
-                    showCatalogPicker = false
-                }
-            }
-            .onAppear {
-                if let r = routine {
-                    sessionTitle = r.name
-                    setsDraft = r.exercises.flatMap { ex in
-                        let snap = store.exercisePerformanceSnapshot(for: ex.name)
-                        let wToUse = snap.totalHistoricalSets > 0 ? snap.suggestedWeightKg : ex.defaultWeightKg
-                        let rToUse = snap.totalHistoricalSets > 0 ? snap.suggestedReps : ex.targetReps
-                        return (0..<max(ex.targetSets, 1)).map { _ in
-                            StrengthLoggedSet(
-                                id: UUID().uuidString,
-                                dateIso: store.selectedDateIso,
-                                exercise: ex.name,
-                                reps: rToUse,
-                                weightKg: wToUse,
-                                primaryMuscles: ex.primaryMuscles,
-                                secondaryMuscles: ex.secondaryMuscles,
-                                completed: true
+                            .padding(.vertical, 15)
+                            .background(
+                                Capsule().fill(dark ? DetailSemanticColors.recoveryGreen : Color(hex: 0x3D6249))
                             )
-                        }
                     }
-                } else {
-                    let initialSnap = store.exercisePerformanceSnapshot(for: newExerciseName)
-                    if initialSnap.totalHistoricalSets > 0 {
-                        newWeight = initialSnap.suggestedWeightKg
-                        newReps = initialSnap.suggestedReps
+                    .buttonStyle(.plain)
+                    .padding(.top, 2)
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 30)
+            }
+        }
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
+        .sheet(isPresented: $showCatalogPicker) {
+            StrengthCatalogPickerSheet(store: store) { chosen in
+                newExerciseName = chosen.name
+                if let firstM = chosen.primaryMuscles.first {
+                    newMuscle = firstM
+                }
+                newSecondaryMuscles = chosen.secondaryMuscles
+                let snap = store.exercisePerformanceSnapshot(for: chosen.name)
+                newWeight = snap.suggestedWeightKg
+                newReps = snap.suggestedReps
+                showCatalogPicker = false
+            }
+        }
+        .onAppear {
+            if let r = routine {
+                sessionTitle = r.name
+                setsDraft = r.exercises.flatMap { ex in
+                    let snap = store.exercisePerformanceSnapshot(for: ex.name)
+                    let wToUse = snap.totalHistoricalSets > 0 ? snap.suggestedWeightKg : ex.defaultWeightKg
+                    let rToUse = snap.totalHistoricalSets > 0 ? snap.suggestedReps : ex.targetReps
+                    return (0..<max(ex.targetSets, 1)).map { _ in
+                        StrengthLoggedSet(
+                            id: UUID().uuidString,
+                            dateIso: store.selectedDateIso,
+                            exercise: ex.name,
+                            reps: rToUse,
+                            weightKg: wToUse,
+                            primaryMuscles: ex.primaryMuscles,
+                            secondaryMuscles: ex.secondaryMuscles,
+                            completed: true
+                        )
                     }
+                }
+            } else {
+                let initialSnap = store.exercisePerformanceSnapshot(for: newExerciseName)
+                if initialSnap.totalHistoricalSets > 0 {
+                    newWeight = initialSnap.suggestedWeightKg
+                    newReps = initialSnap.suggestedReps
                 }
             }
         }
     }
 
+    private func compactCapsuleStepper(onMinus: @escaping () -> Void, onPlus: @escaping () -> Void) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                AppHaptics.selection()
+                onMinus()
+            } label: {
+                Image(systemName: "minus")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .frame(width: 34, height: 30)
+            }
+            .buttonStyle(.plain)
+
+            Rectangle()
+                .fill(AiRedesignPalette.divider)
+                .frame(width: 1, height: 14)
+
+            Button {
+                AppHaptics.selection()
+                onPlus()
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .frame(width: 34, height: 30)
+            }
+            .buttonStyle(.plain)
+        }
+        .background(Capsule().fill(AiRedesignPalette.nestedTile))
+        .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+    }
+
+    private func weightQuickChip(_ label: String, action: @escaping () -> Void) -> some View {
+        Button {
+            AppHaptics.selection()
+            action()
+        } label: {
+            Text(label)
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundColor(AiRedesignPalette.textPrimary)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
+                .background(Capsule().fill(AiRedesignPalette.nestedTile))
+                .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+        }
+        .buttonStyle(.plain)
+    }
+
     private func progressiveOverloadBanner(_ snap: ExercisePerformanceSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let dark = (colorScheme == .dark)
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 HStack(spacing: 5) {
                     Image(systemName: "chart.line.uptrend.xyaxis")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(BevelColors.greenPrimary)
+                        .foregroundColor(DetailSemanticColors.recoveryGreen)
                     Text(snap.progressionBadge.uppercased())
-                        .font(ImprovingFont.microLabel(10))
-                        .foregroundColor(BevelColors.greenPrimary)
+                        .font(ImprovingFont.microLabel(10.5))
+                        .foregroundColor(DetailSemanticColors.recoveryGreen)
                 }
                 Spacer()
                 if snap.bestOneRepMaxKg > 0 {
-                    Text("PR 1RM: \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), snap.bestOneRepMaxKg)) kg · Máx: \(Int(snap.bestWeightKg)) kg")
+                    Text("PR 1RM: \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), snap.bestOneRepMaxKg)) kg")
                         .font(ImprovingFont.caption(11))
                         .fontWeight(.semibold)
                         .monospacedDigit()
-                        .foregroundColor(BevelColors.amberStart)
+                        .foregroundColor(DetailSemanticColors.strainWarm)
                 }
             }
 
             if let lw = snap.lastWeightKg, let lr = snap.lastReps, let lIso = snap.lastDateIso {
-                Text("Última sesión (\(lIso)): \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), lw)) kg × \(lr) reps (\(snap.totalHistoricalSets) series históricas)")
+                Text("Última sesión (\(lIso)): \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), lw)) kg × \(lr) reps")
                     .font(ImprovingFont.caption(11.5))
-                    .foregroundColor(BevelColors.textSecondary)
+                    .foregroundColor(AiRedesignPalette.textSecondary)
             }
 
             HStack(alignment: .center, spacing: 8) {
                 Text(snap.progressionAdvice)
-                    .font(ImprovingFont.caption(11.5))
-                    .foregroundColor(BevelColors.textMuted)
+                    .font(ImprovingFont.caption(12))
+                    .foregroundColor(AiRedesignPalette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
                 Button {
@@ -1183,66 +1412,66 @@ struct StrengthSessionLoggerSheet: View {
                     newReps = snap.suggestedReps
                     AppHaptics.selection()
                 } label: {
-                    Text("Aplicar \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), snap.suggestedWeightKg))kg × \(snap.suggestedReps)")
-                        .font(ImprovingFont.caption(11))
-                        .fontWeight(.bold)
+                    Text("Aplicar \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), snap.suggestedWeightKg)) kg × \(snap.suggestedReps)")
+                        .font(.system(size: 11.5, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundColor(BevelColors.greenPrimary)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(BevelColors.greenSoftBg))
+                        .foregroundColor(dark ? Color(hex: 0x06150C) : .white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6.5)
+                        .background(Capsule().fill(dark ? DetailSemanticColors.recoveryGreen : Color(hex: 0x3D6249)))
                 }
+                .buttonStyle(.plain)
             }
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(BevelColors.cardSubtle))
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.nestedTile))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
     }
 
     private func loggedSetCard(set: Binding<StrengthLoggedSet>) -> some View {
         let s = set.wrappedValue
         let histSnap = store.exercisePerformanceSnapshot(for: s.exercise)
         let isNewPr = s.setKind != .warmup && histSnap.bestOneRepMaxKg > 0 && s.estimatedOneRepMaxKg > histSnap.bestOneRepMaxKg + 0.2
-        return BevelCard(cornerRadius: 16) {
+        return AiSurfaceCard(cornerRadius: 18) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .center, spacing: 8) {
                     HStack(spacing: 6) {
                         Text(s.exercise)
-                            .font(ImprovingFont.cardTitle(14.5))
-                            .foregroundColor(BevelColors.textPrimary)
+                            .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
                             .lineLimit(1)
                         Text(s.setKind.shortBadge)
                             .font(ImprovingFont.microLabel(9.5))
-                            .foregroundColor(s.setKind == .warmup ? BevelColors.textMuted : BevelColors.amberStart)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(BevelColors.cardSubtle))
+                            .foregroundColor(s.setKind == .warmup ? AiRedesignPalette.textMuted : DetailSemanticColors.strainWarm)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(Capsule().fill(AiRedesignPalette.nestedTile))
                         if isNewPr {
-                            Text("🏆 PR")
+                            Text("PR")
                                 .font(ImprovingFont.microLabel(9.5))
-                                .foregroundColor(BevelColors.greenPrimary)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(BevelColors.greenSoftBg))
+                                .foregroundColor(AiRedesignPalette.emeraldPillFg)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .background(Capsule().fill(AiRedesignPalette.emeraldPillBg))
                         }
                     }
                     Spacer(minLength: 4)
-                    Button(s.completed ? "✓ Hecho" : "Marcar") {
+                    Button(s.completed ? "Hecho" : "Marcar") {
                         AppHaptics.selection()
                         set.wrappedValue.completed.toggle()
                     }
-                    .font(ImprovingFont.caption(11.5))
-                    .fontWeight(.bold)
-                    .foregroundColor(s.completed ? BevelColors.greenPrimary : BevelColors.textSecondary)
+                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                    .foregroundColor(s.completed ? AiRedesignPalette.emeraldPillFg : AiRedesignPalette.textSecondary)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 9).fill(s.completed ? BevelColors.greenSoftBg : BevelColors.trackGroove))
+                    .background(Capsule().fill(s.completed ? AiRedesignPalette.emeraldPillBg : AiRedesignPalette.nestedTile))
                 }
 
                 HStack(spacing: 8) {
                     Text("\(s.reps) reps · \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), s.weightKg)) kg · 1RM \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), s.estimatedOneRepMaxKg)) kg\(s.rir.map { " · RIR \($0)" } ?? "")")
                         .font(ImprovingFont.caption(12))
                         .monospacedDigit()
-                        .foregroundColor(BevelColors.textSecondary)
+                        .foregroundColor(AiRedesignPalette.textSecondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.82)
                     Spacer(minLength: 4)
@@ -1269,9 +1498,9 @@ struct StrengthSessionLoggerSheet: View {
                     } label: {
                         Image(systemName: "plus.square.on.square")
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(BevelColors.skyBlue)
+                            .foregroundColor(AiRedesignPalette.primaryAccent)
                             .frame(width: 28, height: 28)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(BevelColors.skySoftBg))
+                            .background(RoundedRectangle(cornerRadius: 8).fill(AiRedesignPalette.bluePillBg))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Duplicar serie de \(s.exercise)")
@@ -1282,15 +1511,15 @@ struct StrengthSessionLoggerSheet: View {
                     } label: {
                         Image(systemName: "trash")
                             .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundColor(BevelColors.coralHigh)
+                            .foregroundColor(DetailSemanticColors.hrCoral)
                             .frame(width: 28, height: 28)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(BevelColors.coralSoftBg))
+                            .background(RoundedRectangle(cornerRadius: 8).fill(DetailSemanticColors.hrCoral.opacity(0.14)))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Eliminar serie de \(s.exercise)")
                 }
             }
-            .padding(13)
+            .padding(14)
         }
     }
 
@@ -1319,18 +1548,16 @@ private struct LiveBleHrChipView: View {
         if let liveHr = telemetry.liveHrBpm ?? helioTelemetry.liveHrBpm, liveHr > 35 {
             let label = telemetry.liveHrBpm != nil ? "WHOOP" : "Helio"
             HStack(spacing: 4) {
-                Image(systemName: "heart.fill")
-                    .font(.system(size: 10))
-                    .foregroundColor(BevelColors.coralHigh)
+                Image(systemName: "heart")
+                    .font(.system(size: 10.5, weight: .semibold))
                 Text("\(liveHr) ppm \(label)")
-                    .font(ImprovingFont.caption(11))
-                    .fontWeight(.bold)
+                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundColor(BevelColors.coralHigh)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(Capsule().fill(BevelColors.coralHigh.opacity(0.14)))
+            .foregroundColor(DetailSemanticColors.hrCoral)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4.5)
+            .background(Capsule().fill(DetailSemanticColors.hrCoral.opacity(AiRedesignPalette.isDark ? 0.16 : 0.12)))
         }
     }
 }
@@ -1340,27 +1567,31 @@ private struct RestTimerCardView: View {
     let onToggle: () -> Void
 
     var body: some View {
-        BevelCard(cornerRadius: 16) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
+        AiSurfaceCard(cornerRadius: 22) {
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text("Temporizador de descanso")
-                        .font(ImprovingFont.cardTitle(14))
-                        .foregroundColor(BevelColors.textPrimary)
+                        .font(ImprovingFont.caption(12.5))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
                     Text(String(format: "%02d:%02d", timer.secondsRemaining / 60, timer.secondsRemaining % 60))
-                        .font(ImprovingFont.displayLarge(26))
+                        .font(.system(size: 28, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundColor(timer.isRunning ? BevelColors.greenPrimary : BevelColors.textPrimary)
+                        .foregroundColor(timer.isRunning ? DetailSemanticColors.recoveryGreen : AiRedesignPalette.textPrimary)
                 }
                 Spacer()
-                Button(timer.isRunning ? "Pausar" : "Iniciar 90s", action: onToggle)
-                    .font(ImprovingFont.caption(12.5))
-                    .fontWeight(.bold)
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Capsule().fill(timer.isRunning ? BevelColors.coralHigh : BevelColors.floatingDarkButton))
+                Button(timer.isRunning ? "Pausar" : "Iniciar 90 s", action: onToggle)
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundColor(timer.isRunning ? DetailSemanticColors.hrCoral : AiRedesignPalette.textPrimary)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(
+                        Capsule().fill(timer.isRunning ? DetailSemanticColors.hrCoral.opacity(0.15) : AiRedesignPalette.nestedTile)
+                    )
+                    .overlay(
+                        Capsule().strokeBorder(timer.isRunning ? DetailSemanticColors.hrCoral.opacity(0.4) : AiRedesignPalette.nestedBorder, lineWidth: 0.7)
+                    )
             }
-            .padding(14)
+            .padding(16)
         }
     }
 }
@@ -1388,26 +1619,28 @@ private struct LiveRpeStrainSection: View {
             totalVolumeKg: completedVolumeKg,
             rpe: rpeDraft
         )
-        let rpeBadgeColor: Color = rpeDraft >= 8 ? BevelColors.coralHigh : (rpeDraft >= 5 ? BevelColors.amberStart : BevelColors.emeraldEnd)
+        let rpeAccent: Color = rpeDraft >= 8
+            ? DetailSemanticColors.hrCoral
+            : (rpeDraft >= 5 ? DetailSemanticColors.strainWarm : DetailSemanticColors.recoveryGreen)
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                VStack(alignment: .leading, spacing: 1) {
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text("Esfuerzo percibido (RPE)")
-                        .font(ImprovingFont.caption(12))
-                        .fontWeight(.semibold)
-                        .foregroundColor(BevelColors.textPrimary)
+                        .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
                     Text("Carga muscular estimada: \(liveEst.strainPct)%")
-                        .font(ImprovingFont.caption(11))
-                        .foregroundColor(BevelColors.amberStart)
+                        .font(ImprovingFont.caption(12))
+                        .foregroundColor(rpeAccent)
                 }
                 Spacer()
                 Text("RPE \(rpeDraft)/10")
-                    .font(ImprovingFont.cardTitle(13.5))
+                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 10)
+                    .foregroundColor(rpeAccent)
+                    .padding(.horizontal, 11)
                     .padding(.vertical, 5)
-                    .background(Capsule().fill(rpeBadgeColor))
+                    .background(Capsule().fill(rpeAccent.opacity(AiRedesignPalette.isDark ? 0.16 : 0.12)))
+                    .overlay(Capsule().strokeBorder(rpeAccent.opacity(0.32), lineWidth: 0.7))
             }
             Slider(
                 value: Binding(
@@ -1417,7 +1650,7 @@ private struct LiveRpeStrainSection: View {
                 in: 1...10,
                 step: 1
             )
-            .tint(rpeDraft >= 8 ? BevelColors.coralHigh : BevelColors.amberStart)
+            .tint(rpeAccent)
             .accessibilityLabel("Esfuerzo percibido RPE del 1 al 10")
         }
     }
@@ -1426,6 +1659,7 @@ private struct LiveRpeStrainSection: View {
 // MARK: - Searchable Strength Catalog Sheet
 
 private struct StrengthCatalogPickerSheet: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let onSelect: (StrengthCatalogExercise) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -1446,6 +1680,8 @@ private struct StrengthCatalogPickerSheet: View {
     }
 
     var body: some View {
+        let _ = colorScheme
+        let dark = (colorScheme == .dark)
         NavigationStack {
             VStack(spacing: 10) {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -1453,16 +1689,18 @@ private struct StrengthCatalogPickerSheet: View {
                         ForEach(categories, id: \.self) { cat in
                             let sel = selectedCategory == cat
                             Button {
+                                AppHaptics.selection()
                                 selectedCategory = cat
                             } label: {
                                 Text(cat)
-                                    .font(ImprovingFont.caption(12.5))
-                                    .fontWeight(.semibold)
-                                    .foregroundColor(sel ? .white : BevelColors.textSecondary)
-                                    .padding(.horizontal, 12)
+                                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                    .foregroundColor(sel ? (dark ? Color(hex: 0x06101B) : .white) : AiRedesignPalette.textSecondary)
+                                    .padding(.horizontal, 13)
                                     .padding(.vertical, 7)
-                                    .background(Capsule().fill(sel ? BevelColors.indigoEnd : BevelColors.card))
+                                    .background(Capsule().fill(sel ? AiRedesignPalette.primaryAccent : AiRedesignPalette.card))
+                                    .overlay(Capsule().strokeBorder(sel ? Color.clear : AiRedesignPalette.cardBorder, lineWidth: 0.7))
                             }
+                            .buttonStyle(.plain)
                         }
                     }
                     .padding(.horizontal, 16)
@@ -1471,43 +1709,46 @@ private struct StrengthCatalogPickerSheet: View {
                 List(filteredExercises) { ex in
                     let snap = store.exercisePerformanceSnapshot(for: ex.name)
                     Button {
+                        AppHaptics.selection()
                         onSelect(ex)
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(ex.name)
-                                    .font(ImprovingFont.cardTitle(14.5))
-                                    .foregroundColor(BevelColors.textPrimary)
+                                    .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
                                 Text("\(ex.category) · \(ex.equipment) · \(ex.primaryMuscles.map(\.rawValue).joined(separator: ", "))")
                                     .font(ImprovingFont.caption(12))
-                                    .foregroundColor(BevelColors.textSecondary)
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
                             }
                             Spacer(minLength: 6)
                             if snap.bestOneRepMaxKg > 0 {
                                 VStack(alignment: .trailing, spacing: 3) {
                                     Text("PR 1RM \(Int(snap.bestOneRepMaxKg.rounded())) kg")
                                         .font(ImprovingFont.microLabel(9.5))
-                                        .foregroundColor(BevelColors.amberStart)
+                                        .foregroundColor(DetailSemanticColors.strainWarm)
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2)
-                                        .background(Capsule().fill(BevelColors.amberSoftBg))
+                                        .background(Capsule().fill(DetailSemanticColors.strainWarm.opacity(0.14)))
                                     Text("\(String(format: "%.1f", locale: Locale(identifier: "es_ES"), snap.suggestedWeightKg)) kg × \(snap.suggestedReps)")
                                         .font(ImprovingFont.caption(11.5))
                                         .monospacedDigit()
-                                        .foregroundColor(BevelColors.greenPrimary)
+                                        .foregroundColor(DetailSemanticColors.recoveryGreen)
                                 }
                             } else {
                                 Text("\(Int(ex.defaultWeightKg)) kg × \(ex.defaultReps)")
                                     .font(ImprovingFont.caption(12))
                                     .monospacedDigit()
-                                    .foregroundColor(BevelColors.skyBlue)
+                                    .foregroundColor(AiRedesignPalette.primaryAccent)
                             }
                         }
                     }
+                    .listRowBackground(AiRedesignPalette.card)
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(.hidden)
             }
-            .background(BevelColors.canvas)
+            .background(AiRedesignPalette.canvas.ignoresSafeArea())
             .searchable(text: $searchText, prompt: "Buscar ejercicio, músculo o material…")
             .navigationTitle("Catálogo de Ejercicios")
             .navigationBarTitleDisplayMode(.inline)
@@ -1520,9 +1761,10 @@ private struct StrengthCatalogPickerSheet: View {
     }
 }
 
-// MARK: - Routines Library, Multi-Exercise Routine Builder & Pin Manager Sheets (P5!)
+// MARK: - Routines Library, Multi-Exercise Routine Builder & Pin Manager Sheets (Light & OLED Dark)
 
 private struct RoutinesLibrarySheet: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let onStartRoutine: (WorkoutRoutineTemplate) -> Void
     let onClose: () -> Void
@@ -1535,12 +1777,12 @@ private struct RoutinesLibrarySheet: View {
             id: "tpl_push",
             name: "Empuje (Pecho, Hombro, Tríceps)",
             category: "Fuerza",
-            iconName: "figure.strengthtraining.traditional",
+            iconName: "dumbbell.fill",
             isPinned: true,
             exercises: [
                 WorkoutRoutineExercise(id: "e1", name: "Press banca inclinado", targetSets: 4, targetReps: 8, defaultWeightKg: 65, primaryMuscles: [.pectorales], secondaryMuscles: [.hombros, .triceps]),
                 WorkoutRoutineExercise(id: "e2", name: "Press militar mancuernas", targetSets: 3, targetReps: 10, defaultWeightKg: 32, primaryMuscles: [.hombros], secondaryMuscles: [.triceps]),
-                WorkoutRoutineExercise(id: "e3", name: "Fondos / Extensión tríceps", targetSets: 3, targetReps: 12, defaultWeightKg: 35, primaryMuscles: [.triceps], secondaryMuscles: [.pectorales])
+                WorkoutRoutineExercise(id: "e3", name: "Fondos en paralelas", targetSets: 3, targetReps: 12, defaultWeightKg: 35, primaryMuscles: [.triceps], secondaryMuscles: [.pectorales])
             ]
         ),
         WorkoutRoutineTemplate(
@@ -1550,9 +1792,9 @@ private struct RoutinesLibrarySheet: View {
             iconName: "figure.strengthtraining.functional",
             isPinned: false,
             exercises: [
-                WorkoutRoutineExercise(id: "e4", name: "Dominadas / Jalón al pecho", targetSets: 4, targetReps: 10, defaultWeightKg: 60, primaryMuscles: [.dorsales], secondaryMuscles: [.biceps, .espaldaAlta]),
+                WorkoutRoutineExercise(id: "e4", name: "Dominadas o jalón al pecho", targetSets: 4, targetReps: 10, defaultWeightKg: 60, primaryMuscles: [.dorsales], secondaryMuscles: [.biceps, .espaldaAlta]),
                 WorkoutRoutineExercise(id: "e5", name: "Remo con barra", targetSets: 4, targetReps: 10, defaultWeightKg: 60, primaryMuscles: [.espaldaAlta, .dorsales], secondaryMuscles: [.lumbares, .biceps]),
-                WorkoutRoutineExercise(id: "e6", name: "Curl de bíceps barra Z", targetSets: 3, targetReps: 12, defaultWeightKg: 30, primaryMuscles: [.biceps], secondaryMuscles: [.antebrazo])
+                WorkoutRoutineExercise(id: "e6", name: "Curl de bíceps", targetSets: 3, targetReps: 12, defaultWeightKg: 30, primaryMuscles: [.biceps], secondaryMuscles: [.antebrazo])
             ]
         ),
         WorkoutRoutineTemplate(
@@ -1569,119 +1811,183 @@ private struct RoutinesLibrarySheet: View {
         )
     ]
 
+    private func templateAccent(for r: WorkoutRoutineTemplate) -> Color {
+        let low = r.name.lowercased()
+        if low.contains("tirón") || low.contains("tiron") || low.contains("espalda") {
+            return DetailSemanticColors.recoveryGreen
+        }
+        if low.contains("pierna") || low.contains("cardio") {
+            return DetailSemanticColors.hrCoral
+        }
+        return AiRedesignPalette.primaryAccent
+    }
+
     var body: some View {
-        NavigationStack {
+        let _ = colorScheme
+        let dark = (colorScheme == .dark)
+
+        VStack(spacing: 0) {
+            HStack {
+                Text("Cerrar")
+                    .font(.system(size: 13.5, weight: .medium, design: .rounded))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .hidden()
+
+                Spacer()
+
+                Text("Rutinas")
+                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+
+                Spacer()
+
+                Button(action: onClose) {
+                    Text("Cerrar")
+                        .font(.system(size: 13.5, weight: .medium, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(AiRedesignPalette.card))
+                        .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.7))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    // Create new multi-exercise routine CTA card
                     Button {
+                        AppHaptics.selection()
                         showCreateBuilder = true
                     } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "plus.circle.fill")
-                                .font(.system(size: 18, weight: .bold))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Crear nueva rutina multi-ejercicio")
-                                    .font(ImprovingFont.cardTitle(15))
-                                Text("Añade varios ejercicios, series, repeticiones, peso y músculos")
-                                    .font(ImprovingFont.caption(12))
-                                    .opacity(0.85)
+                        AiSurfaceCard(cornerRadius: 22) {
+                            HStack(spacing: 13) {
+                                ZStack {
+                                    Circle()
+                                        .fill(dark ? DetailSemanticColors.recoveryGreen : Color(hex: 0x3D6249))
+                                        .frame(width: 44, height: 44)
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 18, weight: .bold))
+                                        .foregroundColor(dark ? Color(hex: 0x06150C) : .white)
+                                }
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Crear nueva rutina multi-ejercicio")
+                                        .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                                        .foregroundColor(AiRedesignPalette.textPrimary)
+                                    Text("Añade ejercicios, series, repeticiones, peso y músculos")
+                                        .font(ImprovingFont.caption(12.5))
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 4)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundColor(AiRedesignPalette.textMuted)
                             }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 13, weight: .bold))
+                            .padding(16)
                         }
-                        .foregroundColor(.white)
-                        .padding(16)
-                        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(BevelColors.emeraldEnd))
                     }
                     .buttonStyle(.plain)
 
                     if !store.workoutRoutines.isEmpty {
                         Text("Tus rutinas")
-                            .font(ImprovingFont.sectionTitle(17))
-                            .foregroundColor(BevelColors.textPrimary)
+                            .font(.system(size: 17, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .padding(.top, 4)
+
                         ForEach(store.workoutRoutines) { r in
                             routineCard(r, isSaved: true)
                         }
                     }
 
                     Text("Plantillas sugeridas")
-                        .font(ImprovingFont.sectionTitle(17))
-                        .foregroundColor(BevelColors.textPrimary)
+                        .font(.system(size: 17, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
                         .padding(.top, 4)
 
                     ForEach(Self.starterTemplates) { tpl in
                         routineCard(tpl, isSaved: false)
                     }
                 }
-                .padding(16)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 30)
             }
-            .background(BevelColors.canvas)
-            .navigationTitle("Rutinas")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Cerrar", action: onClose)
-                }
-            }
-            .sheet(isPresented: $showCreateBuilder) {
-                RoutineEditorSheet(
-                    store: store,
-                    existingRoutine: nil,
-                    onClose: { showCreateBuilder = false }
-                )
-            }
-            .sheet(item: $routineBeingEdited) { r in
-                RoutineEditorSheet(
-                    store: store,
-                    existingRoutine: r,
-                    onClose: { routineBeingEdited = nil }
-                )
-            }
+        }
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
+        .sheet(isPresented: $showCreateBuilder) {
+            RoutineEditorSheet(
+                store: store,
+                existingRoutine: nil,
+                onClose: { showCreateBuilder = false }
+            )
+        }
+        .sheet(item: $routineBeingEdited) { r in
+            RoutineEditorSheet(
+                store: store,
+                existingRoutine: r,
+                onClose: { routineBeingEdited = nil }
+            )
         }
     }
 
     private func routineCard(_ r: WorkoutRoutineTemplate, isSaved: Bool) -> some View {
+        let dark = (colorScheme == .dark)
+        let accent = templateAccent(for: r)
         let previewExercises = r.exercises.prefix(3).map(\.name).joined(separator: " · ")
-        return BevelCard(cornerRadius: 18) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 12) {
-                    Image(systemName: r.iconName)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(BevelColors.amberStart)
-                        .frame(width: 40, height: 40)
-                        .background(Circle().fill(BevelColors.amberSoftBg))
+
+        return AiSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 11) {
+                HStack(alignment: .center, spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(accent.opacity(dark ? 0.16 : 0.12))
+                            .frame(width: 42, height: 42)
+                        Image(systemName: r.iconName)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(accent)
+                    }
                     VStack(alignment: .leading, spacing: 3) {
                         Text(r.name)
-                            .font(ImprovingFont.cardTitle(14.5))
-                            .foregroundColor(BevelColors.textPrimary)
+                            .font(.system(size: 15, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
                         Text("\(r.exercises.count) ejercicio\(r.exercises.count == 1 ? "" : "s") · \(r.category)")
                             .font(ImprovingFont.caption(12))
-                            .foregroundColor(BevelColors.textSecondary)
+                            .foregroundColor(AiRedesignPalette.textSecondary)
                     }
-                    Spacer()
+                    Spacer(minLength: 4)
                     if isSaved {
                         Button {
+                            AppHaptics.selection()
                             routineBeingEdited = r
                         } label: {
                             Image(systemName: "pencil")
                                 .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(BevelColors.textSecondary)
-                                .frame(width: 30, height: 30)
-                                .background(Circle().fill(BevelColors.cardSubtle))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                                .frame(width: 32, height: 32)
+                                .background(Circle().fill(AiRedesignPalette.nestedTile))
+                                .overlay(Circle().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
                         }
+                        .buttonStyle(.plain)
+
                         Button {
+                            AppHaptics.selection()
                             store.toggleRoutinePin(r.id)
                         } label: {
                             Image(systemName: r.isPinned ? "pin.fill" : "pin")
                                 .font(.system(size: 13))
-                                .foregroundColor(r.isPinned ? BevelColors.amberStart : BevelColors.textMuted)
+                                .foregroundColor(r.isPinned ? DetailSemanticColors.strainWarm : AiRedesignPalette.textMuted)
                                 .frame(width: 30, height: 30)
                         }
+                        .buttonStyle(.plain)
                     } else {
                         Button {
-                            var copy = r
-                            copy = WorkoutRoutineTemplate(
+                            AppHaptics.success()
+                            let copy = WorkoutRoutineTemplate(
                                 id: UUID().uuidString,
                                 name: r.name,
                                 category: r.category,
@@ -1691,35 +1997,45 @@ private struct RoutinesLibrarySheet: View {
                             )
                             store.saveRoutine(copy)
                         } label: {
-                            Image(systemName: "plus.circle.fill")
-                                .font(.system(size: 20))
-                                .foregroundColor(BevelColors.skyBlue)
+                            Image(systemName: "plus")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                .frame(width: 34, height: 34)
+                                .background(Circle().fill(AiRedesignPalette.nestedTile))
+                                .overlay(Circle().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Guardar plantilla \(r.name)")
                     }
-                    Button("Iniciar") {
+
+                    Button {
+                        AppHaptics.lightImpact()
                         onStartRoutine(r)
+                    } label: {
+                        Text("Iniciar")
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundColor(dark ? Color(hex: 0x06101B) : .white)
+                            .padding(.horizontal, 15)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(AiRedesignPalette.primaryAccent))
                     }
-                    .font(ImprovingFont.caption(12))
-                    .fontWeight(.bold)
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(Capsule().fill(BevelColors.indigoEnd))
+                    .buttonStyle(.plain)
                 }
 
                 if !previewExercises.isEmpty {
                     Text(previewExercises)
-                        .font(ImprovingFont.caption(11.5))
-                        .foregroundColor(BevelColors.textMuted)
-                        .lineLimit(1)
+                        .font(ImprovingFont.caption(12.5))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                        .lineLimit(2)
                 }
             }
-            .padding(14)
+            .padding(16)
         }
     }
 }
 
 private struct RoutineEditorSheet: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let existingRoutine: WorkoutRoutineTemplate?
     let onClose: () -> Void
@@ -1740,20 +2056,23 @@ private struct RoutineEditorSheet: View {
     private let categories = ["Fuerza", "Cardio", "Movilidad", "HIIT"]
 
     var body: some View {
+        let _ = colorScheme
+        let dark = (colorScheme == .dark)
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    BevelCard(cornerRadius: 18) {
+                    AiSurfaceCard(cornerRadius: 20) {
                         VStack(alignment: .leading, spacing: 11) {
                             Text("DATOS DE LA RUTINA")
                                 .font(ImprovingFont.microLabel(10.5))
-                                .foregroundColor(BevelColors.textMuted)
+                                .foregroundColor(AiRedesignPalette.textSecondary)
 
                             TextField("Nombre (ej. Torso Fuerza A)", text: $nameDraft)
-                                .font(ImprovingFont.cardTitle(15))
-                                .foregroundColor(BevelColors.textPrimary)
-                                .padding(10)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                .padding(12)
+                                .background(RoundedRectangle(cornerRadius: 12).fill(AiRedesignPalette.nestedTile))
+                                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
 
                             Picker("Categoría", selection: $categoryDraft) {
                                 ForEach(categories, id: \.self) { c in Text(c).tag(c) }
@@ -1762,31 +2081,31 @@ private struct RoutineEditorSheet: View {
 
                             Toggle("Fijar en acceso rápido de Fitness", isOn: $isPinnedDraft)
                                 .font(ImprovingFont.body(13.5))
-                                .foregroundColor(BevelColors.textPrimary)
-                                .tint(BevelColors.emeraldEnd)
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                .tint(DetailSemanticColors.recoveryGreen)
                         }
-                        .padding(14)
+                        .padding(16)
                     }
 
-                    // Add exercise to routine
-                    BevelCard(cornerRadius: 18) {
+                    AiSurfaceCard(cornerRadius: 20) {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("AÑADIR EJERCICIO A LA RUTINA")
                                 .font(ImprovingFont.microLabel(10.5))
-                                .foregroundColor(BevelColors.skyBlue)
+                                .foregroundColor(AiRedesignPalette.primaryAccent)
 
                             TextField("Ej: Press inclinado, Dominadas, Sentadilla…", text: $exName)
                                 .font(ImprovingFont.body(14))
-                                .foregroundColor(BevelColors.textPrimary)
-                                .padding(10)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(BevelColors.cardSubtle))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                .padding(12)
+                                .background(RoundedRectangle(cornerRadius: 12).fill(AiRedesignPalette.nestedTile))
+                                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
 
                             HStack {
                                 Picker("Músculo", selection: $exMuscle) {
                                     ForEach(MuscleGroupKind.allCases) { m in Text(m.rawValue).tag(m) }
                                 }
                                 .pickerStyle(.menu)
-                                .tint(BevelColors.skyBlue)
+                                .tint(AiRedesignPalette.primaryAccent)
                                 Spacer()
                                 Stepper("\(exSets) ser · \(exReps) rep", value: $exSets, in: 1...10)
                                     .labelsHidden()
@@ -1794,26 +2113,14 @@ private struct RoutineEditorSheet: View {
                                     .font(ImprovingFont.caption(12.5))
                                     .fontWeight(.semibold)
                                     .monospacedDigit()
-                                    .foregroundColor(BevelColors.textPrimary)
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
                             }
 
                             HStack(spacing: 8) {
-                                Button("-2 reps") { exReps = max(1, exReps - 2) }
-                                    .font(ImprovingFont.caption(11.5)).foregroundColor(BevelColors.textPrimary)
-                                    .padding(.horizontal, 9).padding(.vertical, 6)
-                                    .background(Capsule().fill(BevelColors.cardSubtle))
-                                Button("+2 reps") { exReps = min(50, exReps + 2) }
-                                    .font(ImprovingFont.caption(11.5)).foregroundColor(BevelColors.textPrimary)
-                                    .padding(.horizontal, 9).padding(.vertical, 6)
-                                    .background(Capsule().fill(BevelColors.cardSubtle))
-                                Button("-5 kg") { exWeight = max(0, exWeight - 5) }
-                                    .font(ImprovingFont.caption(11.5)).foregroundColor(BevelColors.textPrimary)
-                                    .padding(.horizontal, 9).padding(.vertical, 6)
-                                    .background(Capsule().fill(BevelColors.cardSubtle))
-                                Button("+5 kg") { exWeight = min(350, exWeight + 5) }
-                                    .font(ImprovingFont.caption(11.5)).foregroundColor(BevelColors.textPrimary)
-                                    .padding(.horizontal, 9).padding(.vertical, 6)
-                                    .background(Capsule().fill(BevelColors.cardSubtle))
+                                editorAdjustChip("-2 reps") { exReps = max(1, exReps - 2) }
+                                editorAdjustChip("+2 reps") { exReps = min(50, exReps + 2) }
+                                editorAdjustChip("-5 kg") { exWeight = max(0, exWeight - 5) }
+                                editorAdjustChip("+5 kg") { exWeight = min(350, exWeight + 5) }
                                 Spacer()
                             }
 
@@ -1834,33 +2141,34 @@ private struct RoutineEditorSheet: View {
                                 exName = ""
                             } label: {
                                 Label("Añadir ejercicio", systemImage: "plus")
-                                    .font(ImprovingFont.cardTitle(13.5))
-                                    .foregroundColor(.white)
+                                    .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                                    .foregroundColor(dark ? Color(hex: 0x06101B) : .white)
                                     .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 10)
-                                    .background(Capsule().fill(BevelColors.indigoEnd))
+                                    .padding(.vertical, 11)
+                                    .background(Capsule().fill(AiRedesignPalette.primaryAccent))
                             }
+                            .buttonStyle(.plain)
                             .disabled(exName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             .opacity(exName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.5 : 1.0)
                         }
-                        .padding(14)
+                        .padding(16)
                     }
 
-                    // Exercises list inside routine
                     Text("Ejercicios en esta rutina (\(exercisesDraft.count))")
-                        .font(ImprovingFont.sectionTitle(16.5))
-                        .foregroundColor(BevelColors.textPrimary)
+                        .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
 
                     if exercisesDraft.isEmpty {
-                        BevelCard(cornerRadius: 16) {
+                        AiSurfaceCard(cornerRadius: 18) {
                             Text("Añade al menos un ejercicio arriba para guardar la rutina.")
                                 .font(ImprovingFont.body(13))
-                                .foregroundColor(BevelColors.textSecondary)
-                                .padding(14)
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                                .padding(15)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     } else {
                         ForEach(Array(exercisesDraft.enumerated()), id: \.element.id) { idx, ex in
-                            BevelCard(cornerRadius: 16) {
+                            AiSurfaceCard(cornerRadius: 18) {
                                 HStack(spacing: 10) {
                                     VStack(spacing: 4) {
                                         Button {
@@ -1868,7 +2176,7 @@ private struct RoutineEditorSheet: View {
                                         } label: {
                                             Image(systemName: "chevron.up")
                                                 .font(.system(size: 11, weight: .bold))
-                                                .foregroundColor(idx > 0 ? BevelColors.textSecondary : BevelColors.textMuted.opacity(0.3))
+                                                .foregroundColor(idx > 0 ? AiRedesignPalette.textSecondary : AiRedesignPalette.textMuted.opacity(0.3))
                                         }
                                         .disabled(idx == 0)
                                         Button {
@@ -1876,18 +2184,18 @@ private struct RoutineEditorSheet: View {
                                         } label: {
                                             Image(systemName: "chevron.down")
                                                 .font(.system(size: 11, weight: .bold))
-                                                .foregroundColor(idx < exercisesDraft.count - 1 ? BevelColors.textSecondary : BevelColors.textMuted.opacity(0.3))
+                                                .foregroundColor(idx < exercisesDraft.count - 1 ? AiRedesignPalette.textSecondary : AiRedesignPalette.textMuted.opacity(0.3))
                                         }
                                         .disabled(idx == exercisesDraft.count - 1)
                                     }
 
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(ex.name)
-                                            .font(ImprovingFont.cardTitle(14.5))
-                                            .foregroundColor(BevelColors.textPrimary)
+                                            .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                                            .foregroundColor(AiRedesignPalette.textPrimary)
                                         Text("\(ex.targetSets) × \(ex.targetReps) reps · \(Int(ex.defaultWeightKg)) kg · \(ex.primaryMuscles.map(\.rawValue).joined(separator: ", "))")
                                             .font(ImprovingFont.caption(12))
-                                            .foregroundColor(BevelColors.textSecondary)
+                                            .foregroundColor(AiRedesignPalette.textSecondary)
                                     }
                                     Spacer()
                                     Button {
@@ -1895,8 +2203,8 @@ private struct RoutineEditorSheet: View {
                                     } label: {
                                         Image(systemName: "trash")
                                             .font(.system(size: 13))
-                                            .foregroundColor(BevelColors.coralHigh)
-                                            .frame(width: 44, height: 44)
+                                            .foregroundColor(DetailSemanticColors.hrCoral)
+                                            .frame(width: 36, height: 36)
                                     }
                                     .accessibilityLabel("Quitar ejercicio")
                                 }
@@ -1924,12 +2232,13 @@ private struct RoutineEditorSheet: View {
                         onClose()
                     } label: {
                         Text(existingRoutine == nil ? "Guardar rutina" : "Guardar cambios")
-                            .font(ImprovingFont.cardTitle(15))
-                            .foregroundColor(.white)
+                            .font(.system(size: 15, weight: .bold, design: .rounded))
+                            .foregroundColor(dark ? Color(hex: 0x06150C) : .white)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
-                            .background(Capsule().fill(BevelColors.emeraldEnd))
+                            .background(Capsule().fill(dark ? DetailSemanticColors.recoveryGreen : Color(hex: 0x3D6249)))
                     }
+                    .buttonStyle(.plain)
                     .disabled(nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .opacity(nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.5 : 1.0)
 
@@ -1938,17 +2247,18 @@ private struct RoutineEditorSheet: View {
                             showDeleteRoutineConfirm = true
                         } label: {
                             Label("Eliminar rutina", systemImage: "trash")
-                                .font(ImprovingFont.cardTitle(14))
-                                .foregroundColor(BevelColors.coralHigh)
+                                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                                .foregroundColor(DetailSemanticColors.hrCoral)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
-                                .background(Capsule().fill(BevelColors.coralHigh.opacity(0.12)))
+                                .background(Capsule().fill(DetailSemanticColors.hrCoral.opacity(0.13)))
                         }
+                        .buttonStyle(.plain)
                     }
                 }
                 .padding(16)
             }
-            .background(BevelColors.canvas)
+            .background(AiRedesignPalette.canvas.ignoresSafeArea())
             .navigationTitle(existingRoutine == nil ? "Nueva rutina" : "Editar rutina")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1993,45 +2303,69 @@ private struct RoutineEditorSheet: View {
             }
         }
     }
+
+    private func editorAdjustChip(_ label: String, action: @escaping () -> Void) -> some View {
+        Button {
+            AppHaptics.selection()
+            action()
+        } label: {
+            Text(label)
+                .font(ImprovingFont.caption(11.5))
+                .fontWeight(.medium)
+                .foregroundColor(AiRedesignPalette.textPrimary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(AiRedesignPalette.nestedTile))
+                .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+        }
+        .buttonStyle(.plain)
+    }
 }
 
 private struct RoutinePinsEditorSheet: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let onClose: () -> Void
 
     var body: some View {
+        let _ = colorScheme
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Selecciona qué rutinas quieres fijar en el acceso rápido de Fitness.")
                         .font(ImprovingFont.body(13.5))
-                        .foregroundColor(BevelColors.textSecondary)
+                        .foregroundColor(AiRedesignPalette.textSecondary)
 
                     if store.workoutRoutines.isEmpty {
-                        BevelCard(cornerRadius: 18) {
-                            Text("Aún no has creado ninguna rutina. Pulsa «Ver todo» o «+» en Rutinas para crear o añadir tu primera plantilla.")
+                        AiSurfaceCard(cornerRadius: 20) {
+                            Text("Aún no has creado ninguna rutina. Pulsa «Rutinas» para crear o añadir tu primera plantilla.")
                                 .font(ImprovingFont.body(13.5))
-                                .foregroundColor(BevelColors.textSecondary)
+                                .foregroundColor(AiRedesignPalette.textSecondary)
                                 .padding(16)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     } else {
                         ForEach(store.workoutRoutines) { r in
-                            BevelCard(cornerRadius: 16) {
+                            AiSurfaceCard(cornerRadius: 18) {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(r.name).font(ImprovingFont.cardTitle(14.5)).foregroundColor(BevelColors.textPrimary)
-                                        Text("\(r.exercises.count) ejercicios").font(ImprovingFont.caption(12)).foregroundColor(BevelColors.textSecondary)
+                                        Text(r.name)
+                                            .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                                            .foregroundColor(AiRedesignPalette.textPrimary)
+                                        Text("\(r.exercises.count) ejercicios")
+                                            .font(ImprovingFont.caption(12))
+                                            .foregroundColor(AiRedesignPalette.textSecondary)
                                     }
                                     Spacer()
                                     Button(r.isPinned ? "Anclada" : "Anclar") {
+                                        AppHaptics.selection()
                                         store.toggleRoutinePin(r.id)
                                     }
-                                    .font(ImprovingFont.caption(12))
-                                    .fontWeight(.bold)
-                                    .foregroundColor(r.isPinned ? BevelColors.greenPrimary : BevelColors.textSecondary)
+                                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                    .foregroundColor(r.isPinned ? AiRedesignPalette.emeraldPillFg : AiRedesignPalette.textSecondary)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 6)
-                                    .background(Capsule().fill(r.isPinned ? BevelColors.greenSoftBg : BevelColors.trackGroove))
+                                    .background(Capsule().fill(r.isPinned ? AiRedesignPalette.emeraldPillBg : AiRedesignPalette.nestedTile))
                                 }
                                 .padding(14)
                             }
@@ -2040,7 +2374,7 @@ private struct RoutinePinsEditorSheet: View {
                 }
                 .padding(16)
             }
-            .background(BevelColors.canvas)
+            .background(AiRedesignPalette.canvas.ignoresSafeArea())
             .navigationTitle("Editar anclas")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2050,9 +2384,9 @@ private struct RoutinePinsEditorSheet: View {
     }
 }
 
-/// Isolated top bar & horizontal workout day carousel for `FitnessScreen`.
-/// Owning `@State carouselVisibleOffset` here ensures swiping across days NEVER re-evaluates `FitnessScreen.body`!
+/// Isolated top bar & compact 7-day workout strip for `FitnessScreen` (Nordic Light & OLED Dark).
 private struct FitnessDayHeaderStrip: View {
+    @Environment(\.colorScheme) private var colorScheme
     var store: ImprovingStore
     let earliestPastDays: Int
     let onShowWorkoutLogger: () -> Void
@@ -2063,90 +2397,98 @@ private struct FitnessDayHeaderStrip: View {
     @State private var scrollToTodayTrigger: Int = 0
 
     var body: some View {
+        let _ = colorScheme
         let cal = Calendar.current
         let todayStart = cal.startOfDay(for: Date())
-        let scrolledSubtitleLabel: String = {
+        let activeDate: Date = {
             if let visOff = carouselVisibleOffset, visOff < -5,
                let visDt = cal.date(byAdding: .day, value: visOff, to: todayStart) {
-                return AppFormatters.monthYearEs.string(from: visDt).capitalized
+                return visDt
             }
-            return store.dateLabel
+            return store.selectedDate
         }()
-        let isScrolledAwayFromToday = store.dayOffset > 0 || (carouselVisibleOffset ?? 0) < -5
+        let monthBadgeText = AppFormatters.monthYearEs
+            .string(from: activeDate)
+            .replacingOccurrences(of: ".", with: "")
+            .capitalized
         let wdFmt = AppFormatters.weekdaySingleEs
 
-        ZStack(alignment: .top) {
-            LinearGradient(
-                colors: BevelColors.isDarkMode ? [Color(hex: 0x38271B), Color(hex: 0x1E1B1A), BevelColors.canvas] : [BevelColors.canvas, BevelColors.canvas],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: 204)
-            .ignoresSafeArea(edges: .top)
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Text("Fitness")
+                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
 
-            VStack(spacing: 14) {
-                HStack {
-                    CalendarAnchorButton(store: store, preferredTab: .strain) {
-                        Image(systemName: "calendar.badge.clock")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundColor(BevelColors.textPrimary)
-                            .frame(width: 40, height: 40)
-                            .background(Circle().fill(BevelColors.glassChromeFill))
-                            .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
+                Text(monthBadgeText)
+                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textSecondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(AiRedesignPalette.card))
+                    .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.7))
+
+                Spacer(minLength: 4)
+
+                Button {
+                    AppHaptics.selection()
+                    store.selectDayOffset(0)
+                    carouselVisibleOffset = 0
+                    scrollToTodayTrigger += 1
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "calendar")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(AiRedesignPalette.primaryAccent)
+                        Text("Hoy")
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
                     }
-                    Spacer()
-                    VStack(spacing: 2) {
-                        Text("Fitness")
-                            .font(ImprovingFont.sectionTitle(18.5))
-                            .foregroundColor(BevelColors.textPrimary)
-                        if isScrolledAwayFromToday {
-                            Button {
-                                AppHaptics.selection()
-                                store.selectDayOffset(0)
-                                carouselVisibleOffset = 0
-                                scrollToTodayTrigger += 1
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(scrolledSubtitleLabel)
-                                        .font(ImprovingFont.caption(11))
-                                        .foregroundColor(BevelColors.textSecondary)
-                                    Text("· Hoy")
-                                        .font(ImprovingFont.caption(11))
-                                        .fontWeight(.bold)
-                                        .foregroundColor(BevelColors.skyBlue)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    Spacer()
-                    Menu {
-                        Button("Ejercicio en directo (VBT)", systemImage: "waveform.path.ecg") { store.openLiveWorkout() }
-                        Button("Registrar entrenamiento", systemImage: "plus.circle") { onShowWorkoutLogger() }
-                        Button("Gestionar rutinas", systemImage: "list.bullet.rectangle") { onShowRoutinesLibrary() }
-                        Button("Grupos musculares", systemImage: "figure.strengthtraining.traditional") { onOpenMuscleGroups() }
-                        Button("Sincronizar Atajos / Salud", systemImage: "arrow.triangle.2.circlepath") {
-                            store.scanAutoSyncInboxIfNeeded(force: true, showBanner: true)
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundColor(BevelColors.textPrimary)
-                            .frame(width: 40, height: 40)
-                            .background(Circle().fill(BevelColors.glassChromeFill))
-                            .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
-                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Capsule().fill(AiRedesignPalette.card))
+                    .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.7))
                 }
-                .padding(.horizontal, 16)
+                .buttonStyle(.plain)
 
+                CalendarAnchorButton(store: store, preferredTab: .strain) {
+                    Image(systemName: "calendar.badge.clock")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(AiRedesignPalette.card))
+                        .overlay(Circle().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.7))
+                }
+
+                Menu {
+                    Button("Ejercicio en directo (VBT)", systemImage: "waveform.path.ecg") { store.openLiveWorkout() }
+                    Button("Registrar entrenamiento", systemImage: "plus.circle") { onShowWorkoutLogger() }
+                    Button("Gestionar rutinas", systemImage: "list.bullet.rectangle") { onShowRoutinesLibrary() }
+                    Button("Grupos musculares", systemImage: "figure.strengthtraining.traditional") { onOpenMuscleGroups() }
+                    Button("Sincronizar Atajos / Salud", systemImage: "arrow.triangle.2.circlepath") {
+                        store.scanAutoSyncInboxIfNeeded(force: true, showBanner: true)
+                    }
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(AiRedesignPalette.card))
+                        .overlay(Circle().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.7))
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+
+            // Compact floating 7-day strip card
+            AiSurfaceCard(cornerRadius: 20) {
                 ScrollableDayCarousel(
                     selectedDayOffset: store.dayOffset,
                     futureDaysCount: 1,
                     minPastDays: earliestPastDays,
                     scrollToTodayTrigger: scrollToTodayTrigger,
-                    spacing: 6,
-                    horizontalPadding: 16,
-                    stripHeight: 108,
+                    spacing: 4,
+                    horizontalPadding: 8,
+                    stripHeight: 62,
                     onVisibleDayChanged: { vis in
                         carouselVisibleOffset = vis
                     }
@@ -2160,10 +2502,7 @@ private struct FitnessDayHeaderStrip: View {
                     let monthTag = CarouselMonthBadge.monthLabelIfFirstDay(dt, calendar: cal)
                     let letter = monthTag ?? wdFmt.string(from: dt).uppercased()
                     let iso = AppFormatters.isoDayString(from: dt, calendar: cal)
-                    let dayWorkouts = store.activeHistory[iso]?.workouts ?? []
-                    let primaryWorkout = dayWorkouts.max(by: { $0.durationMin < $1.durationMin })
-                    let hasWorkout = primaryWorkout != nil
-                    let sportStyle = primaryWorkout.map { WorkoutSportStyle.resolve(title: $0.title, category: $0.categoryLabel) }
+                    let hasWorkout = !(store.activeHistory[iso]?.workouts.isEmpty ?? true)
 
                     Button {
                         if !isFuture {
@@ -2172,57 +2511,40 @@ private struct FitnessDayHeaderStrip: View {
                         }
                     } label: {
                         VStack(spacing: 4) {
-                            if isToday {
-                                Image(systemName: "arrowtriangle.down.fill")
-                                    .font(.system(size: 7))
-                                    .foregroundColor(BevelColors.orangeEnd)
-                            } else {
-                                Spacer().frame(height: 7)
-                            }
-
-                            VStack(spacing: 6) {
-                                Text(letter)
-                                    .font(ImprovingFont.caption(monthTag != nil ? 9.5 : 11))
-                                    .fontWeight(monthTag != nil ? .bold : .medium)
-                                    .foregroundColor(monthTag != nil ? BevelColors.skyBlue : BevelColors.textMuted)
-                                    .lineLimit(1)
-                                Text("\(dayNum)")
-                                    .font(ImprovingFont.cardTitle(14.5))
-                                    .foregroundColor(isToday ? BevelColors.skyBlue : (isFuture ? BevelColors.textMuted : BevelColors.textPrimary))
-
-                                ZStack {
-                                    Circle()
-                                        .fill(sportStyle?.bg ?? Color.white.opacity(0.05))
-                                        .frame(width: 30, height: 30)
-                                    if let st = sportStyle, hasWorkout {
-                                        Image(systemName: st.icon)
-                                            .font(.system(size: 13, weight: .bold))
-                                            .foregroundColor(st.fg)
-                                    } else {
-                                        Image(systemName: "zzz")
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundColor(BevelColors.textMuted)
-                                    }
-                                }
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(isSelected ? BevelColors.card : BevelColors.card.opacity(0.55))
-                            )
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(isSelected ? BevelColors.chartAxisStroke : BevelColors.cardBorder, lineWidth: 0.8)
-                            )
+                            Text(letter)
+                                .font(.system(size: monthTag != nil ? 9.5 : 11, weight: isSelected ? .bold : .medium, design: .rounded))
+                                .foregroundColor(isSelected ? AiRedesignPalette.primaryAccent : AiRedesignPalette.textMuted)
+                                .lineLimit(1)
+                            Text("\(dayNum)")
+                                .font(.system(size: 14.5, weight: isSelected ? .bold : .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(
+                                    isSelected
+                                        ? AiRedesignPalette.textPrimary
+                                        : (isToday ? AiRedesignPalette.primaryAccent : (isFuture ? AiRedesignPalette.textMuted : AiRedesignPalette.textPrimary))
+                                )
+                            Circle()
+                                .fill(hasWorkout ? DetailSemanticColors.recoveryGreen : Color.clear)
+                                .frame(width: 4, height: 4)
                         }
-                        .opacity(isFuture ? 0.42 : 1.0)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .fill(isSelected ? AiRedesignPalette.nestedTile : Color.clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .strokeBorder(isSelected ? AiRedesignPalette.primaryAccent.opacity(0.35) : Color.clear, lineWidth: 0.9)
+                        )
+                        .opacity(isFuture ? 0.38 : 1.0)
                     }
                     .buttonStyle(.plain)
                     .disabled(isFuture)
                 }
+                .padding(.vertical, 4)
             }
-            .padding(.top, 8)
+            .padding(.horizontal, 16)
         }
     }
 }

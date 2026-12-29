@@ -353,7 +353,7 @@ struct ActivityComparisonBarOrLineChart: View {
                                 var g = Path()
                                 g.move(to: CGPoint(x: 0, y: y))
                                 g.addLine(to: CGPoint(x: sz.width, y: y))
-                                ctx.stroke(g, with: .color(BevelColors.chartGridLine), lineWidth: 1)
+                                ctx.stroke(g, with: .color(AiRedesignPalette.divider), style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
                             }
 
                             if isBarMode {
@@ -364,7 +364,7 @@ struct ActivityComparisonBarOrLineChart: View {
                                     if i < prevSeries.count && prevSeries[i] > 0 {
                                         let py = yFor(prevSeries[i])
                                         let pRect = CGRect(x: cx - barW * 0.55, y: py, width: barW * 0.5, height: max(sz.height - 8 - py, 2))
-                                        ctx.fill(Path(roundedRect: pRect, cornerRadius: 2.5), with: .color(BevelColors.textMuted.opacity(0.24)))
+                                        ctx.fill(Path(roundedRect: pRect, cornerRadius: 2.5), with: .color(AiRedesignPalette.textMuted.opacity(0.24)))
                                     }
                                     if curSeries[i] > 0 {
                                         let cy = yFor(curSeries[i])
@@ -383,7 +383,7 @@ struct ActivityComparisonBarOrLineChart: View {
                                         let pt = CGPoint(x: xFor(i), y: yFor(v))
                                         if i == 0 { pPath.move(to: pt) } else { pPath.addLine(to: pt) }
                                     }
-                                    ctx.stroke(pPath, with: .color(BevelColors.textMuted.opacity(0.32)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                                    ctx.stroke(pPath, with: .color(AiRedesignPalette.textMuted.opacity(0.28)), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
                                 }
 
                                 // Current period stepped cumulative line + vertical area gradient
@@ -405,7 +405,7 @@ struct ActivityComparisonBarOrLineChart: View {
                                     fill.closeSubpath()
                                     ctx.fill(
                                         fill,
-                                        with: .linearGradient(Gradient(colors: [accentEnd.opacity(0.24), .clear]), startPoint: .zero, endPoint: CGPoint(x: 0, y: sz.height))
+                                        with: .linearGradient(Gradient(colors: [accentEnd.opacity(AiRedesignPalette.isDark ? 0.24 : 0.20), .clear]), startPoint: .zero, endPoint: CGPoint(x: 0, y: sz.height))
                                     )
                                     ctx.stroke(
                                         line,
@@ -413,20 +413,12 @@ struct ActivityComparisonBarOrLineChart: View {
                                         style: StrokeStyle(lineWidth: 2.3, lineCap: .round, lineJoin: .round)
                                     )
 
-                                    // Hollow circles on step-up days + glowing endpoint (Screenshots 7 & 25!)
-                                    for i in 0..<curSeries.count {
-                                        let steppedUp = (i == 0) || (i < dailyCurrent.count && dailyCurrent[i] > 0)
-                                        if i == curSeries.count - 1 {
-                                            let pt = CGPoint(x: xFor(i), y: yFor(curSeries[i]))
-                                            ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 11, y: pt.y - 11, width: 22, height: 22)), with: .color(accentEnd.opacity(0.32)))
-                                            ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 4.8, y: pt.y - 4.8, width: 9.6, height: 9.6)), with: .color(accentEnd))
-                                            ctx.stroke(Path(ellipseIn: CGRect(x: pt.x - 4.8, y: pt.y - 4.8, width: 9.6, height: 9.6)), with: .color(.white.opacity(0.45)), lineWidth: 1.2)
-                                        } else if steppedUp && curSeries.count <= 45 {
-                                            let pt = CGPoint(x: xFor(i), y: yFor(curSeries[i]))
-                                            let r = CGRect(x: pt.x - 3.6, y: pt.y - 3.6, width: 7.2, height: 7.2)
-                                            ctx.fill(Path(ellipseIn: r), with: .color(BevelColors.sheetHeaderBg))
-                                            ctx.stroke(Path(ellipseIn: r), with: .color(accentEnd), lineWidth: 1.9)
-                                        }
+                                    // Clean glowing endpoint
+                                    if let lastV = curSeries.last {
+                                        let pt = CGPoint(x: xFor(curSeries.count - 1), y: yFor(lastV))
+                                        ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 9, y: pt.y - 9, width: 18, height: 18)), with: .color(accentEnd.opacity(0.24)))
+                                        ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 4.5, y: pt.y - 4.5, width: 9, height: 9)), with: .color(accentEnd))
+                                        ctx.stroke(Path(ellipseIn: CGRect(x: pt.x - 4.5, y: pt.y - 4.5, width: 9, height: 9)), with: .color(AiRedesignPalette.card), lineWidth: 1.4)
                                     }
                                 }
                             }
@@ -437,8 +429,8 @@ struct ActivityComparisonBarOrLineChart: View {
                                 var vp = Path()
                                 vp.move(to: CGPoint(x: sx, y: 0))
                                 vp.addLine(to: CGPoint(x: sx, y: sz.height))
-                                ctx.stroke(vp, with: .color(BevelColors.textPrimary.opacity(0.30)), style: StrokeStyle(lineWidth: 1.2, dash: [4, 4]))
-                                ctx.fill(Path(ellipseIn: CGRect(x: sx - 5, y: sy - 5, width: 10, height: 10)), with: .color(BevelColors.card))
+                                ctx.stroke(vp, with: .color(AiRedesignPalette.textPrimary.opacity(0.30)), style: StrokeStyle(lineWidth: 1.2, dash: [4, 4]))
+                                ctx.fill(Path(ellipseIn: CGRect(x: sx - 5, y: sy - 5, width: 10, height: 10)), with: .color(AiRedesignPalette.card))
                                 ctx.stroke(Path(ellipseIn: CGRect(x: sx - 5, y: sy - 5, width: 10, height: 10)), with: .color(accentEnd), lineWidth: 2)
                             }
                         }
@@ -451,10 +443,10 @@ struct ActivityComparisonBarOrLineChart: View {
                                 .font(ImprovingFont.caption(11))
                                 .fontWeight(.bold)
                                 .monospacedDigit()
-                                .foregroundColor(.white)
+                                .foregroundColor(AiRedesignPalette.card)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4.5)
-                                .background(Capsule().fill(BevelColors.floatingDarkButton))
+                                .background(Capsule().fill(AiRedesignPalette.textPrimary))
                                 .position(x: px, y: py)
                         }
                     }
@@ -488,7 +480,7 @@ struct ActivityComparisonBarOrLineChart: View {
                 }
                 .font(ImprovingFont.caption(10.5))
                 .monospacedDigit()
-                .foregroundColor(BevelColors.textMuted)
+                .foregroundColor(AiRedesignPalette.textMuted)
                 .frame(height: height - 8)
             }
 
@@ -505,10 +497,10 @@ struct ActivityComparisonBarOrLineChart: View {
                         Spacer()
                     }
                     Text(dateLabels.last ?? "")
-                        .foregroundColor(BevelColors.textPrimary)
+                        .foregroundColor(AiRedesignPalette.textPrimary)
                 }
                 .font(ImprovingFont.caption(10.5))
-                .foregroundColor(BevelColors.textMuted)
+                .foregroundColor(AiRedesignPalette.textMuted)
                 .padding(.trailing, 34)
             }
         }
@@ -539,13 +531,13 @@ struct Vo2AmberAreaChart: View {
             VStack(spacing: 8) {
                 Image(systemName: "waveform.path.ecg")
                     .font(.system(size: 24))
-                    .foregroundColor(BevelColors.textMuted)
+                    .foregroundColor(AiRedesignPalette.textMuted)
                 Text("Sin mediciones registradas en este período")
                     .font(ImprovingFont.caption(12.5))
-                    .foregroundColor(BevelColors.textSecondary)
+                    .foregroundColor(AiRedesignPalette.textSecondary)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 186)
+            .frame(height: 156)
         } else {
             let minV = realVals.min() ?? 0
             let maxV = realVals.max() ?? 100
@@ -570,12 +562,12 @@ struct Vo2AmberAreaChart: View {
 
                         ZStack(alignment: .topLeading) {
                             Canvas { ctx, sz in
-                                for frac in [0.12, 0.42, 0.72, 0.96] {
+                                for frac in [0.12, 0.50, 0.88] {
                                     let y = sz.height * frac
                                     var g = Path()
                                     g.move(to: CGPoint(x: 0, y: y))
                                     g.addLine(to: CGPoint(x: sz.width, y: y))
-                                    ctx.stroke(g, with: .color(BevelColors.chartGridLine), lineWidth: 1)
+                                    ctx.stroke(g, with: .color(AiRedesignPalette.divider), style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
                                 }
 
                                 if averageBadgeText != nil {
@@ -583,7 +575,7 @@ struct Vo2AmberAreaChart: View {
                                     var ap = Path()
                                     ap.move(to: CGPoint(x: 0, y: ay))
                                     ap.addLine(to: CGPoint(x: sz.width, y: ay))
-                                    ctx.stroke(ap, with: .color(Color(hex: 0xF4A478).opacity(0.70)), style: StrokeStyle(lineWidth: 1.6, dash: [2.5, 4]))
+                                    ctx.stroke(ap, with: .color(lineEndColor.opacity(0.45)), style: StrokeStyle(lineWidth: 1.4, dash: [3, 4]))
                                 }
 
                                 if validPairs.count >= 2 {
@@ -606,7 +598,7 @@ struct Vo2AmberAreaChart: View {
                                     }
                                     ctx.fill(
                                         fill,
-                                        with: .linearGradient(Gradient(colors: [lineEndColor.opacity(0.24), .clear]), startPoint: .zero, endPoint: CGPoint(x: 0, y: sz.height))
+                                        with: .linearGradient(Gradient(colors: [lineEndColor.opacity(AiRedesignPalette.isDark ? 0.26 : 0.20), .clear]), startPoint: .zero, endPoint: CGPoint(x: 0, y: sz.height))
                                     )
                                     ctx.stroke(
                                         line,
@@ -619,37 +611,24 @@ struct Vo2AmberAreaChart: View {
                                     let pt = CGPoint(x: xFor(pair.idx), y: yFor(pair.val))
                                     let isLast = n == validPairs.count - 1
                                     if isLast || pair.idx == selectedIdx {
-                                        ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 11, y: pt.y - 11, width: 22, height: 22)), with: .color(lineEndColor.opacity(0.32)))
-                                        ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 5, y: pt.y - 5, width: 10, height: 10)), with: .color(BevelColors.sheetHeaderBg))
-                                        ctx.stroke(Path(ellipseIn: CGRect(x: pt.x - 5, y: pt.y - 5, width: 10, height: 10)), with: .color(lineEndColor), lineWidth: 2.5)
-                                    } else if validPairs.count <= 20 {
-                                        let r = CGRect(x: pt.x - 3.6, y: pt.y - 3.6, width: 7.2, height: 7.2)
-                                        ctx.fill(Path(ellipseIn: r), with: .color(BevelColors.sheetHeaderBg))
-                                        ctx.stroke(Path(ellipseIn: r), with: .color(lineStartColor), lineWidth: 1.9)
+                                        ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 9, y: pt.y - 9, width: 18, height: 18)), with: .color(lineEndColor.opacity(0.24)))
+                                        ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 4.8, y: pt.y - 4.8, width: 9.6, height: 9.6)), with: .color(lineEndColor))
+                                        ctx.stroke(Path(ellipseIn: CGRect(x: pt.x - 4.8, y: pt.y - 4.8, width: 9.6, height: 9.6)), with: .color(AiRedesignPalette.card), lineWidth: 1.6)
                                     }
                                 }
                             }
 
-                            if selectedIdx == nil, let badge = averageBadgeText {
-                                Text(badge)
-                                    .font(ImprovingFont.caption(11.5))
-                                    .fontWeight(.bold)
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 3.5)
-                                    .background(Capsule().fill(Color(hex: 0xF3A678)))
-                                    .position(x: w * 0.52, y: min(max(yFor(avgVal), 16), h - 16))
-                            } else if let sel = selectedIdx, sel < optionalPoints.count, let v = optionalPoints[sel] {
+                            if let sel = selectedIdx, sel < optionalPoints.count, let v = optionalPoints[sel] {
                                 let dStr = sel < dates.count ? "\(dates[sel]) · " : ""
                                 let px = min(max(xFor(sel), 56), w - 56)
                                 let py = max(yFor(v) - 22, 16)
                                 Text("\(dStr)\(valueFormatter(v))")
                                     .font(ImprovingFont.caption(11))
                                     .fontWeight(.bold)
-                                    .foregroundColor(.white)
+                                    .foregroundColor(AiRedesignPalette.card)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 4)
-                                    .background(Capsule().fill(BevelColors.floatingDarkButton))
+                                    .background(Capsule().fill(AiRedesignPalette.textPrimary))
                                     .position(x: px, y: py)
                             }
                         }
@@ -668,50 +647,34 @@ struct Vo2AmberAreaChart: View {
                         )
                         .onTapGesture { selectedIdx = nil }
                     }
-                    .frame(height: 176)
+                    .frame(height: 152)
 
                     VStack(alignment: .trailing) {
                         Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), yMax))
                         Spacer()
-                        Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), yMin + ySpan * 0.66))
-                        Spacer()
-                        Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), yMin + ySpan * 0.33))
+                        Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), yMin + ySpan * 0.50))
                         Spacer()
                         Text(String(format: "%.1f", locale: Locale(identifier: "es_ES"), yMin))
                     }
                     .font(ImprovingFont.caption(10.5))
                     .monospacedDigit()
-                    .foregroundColor(BevelColors.textMuted)
-                    .frame(height: 168)
+                    .foregroundColor(AiRedesignPalette.textMuted)
+                    .frame(height: 144)
                 }
-
-                // Signature dashed day-slot ticks bar (Screenshots 13 & 16!)
-                HStack(spacing: 3) {
-                    ForEach(0..<min(slots, 31), id: \.self) { _ in
-                        Capsule()
-                            .fill(BevelColors.textMuted.opacity(0.30))
-                            .frame(height: 3)
-                    }
-                }
-                .padding(.trailing, 34)
 
                 if !dates.isEmpty {
                     HStack {
                         Text(dates.first ?? "")
                         Spacer()
                         if dates.count > 4 {
-                            Text(dates[dates.count / 4])
-                            Spacer()
                             Text(dates[dates.count / 2])
-                            Spacer()
-                            Text(dates[(dates.count * 3) / 4])
                             Spacer()
                         }
                         Text(dates.last ?? "")
-                            .foregroundColor(BevelColors.textPrimary)
+                            .foregroundColor(AiRedesignPalette.textPrimary)
                     }
                     .font(ImprovingFont.caption(10.5))
-                    .foregroundColor(BevelColors.textMuted)
+                    .foregroundColor(AiRedesignPalette.textMuted)
                     .padding(.trailing, 34)
                 }
             }
@@ -726,6 +689,11 @@ struct CardioFocusStackedBarChart: View {
     let dailyTriples: [(low: Int, high: Int, anaero: Int)]
     let dateLabels: [String]
 
+    private var lowAeroColor: Color { AiRedesignPalette.isDark ? Color(hex: 0x5BC47D) : Color(hex: 0x5B9871) }
+    private var lowAeroPeakColor: Color { AiRedesignPalette.isDark ? Color(hex: 0x3FB368) : Color(hex: 0x3A6249) }
+    private var highAeroColor: Color { AiRedesignPalette.isDark ? Color(hex: 0x6BA3F4) : Color(hex: 0x3D5B7A) }
+    private var anaeroColor: Color { AiRedesignPalette.isDark ? Color(hex: 0xD99254) : Color(hex: 0xC68A57) }
+
     var body: some View {
         let totals = dailyTriples.map { $0.low + $0.high + $0.anaero }
         let maxVal = max(totals.max() ?? 0, 1)
@@ -734,59 +702,58 @@ struct CardioFocusStackedBarChart: View {
         VStack(spacing: 8) {
             HStack(spacing: 6) {
                 Canvas { ctx, sz in
-                    for frac in [0.06, 0.38, 0.70, 0.98] {
+                    for frac in [0.10, 0.52, 0.94] {
                         let y = sz.height * frac
                         var g = Path()
                         g.move(to: CGPoint(x: 0, y: y))
                         g.addLine(to: CGPoint(x: sz.width, y: y))
-                        ctx.stroke(g, with: .color(BevelColors.chartGridLine), lineWidth: 1)
+                        ctx.stroke(g, with: .color(AiRedesignPalette.divider), style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
                     }
 
                     let count = max(dailyTriples.count, 1)
                     let slotW = sz.width / CGFloat(count)
-                    let barW = min(max(slotW * 0.56, 3.5), 10)
+                    let barW = min(max(slotW * 0.62, 4.5), 14)
 
                     for (i, t) in dailyTriples.enumerated() {
                         let tot = t.low + t.high + t.anaero
                         guard tot > 0 else { continue }
                         let cx = (CGFloat(i) + 0.5) * slotW
-                        let usableH = sz.height - 10
+                        let usableH = sz.height - 12
                         let lowH = CGFloat(t.low) / CGFloat(yMax) * usableH
                         let highH = CGFloat(t.high) / CGFloat(yMax) * usableH
                         let anH = CGFloat(t.anaero) / CGFloat(yMax) * usableH
+                        let isPeak = tot == maxVal
 
                         var cursorY = sz.height - 4
                         if lowH > 0.5 {
                             let r = CGRect(x: cx - barW / 2, y: cursorY - lowH, width: barW, height: lowH)
-                            ctx.fill(Path(roundedRect: r, cornerRadius: barW / 2), with: .color(Color(hex: 0x62E2E8)))
+                            ctx.fill(Path(roundedRect: r, cornerRadius: barW * 0.42), with: .color(isPeak ? lowAeroPeakColor : lowAeroColor.opacity(0.68)))
                             cursorY -= lowH
                         }
                         if highH > 0.5 {
                             let r = CGRect(x: cx - barW / 2, y: cursorY - highH, width: barW, height: highH)
-                            ctx.fill(Path(roundedRect: r, cornerRadius: barW / 2), with: .color(Color(hex: 0x5682FF)))
+                            ctx.fill(Path(roundedRect: r, cornerRadius: barW * 0.42), with: .color(highAeroColor))
                             cursorY -= highH
                         }
                         if anH > 0.5 {
                             let r = CGRect(x: cx - barW / 2, y: cursorY - anH, width: barW, height: anH)
-                            ctx.fill(Path(roundedRect: r, cornerRadius: barW / 2), with: .color(Color(hex: 0xA855F7)))
+                            ctx.fill(Path(roundedRect: r, cornerRadius: barW * 0.42), with: .color(anaeroColor))
                         }
                     }
                 }
-                .frame(height: 174)
+                .frame(height: 148)
 
                 VStack(alignment: .trailing) {
                     Text("\(yMax)")
                     Spacer()
-                    Text("\(Int((Double(yMax) * 0.66).rounded()))")
-                    Spacer()
-                    Text("\(Int((Double(yMax) * 0.33).rounded()))")
+                    Text("\(Int((Double(yMax) * 0.50).rounded()))")
                     Spacer()
                     Text("0")
                 }
                 .font(ImprovingFont.caption(10.5))
                 .monospacedDigit()
-                .foregroundColor(BevelColors.textMuted)
-                .frame(height: 168)
+                .foregroundColor(AiRedesignPalette.textMuted)
+                .frame(height: 142)
             }
 
             if !dateLabels.isEmpty {
@@ -794,100 +761,113 @@ struct CardioFocusStackedBarChart: View {
                     Text(dateLabels.first ?? "")
                     Spacer()
                     if dateLabels.count > 4 {
-                        Text(dateLabels[dateLabels.count / 4])
-                        Spacer()
                         Text(dateLabels[dateLabels.count / 2])
-                        Spacer()
-                        Text(dateLabels[(dateLabels.count * 3) / 4])
                         Spacer()
                     }
                     Text(dateLabels.last ?? "")
-                        .foregroundColor(BevelColors.textPrimary)
+                        .foregroundColor(AiRedesignPalette.textPrimary)
                 }
                 .font(ImprovingFont.caption(10.5))
-                .foregroundColor(BevelColors.textMuted)
+                .foregroundColor(AiRedesignPalette.textMuted)
                 .padding(.trailing, 26)
             }
         }
     }
 }
 
-// MARK: - 6-Bar HR Zones Chart Z0..Z5 (Exact Match to Screenshot 22)
+// MARK: - 6-Bar HR Zones Chart Z0..Z5
 
 struct HrZonesSixBarChart: View {
     let minutes6: [Int] // [Z0, Z1, Z2, Z3, Z4, Z5]
     @Binding var selectedZone: Int
 
-    static let zoneColors: [Color] = [
-        Color(hex: 0x93C5FD), // Z0
-        Color(hex: 0x5882FA), // Z1
-        Color(hex: 0x34D399), // Z2
-        Color(hex: 0xF59E0B), // Z3
-        Color(hex: 0xF97316), // Z4
-        Color(hex: 0xEF4444), // Z5
-    ]
+    static var zoneColors: [Color] {
+        if AiRedesignPalette.isDark {
+            return [
+                Color(hex: 0x45607B), // Z0
+                Color(hex: 0x6BA3F4), // Z1
+                Color(hex: 0x5BC47D), // Z2
+                Color(hex: 0xD99254), // Z3
+                Color(hex: 0xD66D6B), // Z4
+                Color(hex: 0xB84A4A), // Z5
+            ]
+        } else {
+            return [
+                Color(hex: 0xB3C3D2), // Z0
+                Color(hex: 0x3D5B7A), // Z1
+                Color(hex: 0x7BA98C), // Z2
+                Color(hex: 0xC69A72), // Z3
+                Color(hex: 0xB87373), // Z4
+                Color(hex: 0x9E4B4B), // Z5
+            ]
+        }
+    }
 
     var body: some View {
         let safe = (0..<6).map { $0 < minutes6.count ? minutes6[$0] : 0 }
         let maxM = max(safe.max() ?? 0, 1)
         let yMax = max(Int(ceil(Double(maxM) * 1.12)), 12)
+        let palette = Self.zoneColors
 
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
             HStack(alignment: .bottom, spacing: 8) {
-                HStack(alignment: .bottom, spacing: 10) {
-                    ForEach(0..<6, id: \.self) { idx in
-                        let mins = safe[idx]
-                        let frac = CGFloat(mins) / CGFloat(yMax)
-                        let c = Self.zoneColors[idx]
-                        let isSel = selectedZone == idx
-
-                        Button {
-                            UISelectionFeedbackGenerator().selectionChanged()
-                            selectedZone = idx
-                        } label: {
-                            VStack(spacing: 8) {
-                                Spacer(minLength: 0)
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [c, c.opacity(mins > 0 ? 0.45 : 0.14)],
-                                            startPoint: .top,
-                                            endPoint: .bottom
-                                        )
-                                    )
-                                    .frame(height: mins > 0 ? max(frac * 158, 8) : 5)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .strokeBorder(isSel ? BevelColors.textPrimary.opacity(0.65) : .clear, lineWidth: 1.4)
-                                    )
-
-                                HStack(spacing: 4) {
-                                    Circle().fill(c).frame(width: 6.5, height: 6.5)
-                                    Text("Z\(idx)")
-                                        .font(ImprovingFont.caption(11.5))
-                                        .fontWeight(isSel ? .bold : .semibold)
-                                        .foregroundColor(isSel ? BevelColors.textPrimary : BevelColors.textSecondary)
-                                }
-                            }
-                            .frame(maxWidth: .infinity)
+                ZStack(alignment: .bottom) {
+                    Canvas { ctx, sz in
+                        for frac in [0.10, 0.50, 0.90] {
+                            let y = sz.height * frac
+                            var g = Path()
+                            g.move(to: CGPoint(x: 0, y: y))
+                            g.addLine(to: CGPoint(x: sz.width, y: y))
+                            ctx.stroke(g, with: .color(AiRedesignPalette.divider), style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
                         }
                     }
+                    .frame(height: 140)
+                    .padding(.bottom, 22)
+
+                    HStack(alignment: .bottom, spacing: 12) {
+                        ForEach(0..<6, id: \.self) { idx in
+                            let mins = safe[idx]
+                            let frac = CGFloat(mins) / CGFloat(yMax)
+                            let c = palette[idx]
+                            let isSel = selectedZone == idx
+
+                            Button {
+                                UISelectionFeedbackGenerator().selectionChanged()
+                                selectedZone = idx
+                            } label: {
+                                VStack(spacing: 8) {
+                                    Spacer(minLength: 0)
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(c.opacity(isSel ? 1.0 : (mins > 0 ? 0.72 : 0.25)))
+                                        .frame(height: mins > 0 ? max(frac * 134, 8) : 4)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .strokeBorder(isSel ? AiRedesignPalette.textPrimary.opacity(0.35) : .clear, lineWidth: 1.2)
+                                        )
+
+                                    Text("Z\(idx)")
+                                        .font(.system(size: 11.5, weight: isSel ? .bold : .medium, design: .rounded))
+                                        .foregroundColor(isSel ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted)
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .frame(height: 164)
                 }
-                .frame(height: 192)
 
                 VStack(alignment: .trailing) {
                     Text("\(yMax)m")
                     Spacer()
-                    Text("\(Int((Double(yMax) * 0.66).rounded()))m")
+                    Text("\(Int((Double(yMax) * 0.50).rounded()))m")
                     Spacer()
-                    Text("\(Int((Double(yMax) * 0.33).rounded()))m")
-                    Spacer()
-                    Text("0")
+                    Text("0m")
                 }
                 .font(ImprovingFont.caption(10.5))
                 .monospacedDigit()
-                .foregroundColor(BevelColors.textMuted)
-                .frame(height: 164)
+                .foregroundColor(AiRedesignPalette.textMuted)
+                .frame(height: 138)
                 .padding(.bottom, 22)
             }
         }
@@ -999,28 +979,65 @@ struct AnatomicalMuscleMapCanvas: View {
     let snapshots: [MuscleGroupSnapshot]
     let filterState: MuscleFreshnessState?
     var compact: Bool = false
+    var showPanelBoxes: Bool = false
+
+    private var silhouetteBase: Color {
+        AiRedesignPalette.isDark ? Color(hex: 0x353942) : Color(hex: 0xD3D9DE)
+    }
+
+    private var dimmedFill: Color {
+        AiRedesignPalette.isDark ? Color(hex: 0x242830) : Color(hex: 0xDCE1E6)
+    }
 
     private func fillColor(for muscle: MuscleGroupKind) -> Color {
         guard let snap = snapshots.first(where: { $0.muscle == muscle }) else {
-            return Color(hex: 0x424650)
+            return silhouetteBase
         }
         if let f = filterState, snap.state != f {
-            return Color(hex: 0x353841)
+            return dimmedFill
         }
         switch snap.state {
-        case .recovered: return Color(hex: 0x22C55E)
-        case .fatigued: return Color(hex: 0xE89B1C)
-        case .exhausted: return Color(hex: 0xEF4444)
-        case .calibrating: return Color(hex: 0x484C57)
+        case .recovered: return DetailSemanticColors.recoveryGreen
+        case .fatigued: return DetailSemanticColors.strainWarm
+        case .exhausted: return DetailSemanticColors.hrCoral
+        case .calibrating: return AiRedesignPalette.isDark ? Color(hex: 0x3F4450) : Color(hex: 0xC6CED4)
         }
     }
 
     var body: some View {
-        HStack(spacing: compact ? 8 : 16) {
-            frontSilhouette
-            backSilhouette
+        if showPanelBoxes {
+            HStack(spacing: 12) {
+                panelBox(title: "Frontal") { frontSilhouette }
+                panelBox(title: "Posterior") { backSilhouette }
+            }
+            .frame(height: 236)
+        } else {
+            HStack(spacing: compact ? 8 : 16) {
+                frontSilhouette
+                backSilhouette
+            }
+            .frame(height: compact ? 92 : 240)
         }
-        .frame(height: compact ? 92 : 272)
+    }
+
+    private func panelBox<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 6) {
+            Text(title)
+                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                .foregroundColor(AiRedesignPalette.textSecondary)
+            content()
+        }
+        .padding(.vertical, 12)
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(AiRedesignPalette.nestedTile)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7)
+        )
     }
 
     private var frontSilhouette: some View {
@@ -1028,7 +1045,7 @@ struct AnatomicalMuscleMapCanvas: View {
             let w = sz.width
             let h = sz.height
             let cx = w * 0.5
-            let base = Color(hex: 0x373A43)
+            let base = silhouetteBase
 
             // Head & Neck
             ctx.fill(Path(ellipseIn: CGRect(x: cx - w * 0.11, y: h * 0.02, width: w * 0.22, height: h * 0.12)), with: .color(base))
@@ -1086,7 +1103,7 @@ struct AnatomicalMuscleMapCanvas: View {
             let w = sz.width
             let h = sz.height
             let cx = w * 0.5
-            let base = Color(hex: 0x373A43)
+            let base = silhouetteBase
 
             // Head & Neck
             ctx.fill(Path(ellipseIn: CGRect(x: cx - w * 0.11, y: h * 0.02, width: w * 0.22, height: h * 0.12)), with: .color(base))
@@ -1137,12 +1154,12 @@ struct MuscleMiniThumbnailView: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(BevelColors.cardSubtle)
-                .frame(width: 44, height: 44)
+                .fill(AiRedesignPalette.nestedTile)
+                .frame(width: 42, height: 42)
             Canvas { ctx, sz in
                 let cx = sz.width / 2
                 let cy = sz.height / 2
-                let base = Color(hex: 0x4A4E59)
+                let base = AiRedesignPalette.isDark ? Color(hex: 0x3D424D) : Color(hex: 0xCFD6DC)
                 switch muscle {
                 case .abdominales, .oblicuos:
                     ctx.fill(Path(roundedRect: CGRect(x: cx - 10, y: cy - 13, width: 20, height: 26), cornerRadius: 6), with: .color(base))
@@ -1219,108 +1236,111 @@ struct FitnessResourceCarousel: View {
     @State private var activeGuide: FitnessResourceItem? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Recursos")
-                .font(ImprovingFont.sectionTitle(18))
-                .foregroundColor(BevelColors.textPrimary)
+        AiSurfaceCard(cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Recursos")
+                    .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
+                VStack(spacing: 8) {
                     ForEach(items) { item in
                         Button {
-                            UISelectionFeedbackGenerator().selectionChanged()
+                            AppHaptics.selection()
                             activeGuide = item
                         } label: {
-                            VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 12) {
                                 ZStack {
-                                    LinearGradient(
-                                        colors: [Color(hex: item.gradientHexA), Color(hex: item.gradientHexB)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                    RadialGradient(
-                                        colors: [Color.white.opacity(0.18), .clear],
-                                        center: .topTrailing,
-                                        startRadius: 8,
-                                        endRadius: 110
-                                    )
-                                    VStack(spacing: 5) {
-                                        Image(systemName: item.badgeIcon)
-                                            .font(.system(size: 20, weight: .semibold))
-                                            .foregroundColor(.white.opacity(0.85))
-                                        Text(item.heroTitle)
-                                            .font(ImprovingFont.displayLarge(20))
-                                            .foregroundColor(.white)
-                                            .multilineTextAlignment(.center)
-                                            .lineLimit(2)
-                                        if !item.heroSubtitle.isEmpty {
-                                            Text(item.heroSubtitle)
-                                                .font(ImprovingFont.caption(12))
-                                                .foregroundColor(.white.opacity(0.75))
-                                        }
-                                    }
-                                    .padding(12)
+                                    Circle()
+                                        .fill(AiRedesignPalette.bluePillBg)
+                                        .frame(width: 36, height: 36)
+                                    Image(systemName: item.badgeIcon)
+                                        .font(.system(size: 14.5, weight: .semibold))
+                                        .foregroundColor(AiRedesignPalette.primaryAccent)
                                 }
-                                .frame(width: 215, height: 122)
-                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.8)
-                                )
 
-                                Text(item.cardTitle)
-                                    .font(ImprovingFont.cardTitle(14.5))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .lineLimit(1)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.heroSubtitle.isEmpty ? item.cardTitle : "\(item.heroTitle) · \(item.heroSubtitle)")
+                                        .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                                        .foregroundColor(AiRedesignPalette.textPrimary)
+                                        .multilineTextAlignment(.leading)
+                                        .lineLimit(2)
+                                }
 
-                                Text(item.cardDescription)
-                                    .font(ImprovingFont.caption(12))
-                                    .foregroundColor(BevelColors.textSecondary)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
+                                Spacer(minLength: 6)
+
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(AiRedesignPalette.textMuted)
                             }
-                            .frame(width: 215, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 11)
+                            .background(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .fill(AiRedesignPalette.nestedTile)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7)
+                            )
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }
+            .padding(16)
         }
         .sheet(item: $activeGuide) { g in
             NavigationStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        ZStack {
-                            LinearGradient(
-                                colors: [Color(hex: g.gradientHexA), Color(hex: g.gradientHexB)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                            VStack(spacing: 6) {
-                                Image(systemName: g.badgeIcon).font(.system(size: 28)).foregroundColor(.white)
-                                Text(g.heroTitle).font(ImprovingFont.displayLarge(24)).foregroundColor(.white)
-                                Text(g.heroSubtitle).font(ImprovingFont.caption(13)).foregroundColor(.white.opacity(0.8))
+                        AiSurfaceCard(cornerRadius: 22) {
+                            VStack(spacing: 8) {
+                                ZStack {
+                                    Circle()
+                                        .fill(AiRedesignPalette.bluePillBg)
+                                        .frame(width: 52, height: 52)
+                                    Image(systemName: g.badgeIcon)
+                                        .font(.system(size: 22, weight: .semibold))
+                                        .foregroundColor(AiRedesignPalette.primaryAccent)
+                                }
+                                Text(g.heroTitle)
+                                    .font(.system(size: 22, weight: .bold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                if !g.heroSubtitle.isEmpty {
+                                    Text(g.heroSubtitle)
+                                        .font(ImprovingFont.caption(13))
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
+                                }
                             }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 22)
+                            .padding(.horizontal, 16)
                         }
-                        .frame(height: 150)
-                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
 
-                        Text(g.cardTitle)
-                            .font(ImprovingFont.sectionTitle(19))
-                            .foregroundColor(BevelColors.textPrimary)
+                        AiSurfaceCard(cornerRadius: 22) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text(g.cardTitle)
+                                    .font(.system(size: 17, weight: .bold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
 
-                        Text(g.fullGuideBody)
-                            .font(ImprovingFont.body(14.5))
-                            .foregroundColor(BevelColors.textSecondary)
-                            .lineSpacing(4)
+                                Text(g.fullGuideBody)
+                                    .font(ImprovingFont.body(14.5))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                    .lineSpacing(4)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                        }
                     }
-                    .padding(18)
+                    .padding(16)
                 }
-                .background(BevelColors.canvas)
+                .background(AiRedesignPalette.canvas.ignoresSafeArea())
                 .navigationTitle("Guía de rendimiento")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Cerrar") { activeGuide = nil }
+                            .foregroundColor(AiRedesignPalette.primaryAccent)
                     }
                 }
             }

@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - 3. Cardio & Strength Metric Detail Sheet (All 9 Fitness Subscreens Matching Screenshots 7-33!)
+// MARK: - Cardio & Strength Metric Detail Sheet (All 7 Fitness Subscreens — Nordic Light & OLED Dark)
 
 struct CardioMetricDetailScreen: View {
     var store: ImprovingStore
@@ -23,7 +23,7 @@ struct CardioMetricDetailScreen: View {
     @State private var muscleStateFilter: MuscleFreshnessState? = nil
     @State private var muscleDateOffset: Int = 0
     @State private var selectedMuscleDropdown: String = "Todos los músculos"
-    @State private var scrollCollapseSignal: Int = 0
+    @State private var insightExpanded: Bool = false
 
     private var spanDays: Int {
         FitnessRangeControlBar.spanDays(for: selectedRange, anchorDate: store.selectedDate)
@@ -87,7 +87,8 @@ struct CardioMetricDetailScreen: View {
         for entry in ordered {
             let key: String = {
                 if let d = store.isoFormatter.date(from: entry.iso) {
-                    return mFmt.string(from: d).lowercased()
+                    let raw = mFmt.string(from: d).lowercased()
+                    return raw.prefix(1).uppercased() + raw.dropFirst()
                 }
                 return entry.iso
             }()
@@ -98,6 +99,15 @@ struct CardioMetricDetailScreen: View {
             }
         }
         return groups
+    }
+
+    private func semanticMuscleColor(_ state: MuscleFreshnessState) -> Color {
+        switch state {
+        case .recovered: return DetailSemanticColors.recoveryGreen
+        case .fatigued: return DetailSemanticColors.strainWarm
+        case .exhausted: return DetailSemanticColors.hrCoral
+        case .calibrating: return AiRedesignPalette.textMuted
+        }
     }
 
     var body: some View {
@@ -126,9 +136,12 @@ struct CardioMetricDetailScreen: View {
             else if route == .strengthVolume { selectedStrengthKpi = 1 }
             else if route == .strengthSets { selectedStrengthKpi = 0 }
         }
+        .onChange(of: currentRoute) { _, _ in
+            insightExpanded = false
+        }
     }
 
-    // MARK: - 3A. Todas las actividades (Screenshots 7-11!)
+    // MARK: - 3A. Todas las actividades
 
     private var activitiesOverviewView: some View {
         let win = windowDates
@@ -159,7 +172,6 @@ struct CardioMetricDetailScreen: View {
         let curKcal = curWorkoutsDated.reduce(0) { $0 + $1.workout.kcal }
         let prevKcal = prevWorkoutsDated.reduce(0) { $0 + $1.workout.kcal }
 
-        // Pace & Speed from workouts with real distanceKm > 0
         let distWorkouts = curWorkoutsDated.filter { ($0.workout.distanceKm ?? 0) > 0.05 }
         let distKmSum = distWorkouts.compactMap(\.workout.distanceKm).reduce(0, +)
         let distMinSum = Double(distWorkouts.reduce(0) { $0 + $1.workout.durationMin })
@@ -175,7 +187,6 @@ struct CardioMetricDetailScreen: View {
         let cadVals = !wCadVals.isEmpty ? wCadVals : (includeDayAggregates ? win.isos.compactMap { store.activeHistory[$0]?.avgCadenceRpm } : [])
         let avgCadence: Double? = cadVals.isEmpty ? nil : (cadVals.reduce(0, +) / Double(cadVals.count))
 
-        // Daily series for ALL 9 KPI cards (0: Duración, 1: Distancia, 2: Elevación, 3: Calorías, 4: Ritmo, 5: Velocidad, 6: FC media, 7: Potencia, 8: Cadencia)
         func kpiDayValue(iso: String) -> Double {
             let ws = filterWorkouts(store.activeHistory[iso]?.workouts ?? [])
             switch selectedActivityKpi {
@@ -238,140 +249,130 @@ struct CardioMetricDetailScreen: View {
         let distDelta = curDist - prevDist
         let elevDelta = curElev - prevElev
         let kcalDelta = curKcal - prevKcal
-
         let groupedHistory = groupWorkoutsByMonth(curWorkoutsDated)
 
-        let aiInsight: MetricFloatingAiInsight = {
+        let insightTitle: String = curWorkoutsDated.isEmpty
+            ? "Sin actividades registradas"
+            : (durDelta >= 0 ? "Un período más activo" : "Menor volumen de actividad")
+        let insightShort: String = {
             if curWorkoutsDated.isEmpty {
-                return MetricFloatingAiInsight(
-                    shortPillText: "Sin actividades en este período",
-                    expandedHeadline: "Sin actividades registradas",
-                    shortExpandedMessage: "No constan entrenamientos en estos \(spanDays) días. Sincroniza tu Atajo de Apple Health para importar tus sesiones.",
-                    expandedMessage: "No constan entrenamientos en estos \(spanDays) días. Sincroniza tu Atajo de Apple Health para importar tus sesiones.",
-                    structureIndex: 0, variationSeed: 1
-                )
+                return "No constan sesiones en estos \(spanDays) días."
             }
-            let moreActive = durDelta >= 0
-            let head = moreActive ? "Un periodo más activo" : "Menor volumen de actividad"
+            let sign = durDelta >= 0 ? "+" : "−"
             let dAbs = abs(durDelta)
-            let msg = "En tus actividades, el cambio más destacado fue \(moreActive ? "sumar" : "reducir") \(dAbs / 60) h \(dAbs % 60) min frente al periodo anterior. El total acumulado llegó a \(curDur / 60) h \(curDur % 60) min y \(curKcal) kcal en estos \(spanDays) días."
-            return MetricFloatingAiInsight(
-                shortPillText: head,
-                expandedHeadline: head,
-                shortExpandedMessage: msg,
-                expandedMessage: msg,
-                structureIndex: 0, variationSeed: 2
-            )
+            let durStr = String(format: "%@%d:%02d h", sign, dAbs / 60, dAbs % 60)
+            if abs(distDelta) >= 0.1 {
+                let dSign = distDelta >= 0 ? "+" : "−"
+                let distStr = String(format: "%@%.2f km", locale: Locale(identifier: "es_ES"), dSign, abs(distDelta))
+                return "\(durStr) y \(distStr) frente al período anterior."
+            }
+            return "\(durStr) y \(curKcal) kcal acumuladas en este período."
+        }()
+        let insightLong: String = {
+            if curWorkoutsDated.isEmpty {
+                return "No constan entrenamientos en estos \(spanDays) días. Sincroniza Apple Health o registra tu próxima sesión para ver tu progreso."
+            }
+            let dAbs = abs(durDelta)
+            return "El cambio más destacado fue \(durDelta >= 0 ? "sumar" : "reducir") \(dAbs / 60) h \(dAbs % 60) min frente al período anterior. Acumulaste \(curDur / 60) h \(curDur % 60) min y \(curKcal) kcal en \(curWorkoutsDated.count) sesiones."
         }()
 
-        return ZStack(alignment: .bottom) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
+        return ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 14) {
+                // Top Bar
+                HStack(spacing: 10) {
+                    AiCircleIconButton(systemName: "xmark", size: 38, iconSize: 14, action: onBack)
+
+                    Spacer(minLength: 4)
+
+                    Menu {
+                        ForEach(availableActivityNames, id: \.self) { name in
+                            Button(name == "Todas" ? "Todas las actividades" : name) {
+                                AppHaptics.selection()
+                                selectedActivityFilter = name
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(selectedActivityFilter == "Todas" ? "Todas las actividades" : selectedActivityFilter)
+                                .font(.system(size: 17.5, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Menu {
+                        Button("Ordenar más recientes") { sortNewestFirst = true }
+                        Button("Ordenar más antiguos") { sortNewestFirst = false }
+                        Button(isBarMode ? "Ver línea acumulada" : "Ver barras diarias") { isBarMode.toggle() }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .frame(width: 38, height: 38)
+                            .background(Circle().fill(AiRedesignPalette.card).shadow(color: AiRedesignPalette.cardShadow, radius: 6, y: 2))
+                            .overlay(Circle().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.85))
+                    }
+                }
+                .padding(.top, 8)
+
+                if store.shouldShowEmbeddedAiMessages {
+                    metricInsightBanner(
+                        icon: "sparkles",
+                        iconTint: AiRedesignPalette.primaryAccent,
+                        iconBg: AiRedesignPalette.bluePillBg,
+                        title: insightTitle,
+                        shortText: insightShort,
+                        longText: insightLong
+                    )
+                }
+
+                // Main Unified Analytics Card
+                AiSurfaceCard(cornerRadius: 22) {
                     VStack(alignment: .leading, spacing: 14) {
-                        HStack {
-                            Button(action: onBack) {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .frame(width: 40, height: 40)
-                                    .background(Circle().fill(BevelColors.glassChromeFill))
-                                    .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
-                            }
-                            Spacer()
-                            Menu {
-                                Button("Ordenar más recientes") { sortNewestFirst = true }
-                                Button("Ordenar más antiguos") { sortNewestFirst = false }
-                                Button(isBarMode ? "Ver línea acumulada" : "Ver barras diarias") { isBarMode.toggle() }
-                            } label: {
-                                Image(systemName: "ellipsis")
-                                    .font(.system(size: 15, weight: .bold))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .frame(width: 40, height: 40)
-                                    .background(Circle().fill(BevelColors.glassChromeFill))
-                                    .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 10)
-
-                        HStack(alignment: .bottom) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Menu {
-                                    ForEach(availableActivityNames, id: \.self) { name in
-                                        Button(name == "Todas" ? "Todas las actividades" : name) {
-                                            selectedActivityFilter = name
-                                        }
-                                    }
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Text(selectedActivityFilter == "Todas" ? "Todas las actividades" : selectedActivityFilter)
-                                            .font(ImprovingFont.displayLarge(23))
-                                            .foregroundColor(BevelColors.textPrimary)
-                                            .lineLimit(1)
-                                        Image(systemName: "chevron.down")
-                                            .font(.system(size: 14, weight: .semibold))
-                                            .foregroundColor(BevelColors.textSecondary)
-                                    }
-                                }
-
+                        HStack(alignment: .top, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
                                 Text(win.rangeTitle)
-                                    .font(ImprovingFont.caption(13.5))
-                                    .foregroundColor(BevelColors.textSecondary)
-                                Text("Período actual vs. anterior")
+                                    .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                Text("Período actual frente al anterior")
                                     .font(ImprovingFont.caption(12))
-                                    .foregroundColor(BevelColors.textMuted)
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
                             }
-                            Spacer()
-
-                            // Bar vs Cumulative Line Toggle (Exact Match to Screenshot 7!)
-                            HStack(spacing: 2) {
-                                Button { isBarMode = true } label: {
-                                    Image(systemName: "chart.bar.fill")
-                                        .font(.system(size: 13))
-                                        .foregroundColor(isBarMode ? BevelColors.textPrimary : BevelColors.textMuted)
-                                        .frame(width: 40, height: 32)
-                                        .background(Capsule().fill(isBarMode ? BevelColors.cardSubtle : .clear))
-                                }
-                                Button { isBarMode = false } label: {
-                                    Image(systemName: "chart.xyaxis.line")
-                                        .font(.system(size: 13))
-                                        .foregroundColor(!isBarMode ? BevelColors.textPrimary : BevelColors.textMuted)
-                                        .frame(width: 40, height: 32)
-                                        .background(Capsule().fill(!isBarMode ? BevelColors.cardSubtle : .clear))
-                                }
-                            }
-                            .padding(3)
-                            .background(Capsule().fill(BevelColors.card))
-                            .overlay(Capsule().strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+                            Spacer(minLength: 8)
+                            barLineToggleControl
                         }
-                        .padding(.horizontal, 16)
 
-                        // Horizontally Scrollable Selectable 9 KPI Cards (Exact Match to Screenshots 7, 8, 9!)
+                        // Horizontally Scrollable 9 KPI Cards
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 10) {
                                 activityKpiCard(
-                                    idx: 0, title: "Duración de la act.",
-                                    value: curDur > 0 ? formatHMS(curDur) : "No hay datos",
+                                    idx: 0, title: "Duración total",
+                                    value: curDur > 0 ? formatHMS(curDur) : "Sin datos",
                                     deltaText: curDur > 0 ? formatHMS(abs(durDelta)) : nil,
                                     isUp: durDelta >= 0
                                 )
                                 activityKpiCard(
                                     idx: 1, title: "Distancia",
-                                    value: curDist > 0 ? String(format: "%.2f km", locale: Locale(identifier: "es_ES"), curDist) : "No hay datos",
+                                    value: curDist > 0 ? String(format: "%.2f km", locale: Locale(identifier: "es_ES"), curDist) : "Sin datos",
                                     deltaText: curDist > 0 ? String(format: "%.2f km", locale: Locale(identifier: "es_ES"), abs(distDelta)) : nil,
                                     isUp: distDelta >= 0
                                 )
                                 activityKpiCard(
-                                    idx: 2, title: "Desnivel",
-                                    value: curElev > 0 ? "\(Int(curElev.rounded())) m" : "No hay datos",
-                                    deltaText: curElev > 0 ? "\(Int(abs(elevDelta).rounded())) m" : nil,
-                                    isUp: elevDelta >= 0
-                                )
-                                activityKpiCard(
-                                    idx: 3, title: "Energía en actividad",
-                                    value: curKcal > 0 ? "\(curKcal) kcal" : "No hay datos",
+                                    idx: 3, title: "Energía",
+                                    value: curKcal > 0 ? "\(curKcal) kcal" : "Sin datos",
                                     deltaText: curKcal > 0 ? "\(abs(kcalDelta)) kcal" : nil,
                                     isUp: kcalDelta >= 0
+                                )
+                                activityKpiCard(
+                                    idx: 2, title: "Desnivel",
+                                    value: curElev > 0 ? "\(Int(curElev.rounded())) m" : "Sin datos",
+                                    deltaText: curElev > 0 ? "\(Int(abs(elevDelta).rounded())) m" : nil,
+                                    isUp: elevDelta >= 0
                                 )
                                 activityKpiCard(
                                     idx: 4, title: "Ritmo",
@@ -379,31 +380,30 @@ struct CardioMetricDetailScreen: View {
                                         let m = Int(p)
                                         let s = Int(((p - Double(m)) * 60.0).rounded())
                                         return String(format: "%d:%02d /km", m, min(s, 59))
-                                    } ?? "No hay datos",
+                                    } ?? "Sin datos",
                                     deltaText: nil, isUp: true
                                 )
                                 activityKpiCard(
                                     idx: 5, title: "Velocidad",
-                                    value: speedKmh.map { String(format: "%.1f km/h", locale: Locale(identifier: "es_ES"), $0) } ?? "No hay datos",
+                                    value: speedKmh.map { String(format: "%.1f km/h", locale: Locale(identifier: "es_ES"), $0) } ?? "Sin datos",
                                     deltaText: nil, isUp: true
                                 )
                                 activityKpiCard(
-                                    idx: 6, title: "Frecuencia cardíaca",
-                                    value: avgWorkoutHr.map { "\($0) ppm" } ?? "No hay datos",
+                                    idx: 6, title: "FC media",
+                                    value: avgWorkoutHr.map { "\($0) ppm" } ?? "Sin datos",
                                     deltaText: nil, isUp: true
                                 )
                                 activityKpiCard(
                                     idx: 7, title: "Potencia",
-                                    value: avgPower.map { "\(Int($0.rounded())) W" } ?? "No hay datos",
+                                    value: avgPower.map { "\(Int($0.rounded())) W" } ?? "Sin datos",
                                     deltaText: nil, isUp: true
                                 )
                                 activityKpiCard(
                                     idx: 8, title: "Cadencia",
-                                    value: avgCadence.map { "\(Int($0.rounded())) rpm" } ?? "No hay datos",
+                                    value: avgCadence.map { "\(Int($0.rounded())) rpm" } ?? "Sin datos",
                                     deltaText: nil, isUp: true
                                 )
                             }
-                            .padding(.horizontal, 16)
                         }
 
                         ActivityComparisonBarOrLineChart(
@@ -411,12 +411,12 @@ struct CardioMetricDetailScreen: View {
                             dailyPrevious: dailyPrev,
                             dateLabels: win.shortLabels,
                             isBarMode: isBarMode,
-                            accentStart: Color(hex: 0x3AC4E8),
-                            accentEnd: BevelColors.cyanBright,
+                            accentStart: DetailSemanticColors.sleepBlue,
+                            accentEnd: AiRedesignPalette.primaryAccent,
                             valueFormatter: chartFormatter,
+                            height: 158,
                             isCumulativeInLineMode: selectedActivityKpi < 4
                         )
-                        .padding(.horizontal, 14)
 
                         FitnessRangeControlBar(
                             selectedRange: $selectedRange,
@@ -426,129 +426,107 @@ struct CardioMetricDetailScreen: View {
                             onStepForward: { windowPageOffset = max(0, windowPageOffset - 1) },
                             onRangeChanged: { windowPageOffset = 0 }
                         )
-                        .padding(.horizontal, 16)
-
-                        Text(isBarMode
-                             ? "Total diario en el período seleccionado."
-                             : (selectedActivityKpi < 4 ? "Total acumulado en el período seleccionado, por días." : "Comparativa diaria en el período seleccionado."))
-                            .font(ImprovingFont.caption(12))
-                            .foregroundColor(BevelColors.textMuted)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.bottom, 14)
                     }
-                    .background(BevelColors.sheetHeaderBg)
-
-                    // Monthly Grouped Sortable Activity History (Screenshots 10-11!)
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack {
-                            Text("Historial de actividad")
-                                .font(ImprovingFont.sectionTitle(18))
-                                .foregroundColor(BevelColors.textPrimary)
-                            Spacer()
-                            Button {
-                                UISelectionFeedbackGenerator().selectionChanged()
-                                sortNewestFirst.toggle()
-                            } label: {
-                                Image(systemName: "arrow.up.arrow.down")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .frame(width: 34, height: 34)
-                                    .background(Circle().fill(BevelColors.card))
-                                    .overlay(Circle().strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
-                            }
-                        }
-
-                        if groupedHistory.isEmpty {
-                            BevelCard(cornerRadius: 18) {
-                                Text("No hay entrenamientos registrados en este período. Sincroniza Apple Health con el Atajo o registra tu próxima sesión.")
-                                    .font(ImprovingFont.body(13.5))
-                                    .foregroundColor(BevelColors.textSecondary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(16)
-                            }
-                        } else {
-                            ForEach(groupedHistory, id: \.monthTitle) { group in
-                                Text(group.monthTitle)
-                                    .font(ImprovingFont.cardTitle(14.5))
-                                    .foregroundColor(BevelColors.textSecondary)
-                                    .padding(.top, 4)
-
-                                ForEach(group.items) { w in
-                                    Button {
-                                        onOpenWorkout?(w)
-                                    } label: {
-                                        FitnessActivityHistoryRow(workout: w)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 20)
+                    .padding(16)
                 }
-                .padding(.bottom, 165)
-            }
-            .background(BevelColors.canvas)
-            .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            if store.shouldShowEmbeddedAiMessages {
-                FloatingMetricAiCoachOverlay(
-                    metricKey: "act_\(selectedActivityFilter)_\(selectedRange)_\(selectedActivityKpi)",
-                    metricTitle: "Actividades",
-                    insight: aiInsight,
-                    scrollCollapseSignal: scrollCollapseSignal,
-                    leadingEmoji: "🚴"
-                )
+                // Monthly Grouped Activity History
+                HStack {
+                    Text("Historial de actividad")
+                        .font(.system(size: 17.5, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                    Spacer()
+                    AiCircleIconButton(systemName: "arrow.up.arrow.down", size: 34, iconSize: 12.5) {
+                        AppHaptics.selection()
+                        sortNewestFirst.toggle()
+                    }
+                }
+                .padding(.top, 4)
+
+                if groupedHistory.isEmpty {
+                    AiSurfaceCard(cornerRadius: 20) {
+                        Text("No hay entrenamientos registrados en este período. Sincroniza Apple Health o registra tu próxima sesión.")
+                            .font(ImprovingFont.body(13.5))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                    }
+                } else {
+                    ForEach(groupedHistory, id: \.monthTitle) { group in
+                        Text(group.monthTitle)
+                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .padding(.top, 2)
+
+                        VStack(spacing: 10) {
+                            ForEach(group.items) { w in
+                                Button {
+                                    AppHaptics.selection()
+                                    onOpenWorkout?(w)
+                                } label: {
+                                    FitnessActivityHistoryRow(workout: w)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
             }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 40)
         }
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
     }
 
     private func activityKpiCard(idx: Int, title: String, value: String, deltaText: String?, isUp: Bool) -> some View {
         let active = selectedActivityKpi == idx
-        let isNoData = value == "No hay datos"
+        let isNoData = value == "Sin datos"
         return Button {
-            UISelectionFeedbackGenerator().selectionChanged()
+            AppHaptics.selection()
             selectedActivityKpi = idx
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 5) {
                 Text(title)
                     .font(ImprovingFont.caption(12))
-                    .foregroundColor(BevelColors.textSecondary)
+                    .foregroundColor(AiRedesignPalette.textSecondary)
                     .lineLimit(1)
                 Text(value)
-                    .font(ImprovingFont.metricTile(isNoData ? 17 : 20))
+                    .font(.system(size: isNoData ? 16 : 20, weight: .bold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundColor(isNoData ? BevelColors.textMuted : BevelColors.textPrimary)
+                    .foregroundColor(isNoData ? AiRedesignPalette.textMuted : AiRedesignPalette.textPrimary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 if let d = deltaText {
                     HStack(spacing: 4) {
-                        Image(systemName: isUp ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundColor(BevelColors.skyBlue)
+                        Image(systemName: isUp ? "arrow.up" : "arrow.down")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundColor(AiRedesignPalette.primaryAccent)
                         Text(d)
-                            .font(ImprovingFont.caption(12))
-                            .fontWeight(.semibold)
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
                             .monospacedDigit()
-                            .foregroundColor(BevelColors.skyBlue)
+                            .foregroundColor(AiRedesignPalette.primaryAccent)
                     }
                 } else {
                     Text("—")
                         .font(ImprovingFont.caption(12))
-                        .foregroundColor(BevelColors.textMuted)
+                        .foregroundColor(AiRedesignPalette.textMuted)
                 }
             }
             .frame(width: 146, alignment: .leading)
-            .padding(14)
-            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(BevelColors.card))
+            .padding(13)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(active ? AiRedesignPalette.card : AiRedesignPalette.nestedTile)
+            )
             .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(active ? BevelColors.textPrimary.opacity(0.42) : BevelColors.cardBorder, lineWidth: active ? 1.3 : 0.8)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(active ? AiRedesignPalette.primaryAccent.opacity(0.55) : AiRedesignPalette.nestedBorder, lineWidth: active ? 1.2 : 0.7)
             )
         }
+        .buttonStyle(.plain)
     }
 
-    // MARK: - 3B. VO₂ máx. Detail Sheet (Exact Match to Screenshots 13-15!)
+    // MARK: - 3B. VO2 máximo Detail Sheet
 
     private var vo2MaxDetailView: some View {
         let win = windowDates
@@ -560,55 +538,73 @@ struct CardioMetricDetailScreen: View {
             anchorDate: store.selectedDate
         ) { $0.vo2MaxMlKgMin }
 
-        let d90 = trendRows.last?.delta
-        let aiInsight: MetricFloatingAiInsight = {
-            guard let r = rec, let e = eval else {
-                return MetricFloatingAiInsight(
-                    shortPillText: "Sin lecturas de VO₂ máx.",
-                    expandedHeadline: "VO₂ máx. pendiente",
-                    shortExpandedMessage: "Realiza caminatas o carreras al aire libre con Apple Watch y sincroniza con el Atajo para registrar tu VO₂ máx.",
-                    expandedMessage: "Realiza caminatas o carreras al aire libre con Apple Watch y sincroniza con el Atajo para registrar tu VO₂ máx.",
-                    structureIndex: 0, variationSeed: 1
-                )
+        let d30 = trendRows.first(where: { $0.label.contains("30") })?.delta ?? trendRows.last?.delta
+        let insightTitle: String = {
+            guard let e = eval else { return "VO2 máximo pendiente" }
+            if (d30 ?? 0) > 0.3 { return "VO2 máximo: mejora gradual" }
+            return "VO2 máximo: banda \(e.categoryTitle)"
+        }()
+        let insightShort: String = {
+            guard rec != nil else { return "Realiza caminatas o carreras al aire libre para estimarlo." }
+            if let d = d30 {
+                return String(format: "%+.1f puntos en los últimos 30 días.", locale: Locale(identifier: "es_ES"), d)
             }
-            let head = (d90 ?? 0) > 0.3 ? "VO₂ máx: mejora gradual" : "VO₂ máx: banda \(e.categoryTitle)"
-            let deltaSentence = d90.map { String(format: "Varió %+.1f mL/kg·min en los últimos 90 días.", locale: Locale(identifier: "es_ES"), $0) } ?? ""
-            let msg = "Tu VO₂ máx. está en \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), r.value)) dentro de la banda \(e.categoryTitle) (\(e.cohortSubtitle)). \(deltaSentence)"
-            return MetricFloatingAiInsight(shortPillText: head, expandedHeadline: head, shortExpandedMessage: msg, expandedMessage: msg, structureIndex: 0, variationSeed: 3)
+            return eval?.cohortSubtitle ?? "Capacidad aeróbica registrada."
+        }()
+        let insightLong: String = {
+            guard let r = rec, let e = eval else {
+                return "Realiza caminatas o carreras al aire libre con Apple Watch o banda compatible para registrar tu VO2 máximo."
+            }
+            let dTxt = d30.map { String(format: " Varió %+.1f mL/kg·min en 30 días.", locale: Locale(identifier: "es_ES"), $0) } ?? ""
+            return "Tu VO2 máximo está en \(String(format: "%.1f", locale: Locale(identifier: "es_ES"), r.value)) dentro de la banda \(e.categoryTitle) (\(e.cohortSubtitle)).\(dTxt)"
         }()
 
-        return ZStack(alignment: .bottom) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
+        return ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 14) {
+                standardTopBar(title: "VO2 máximo")
+
+                if store.shouldShowEmbeddedAiMessages {
+                    metricInsightBanner(
+                        icon: "chart.line.uptrend.xyaxis",
+                        iconTint: DetailSemanticColors.recoveryGreen,
+                        iconBg: AiRedesignPalette.emeraldPillBg,
+                        title: insightTitle,
+                        shortText: insightShort,
+                        longText: insightLong
+                    )
+                }
+
+                // Chart + Range Selector Card
+                AiSurfaceCard(cornerRadius: 22) {
                     VStack(alignment: .leading, spacing: 14) {
-                        DetailSheetHeader(title: "VO₂ máx.", onBack: onBack)
-                        HStack(alignment: .bottom) {
+                        HStack(alignment: .top) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(rec.map { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0.value) } ?? "Sin datos")
-                                    .font(ImprovingFont.displayLarge(rec != nil ? 36 : 26))
+                                    .font(.system(size: rec != nil ? 34 : 24, weight: .bold, design: .rounded))
                                     .monospacedDigit()
-                                    .foregroundColor(rec != nil ? BevelColors.textPrimary : BevelColors.textMuted)
+                                    .foregroundColor(rec != nil ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted)
                                 Text(rec.map { formatShortDate($0.dateIso) } ?? formatShortDate(store.selectedDateIso))
-                                    .font(ImprovingFont.caption(13.5))
-                                    .foregroundColor(BevelColors.textSecondary)
+                                    .font(ImprovingFont.caption(12.5))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
                             }
                             Spacer()
                             if let e = eval {
                                 Text(e.categoryTitle)
-                                    .font(ImprovingFont.sectionTitle(18))
+                                    .font(.system(size: 13, weight: .bold, design: .rounded))
                                     .foregroundColor(e.activeColor)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 5)
+                                    .background(Capsule().fill(e.activeColor.opacity(AiRedesignPalette.isDark ? 0.18 : 0.14)))
                             }
                         }
-                        .padding(.horizontal, 16)
 
                         Vo2AmberAreaChart(
                             optionalPoints: values,
                             dates: win.shortLabels,
-                            lineStartColor: BevelColors.amberStart,
-                            lineEndColor: BevelColors.orangeEnd,
+                            lineStartColor: DetailSemanticColors.strainWarm,
+                            lineEndColor: DetailSemanticColors.strainWarm,
                             valueFormatter: { String(format: "%.1f", locale: Locale(identifier: "es_ES"), $0) }
                         )
-                        .padding(.horizontal, 14)
 
                         FitnessRangeControlBar(
                             selectedRange: $selectedRange,
@@ -618,154 +614,124 @@ struct CardioMetricDetailScreen: View {
                             onStepForward: { windowPageOffset = max(0, windowPageOffset - 1) },
                             onRangeChanged: { windowPageOffset = 0 }
                         )
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 16)
                     }
-                    .background(BevelColors.sheetHeaderBg)
-
-                    VStack(alignment: .leading, spacing: 18) {
-                        if let e = eval, let r = rec {
-                            FiveSegmentRangeBar(
-                                labels: e.labels,
-                                activeSegmentIndex: e.activeSegmentIndex,
-                                activeColor: e.activeColor,
-                                pointerFraction: e.pointerFraction,
-                                rangeTitle: e.categoryTitle,
-                                subtitle: e.cohortSubtitle,
-                                footerDate: "Último dato el \(formatShortDate(r.dateIso))"
-                            )
-                        }
-
-                        // Análisis de tendencias (3d / 7d / 14d / 30d / 90d — Exact Match to Screenshot 14!)
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Análisis de tendencias")
-                                .font(ImprovingFont.sectionTitle(18))
-                                .foregroundColor(BevelColors.textPrimary)
-                            if let r = rec {
-                                Text("Último dato el \(formatShortDate(r.dateIso))")
-                                    .font(ImprovingFont.caption(12.5))
-                                    .foregroundColor(BevelColors.textSecondary)
-                            }
-                        }
-
-                        BevelCard(cornerRadius: 20) {
-                            VStack(spacing: 0) {
-                                HStack {
-                                    Text("Período").frame(width: 90, alignment: .leading)
-                                    Text("Variación").frame(maxWidth: .infinity, alignment: .leading)
-                                    Text("Tendencia").frame(width: 78, alignment: .trailing)
-                                }
-                                .font(ImprovingFont.caption(12))
-                                .foregroundColor(BevelColors.textMuted)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 12)
-
-                                ForEach(Array(trendRows.enumerated()), id: \.element.id) { idx, row in
-                                    if idx > 0 { Divider().background(BevelColors.divider).padding(.horizontal, 14) }
-                                    let isStrong = abs(row.delta ?? 0) >= 1.5
-                                    let arrowIcon: String = {
-                                        guard let d = row.delta else { return "minus.circle.fill" }
-                                        if d >= 1.0 { return "arrow.up.circle.fill" }
-                                        if d <= -1.0 { return "arrow.down.circle.fill" }
-                                        return "arrow.right.circle.fill"
-                                    }()
-                                    let badgeColor: Color = {
-                                        guard let d = row.delta else { return BevelColors.textMuted }
-                                        if d >= 1.0 { return BevelColors.skyBlue }
-                                        if d <= -1.0 { return BevelColors.coralHigh }
-                                        return BevelColors.textMuted
-                                    }()
-                                    HStack {
-                                        Text(row.label)
-                                            .font(ImprovingFont.body(14.5))
-                                            .foregroundColor(BevelColors.textSecondary)
-                                            .frame(width: 90, alignment: .leading)
-
-                                        HStack(spacing: 6) {
-                                            Image(systemName: arrowIcon)
-                                                .font(.system(size: 14))
-                                                .foregroundColor(badgeColor)
-                                            Text(row.delta.map { String(format: "%+.1f", locale: Locale(identifier: "es_ES"), $0) } ?? "—")
-                                                .font(ImprovingFont.cardTitle(14.5))
-                                                .monospacedDigit()
-                                                .foregroundColor(BevelColors.textPrimary)
-                                        }
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                                        if row.sparklinePoints.count >= 2 {
-                                            TrendSparklineWithBand(
-                                                points: row.sparklinePoints,
-                                                lineColor: isStrong ? BevelColors.skyBlue : Color(hex: 0x8E939E),
-                                                fillUnder: true,
-                                                showBand: false,
-                                                showGlowDot: false
-                                            )
-                                            .frame(width: 78, height: 24)
-                                        } else {
-                                            Text("—").font(ImprovingFont.caption(12)).foregroundColor(BevelColors.textMuted).frame(width: 78, alignment: .trailing)
-                                        }
-                                    }
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 13)
-                                }
-                            }
-                        }
-
-                        Text("Basado en las medias móviles de 7 días durante el período seleccionado.")
-                            .font(ImprovingFont.caption(12))
-                            .foregroundColor(BevelColors.textMuted)
-
-                        // Educational card (Screenshot 15!)
-                        Text("¿Qué es el VO₂ máx.?")
-                            .font(ImprovingFont.sectionTitle(18))
-                            .foregroundColor(BevelColors.textPrimary)
-
-                        BevelCard(cornerRadius: 20) {
-                            VStack(alignment: .leading, spacing: 12) {
-                                Text("El VO₂ máx. mide el volumen máximo de oxígeno que tu cuerpo puede usar durante un ejercicio intenso. Es un indicador clave de la forma física cardiovascular y la resistencia.")
-                                Text("Mejorar tu VO₂ máx. puede potenciar tu rendimiento deportivo, aumentar tus niveles de energía y favorecer la salud cardíaca. Unos niveles más altos de VO₂ máx. están relacionados con una mejor forma física general y una mayor longevidad.")
-                            }
-                            .font(ImprovingFont.body(14))
-                            .foregroundColor(BevelColors.textSecondary)
-                            .lineSpacing(3.5)
-                            .padding(16)
-                        }
-
-                        FitnessResourceCarousel(items: [
-                            FitnessResourceItem(
-                                id: "res_vo2",
-                                badgeIcon: "lungs.fill",
-                                heroTitle: "VO₂ máx.",
-                                heroSubtitle: "Fundamentos",
-                                cardTitle: "Fundamentos: VO₂ máx.",
-                                cardDescription: "Entiende cómo refleja tu VO₂ máx. tu forma física y longevidad.",
-                                gradientHexA: 0x3D495C,
-                                gradientHexB: 0x57483D,
-                                fullGuideBody: "Combinar un 80% de sesiones aeróbicas suaves en Zona 2 con un 20% de intervalos de alta intensidad en Zonas 4–5 es la estrategia con mayor respaldo científico para elevar tu VO₂ máx. de forma constante."
-                            )
-                        ])
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 18)
+                    .padding(16)
                 }
-                .padding(.bottom, 165)
-            }
-            .background(BevelColors.canvas)
-            .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            if store.shouldShowEmbeddedAiMessages {
-                FloatingMetricAiCoachOverlay(
-                    metricKey: "vo2_\(selectedRange)_\(windowPageOffset)",
-                    metricTitle: "VO₂ máx.",
-                    insight: aiInsight,
-                    scrollCollapseSignal: scrollCollapseSignal,
-                    leadingEmoji: "📈"
-                )
+                if let e = eval, let r = rec {
+                    FiveSegmentRangeBar(
+                        labels: e.labels,
+                        activeSegmentIndex: e.activeSegmentIndex,
+                        activeColor: e.activeColor,
+                        pointerFraction: e.pointerFraction,
+                        rangeTitle: e.categoryTitle,
+                        subtitle: e.cohortSubtitle,
+                        footerDate: "Último dato: \(formatShortDate(r.dateIso))"
+                    )
+                }
+
+                // Análisis de tendencias
+                AiSurfaceCard(cornerRadius: 22) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("Análisis de tendencias")
+                                .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                            Spacer()
+                            if let r = rec {
+                                Text(formatShortDate(r.dateIso))
+                                    .font(ImprovingFont.caption(11.5))
+                                    .foregroundColor(AiRedesignPalette.textMuted)
+                            }
+                        }
+
+                        VStack(spacing: 8) {
+                            ForEach(trendRows) { row in
+                                let trendLabelAndColor: (String, Color) = {
+                                    guard let d = row.delta else { return ("Sin datos", AiRedesignPalette.textMuted) }
+                                    if d >= 1.5 { return ("Alza sostenida", AiRedesignPalette.primaryAccent) }
+                                    if d >= 0.3 { return ("Alza leve", DetailSemanticColors.recoveryGreen) }
+                                    if d <= -1.5 { return ("Baja sostenida", DetailSemanticColors.hrCoral) }
+                                    if d <= -0.3 { return ("Baja leve", DetailSemanticColors.strainWarm) }
+                                    return ("Estable", AiRedesignPalette.textSecondary)
+                                }()
+
+                                HStack(spacing: 8) {
+                                    Text(row.label)
+                                        .font(ImprovingFont.caption(13.5))
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
+                                        .frame(width: 72, alignment: .leading)
+
+                                    Spacer(minLength: 4)
+
+                                    Text(row.delta.map { String(format: "%+.1f", locale: Locale(identifier: "es_ES"), $0) } ?? "—")
+                                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundColor(trendLabelAndColor.1 == AiRedesignPalette.textSecondary ? AiRedesignPalette.textPrimary : trendLabelAndColor.1)
+
+                                    Spacer(minLength: 4)
+
+                                    Text(trendLabelAndColor.0)
+                                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                        .foregroundColor(trendLabelAndColor.1)
+                                        .frame(minWidth: 96, alignment: .trailing)
+                                }
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 11)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(AiRedesignPalette.nestedTile)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7)
+                                )
+                            }
+                        }
+
+                        Text("Basado en medias móviles de 7 días durante cada ventana.")
+                            .font(ImprovingFont.caption(11.5))
+                            .foregroundColor(AiRedesignPalette.textMuted)
+                    }
+                    .padding(16)
+                }
+
+                // Educational Card
+                AiSurfaceCard(cornerRadius: 22) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("¿Qué es el VO2 máximo?")
+                            .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                        Text("Mide el volumen máximo de oxígeno que tu cuerpo utiliza durante un esfuerzo intenso. Es un indicador clave de capacidad cardiovascular, resistencia aeróbica y longevidad.")
+                            .font(ImprovingFont.body(13.5))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .lineSpacing(3)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+                }
+
+                FitnessResourceCarousel(items: [
+                    FitnessResourceItem(
+                        id: "res_vo2",
+                        badgeIcon: "lungs.fill",
+                        heroTitle: "VO2 máximo",
+                        heroSubtitle: "Fundamentos",
+                        cardTitle: "Fundamentos: VO2 máximo",
+                        cardDescription: "Entiende cómo refleja tu VO2 máximo tu forma física y longevidad.",
+                        gradientHexA: 0x3D495C,
+                        gradientHexB: 0x57483D,
+                        fullGuideBody: "Combinar un 80% de sesiones aeróbicas suaves en Zona 2 con un 20% de intervalos de alta intensidad en Zonas 4–5 es la estrategia con mayor respaldo científico para elevar tu VO2 máximo de forma constante."
+                    )
+                ])
             }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 40)
         }
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
     }
 
-    // MARK: - 3C. Recuperación de FC (HRR) Detail Sheet (Exact Match to Screenshots 16-18!)
+    // MARK: - 3C. Recuperación de frecuencia cardíaca (HRR) Detail Sheet
 
     private var hrRecoveryDetailView: some View {
         let win = windowDates
@@ -785,56 +751,82 @@ struct CardioMetricDetailScreen: View {
         let rec = store.latestHrRecoveryRecord
         let eval = rec.map { WhoopPhysiologyEngine.standardizeHrRecovery($0.value, profile: store.userProfile) }
 
-        let aiInsight: MetricFloatingAiInsight = {
+        let insightTitle: String = {
+            guard let e = eval else { return "Sin lecturas de HRR" }
+            return "HRR en rango \(e.categoryTitle)"
+        }()
+        let insightShort: String = {
+            guard let r = rec else { return "Registra entrenamientos con pulso para calcular tu recuperación." }
+            return "Descenso de \(Int(r.value.rounded())) ppm al minuto tras esfuerzo."
+        }()
+        let insightLong: String = {
             guard let r = rec, let e = eval else {
-                return MetricFloatingAiInsight(
-                    shortPillText: "Sin lecturas de HRR",
-                    expandedHeadline: "Recuperación de FC",
-                    shortExpandedMessage: "Tras tus sesiones con Apple Watch, Improving lee o calcula automáticamente cuántos ppm baja tu pulso en el primer minuto.",
-                    expandedMessage: "Tras tus sesiones con Apple Watch, Improving lee o calcula automáticamente cuántos ppm baja tu pulso en el primer minuto.",
-                    structureIndex: 0, variationSeed: 1
-                )
+                return "Tras tus sesiones con Apple Watch, WHOOP o Helio Strap, Improving calcula cuántas pulsaciones baja tu pulso en el primer minuto."
             }
-            let pill = (avgHrr ?? Int(r.value)) >= 30 ? "Buen promedio del periodo" : "HRR en rango \(e.categoryTitle)"
-            let msg = "Tu última recuperación de frecuencia cardíaca fue de \(Int(r.value.rounded())) ppm (\(e.categoryTitle))." + (avgHrr.map { " El promedio del periodo seleccionado se sitúa en \($0) ppm." } ?? "")
-            return MetricFloatingAiInsight(shortPillText: pill, expandedHeadline: pill, shortExpandedMessage: msg, expandedMessage: msg, structureIndex: 0, variationSeed: 4)
+            return "Tu última recuperación de frecuencia cardíaca fue de \(Int(r.value.rounded())) ppm (\(e.categoryTitle))." + (avgHrr.map { " El promedio del período seleccionado se sitúa en \($0) ppm." } ?? "")
         }()
 
-        return ZStack(alignment: .bottom) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        DetailSheetHeader(title: "Recuperación de frecuencia cardíaca", onBack: onBack)
-                        HStack(alignment: .bottom) {
+        return ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 14) {
+                standardTopBar(title: "Recuperación de frecuencia cardíaca")
+
+                activityFilterChipsBar
+
+                if store.shouldShowEmbeddedAiMessages {
+                    metricInsightBanner(
+                        icon: "heart",
+                        iconTint: eval?.activeColor ?? DetailSemanticColors.recoveryGreen,
+                        iconBg: (eval?.activeColor ?? DetailSemanticColors.recoveryGreen).opacity(AiRedesignPalette.isDark ? 0.18 : 0.14),
+                        title: insightTitle,
+                        shortText: insightShort,
+                        longText: insightLong
+                    )
+                }
+
+                AiSurfaceCard(cornerRadius: 22) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(alignment: .top) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(rec.map { "\(Int($0.value.rounded())) ppm" } ?? "Sin datos")
-                                    .font(ImprovingFont.displayLarge(rec != nil ? 36 : 26))
+                                    .font(.system(size: rec != nil ? 34 : 24, weight: .bold, design: .rounded))
                                     .monospacedDigit()
-                                    .foregroundColor(rec != nil ? BevelColors.textPrimary : BevelColors.textMuted)
+                                    .foregroundColor(rec != nil ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted)
                                 Text(rec.map { formatShortDate($0.dateIso) } ?? formatShortDate(store.selectedDateIso))
-                                    .font(ImprovingFont.caption(13.5))
-                                    .foregroundColor(BevelColors.textSecondary)
+                                    .font(ImprovingFont.caption(12.5))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
                             }
                             Spacer()
                             if let e = eval {
                                 Text(e.categoryTitle)
-                                    .font(ImprovingFont.sectionTitle(18))
+                                    .font(.system(size: 13, weight: .bold, design: .rounded))
                                     .foregroundColor(e.activeColor)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 5)
+                                    .background(Capsule().fill(e.activeColor.opacity(AiRedesignPalette.isDark ? 0.18 : 0.14)))
                             }
                         }
-                        .padding(.horizontal, 16)
 
-                        activityFilterChipsBar
+                        HStack {
+                            Text(win.rangeTitle)
+                                .font(ImprovingFont.caption(12))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                            Spacer()
+                            if let avg = avgHrr {
+                                Text("Prom. \(avg) ppm")
+                                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                            }
+                        }
 
                         Vo2AmberAreaChart(
                             optionalPoints: values,
                             dates: win.shortLabels,
-                            lineStartColor: BevelColors.strengthPink,
-                            lineEndColor: BevelColors.amberStart,
+                            lineStartColor: DetailSemanticColors.hrCoral,
+                            lineEndColor: DetailSemanticColors.hrCoral,
                             averageBadgeText: avgHrr.map { "Prom. \($0) ppm" },
                             valueFormatter: { "\(Int($0.rounded())) ppm" }
                         )
-                        .padding(.horizontal, 14)
 
                         FitnessRangeControlBar(
                             selectedRange: $selectedRange,
@@ -844,74 +836,57 @@ struct CardioMetricDetailScreen: View {
                             onStepForward: { windowPageOffset = max(0, windowPageOffset - 1) },
                             onRangeChanged: { windowPageOffset = 0 }
                         )
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 16)
                     }
-                    .background(BevelColors.sheetHeaderBg)
-
-                    VStack(alignment: .leading, spacing: 18) {
-                        if let e = eval, let r = rec {
-                            FiveSegmentRangeBar(
-                                labels: e.labels,
-                                activeSegmentIndex: e.activeSegmentIndex,
-                                activeColor: e.activeColor,
-                                pointerFraction: e.pointerFraction,
-                                rangeTitle: e.categoryTitle,
-                                subtitle: e.cohortSubtitle,
-                                footerDate: "Último dato el \(formatShortDate(r.dateIso))"
-                            )
-                        }
-
-                        Text("¿Qué es la recuperación de la frecuencia cardíaca?")
-                            .font(ImprovingFont.sectionTitle(18))
-                            .foregroundColor(BevelColors.textPrimary)
-
-                        BevelCard(cornerRadius: 20) {
-                            VStack(alignment: .leading, spacing: 12) {
-                                Text("La recuperación de la frecuencia cardíaca (HRR) mide cuántas pulsaciones cae tu corazón en el primer minuto tras alcanzar el pico real de esfuerzo en Zona 4 o superior, independientemente de cuándo pulses finalizar el entrenamiento.")
-                                Text("Una caída más rápida refleja una fuerte reactivación vagal y buena forma cardiovascular, mientras que una bajada más lenta puede avisar de fatiga acumulada o necesidad de trabajo aeróbico.")
-                            }
-                            .font(ImprovingFont.body(14))
-                            .foregroundColor(BevelColors.textSecondary)
-                            .lineSpacing(3.5)
-                            .padding(16)
-                        }
-
-                        FitnessResourceCarousel(items: [
-                            FitnessResourceItem(
-                                id: "res_hrr",
-                                badgeIcon: "heart.circle.fill",
-                                heroTitle: "Recuperación FC",
-                                heroSubtitle: "Fundamentos",
-                                cardTitle: "Fundamentos: Recuperación de FC",
-                                cardDescription: "Entiende cómo se recupera tu corazón tras esfuerzos exigentes.",
-                                gradientHexA: 0x3D4C3E,
-                                gradientHexB: 0x5A483A,
-                                fullGuideBody: "La caída de pulsaciones en el primer minuto tras detener un entrenamiento refleja la reactivación parasimpática del nervio vago. Valores por encima de 30–35 ppm indican una excelente respuesta autónoma."
-                            )
-                        ])
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 18)
+                    .padding(16)
                 }
-                .padding(.bottom, 165)
-            }
-            .background(BevelColors.canvas)
-            .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            if store.shouldShowEmbeddedAiMessages {
-                FloatingMetricAiCoachOverlay(
-                    metricKey: "hrr_\(selectedActivityFilter)_\(selectedRange)",
-                    metricTitle: "HRR",
-                    insight: aiInsight,
-                    scrollCollapseSignal: scrollCollapseSignal,
-                    leadingEmoji: "📈"
-                )
+                if let e = eval, let r = rec {
+                    FiveSegmentRangeBar(
+                        labels: e.labels,
+                        activeSegmentIndex: e.activeSegmentIndex,
+                        activeColor: e.activeColor,
+                        pointerFraction: e.pointerFraction,
+                        rangeTitle: e.categoryTitle,
+                        subtitle: "Descenso al minuto 1",
+                        footerDate: "Último dato: \(formatShortDate(r.dateIso))"
+                    )
+                }
+
+                AiSurfaceCard(cornerRadius: 22) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("¿Qué es la recuperación de la frecuencia cardíaca?")
+                            .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                        Text("Mide cuántas pulsaciones desciende tu corazón durante el primer minuto después de terminar una sesión. Un descenso más rápido refleja mayor tono vagal y adaptación cardiovascular.")
+                            .font(ImprovingFont.body(13.5))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .lineSpacing(3)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+                }
+
+                FitnessResourceCarousel(items: [
+                    FitnessResourceItem(
+                        id: "res_hrr",
+                        badgeIcon: "book.closed.fill",
+                        heroTitle: "Recuperación FC",
+                        heroSubtitle: "Fundamentos",
+                        cardTitle: "Fundamentos: Recuperación de FC",
+                        cardDescription: "Entiende cómo se recupera tu corazón tras esfuerzos exigentes.",
+                        gradientHexA: 0x3D4C3E,
+                        gradientHexB: 0x5A483A,
+                        fullGuideBody: "La caída de pulsaciones en el primer minuto tras detener un entrenamiento refleja la reactivación parasimpática del nervio vago. Valores por encima de 30–35 ppm indican una excelente respuesta autónoma."
+                    )
+                ])
             }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 40)
         }
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
     }
 
-    // MARK: - 3D. Foco cardiovascular Detail Sheet (Exact Match to Screenshots 19-21!)
+    // MARK: - 3D. Foco cardiovascular Detail Sheet
 
     private var cardioFocusDetailView: some View {
         let win = windowDates
@@ -945,46 +920,54 @@ struct CardioMetricDetailScreen: View {
         let domTitle = grandTotal == 0 ? "Sin datos" : (pLow >= pHigh && pLow >= pAn ? "Aeróbico bajo" : (pHigh >= pAn ? "Aeróbico alto" : "Anaeróbico"))
         let domPct = max(pLow, max(pHigh, pAn))
 
-        let aiInsight = MetricFloatingAiInsight(
-            shortPillText: grandTotal == 0 ? "Sin zonas registradas" : (pLow >= 70 ? "Predomina el trabajo suave" : "Buen estímulo intenso"),
-            expandedHeadline: grandTotal == 0 ? "Foco cardiovascular" : (pLow >= 70 ? "Predomina el trabajo suave" : "Foco equilibrado"),
-            shortExpandedMessage: grandTotal == 0
-                ? "Todavía no hay minutos en zonas cardíacas en este período."
-                : "Un \(pLow)% de tu volumen fue aeróbico bajo (\(totLow) min), \(pHigh)% aeróbico alto (\(totHigh) min) y \(pAn)% anaeróbico (\(totAn) min).",
-            expandedMessage: grandTotal == 0
-                ? "Todavía no hay minutos en zonas cardíacas en este período."
-                : "Un \(pLow)% de tu volumen fue aeróbico bajo (\(totLow) min), \(pHigh)% aeróbico alto (\(totHigh) min) y \(pAn)% anaeróbico (\(totAn) min). Añadir 1 bloque semanal en Zona 4 ayuda a impulsar tu VO₂ máx.",
-            structureIndex: 0, variationSeed: 5
-        )
+        let insightTitle = grandTotal == 0 ? "Sin zonas registradas" : (pLow >= 70 ? "Predomina el trabajo suave" : "Buen estímulo intenso")
+        let insightShort = grandTotal == 0
+            ? "Todavía no hay minutos en zonas cardíacas en este período."
+            : "\(pLow) % en zona aeróbica baja durante este período."
+        let insightLong = grandTotal == 0
+            ? "Todavía no hay minutos en zonas cardíacas en este período."
+            : "Un \(pLow) % de tu volumen fue aeróbico bajo (\(totLow) min), \(pHigh) % aeróbico alto (\(totHigh) min) y \(pAn) % anaeróbico (\(totAn) min). Añadir un bloque semanal en Zona 4 ayuda a impulsar tu VO2 máximo."
 
-        return ZStack(alignment: .bottom) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
+        let lowColor = AiRedesignPalette.activeGreen
+        let highColor = AiRedesignPalette.primaryAccent
+        let anColor = DetailSemanticColors.strainWarm
+
+        return ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 14) {
+                standardTopBar(title: "Foco cardiovascular")
+
+                activityFilterChipsBar
+
+                if store.shouldShowEmbeddedAiMessages {
+                    metricInsightBanner(
+                        icon: "figure.run",
+                        iconTint: DetailSemanticColors.recoveryGreen,
+                        iconBg: AiRedesignPalette.emeraldPillBg,
+                        title: insightTitle,
+                        shortText: insightShort,
+                        longText: insightLong
+                    )
+                }
+
+                AiSurfaceCard(cornerRadius: 22) {
                     VStack(alignment: .leading, spacing: 14) {
-                        DetailSheetHeader(title: "Foco cardiovascular", onBack: onBack)
-                        HStack(alignment: .bottom) {
+                        HStack(alignment: .top) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(domTitle)
-                                    .font(ImprovingFont.displayLarge(26))
-                                    .foregroundColor(grandTotal > 0 ? BevelColors.textPrimary : BevelColors.textMuted)
-                                Text(windowPageOffset > 0 || selectedRange != "7D" ? win.rangeTitle : formatShortDate(store.selectedDateIso))
-                                    .font(ImprovingFont.caption(13.5))
-                                    .foregroundColor(BevelColors.textSecondary)
+                                    .font(ImprovingFont.caption(13))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                Text(grandTotal > 0 ? "\(domPct) %" : "Sin datos")
+                                    .font(.system(size: grandTotal > 0 ? 32 : 24, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(grandTotal > 0 ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted)
                             }
                             Spacer()
-                            if grandTotal > 0 {
-                                Text("\(domPct) %")
-                                    .font(ImprovingFont.sectionTitle(18))
-                                    .monospacedDigit()
-                                    .foregroundColor(Color(hex: 0x62E2E8))
-                            }
+                            Text(win.rangeTitle)
+                                .font(ImprovingFont.caption(12))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
                         }
-                        .padding(.horizontal, 16)
-
-                        activityFilterChipsBar
 
                         CardioFocusStackedBarChart(dailyTriples: dailyTriples, dateLabels: win.shortLabels)
-                            .padding(.horizontal, 14)
 
                         FitnessRangeControlBar(
                             selectedRange: $selectedRange,
@@ -994,100 +977,128 @@ struct CardioMetricDetailScreen: View {
                             onStepForward: { windowPageOffset = max(0, windowPageOffset - 1) },
                             onRangeChanged: { windowPageOffset = 0 }
                         )
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 16)
                     }
-                    .background(BevelColors.sheetHeaderBg)
-
-                    VStack(alignment: .leading, spacing: 18) {
-                        Text("Desglose del foco cardiovascular")
-                            .font(ImprovingFont.sectionTitle(18))
-                            .foregroundColor(BevelColors.textPrimary)
-
-                        BevelCard(cornerRadius: 20) {
-                            VStack(spacing: 0) {
-                                HStack {
-                                    Text("Estado").frame(width: 96, alignment: .leading)
-                                    Text("Valor").frame(width: 44, alignment: .leading)
-                                    Spacer()
-                                    Text("%").frame(width: 44, alignment: .trailing)
-                                }
-                                .font(ImprovingFont.caption(12))
-                                .foregroundColor(BevelColors.textMuted)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 12)
-
-                                focusRow("Aeró. bajo", val: "\(totLow)", pct: pLow, color: Color(hex: 0x62E2E8))
-                                Divider().background(BevelColors.divider).padding(.horizontal, 14)
-                                focusRow("Aeró. alto", val: "\(totHigh)", pct: pHigh, color: Color(hex: 0x5682FF))
-                                Divider().background(BevelColors.divider).padding(.horizontal, 14)
-                                focusRow("Anaeróbico", val: "\(totAn)", pct: pAn, color: Color(hex: 0xA855F7))
-                            }
-                        }
-
-                        Text("¿Qué es el foco cardiovascular?")
-                            .font(ImprovingFont.sectionTitle(18))
-                            .foregroundColor(BevelColors.textPrimary)
-
-                        BevelCard(cornerRadius: 20) {
-                            VStack(alignment: .leading, spacing: 14) {
-                                Text("El foco cardiovascular muestra la división en zonas aeróbicas durante tus ejercicios. Improving utiliza tu VO₂ máx. e intensidad de entrenamiento para estimar tus umbrales que se acumulan con el tiempo:")
-                                    .font(ImprovingFont.body(14))
-                                    .foregroundColor(BevelColors.textSecondary)
-
-                                zoneExplainBullet(color: Color(hex: 0x62E2E8), title: "Aeróbico bajo:", body: "esfuerzos de baja intensidad pero prolongados que se suelen realizar a un ritmo de conversación.")
-                                zoneExplainBullet(color: Color(hex: 0x5682FF), title: "Aeróbico alto:", body: "esfuerzos con una intensidad de moderadamente alta a alta, donde tu frecuencia cardíaca se mantiene muy elevada durante un periodo prolongado.")
-                                zoneExplainBullet(color: Color(hex: 0xA855F7), title: "Anaeróbico:", body: "esfuerzos de corta duración y alta intensidad que elevan rápidamente tu frecuencia cardíaca, como entrenamiento por intervalos o HIIT.")
-                            }
-                            .padding(16)
-                        }
-
-                        FitnessResourceCarousel(items: [
-                            FitnessResourceItem(
-                                id: "res_cf",
-                                badgeIcon: "square.stack.3d.up.fill",
-                                heroTitle: "Enfoque cardio",
-                                heroSubtitle: "Fundamentos",
-                                cardTitle: "Fundamentos: Enfoque cardio",
-                                cardDescription: "Optimiza tu intensidad de entrenamiento con un esfuerzo aeróbico equilibrado.",
-                                gradientHexA: 0x4C5968,
-                                gradientHexB: 0x665850,
-                                fullGuideBody: "La regla 80/20 en entrenamiento de resistencia consiste en acumular alrededor de un 80% del tiempo en aeróbico bajo para construir mitocondrias y capilares, reservando el 20% para bloques intensos."
-                            ),
-                            FitnessResourceItem(
-                                id: "res_hrz_cf",
-                                badgeIcon: "waveform.path.ecg",
-                                heroTitle: "Zonas de FC",
-                                heroSubtitle: "Z0 – Z5",
-                                cardTitle: "Zonas de frecuencia cardíaca",
-                                cardDescription: "Entiende cada zona cardíaca y cuándo entrenar en cada umbral.",
-                                gradientHexA: 0x5C3E2E,
-                                gradientHexB: 0x262832,
-                                fullGuideBody: "Tus 6 zonas se calculan automáticamente con la fórmula de Tanaka y Karvonen a partir de tu edad y tu FC en reposo real."
-                            )
-                        ])
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 18)
+                    .padding(16)
                 }
-                .padding(.bottom, 165)
-            }
-            .background(BevelColors.canvas)
-            .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            if store.shouldShowEmbeddedAiMessages {
-                FloatingMetricAiCoachOverlay(
-                    metricKey: "cf_\(selectedActivityFilter)_\(selectedRange)",
-                    metricTitle: "Foco cardio",
-                    insight: aiInsight,
-                    scrollCollapseSignal: scrollCollapseSignal,
-                    leadingEmoji: "🚴"
-                )
+                // Desglose Card
+                AiSurfaceCard(cornerRadius: 22) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Desglose del foco cardiovascular")
+                            .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+
+                        VStack(spacing: 10) {
+                            focusTileRow("Aeróbico bajo", value: totLow, pct: pLow, color: lowColor)
+                            focusTileRow("Aeróbico alto", value: totHigh, pct: pHigh, color: highColor)
+                            focusTileRow("Anaeróbico", value: totAn, pct: pAn, color: anColor)
+                        }
+                    }
+                    .padding(16)
+                }
+
+                // Educational Card
+                AiSurfaceCard(cornerRadius: 22) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("¿Qué es el foco cardiovascular?")
+                            .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                        Text("Resume cómo se reparte tu tiempo de entrenamiento entre intensidad aeróbica baja, aeróbica alta y anaeróbica para equilibrar base y picos de esfuerzo.")
+                            .font(ImprovingFont.body(13.5))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .lineSpacing(3)
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            zoneExplainBullet(color: lowColor, title: "Aeróbico bajo:", body: "ritmo de conversación sostenido que construye base mitocondrial.")
+                            zoneExplainBullet(color: highColor, title: "Aeróbico alto:", body: "esfuerzo moderado-alto sostenido cerca del umbral aeróbico.")
+                            zoneExplainBullet(color: anColor, title: "Anaeróbico:", body: "intervalos cortos e intensos o HIIT que elevan tu pico de potencia.")
+                        }
+                        .padding(.top, 2)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+                }
+
+                FitnessResourceCarousel(items: [
+                    FitnessResourceItem(
+                        id: "res_cf",
+                        badgeIcon: "book.closed.fill",
+                        heroTitle: "Enfoque cardio",
+                        heroSubtitle: "Fundamentos",
+                        cardTitle: "Fundamentos: Enfoque cardio",
+                        cardDescription: "Optimiza tu intensidad de entrenamiento con un esfuerzo aeróbico equilibrado.",
+                        gradientHexA: 0x4C5968,
+                        gradientHexB: 0x665850,
+                        fullGuideBody: "La regla 80/20 en entrenamiento de resistencia consiste en acumular alrededor de un 80% del tiempo en aeróbico bajo para construir mitocondrias y capilares, reservando el 20% para bloques intensos."
+                    ),
+                    FitnessResourceItem(
+                        id: "res_hrz_cf",
+                        badgeIcon: "chart.bar.fill",
+                        heroTitle: "Zonas de frecuencia cardíaca",
+                        heroSubtitle: "Z0 - Z5",
+                        cardTitle: "Zonas de frecuencia cardíaca",
+                        cardDescription: "Entiende cada zona cardíaca y cuándo entrenar en cada umbral.",
+                        gradientHexA: 0x5C3E2E,
+                        gradientHexB: 0x262832,
+                        fullGuideBody: "Tus 6 zonas se calculan automáticamente con la fórmula de Tanaka y Karvonen a partir de tu edad y tu FC en reposo real."
+                    )
+                ])
             }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 40)
         }
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
     }
 
-    // MARK: - 3E. Zonas de frecuencia cardíaca Detail Sheet (Exact Match to Screenshots 22-24!)
+    private func focusTileRow(_ label: String, value: Int, pct: Int, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(label)
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                Spacer()
+                HStack(spacing: 4) {
+                    Text("\(value)")
+                        .font(.system(size: 13.5, weight: .medium, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textSecondary)
+                    Text("·")
+                        .foregroundColor(AiRedesignPalette.textMuted)
+                    Text("\(pct) %")
+                        .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                }
+                .monospacedDigit()
+            }
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(AiRedesignPalette.trackFill)
+                    if pct > 0 {
+                        Capsule()
+                            .fill(color)
+                            .frame(width: max(8, geo.size.width * CGFloat(min(pct, 100)) / 100.0))
+                    } else if value > 0 {
+                        Capsule()
+                            .fill(color.opacity(0.65))
+                            .frame(width: 6)
+                    }
+                }
+            }
+            .frame(height: 6)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(AiRedesignPalette.nestedTile)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7)
+        )
+    }
+
+    // MARK: - 3E. Zonas de frecuencia cardíaca Detail Sheet
 
     private var hrZonesDetailView: some View {
         let win = windowDates
@@ -1112,7 +1123,7 @@ struct CardioMetricDetailScreen: View {
         }()
         let totalM = minutes6.reduce(0, +)
         let dominantIdx = minutes6.enumerated().max(by: { $0.element < $1.element })?.offset ?? 1
-        let activeIdx = (selectedZoneIdx >= 0 && selectedZoneIdx < 6 && minutes6[selectedZoneIdx] > 0) ? selectedZoneIdx : dominantIdx
+        let activeIdx = (selectedZoneIdx >= 0 && selectedZoneIdx < 6) ? selectedZoneIdx : dominantIdx
         let bpmRanges = WhoopPhysiologyEngine.hrZoneRangesBpm(
             profile: store.userProfile,
             restingHrBpm: store.restingHrBpm > 30 ? store.restingHrBpm : nil,
@@ -1121,53 +1132,68 @@ struct CardioMetricDetailScreen: View {
         let activeRange = bpmRanges[min(activeIdx, bpmRanges.count - 1)]
         let activeMins = minutes6[activeIdx]
         let activeDurText = activeMins >= 60 ? "\(activeMins / 60) h \(activeMins % 60) min" : "\(activeMins) min"
+        let palette = HrZonesSixBarChart.zoneColors
 
-        let aiInsight = MetricFloatingAiInsight(
-            shortPillText: totalM == 0 ? "Sin zonas registradas" : (dominantIdx <= 2 ? "Mucho movimiento suave" : "Buena carga cardiovascular"),
-            expandedHeadline: "Zonas de frecuencia cardíaca",
-            shortExpandedMessage: totalM == 0
-                ? "Todavía no se acumularon minutos por zonas en este período."
-                : "Tu zona predominante es Zona \(dominantIdx) con \(minutes6[dominantIdx]) min (\(bpmRanges[dominantIdx].low)–\(bpmRanges[dominantIdx].high) ppm).",
-            expandedMessage: totalM == 0
-                ? "Todavía no se acumularon minutos por zonas en este período."
-                : "Tu zona predominante es Zona \(dominantIdx) con \(minutes6[dominantIdx]) min (\(bpmRanges[dominantIdx].low)–\(bpmRanges[dominantIdx].high) ppm). Total acumulado: \(totalM / 60) h \(totalM % 60) min.",
-            structureIndex: 0, variationSeed: 6
-        )
+        let zoneNames = ["Reposo", "Muy suave", "Aeróbico", "Tempo", "Umbral", "Máximo"]
+        let zoneDescriptions = [
+            "Histórico basal y recuperación pasiva.",
+            "Recuperación activa, calentamiento y movilidad suave.",
+            "Resistencia aeróbica sostenida y oxidación de grasas.",
+            "Esfuerzo moderado que mejora la capacidad cardiovascular.",
+            "Alta intensidad para intervalos largos y mejora del umbral.",
+            "Esfuerzo máximo para sprints cortos y pico anaeróbico."
+        ]
 
-        return ZStack(alignment: .bottom) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
+        let insightTitle = totalM == 0 ? "Sin zonas registradas" : (dominantIdx <= 2 ? "Mucho movimiento suave" : "Buena carga cardiovascular")
+        let domMins = minutes6[dominantIdx]
+        let domText = domMins >= 60 ? "\(domMins / 60) h \(domMins % 60) min" : "\(domMins) min"
+        let insightShort = totalM == 0
+            ? "Todavía no se acumularon minutos por zonas en este período."
+            : "\(domText) en Zona \(dominantIdx) favoreciendo \(dominantIdx <= 2 ? "recuperación" : "adaptación")."
+        let insightLong = totalM == 0
+            ? "Todavía no se acumularon minutos por zonas en este período."
+            : "Tu zona predominante es Zona \(dominantIdx) con \(domText) (\(bpmRanges[dominantIdx].low)–\(bpmRanges[dominantIdx].high) ppm). Total acumulado: \(totalM / 60) h \(totalM % 60) min."
+
+        return ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 14) {
+                standardTopBar(title: "Zonas de frecuencia cardíaca")
+
+                activityFilterChipsBar
+
+                if store.shouldShowEmbeddedAiMessages {
+                    metricInsightBanner(
+                        icon: "waveform.path.ecg",
+                        iconTint: AiRedesignPalette.primaryAccent,
+                        iconBg: AiRedesignPalette.bluePillBg,
+                        title: insightTitle,
+                        shortText: insightShort,
+                        longText: insightLong
+                    )
+                }
+
+                AiSurfaceCard(cornerRadius: 22) {
                     VStack(alignment: .leading, spacing: 14) {
-                        DetailSheetHeader(title: "Zonas de frecuencia cardíaca", onBack: onBack)
-                        HStack(alignment: .bottom) {
+                        HStack(alignment: .top) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(totalM > 0 ? "Zona \(activeIdx)" : "Sin datos")
-                                    .font(ImprovingFont.displayLarge(28))
-                                    .foregroundColor(totalM > 0 ? BevelColors.textPrimary : BevelColors.textMuted)
-                                Text(windowPageOffset > 0 || selectedRange != "7D" ? win.rangeTitle : formatShortDate(store.selectedDateIso))
-                                    .font(ImprovingFont.caption(13.5))
-                                    .foregroundColor(BevelColors.textSecondary)
+                                Text("Zona \(activeIdx)")
+                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                    .foregroundColor(palette[activeIdx])
+                                Text(totalM > 0 ? activeDurText : "Sin datos")
+                                    .font(.system(size: totalM > 0 ? 30 : 24, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(totalM > 0 ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted)
                             }
                             Spacer()
-                            if totalM > 0 {
-                                VStack(alignment: .trailing, spacing: 2) {
-                                    Text(activeDurText)
-                                        .font(ImprovingFont.sectionTitle(17))
-                                        .monospacedDigit()
-                                        .foregroundColor(HrZonesSixBarChart.zoneColors[activeIdx])
-                                    Text("\(activeRange.low)–\(activeRange.high) ppm")
-                                        .font(ImprovingFont.caption(13))
-                                        .monospacedDigit()
-                                        .foregroundColor(BevelColors.textSecondary)
-                                }
-                            }
+                            Text("\(activeRange.low)–\(activeRange.high) ppm")
+                                .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundColor(AiRedesignPalette.bluePillFg)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(AiRedesignPalette.bluePillBg))
                         }
-                        .padding(.horizontal, 16)
-
-                        activityFilterChipsBar
 
                         HrZonesSixBarChart(minutes6: minutes6, selectedZone: $selectedZoneIdx)
-                            .padding(.horizontal, 14)
 
                         FitnessRangeControlBar(
                             selectedRange: $selectedRange,
@@ -1177,67 +1203,84 @@ struct CardioMetricDetailScreen: View {
                             onStepForward: { windowPageOffset = max(0, windowPageOffset - 1) },
                             onRangeChanged: { windowPageOffset = 0 }
                         )
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 16)
                     }
-                    .background(BevelColors.sheetHeaderBg)
+                    .padding(16)
+                }
 
-                    VStack(alignment: .leading, spacing: 18) {
+                // 6-Zone Interactive Breakdown Card
+                AiSurfaceCard(cornerRadius: 22) {
+                    VStack(alignment: .leading, spacing: 12) {
                         Text("¿Qué son las zonas de frecuencia cardíaca?")
-                            .font(ImprovingFont.sectionTitle(18))
-                            .foregroundColor(BevelColors.textPrimary)
+                            .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
 
-                        BevelCard(cornerRadius: 20) {
-                            VStack(alignment: .leading, spacing: 14) {
-                                Text("Las zonas de frecuencia cardíaca son rangos que representan diferentes niveles de intensidad de ejercicio. Cada zona tiene una finalidad distinta, desde el descanso y la recuperación hasta el esfuerzo máximo.")
-                                    .font(ImprovingFont.body(14))
-                                    .foregroundColor(BevelColors.textSecondary)
-
-                                zoneExplainBullet(color: HrZonesSixBarChart.zoneColors[0], title: "Zona 0 (\(bpmRanges[0].low)–\(bpmRanges[0].high) ppm):", body: "el histórico de tu frecuencia cardíaca, que representa el nivel más bajo de intensidad.")
-                                zoneExplainBullet(color: HrZonesSixBarChart.zoneColors[1], title: "Zona 1 (\(bpmRanges[1].low)–\(bpmRanges[1].high) ppm):", body: "recuperación activa para el calentamiento y el enfriamiento. El esfuerzo se nota ligero y cómodo.")
-                                zoneExplainBullet(color: HrZonesSixBarChart.zoneColors[2], title: "Zona 2 (\(bpmRanges[2].low)–\(bpmRanges[2].high) ppm):", body: "esfuerzo sostenido para entrenamientos más largos que desarrolla la resistencia y usa una mayor proporción de grasa como fuente de energía.")
-                                zoneExplainBullet(color: HrZonesSixBarChart.zoneColors[3], title: "Zona 3 (\(bpmRanges[3].low)–\(bpmRanges[3].high) ppm):", body: "esfuerzo moderado que mejora la capacidad cardiovascular. La respiración es más profunda, pero controlada.")
-                                zoneExplainBullet(color: HrZonesSixBarChart.zoneColors[4], title: "Zona 4 (\(bpmRanges[4].low)–\(bpmRanges[4].high) ppm):", body: "esfuerzo de alta intensidad para sprints e intervalos. La respiración es agitada y el esfuerzo solo se puede mantener durante poco tiempo.")
-                                zoneExplainBullet(color: HrZonesSixBarChart.zoneColors[5], title: "Zona 5 (\(bpmRanges[5].low)–\(bpmRanges[5].high) ppm):", body: "esfuerzo máximo para ráfagas cortas e intensas. Este esfuerzo solo se puede mantener durante muy poco tiempo.")
+                        VStack(spacing: 8) {
+                            ForEach(0..<min(6, bpmRanges.count), id: \.self) { i in
+                                let isSel = activeIdx == i
+                                let rng = bpmRanges[i]
+                                let rangeStr: String = {
+                                    if i == 0 { return "< \(rng.high + 1) ppm" }
+                                    if i == 5 { return "\(rng.low)+ ppm" }
+                                    return "\(rng.low)–\(rng.high) ppm"
+                                }()
+                                Button {
+                                    AppHaptics.selection()
+                                    selectedZoneIdx = i
+                                } label: {
+                                    HStack {
+                                        Text("Z\(i) · \(zoneNames[i])")
+                                            .font(.system(size: 14, weight: isSel ? .bold : .medium, design: .rounded))
+                                            .foregroundColor(isSel ? AiRedesignPalette.primaryAccent : AiRedesignPalette.textPrimary)
+                                        Spacer()
+                                        Text(rangeStr)
+                                            .font(.system(size: 13.5, weight: isSel ? .bold : .medium, design: .rounded))
+                                            .monospacedDigit()
+                                            .foregroundColor(isSel ? AiRedesignPalette.textPrimary : AiRedesignPalette.textSecondary)
+                                    }
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 11)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .fill(isSel ? AiRedesignPalette.card : AiRedesignPalette.nestedTile)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .strokeBorder(isSel ? AiRedesignPalette.primaryAccent.opacity(0.45) : AiRedesignPalette.nestedBorder, lineWidth: isSel ? 1.1 : 0.7)
+                                    )
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .padding(16)
                         }
 
-                        FitnessResourceCarousel(items: [
-                            FitnessResourceItem(
-                                id: "res_hrz",
-                                badgeIcon: "heart.text.square.fill",
-                                heroTitle: "Zonas de FC",
-                                heroSubtitle: "Z0 – Z5",
-                                cardTitle: "Zonas de frecuencia cardíaca",
-                                cardDescription: "Aprende a utilizar tus zonas de pulso para planificar cada sesión.",
-                                gradientHexA: 0x5B3F30,
-                                gradientHexB: 0x262832,
-                                fullGuideBody: "Tus zonas se calibran automáticamente con tu FC máxima de Tanaka (208 − 0,7 × edad) y tu FC en reposo medida por el Apple Watch."
-                            )
-                        ])
+                        Text("Zona \(activeIdx) (\(zoneNames[activeIdx])): \(zoneDescriptions[activeIdx])")
+                            .font(ImprovingFont.caption(12.5))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .padding(.top, 2)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 18)
+                    .padding(16)
                 }
-                .padding(.bottom, 165)
-            }
-            .background(BevelColors.canvas)
-            .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            if store.shouldShowEmbeddedAiMessages {
-                FloatingMetricAiCoachOverlay(
-                    metricKey: "hrz_\(selectedActivityFilter)_\(selectedRange)",
-                    metricTitle: "Zonas de FC",
-                    insight: aiInsight,
-                    scrollCollapseSignal: scrollCollapseSignal,
-                    leadingEmoji: "🚴"
-                )
+                FitnessResourceCarousel(items: [
+                    FitnessResourceItem(
+                        id: "res_hrz",
+                        badgeIcon: "chart.bar.fill",
+                        heroTitle: "Zonas de frecuencia cardíaca",
+                        heroSubtitle: "Z0 - Z5",
+                        cardTitle: "Zonas de frecuencia cardíaca",
+                        cardDescription: "Aprende a utilizar tus zonas de pulso para planificar cada sesión.",
+                        gradientHexA: 0x5B3F30,
+                        gradientHexB: 0x262832,
+                        fullGuideBody: "Tus zonas se calibran automáticamente con tu FC máxima de Tanaka (208 − 0,7 × edad) y tu FC en reposo real."
+                    )
+                ])
             }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 40)
         }
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
     }
 
-    // MARK: - 3F. Todos los músculos (Fuerza Overview — Exact Match to Screenshots 25-28!)
+    // MARK: - 3F. Todos los músculos (Fuerza Overview)
 
     private var strengthOverviewView: some View {
         let win = windowDates
@@ -1293,10 +1336,18 @@ struct CardioMetricDetailScreen: View {
                 }
                 .map { (iso, $0) }
         }
-        let groupedHistory = groupWorkoutsByMonth(curWorkoutsDated)
+        let orderedStrengthWorkouts = sortNewestFirst
+            ? curWorkoutsDated.sorted { ($0.iso, $0.workout.timeRange) > ($1.iso, $1.workout.timeRange) }
+            : curWorkoutsDated.sorted { ($0.iso, $0.workout.timeRange) < ($1.iso, $1.workout.timeRange) }
 
         let chartCur = selectedStrengthKpi == 1 ? dailyVolCur : (selectedStrengthKpi == 2 ? muscAnalysis.points.map(\.load) : dailySetsCur)
         let chartPrev = selectedStrengthKpi == 1 ? dailyVolPrev : (selectedStrengthKpi == 2 ? prevMuscAnalysis.points.map(\.load) : dailySetsPrev)
+        let chartMax: Double = {
+            if isBarMode || selectedStrengthKpi == 2 {
+                return chartCur.max() ?? 0
+            }
+            return chartCur.reduce(0, +)
+        }()
         let fmt: (Double) -> String = { v in
             if selectedStrengthKpi == 1 {
                 return v >= 1000 ? String(format: "%.2fk", locale: Locale(identifier: "es_ES"), v / 1000.0) : "\(Int(v.rounded()))"
@@ -1304,104 +1355,98 @@ struct CardioMetricDetailScreen: View {
             return "\(Int(v.rounded()))"
         }
 
-        let aiInsight = MetricFloatingAiInsight(
-            shortPillText: totSetsCur > 0 ? "Fuerza retomada" : "Sin series registradas",
-            expandedHeadline: totSetsCur > 0 ? "Fuerza retomada" : "Registra tu fuerza",
-            shortExpandedMessage: totSetsCur > 0
-                ? "Has completado \(totSetsCur) series y \(totVolCur) kg acumulados en estos \(spanDays) días (carga muscular \(muscAnalysis.currentLoad))."
-                : "Registra tus series en Fitness o inicia una rutina anclada para ver aquí el volumen total y la frescura por músculo.",
-            expandedMessage: totSetsCur > 0
-                ? "Has completado \(totSetsCur) series y \(totVolCur) kg acumulados en estos \(spanDays) días (carga muscular \(muscAnalysis.currentLoad), estado \(muscAnalysis.currentState.rawValue))."
-                : "Registra tus series en Fitness o inicia una rutina anclada para ver aquí el volumen total y la frescura por músculo.",
-            structureIndex: 0, variationSeed: 7
-        )
+        let insightTitle = totSetsCur > 0 ? "Fuerza retomada" : "Sin series registradas"
+        let insightShort = totSetsCur > 0
+            ? "Volumen semanal en ascenso tras tus últimas sesiones."
+            : "Registra series en Fitness para seguir tu volumen y carga."
+        let insightLong = totSetsCur > 0
+            ? "Has completado \(totSetsCur) series y \(totVolCur) kg acumulados en estos \(spanDays) días (carga muscular \(muscAnalysis.currentLoad), estado \(muscAnalysis.currentState.rawValue))."
+            : "Registra tus series en Fitness o inicia una rutina anclada para ver aquí el volumen total y la frescura por músculo."
 
-        return ZStack(alignment: .bottom) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
+        return ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 14) {
+                // Top Bar
+                HStack(spacing: 10) {
+                    AiCircleIconButton(systemName: "xmark", size: 38, iconSize: 14, action: onBack)
+
+                    Menu {
+                        Button("Todos los músculos") { selectedMuscleDropdown = "Todos los músculos" }
+                        ForEach(MuscleGroupKind.allCases) { m in
+                            Button(m.rawValue) { selectedMuscleDropdown = m.rawValue }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(selectedMuscleDropdown)
+                                .font(.system(size: 17, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Button {
+                        AppHaptics.selection()
+                        currentRoute = .muscleGroups
+                    } label: {
+                        Text("Mapa muscular")
+                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(AiRedesignPalette.card).shadow(color: AiRedesignPalette.cardShadow, radius: 6, y: 2))
+                            .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.85))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 8)
+
+                if store.shouldShowEmbeddedAiMessages {
+                    metricInsightBanner(
+                        icon: "dumbbell.fill",
+                        iconTint: DetailSemanticColors.strainWarm,
+                        iconBg: AiRedesignPalette.amberPillBg,
+                        title: insightTitle,
+                        shortText: insightShort,
+                        longText: insightLong
+                    )
+                }
+
+                // Chart + KPIs Card
+                AiSurfaceCard(cornerRadius: 22) {
                     VStack(alignment: .leading, spacing: 14) {
+                        HStack(spacing: 10) {
+                            strengthKpiTile(
+                                idx: 0, title: "Total series",
+                                value: "\(totSetsCur)",
+                                sub: "\(totSetsCur >= totSetsPrev ? "+" : "−")\(abs(totSetsCur - totSetsPrev))"
+                            )
+                            strengthKpiTile(
+                                idx: 1, title: "Volumen total",
+                                value: "\(totVolCur) kg",
+                                sub: "\(totVolCur >= totVolPrev ? "+" : "−")\(abs(totVolCur - totVolPrev)) kg"
+                            )
+                        }
+
                         HStack {
-                            Button(action: onBack) {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .frame(width: 40, height: 40)
-                                    .background(Circle().fill(BevelColors.glassChromeFill))
-                                    .overlay(Circle().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
-                            }
+                            Text(win.rangeTitle)
+                                .font(ImprovingFont.caption(12))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
                             Spacer()
                             Button {
-                                currentRoute = .muscleGroups
+                                AppHaptics.selection()
+                                selectedStrengthKpi = (selectedStrengthKpi == 2) ? 1 : 2
                             } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "figure.strengthtraining.traditional").font(.system(size: 12))
-                                    Text("Mapa muscular").font(ImprovingFont.caption(12)).fontWeight(.semibold)
-                                }
-                                .foregroundColor(BevelColors.textPrimary)
-                                .padding(.horizontal, 12)
-                                .frame(height: 36)
-                                .background(Capsule().fill(BevelColors.glassChromeFill))
-                                .overlay(Capsule().strokeBorder(BevelColors.glassChromeBorder, lineWidth: 0.8))
+                                Text(selectedStrengthKpi == 2 ? "Carga \(muscAnalysis.currentLoad) · \(muscAnalysis.currentState.rawValue)" : "Máx. \(fmt(chartMax))\(selectedStrengthKpi == 1 ? " kg" : "")")
+                                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
                             }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 10)
-
-                        HStack(alignment: .bottom) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Menu {
-                                    Button("Todos los músculos") { selectedMuscleDropdown = "Todos los músculos" }
-                                    ForEach(MuscleGroupKind.allCases) { m in
-                                        Button(m.rawValue) { selectedMuscleDropdown = m.rawValue }
-                                    }
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Text(selectedMuscleDropdown)
-                                            .font(ImprovingFont.displayLarge(23))
-                                            .foregroundColor(BevelColors.textPrimary)
-                                            .lineLimit(1)
-                                        Image(systemName: "chevron.down")
-                                            .font(.system(size: 14, weight: .semibold))
-                                            .foregroundColor(BevelColors.textSecondary)
-                                    }
-                                }
-                                Text(win.rangeTitle)
-                                    .font(ImprovingFont.caption(13.5))
-                                    .foregroundColor(BevelColors.textSecondary)
-                                Text("Período actual vs. anterior")
-                                    .font(ImprovingFont.caption(12))
-                                    .foregroundColor(BevelColors.textMuted)
-                            }
-                            Spacer()
-                            HStack(spacing: 2) {
-                                Button { isBarMode = true } label: {
-                                    Image(systemName: "chart.bar.fill")
-                                        .font(.system(size: 13))
-                                        .foregroundColor(isBarMode ? BevelColors.textPrimary : BevelColors.textMuted)
-                                        .frame(width: 40, height: 32)
-                                        .background(Capsule().fill(isBarMode ? BevelColors.cardSubtle : .clear))
-                                }
-                                Button { isBarMode = false } label: {
-                                    Image(systemName: "chart.xyaxis.line")
-                                        .font(.system(size: 13))
-                                        .foregroundColor(!isBarMode ? BevelColors.textPrimary : BevelColors.textMuted)
-                                        .frame(width: 40, height: 32)
-                                        .background(Capsule().fill(!isBarMode ? BevelColors.cardSubtle : .clear))
-                                }
-                            }
-                            .padding(3)
-                            .background(Capsule().fill(BevelColors.card))
-                            .overlay(Capsule().strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
-                        }
-                        .padding(.horizontal, 16)
-
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 10) {
-                                strengthKpiCard(idx: 0, title: "Total series", value: "\(totSetsCur)", sub: "\(abs(totSetsCur - totSetsPrev))", isDelta: true, isUp: totSetsCur >= totSetsPrev)
-                                strengthKpiCard(idx: 1, title: "Volumen total", value: "\(totVolCur) kg", sub: "\(abs(totVolCur - totVolPrev)) kg", isDelta: true, isUp: totVolCur >= totVolPrev)
-                                strengthKpiCard(idx: 2, title: "Carga", value: "\(muscAnalysis.currentLoad)", sub: muscAnalysis.currentState.rawValue, isDelta: false, isUp: true)
-                            }
-                            .padding(.horizontal, 16)
+                            .buttonStyle(.plain)
                         }
 
                         ActivityComparisonBarOrLineChart(
@@ -1409,12 +1454,12 @@ struct CardioMetricDetailScreen: View {
                             dailyPrevious: chartPrev,
                             dateLabels: win.shortLabels,
                             isBarMode: isBarMode,
-                            accentStart: Color(hex: 0xEE7A5A),
-                            accentEnd: BevelColors.strengthPink,
+                            accentStart: DetailSemanticColors.strainWarm,
+                            accentEnd: DetailSemanticColors.strainWarm,
                             valueFormatter: fmt,
+                            height: 152,
                             isCumulativeInLineMode: selectedStrengthKpi != 2
                         )
-                        .padding(.horizontal, 14)
 
                         FitnessRangeControlBar(
                             selectedRange: $selectedRange,
@@ -1424,118 +1469,141 @@ struct CardioMetricDetailScreen: View {
                             onStepForward: { windowPageOffset = max(0, windowPageOffset - 1) },
                             onRangeChanged: { windowPageOffset = 0 }
                         )
-                        .padding(.horizontal, 16)
-
-                        Text(isBarMode ? "Total diario en el período seleccionado." : (selectedStrengthKpi == 2 ? "Evolución de carga muscular EWMA en el período seleccionado." : "Total acumulado en el período seleccionado, por días."))
-                            .font(ImprovingFont.caption(12))
-                            .foregroundColor(BevelColors.textMuted)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.bottom, 14)
                     }
-                    .background(BevelColors.sheetHeaderBg)
+                    .padding(16)
+                }
 
-                    VStack(alignment: .leading, spacing: 14) {
+                // Historial de actividad Card
+                AiSurfaceCard(cornerRadius: 22) {
+                    VStack(alignment: .leading, spacing: 12) {
                         HStack {
                             Text("Historial de actividad")
-                                .font(ImprovingFont.sectionTitle(18))
-                                .foregroundColor(BevelColors.textPrimary)
+                                .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
                             Spacer()
-                            Button { sortNewestFirst.toggle() } label: {
+                            Button {
+                                AppHaptics.selection()
+                                sortNewestFirst.toggle()
+                            } label: {
                                 Image(systemName: "arrow.up.arrow.down")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .frame(width: 34, height: 34)
-                                    .background(Circle().fill(BevelColors.card))
-                                    .overlay(Circle().strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                    .frame(width: 30, height: 30)
+                                    .background(Circle().fill(AiRedesignPalette.nestedTile))
                             }
+                            .buttonStyle(.plain)
                         }
 
-                        if groupedHistory.isEmpty {
-                            BevelCard(cornerRadius: 18) {
-                                Text("No hay actividades registradas en este período.")
-                                    .font(ImprovingFont.body(13.5))
-                                    .foregroundColor(BevelColors.textSecondary)
-                                    .padding(16)
-                            }
+                        if orderedStrengthWorkouts.isEmpty {
+                            Text("No hay sesiones de fuerza registradas en este período.")
+                                .font(ImprovingFont.body(13.5))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                                .padding(.vertical, 6)
                         } else {
-                            ForEach(groupedHistory, id: \.monthTitle) { g in
-                                Text(g.monthTitle)
-                                    .font(ImprovingFont.cardTitle(14.5))
-                                    .foregroundColor(BevelColors.textSecondary)
-                                    .padding(.top, 4)
-                                ForEach(g.items) { w in
+                            VStack(spacing: 10) {
+                                ForEach(orderedStrengthWorkouts, id: \.workout.id) { entry in
+                                    let w = entry.workout
+                                    let st = WorkoutSportStyle.resolve(title: w.title, category: w.categoryLabel)
+                                    let setsCount = w.totalSets ?? (w.loggedExercises?.reduce(0) { $0 + $1.sets.count } ?? 0)
+                                    let volKg = Int((w.totalVolumeKg ?? (w.loggedExercises?.reduce(0.0) { $0 + $1.totalVolumeKg } ?? 0)).rounded())
                                     Button {
+                                        AppHaptics.selection()
                                         onOpenWorkout?(w)
                                     } label: {
-                                        FitnessActivityHistoryRow(workout: w)
+                                        HStack(spacing: 12) {
+                                            ZStack {
+                                                Circle()
+                                                    .fill(st.fg.opacity(AiRedesignPalette.isDark ? 0.16 : 0.12))
+                                                    .frame(width: 38, height: 38)
+                                                Image(systemName: st.icon)
+                                                    .font(.system(size: 15, weight: .semibold))
+                                                    .foregroundColor(st.fg)
+                                            }
+
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(w.title)
+                                                    .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                                                    .foregroundColor(AiRedesignPalette.textPrimary)
+                                                    .lineLimit(1)
+                                                Text(setsCount > 0 ? "\(formatShortDate(entry.iso)) · \(setsCount) series" : "\(formatShortDate(entry.iso)) · \(w.durationMin) min")
+                                                    .font(ImprovingFont.caption(12))
+                                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                            }
+
+                                            Spacer(minLength: 6)
+
+                                            Text(volKg > 0 ? "\(volKg) kg" : "\(w.kcal) kcal")
+                                                .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                                .monospacedDigit()
+                                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 11)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                                .fill(AiRedesignPalette.nestedTile)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                                .strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7)
+                                        )
                                     }
                                     .buttonStyle(.plain)
                                 }
                             }
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 20)
+                    .padding(16)
                 }
-                .padding(.bottom, 165)
             }
-            .background(BevelColors.canvas)
-            .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
-
-            if store.shouldShowEmbeddedAiMessages {
-                FloatingMetricAiCoachOverlay(
-                    metricKey: "str_\(selectedStrengthKpi)_\(selectedRange)",
-                    metricTitle: "Fuerza",
-                    insight: aiInsight,
-                    scrollCollapseSignal: scrollCollapseSignal,
-                    leadingEmoji: "💪"
-                )
-            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 40)
         }
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
     }
 
-    private func strengthKpiCard(idx: Int, title: String, value: String, sub: String, isDelta: Bool, isUp: Bool) -> some View {
+    private func strengthKpiTile(idx: Int, title: String, value: String, sub: String) -> some View {
         let active = selectedStrengthKpi == idx
         return Button {
-            UISelectionFeedbackGenerator().selectionChanged()
+            AppHaptics.selection()
             selectedStrengthKpi = idx
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(ImprovingFont.caption(12)).foregroundColor(BevelColors.textSecondary).lineLimit(1)
-                Text(value).font(ImprovingFont.metricTile(21)).monospacedDigit().foregroundColor(BevelColors.textPrimary).lineLimit(1)
-                if isDelta {
-                    HStack(spacing: 4) {
-                        Image(systemName: isUp ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundColor(BevelColors.skyBlue)
-                        Text(sub).font(ImprovingFont.caption(12)).fontWeight(.semibold).monospacedDigit().foregroundColor(BevelColors.skyBlue)
-                    }
-                } else {
-                    Text(sub).font(ImprovingFont.caption(12)).foregroundColor(BevelColors.textSecondary)
-                }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(ImprovingFont.caption(12))
+                    .foregroundColor(AiRedesignPalette.textSecondary)
+                Text(value)
+                    .font(.system(size: 22, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(AiRedesignPalette.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
-            .frame(width: 146, alignment: .leading)
-            .padding(14)
-            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(BevelColors.card))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(13)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(active ? AiRedesignPalette.card : AiRedesignPalette.nestedTile)
+            )
             .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(active ? BevelColors.textPrimary.opacity(0.42) : BevelColors.cardBorder, lineWidth: active ? 1.3 : 0.8)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(active ? DetailSemanticColors.strainWarm.opacity(0.60) : AiRedesignPalette.nestedBorder, lineWidth: active ? 1.2 : 0.7)
             )
         }
+        .buttonStyle(.plain)
     }
 
-    // MARK: - 3G. Grupos musculares (Exact Match to Screenshots 29-33!)
+    // MARK: - 3G. Grupos musculares Detail Sheet
 
     private var muscleGroupsDetailView: some View {
         let cal = Calendar.current
         let targetDate = cal.date(byAdding: .day, value: -muscleDateOffset, to: store.selectedDate) ?? store.selectedDate
         let snapshots = store.muscleGroupSnapshots(for: targetDate)
 
-        let dateBarText: String = {
-            let f = (muscleDateOffset == 0 && store.dayOffset == 0)
-                ? AppFormatters.hoyDayDeMonthEs
-                : AppFormatters.weekdayDayDeMonthEs
-            return f.string(from: targetDate).capitalized
+        let compactDateText: String = {
+            let fmt = AppFormatters.weekdayDayMonthEs
+            let raw = fmt.string(from: targetDate).replacingOccurrences(of: ".", with: "")
+            return raw.prefix(1).uppercased() + raw.dropFirst()
         }()
 
         let filtered: [MuscleGroupSnapshot] = {
@@ -1579,101 +1647,132 @@ struct CardioMetricDetailScreen: View {
         }()
 
         let recCnt = snapshots.filter { $0.state == .recovered }.count
-        let fatCnt = snapshots.filter { $0.state == .fatigued || $0.state == .exhausted }.count
-        let aiInsight = MetricFloatingAiInsight(
-            shortPillText: fatCnt > 0 ? "Músculos listos y otros aún fatigados" : (recCnt > 0 ? "Grupos musculares recuperados" : "Calibrando grupos musculares"),
-            expandedHeadline: fatCnt > 0 ? "Músculos listos y otros aún fatigados" : "Estado muscular actual",
-            shortExpandedMessage: fatCnt > 0
-                ? "Tienes \(recCnt) grupos recuperados en verde y \(fatCnt) aún fatigados tras tus sesiones recientes. Prioriza los grupos frescos si entrenas hoy."
-                : "Registra sesiones de fuerza o sincroniza tus entrenamientos de Apple Health para seguir la recuperación individual de los 20 grupos musculares.",
-            expandedMessage: fatCnt > 0
-                ? "Tienes \(recCnt) grupos recuperados en verde y \(fatCnt) aún fatigados tras tus sesiones recientes. Prioriza los grupos frescos si entrenas hoy y deja 48h a los fatigados."
-                : "Registra sesiones de fuerza o sincroniza tus entrenamientos de Apple Health para seguir la recuperación individual de los 20 grupos musculares.",
-            structureIndex: 0, variationSeed: 8
-        )
+        let fatList = snapshots.filter { $0.state == .fatigued || $0.state == .exhausted }
+        let fatCnt = fatList.count
+        let insightTitle = fatCnt > 0 ? "Músculos listos y otros aún fatigados" : (recCnt > 0 ? "Grupos musculares recuperados" : "Calibrando grupos musculares")
+        let insightShort: String = {
+            if fatCnt > 0 {
+                let names = fatList.prefix(2).map(\.muscle.rawValue).joined(separator: " y ")
+                return "\(recCnt) grupos al 100 %; \(names.lowercased()) en recuperación."
+            }
+            return recCnt > 0 ? "Todos tus grupos musculares listos para entrenar." : "Registra sesiones de fuerza para estimar la frescura muscular."
+        }()
+        let insightLong: String = {
+            if fatCnt > 0 {
+                return "Tienes \(recCnt) grupos recuperados en verde y \(fatCnt) aún fatigados tras tus sesiones recientes. Prioriza los grupos frescos si entrenas hoy y deja 48 h a los fatigados."
+            }
+            return "Registra sesiones de fuerza o sincroniza tus entrenamientos de Apple Health para seguir la recuperación individual de los 20 grupos musculares."
+        }()
 
-        return ZStack(alignment: .bottom) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        DetailSheetHeader(title: "Grupos musculares", onBack: onBack)
+        return ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 14) {
+                // Top Bar (`‹ | Grupos musculares | ‹ Mié, 23 dic ›`)
+                HStack(spacing: 8) {
+                    AiCircleIconButton(systemName: "chevron.left", size: 38, iconSize: 14, action: onBack)
 
-                        // Mode Tabs (Volumen total | Carga muscular | Frescura muscular)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                muscleModePill("Volumen total", idx: 0)
-                                muscleModePill("Carga muscular", idx: 1)
-                                muscleModePill("Frescura muscular", idx: 2)
-                            }
-                            .padding(.horizontal, 16)
+                    Spacer(minLength: 4)
+
+                    Text("Grupos musculares")
+                        .font(.system(size: 17, weight: .bold, design: .rounded))
+                        .foregroundColor(AiRedesignPalette.textPrimary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 4) {
+                        Button {
+                            AppHaptics.selection()
+                            muscleDateOffset += 1
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(AiRedesignPalette.textSecondary)
+                                .frame(width: 18, height: 26)
                         }
+                        .buttonStyle(.plain)
 
-                        // Dual Front & Back Anatomical Muscle Map (Screenshot 29!)
+                        Button {
+                            AppHaptics.selection()
+                            muscleDateOffset = 0
+                        } label: {
+                            Text(compactDateText)
+                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                .foregroundColor(AiRedesignPalette.textPrimary)
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            AppHaptics.selection()
+                            muscleDateOffset = max(0, muscleDateOffset - 1)
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(muscleDateOffset > 0 ? AiRedesignPalette.textSecondary : AiRedesignPalette.textMuted.opacity(0.3))
+                                .frame(width: 18, height: 26)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(muscleDateOffset == 0)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(AiRedesignPalette.card).shadow(color: AiRedesignPalette.cardShadow, radius: 6, y: 2))
+                    .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.85))
+                }
+                .padding(.top, 8)
+
+                // 3-Segment Mode Bar (Volumen total | Carga muscular | Frescura muscular)
+                HStack(spacing: 4) {
+                    muscleSegmentTab("Volumen total", idx: 0)
+                    muscleSegmentTab("Carga muscular", idx: 1)
+                    muscleSegmentTab("Frescura muscular", idx: 2)
+                }
+                .padding(4)
+                .background(Capsule().fill(AiRedesignPalette.card))
+                .overlay(Capsule().strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.8))
+
+                if store.shouldShowEmbeddedAiMessages {
+                    metricInsightBanner(
+                        icon: "figure.stand",
+                        iconTint: DetailSemanticColors.recoveryGreen,
+                        iconBg: AiRedesignPalette.emeraldPillBg,
+                        title: insightTitle,
+                        shortText: insightShort,
+                        longText: insightLong
+                    )
+                }
+
+                // Dual Anatomical Boxes (Frontal | Posterior) + Filter Chips
+                AiSurfaceCard(cornerRadius: 22) {
+                    VStack(spacing: 14) {
                         AnatomicalMuscleMapCanvas(
                             snapshots: snapshots,
                             filterState: muscleStateFilter,
-                            compact: false
+                            compact: false,
+                            showPanelBoxes: true
                         )
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 6)
 
-                        // Filter Chips (Todo | • Recuperado | • Fatigado | • Agotado)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                muscleFilterChip(title: "Todo", dotColor: nil, active: muscleStateFilter == nil) {
-                                    muscleStateFilter = nil
-                                }
-                                muscleFilterChip(title: "Recuperado", dotColor: BevelColors.greenPrimary, active: muscleStateFilter == .recovered) {
-                                    muscleStateFilter = .recovered
-                                }
-                                muscleFilterChip(title: "Fatigado", dotColor: BevelColors.amberStart, active: muscleStateFilter == .fatigued) {
-                                    muscleStateFilter = .fatigued
-                                }
-                                muscleFilterChip(title: "Agotado", dotColor: BevelColors.coralHigh, active: muscleStateFilter == .exhausted) {
-                                    muscleStateFilter = .exhausted
-                                }
+                        HStack(spacing: 6) {
+                            muscleFilterChip(title: "Todo", tint: AiRedesignPalette.textPrimary, active: muscleStateFilter == nil) {
+                                muscleStateFilter = nil
                             }
-                            .padding(.horizontal, 16)
+                            muscleFilterChip(title: "Recuperado", tint: DetailSemanticColors.recoveryGreen, active: muscleStateFilter == .recovered) {
+                                muscleStateFilter = .recovered
+                            }
+                            muscleFilterChip(title: "Fatigado", tint: DetailSemanticColors.strainWarm, active: muscleStateFilter == .fatigued) {
+                                muscleStateFilter = .fatigued
+                            }
+                            muscleFilterChip(title: "Agotado", tint: DetailSemanticColors.hrCoral, active: muscleStateFilter == .exhausted) {
+                                muscleStateFilter = .exhausted
+                            }
                         }
-
-                        // Date Stepper Bar (<  Hoy, 23 de noviembre  📅  >)
-                        HStack(spacing: 8) {
-                            Button { muscleDateOffset += 1 } label: {
-                                Image(systemName: "chevron.left")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .frame(width: 34, height: 34)
-                                    .background(Circle().fill(BevelColors.cardSubtle))
-                            }
-                            Text(dateBarText)
-                                .font(ImprovingFont.cardTitle(14))
-                                .foregroundColor(BevelColors.textPrimary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 9)
-                                .background(Capsule().fill(BevelColors.cardSubtle))
-                            Button { muscleDateOffset = 0 } label: {
-                                Image(systemName: "calendar")
-                                    .font(.system(size: 13))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .frame(width: 34, height: 34)
-                                    .background(Circle().fill(BevelColors.cardSubtle))
-                            }
-                            Button { muscleDateOffset = max(0, muscleDateOffset - 1) } label: {
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundColor(muscleDateOffset > 0 ? BevelColors.textPrimary : BevelColors.textMuted.opacity(0.35))
-                                    .frame(width: 34, height: 34)
-                                    .background(Circle().fill(BevelColors.cardSubtle))
-                            }
-                            .disabled(muscleDateOffset == 0)
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 16)
                     }
-                    .background(BevelColors.sheetHeaderBg)
+                    .padding(16)
+                }
 
-                    // 20-Muscle List (Screenshots 30-33!)
-                    VStack(alignment: .leading, spacing: 12) {
+                // 20-Muscle List Card
+                AiSurfaceCard(cornerRadius: 22) {
+                    VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Menu {
                                 Button("Todos los músculos") { selectedMuscleDropdown = "Todos los músculos" }
@@ -1683,133 +1782,206 @@ struct CardioMetricDetailScreen: View {
                             } label: {
                                 HStack(spacing: 5) {
                                     Text(selectedMuscleDropdown)
-                                        .font(ImprovingFont.cardTitle(15.5))
-                                        .foregroundColor(BevelColors.textPrimary)
+                                        .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                        .foregroundColor(AiRedesignPalette.textPrimary)
                                     Image(systemName: "chevron.down")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundColor(BevelColors.textSecondary)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(AiRedesignPalette.textSecondary)
                                 }
                             }
                             Spacer()
-                            Button { sortNewestFirst.toggle() } label: {
+                            Button {
+                                AppHaptics.selection()
+                                sortNewestFirst.toggle()
+                            } label: {
                                 Image(systemName: "arrow.up.arrow.down")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundColor(BevelColors.textPrimary)
-                                    .frame(width: 34, height: 34)
-                                    .background(Circle().fill(BevelColors.card))
-                                    .overlay(Circle().strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(AiRedesignPalette.textSecondary)
+                                    .frame(width: 30, height: 30)
+                                    .background(Circle().fill(AiRedesignPalette.nestedTile))
                             }
+                            .buttonStyle(.plain)
                         }
 
-                        ForEach(filtered) { snap in
-                            BevelCard(cornerRadius: 18) {
-                                HStack(spacing: 13) {
-                                    MuscleMiniThumbnailView(muscle: snap.muscle, color: snap.state.color)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(snap.muscle.rawValue)
-                                            .font(ImprovingFont.cardTitle(15))
-                                            .foregroundColor(BevelColors.textPrimary)
-                                        if muscleModeTab == 0 {
-                                            Text("\(snap.recentSets) series · \(Int(snap.recentVolumeKg.rounded())) kg")
-                                                .font(ImprovingFont.caption(13))
-                                                .foregroundColor(BevelColors.textSecondary)
-                                        } else if muscleModeTab == 1 {
-                                            Text("Carga \(snap.loadScore) · \(snap.state.rawValue)")
-                                                .font(ImprovingFont.caption(13))
-                                                .foregroundColor(snap.state.color)
-                                        } else {
-                                            HStack(spacing: 5) {
-                                                Text(snap.state.rawValue)
-                                                    .foregroundColor(snap.state.color)
-                                                Text("•")
-                                                    .foregroundColor(BevelColors.textMuted)
-                                                Text("\(snap.freshnessPct) %")
-                                                    .monospacedDigit()
-                                                    .foregroundColor(BevelColors.textPrimary)
-                                            }
-                                            .font(ImprovingFont.caption(13.5))
-                                            .fontWeight(.semibold)
-                                        }
-                                    }
+                        VStack(spacing: 8) {
+                            ForEach(filtered) { snap in
+                                let stColor = semanticMuscleColor(snap.state)
+                                HStack(spacing: 10) {
+                                    Text(snap.muscle.rawValue)
+                                        .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                                        .foregroundColor(AiRedesignPalette.textPrimary)
                                     Spacer()
-                                    MuscleBatteryBarsView(
-                                        filledBars: snap.filledBars,
-                                        color: snap.state.color,
-                                        isCalibrating: snap.state == .calibrating
-                                    )
+                                    if muscleModeTab == 0 {
+                                        Text("\(snap.recentSets) ser · \(Int(snap.recentVolumeKg.rounded())) kg")
+                                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                                            .monospacedDigit()
+                                            .foregroundColor(AiRedesignPalette.textSecondary)
+                                    } else if muscleModeTab == 1 {
+                                        Text("Carga \(snap.loadScore)")
+                                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                            .monospacedDigit()
+                                            .foregroundColor(stColor)
+                                    } else {
+                                        Text(snap.state == .calibrating ? "Calibrando" : "\(snap.freshnessPct) %")
+                                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                                            .monospacedDigit()
+                                            .foregroundColor(stColor)
+                                    }
                                 }
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 12)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(AiRedesignPalette.nestedTile)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7)
+                                )
                             }
                         }
-
-                        FitnessResourceCarousel(items: [
-                            FitnessResourceItem(
-                                id: "res_mg_load",
-                                badgeIcon: "scope",
-                                heroTitle: "Carga muscular",
-                                heroSubtitle: "Fundamentos",
-                                cardTitle: "Fundamentos: Carga muscular",
-                                cardDescription: "Entrena con propósito comprendiendo tu carga muscular.",
-                                gradientHexA: 0x4E3F37,
-                                gradientHexB: 0x242730,
-                                fullGuideBody: "Tu carga muscular refleja el estrés mecánico acumulado en los últimos 7 y 28 días por grupo muscular."
-                            ),
-                            FitnessResourceItem(
-                                id: "res_mg_fresh",
-                                badgeIcon: "bolt.batteryblock.fill",
-                                heroTitle: "Frescura muscular",
-                                heroSubtitle: "Fundamentos",
-                                cardTitle: "Fundamentos: Frescura muscular",
-                                cardDescription: "Sabe cuándo apretar y cuándo dar descanso a cada músculo.",
-                                gradientHexA: 0x4A4035,
-                                gradientHexB: 0x22262E,
-                                fullGuideBody: "Cada grupo muscular se recupera en 48–72 horas según la intensidad. Entrenar músculos recuperados en verde reduce el riesgo de lesión."
-                            )
-                        ])
-                        .padding(.top, 8)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 18)
+                    .padding(16)
                 }
-                .padding(.bottom, 165)
-            }
-            .background(BevelColors.canvas)
-            .onVerticalScrollCollapse { scrollCollapseSignal += 1 }
 
-            if store.shouldShowEmbeddedAiMessages {
-                FloatingMetricAiCoachOverlay(
-                    metricKey: "mg_\(muscleModeTab)_\(muscleDateOffset)",
-                    metricTitle: "Grupos musculares",
-                    insight: aiInsight,
-                    scrollCollapseSignal: scrollCollapseSignal,
-                    leadingEmoji: "🌿"
-                )
+                FitnessResourceCarousel(items: [
+                    FitnessResourceItem(
+                        id: "res_mg_load",
+                        badgeIcon: "scope",
+                        heroTitle: "Carga muscular",
+                        heroSubtitle: "Fundamentos",
+                        cardTitle: "Fundamentos: Carga muscular",
+                        cardDescription: "Entrena con propósito comprendiendo tu carga muscular.",
+                        gradientHexA: 0x4E3F37,
+                        gradientHexB: 0x242730,
+                        fullGuideBody: "Tu carga muscular refleja el estrés mecánico acumulado en los últimos 7 y 28 días por grupo muscular."
+                    ),
+                    FitnessResourceItem(
+                        id: "res_mg_fresh",
+                        badgeIcon: "bolt.batteryblock.fill",
+                        heroTitle: "Frescura muscular",
+                        heroSubtitle: "Fundamentos",
+                        cardTitle: "Fundamentos: Frescura muscular",
+                        cardDescription: "Sabe cuándo apretar y cuándo dar descanso a cada músculo.",
+                        gradientHexA: 0x4A4035,
+                        gradientHexB: 0x22262E,
+                        fullGuideBody: "Cada grupo muscular se recupera en 48–72 horas según la intensidad. Entrenar músculos recuperados en verde reduce el riesgo de lesión."
+                    )
+                ])
             }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 40)
         }
+        .background(AiRedesignPalette.canvas.ignoresSafeArea())
     }
 
-    // MARK: - Shared Helpers
+    // MARK: - Shared Nordic / OLED Helpers
+
+    private func standardTopBar(title: String) -> some View {
+        ZStack {
+            Text(title)
+                .font(.system(size: 17, weight: .bold, design: .rounded))
+                .foregroundColor(AiRedesignPalette.textPrimary)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .padding(.horizontal, 48)
+
+            HStack {
+                AiCircleIconButton(systemName: "xmark", size: 38, iconSize: 14, action: onBack)
+                Spacer()
+            }
+        }
+        .padding(.top, 8)
+    }
+
+    private func metricInsightBanner(
+        icon: String,
+        iconTint: Color,
+        iconBg: Color,
+        title: String,
+        shortText: String,
+        longText: String
+    ) -> some View {
+        Button {
+            AppHaptics.selection()
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+                insightExpanded.toggle()
+            }
+        } label: {
+            AiSurfaceCard(cornerRadius: 20) {
+                HStack(alignment: insightExpanded ? .top : .center, spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(iconBg)
+                            .frame(width: 36, height: 36)
+                        Image(systemName: icon)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(iconTint)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                            .foregroundColor(AiRedesignPalette.textPrimary)
+                            .multilineTextAlignment(.leading)
+                        Text(insightExpanded ? longText : shortText)
+                            .font(ImprovingFont.caption(12.5))
+                            .foregroundColor(AiRedesignPalette.textSecondary)
+                            .multilineTextAlignment(.leading)
+                            .lineLimit(insightExpanded ? nil : 2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(AiRedesignPalette.textMuted)
+                        .rotationEffect(.degrees(insightExpanded ? 90 : 0))
+                        .padding(.top, insightExpanded ? 4 : 0)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 13)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var barLineToggleControl: some View {
+        HStack(spacing: 2) {
+            Button {
+                AppHaptics.selection()
+                isBarMode = true
+            } label: {
+                Image(systemName: "chart.bar.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(isBarMode ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted)
+                    .frame(width: 34, height: 28)
+                    .background(Capsule().fill(isBarMode ? AiRedesignPalette.card : .clear))
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                AppHaptics.selection()
+                isBarMode = false
+            } label: {
+                Image(systemName: "chart.xyaxis.line")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(!isBarMode ? AiRedesignPalette.textPrimary : AiRedesignPalette.textMuted)
+                    .frame(width: 34, height: 28)
+                    .background(Capsule().fill(!isBarMode ? AiRedesignPalette.card : .clear))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(3)
+        .background(Capsule().fill(AiRedesignPalette.nestedTile))
+        .overlay(Capsule().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+    }
 
     private var activityFilterChipsBar: some View {
         VStack(spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    Button {
-                        UISelectionFeedbackGenerator().selectionChanged()
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            showActivitySearch.toggle()
-                            if !showActivitySearch { activitySearchQuery = "" }
-                        }
-                    } label: {
-                        Image(systemName: showActivitySearch ? "xmark" : "magnifyingglass")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(showActivitySearch ? .white : BevelColors.textPrimary)
-                            .frame(width: 40, height: 40)
-                            .background(Circle().fill(showActivitySearch ? BevelColors.indigoEnd : BevelColors.cardSubtle))
-                    }
-                    .accessibilityLabel("Filtrar actividades por nombre")
-
                     let filteredNames = activitySearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         ? availableActivityNames
                         : availableActivityNames.filter { $0.localizedCaseInsensitiveContains(activitySearchQuery) || $0 == "Todas" }
@@ -1817,96 +1989,118 @@ struct CardioMetricDetailScreen: View {
                     ForEach(filteredNames, id: \.self) { name in
                         let active = selectedActivityFilter == name
                         Button {
-                            UISelectionFeedbackGenerator().selectionChanged()
+                            AppHaptics.selection()
                             selectedActivityFilter = name
                         } label: {
                             Text(name)
-                                .font(ImprovingFont.cardTitle(13))
-                                .foregroundColor(active ? .white : BevelColors.textSecondary)
+                                .font(.system(size: 12.5, weight: active ? .bold : .medium, design: .rounded))
+                                .foregroundColor(active ? AiRedesignPalette.textPrimary : AiRedesignPalette.textSecondary)
                                 .padding(.horizontal, 14)
-                                .padding(.vertical, 9)
-                                .background(Capsule().fill(active ? BevelColors.indigoEnd : BevelColors.cardSubtle))
-                                .overlay(Capsule().strokeBorder(BevelColors.cardBorder, lineWidth: 0.7))
+                                .padding(.vertical, 8)
+                                .background(
+                                    Capsule()
+                                        .fill(active ? AiRedesignPalette.card : AiRedesignPalette.nestedTile)
+                                        .shadow(color: active ? AiRedesignPalette.cardShadow : .clear, radius: 4, y: 1)
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(active ? AiRedesignPalette.cardBorder : AiRedesignPalette.nestedBorder, lineWidth: 0.8)
+                                )
                         }
+                        .buttonStyle(.plain)
+                    }
+
+                    if availableActivityNames.count > 4 {
+                        Button {
+                            AppHaptics.selection()
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                showActivitySearch.toggle()
+                                if !showActivitySearch { activitySearchQuery = "" }
+                            }
+                        } label: {
+                            Image(systemName: showActivitySearch ? "xmark" : "magnifyingglass")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundColor(showActivitySearch ? AiRedesignPalette.primaryAccentOnSolid : AiRedesignPalette.textSecondary)
+                                .frame(width: 34, height: 34)
+                                .background(Circle().fill(showActivitySearch ? AiRedesignPalette.primaryAccent : AiRedesignPalette.nestedTile))
+                                .overlay(Circle().strokeBorder(AiRedesignPalette.nestedBorder, lineWidth: 0.7))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Filtrar actividades por nombre")
                     }
                 }
-                .padding(.horizontal, 16)
             }
 
             if showActivitySearch {
                 TextField("Buscar deporte o actividad…", text: $activitySearchQuery)
                     .font(ImprovingFont.body(14))
-                    .foregroundColor(BevelColors.textPrimary)
+                    .foregroundColor(AiRedesignPalette.textPrimary)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(BevelColors.card))
-                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(BevelColors.cardBorder, lineWidth: 0.8))
-                    .padding(.horizontal, 16)
+                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AiRedesignPalette.card))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AiRedesignPalette.cardBorder, lineWidth: 0.8))
             }
         }
     }
 
-    private func muscleModePill(_ title: String, idx: Int) -> some View {
+    private func muscleSegmentTab(_ title: String, idx: Int) -> some View {
         let active = muscleModeTab == idx
         return Button {
-            UISelectionFeedbackGenerator().selectionChanged()
+            AppHaptics.selection()
             muscleModeTab = idx
         } label: {
             Text(title)
-                .font(ImprovingFont.cardTitle(13.5))
-                .foregroundColor(active ? .white : BevelColors.textSecondary)
-                .padding(.horizontal, 15)
-                .padding(.vertical, 9)
-                .background(Capsule().fill(active ? Color(hex: 0x6A6E7A) : BevelColors.cardSubtle))
+                .font(.system(size: 12, weight: active ? .bold : .medium, design: .rounded))
+                .foregroundColor(active ? AiRedesignPalette.textPrimary : AiRedesignPalette.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .padding(.horizontal, 6)
+                .background(
+                    Capsule()
+                        .fill(active ? AiRedesignPalette.nestedTile : .clear)
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(active ? AiRedesignPalette.cardBorder : .clear, lineWidth: 0.8)
+                )
         }
+        .buttonStyle(.plain)
     }
 
-    private func muscleFilterChip(title: String, dotColor: Color?, active: Bool, action: @escaping () -> Void) -> some View {
+    private func muscleFilterChip(title: String, tint: Color, active: Bool, action: @escaping () -> Void) -> some View {
         Button {
-            UISelectionFeedbackGenerator().selectionChanged()
+            AppHaptics.selection()
             action()
         } label: {
-            HStack(spacing: 6) {
-                if let c = dotColor {
-                    Circle().fill(c).frame(width: 7, height: 7)
-                }
-                Text(title)
-                    .font(ImprovingFont.caption(13))
-                    .fontWeight(.semibold)
-                    .foregroundColor(active ? .white : BevelColors.textSecondary)
-            }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 8)
-            .background(Capsule().fill(active ? Color(hex: 0x6A6E7A) : BevelColors.cardSubtle))
+            Text(title)
+                .font(.system(size: 12, weight: active ? .bold : .semibold, design: .rounded))
+                .foregroundColor(active ? (title == "Todo" ? AiRedesignPalette.textPrimary : tint) : tint.opacity(0.85))
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 7)
+                .padding(.horizontal, 6)
+                .background(
+                    Capsule()
+                        .fill(active ? AiRedesignPalette.card : AiRedesignPalette.nestedTile)
+                        .shadow(color: active ? AiRedesignPalette.cardShadow : .clear, radius: 4, y: 1)
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(active ? tint.opacity(0.45) : AiRedesignPalette.nestedBorder, lineWidth: active ? 1.0 : 0.7)
+                )
         }
-    }
-
-    private func focusRow(_ label: String, val: String, pct: Int, color: Color) -> some View {
-        HStack(spacing: 10) {
-            Text(label).font(ImprovingFont.body(14)).foregroundColor(BevelColors.textPrimary).frame(width: 96, alignment: .leading)
-            Text(val).font(ImprovingFont.cardTitle(14)).monospacedDigit().foregroundColor(BevelColors.textPrimary).frame(width: 44, alignment: .leading)
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(BevelColors.trackGroove).frame(height: 8)
-                    if pct > 0 {
-                        Capsule().fill(color).frame(width: max(8, geo.size.width * CGFloat(pct) / 100.0), height: 8)
-                    }
-                }
-                .frame(maxHeight: .infinity)
-            }
-            .frame(height: 18)
-            Text("\(pct)%").font(ImprovingFont.cardTitle(14)).monospacedDigit().foregroundColor(BevelColors.textPrimary).frame(width: 44, alignment: .trailing)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 13)
+        .buttonStyle(.plain)
     }
 
     private func zoneExplainBullet(color: Color, title: String, body: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Circle().fill(color).frame(width: 7, height: 7).padding(.top, 6)
-            (Text(title).fontWeight(.semibold).foregroundColor(BevelColors.textPrimary) + Text(" \(body)").foregroundColor(BevelColors.textSecondary))
-                .font(ImprovingFont.body(13.5))
-                .lineSpacing(3)
+        HStack(alignment: .top, spacing: 9) {
+            Circle().fill(color).frame(width: 7, height: 7).padding(.top, 5.5)
+            (Text(title).fontWeight(.semibold).foregroundColor(AiRedesignPalette.textPrimary) + Text(" \(body)").foregroundColor(AiRedesignPalette.textSecondary))
+                .font(ImprovingFont.caption(13))
+                .lineSpacing(2.5)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
