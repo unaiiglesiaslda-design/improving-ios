@@ -12,10 +12,10 @@ private enum HomeRedesignPalette {
     static var cardShadow: Color { AiRedesignPalette.cardShadow }
     static var nestedTile: Color { AiRedesignPalette.nestedTile }
     static var nestedBorder: Color { AiRedesignPalette.nestedBorder }
-    static var pillFill: Color { isDark ? Color(hex: 0x131922) : Color(hex: 0xF5F8FB) }
+    static var pillFill: Color { isDark ? Color(hex: 0x0E1218) : Color(hex: 0xF5F8FB) }
     static var divider: Color { AiRedesignPalette.divider }
-    static var ringTrack: Color { isDark ? Color(hex: 0x1A2029) : Color(hex: 0xD8E0E6) }
-    static var rangeTrack: Color { isDark ? Color(hex: 0x1E2530) : Color(hex: 0xD9E1E7) }
+    static var ringTrack: Color { isDark ? Color(hex: 0x13171F) : Color(hex: 0xD8E0E6) }
+    static var rangeTrack: Color { isDark ? Color(hex: 0x151A22) : Color(hex: 0xD9E1E7) }
     static var rangeNormalZone: Color { isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.12) }
 
     // Typography
@@ -81,7 +81,7 @@ private struct HomeNestedTile<Content: View>: View {
                     shape.fill(
                         LinearGradient(
                             colors: dark
-                                ? [Color(hex: 0x19202A), Color(hex: 0x12171E)]
+                                ? [Color(hex: 0x11151C), Color(hex: 0x0B0E13)]
                                 : [Color(hex: 0xF2F6F9), Color(hex: 0xE8EEF3)],
                             startPoint: .top,
                             endPoint: .bottom
@@ -89,7 +89,7 @@ private struct HomeNestedTile<Content: View>: View {
                     )
                     shape.fill(
                         LinearGradient(
-                            colors: [Color.white.opacity(dark ? 0.055 : 0.65), Color.clear],
+                            colors: [Color.white.opacity(dark ? 0.038 : 0.65), Color.clear],
                             startPoint: .top,
                             endPoint: .center
                         )
@@ -1459,18 +1459,6 @@ private struct HomeHeroRingGauge: View {
                         )
                         .rotationEffect(.degrees(-90))
                         .frame(width: diameter, height: diameter)
-                        .animation(.spring(response: 0.55, dampingFraction: 0.86), value: drawnProgress)
-
-                    // Inner liquid specular sheen riding along the glass fluid channel
-                    Circle()
-                        .trim(from: 0, to: CGFloat(drawnProgress))
-                        .stroke(
-                            Color.white.opacity(dark ? 0.34 : 0.42),
-                            style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
-                        )
-                        .rotationEffect(.degrees(-90))
-                        .frame(width: diameter - 2.6, height: diameter - 2.6)
-                        .allowsHitTesting(false)
                         .animation(.spring(response: 0.55, dampingFraction: 0.86), value: drawnProgress)
                 }
 

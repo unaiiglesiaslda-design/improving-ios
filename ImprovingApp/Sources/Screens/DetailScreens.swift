@@ -479,7 +479,7 @@ struct DetailPillarRing: View {
                     }
                 }
 
-                // 3. Active luminous bioluminescent liquid arc + internal glass specular streak
+                // 3. Active luminous bioluminescent liquid arc
                 if clamped > 0.004 {
                     let sweep = max(clamped, 0.02)
                     var prog = Path()
@@ -498,19 +498,6 @@ struct DetailPillarRing: View {
                             endPoint: CGPoint(x: rect.maxX, y: rect.maxY)
                         ),
                         style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
-                    )
-                    var specArc = Path()
-                    specArc.addArc(
-                        center: center,
-                        radius: radius - lineWidth * 0.14,
-                        startAngle: .degrees(-90.0),
-                        endAngle: .degrees(-90.0 + sweep * 360.0),
-                        clockwise: false
-                    )
-                    ctx.stroke(
-                        specArc,
-                        with: .color(Color.white.opacity(isDark ? 0.34 : 0.44)),
-                        style: StrokeStyle(lineWidth: max(2.2, lineWidth * 0.22), lineCap: .round)
                     )
                 } else if showZeroBaselineArc {
                     let topPt = CGPoint(x: center.x, y: center.y - radius)

@@ -8,16 +8,16 @@ enum AiRedesignPalette {
 
     // Surfaces
     static var canvas: Color { isDark ? Color(hex: 0x05070A) : Color(hex: 0xE8EEF2) }
-    static var card: Color { isDark ? Color(hex: 0x0F1318) : Color(hex: 0xF8FAFC) }
-    static var glassTop: Color { isDark ? Color(hex: 0x1A2029) : Color(hex: 0xFFFFFF) }
-    static var glassMid: Color { isDark ? Color(hex: 0x10141B) : Color(hex: 0xF7FAFC) }
-    static var glassBottom: Color { isDark ? Color(hex: 0x0B0E13) : Color(hex: 0xEFF4F8) }
-    static var cardBorder: Color { isDark ? Color.white.opacity(0.12) : Color(hex: 0x7A90A4, alpha: 0.22) }
-    static var cardShadow: Color { isDark ? Color.black.opacity(0.56) : Color(hex: 0x162838, alpha: 0.085) }
-    static var nestedTile: Color { isDark ? Color(hex: 0x151B23) : Color(hex: 0xECF1F5) }
-    static var nestedBorder: Color { isDark ? Color.white.opacity(0.095) : Color(hex: 0x7A90A4, alpha: 0.16) }
-    static var trackFill: Color { isDark ? Color(hex: 0x141921) : Color(hex: 0xDFE6EC) }
-    static var divider: Color { isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.065) }
+    static var card: Color { isDark ? Color(hex: 0x0B0E12) : Color(hex: 0xF8FAFC) }
+    static var glassTop: Color { isDark ? Color(hex: 0x12161C) : Color(hex: 0xFFFFFF) }
+    static var glassMid: Color { isDark ? Color(hex: 0x0B0D12) : Color(hex: 0xF7FAFC) }
+    static var glassBottom: Color { isDark ? Color(hex: 0x07090C) : Color(hex: 0xEFF4F8) }
+    static var cardBorder: Color { isDark ? Color.white.opacity(0.11) : Color(hex: 0x7A90A4, alpha: 0.22) }
+    static var cardShadow: Color { isDark ? Color.black.opacity(0.58) : Color(hex: 0x162838, alpha: 0.085) }
+    static var nestedTile: Color { isDark ? Color(hex: 0x0F1319) : Color(hex: 0xECF1F5) }
+    static var nestedBorder: Color { isDark ? Color.white.opacity(0.085) : Color(hex: 0x7A90A4, alpha: 0.16) }
+    static var trackFill: Color { isDark ? Color(hex: 0x10141A) : Color(hex: 0xDFE6EC) }
+    static var divider: Color { isDark ? Color.white.opacity(0.075) : Color.black.opacity(0.065) }
 
     // Optical Specular Liquid Glass Gradients
     static var glassCardGradient: LinearGradient {
@@ -35,9 +35,9 @@ enum AiRedesignPalette {
     static var glassTopSheen: LinearGradient {
         LinearGradient(
             stops: [
-                .init(color: Color.white.opacity(isDark ? 0.095 : 0.78), location: 0.0),
-                .init(color: Color.white.opacity(isDark ? 0.022 : 0.20), location: 0.18),
-                .init(color: Color.clear, location: 0.42)
+                .init(color: Color.white.opacity(isDark ? 0.055 : 0.78), location: 0.0),
+                .init(color: Color.white.opacity(isDark ? 0.014 : 0.20), location: 0.18),
+                .init(color: Color.clear, location: 0.40)
             ],
             startPoint: .top,
             endPoint: .bottom
@@ -48,9 +48,9 @@ enum AiRedesignPalette {
         if let accent {
             return LinearGradient(
                 stops: [
-                    .init(color: Color.white.opacity(isDark ? 0.32 : 0.85), location: 0.0),
-                    .init(color: accent.opacity(isDark ? 0.52 : 0.44), location: 0.45),
-                    .init(color: accent.opacity(isDark ? 0.24 : 0.22), location: 1.0)
+                    .init(color: Color.white.opacity(isDark ? 0.28 : 0.85), location: 0.0),
+                    .init(color: accent.opacity(isDark ? 0.50 : 0.44), location: 0.45),
+                    .init(color: accent.opacity(isDark ? 0.22 : 0.22), location: 1.0)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -58,9 +58,9 @@ enum AiRedesignPalette {
         }
         return LinearGradient(
             stops: [
-                .init(color: isDark ? Color.white.opacity(0.24) : Color.white.opacity(0.96), location: 0.0),
-                .init(color: isDark ? Color.white.opacity(0.09) : Color(hex: 0x8BA0B3, alpha: 0.24), location: 0.42),
-                .init(color: isDark ? Color.white.opacity(0.045) : Color(hex: 0x6F869B, alpha: 0.18), location: 1.0)
+                .init(color: isDark ? Color.white.opacity(0.20) : Color.white.opacity(0.96), location: 0.0),
+                .init(color: isDark ? Color.white.opacity(0.08) : Color(hex: 0x8BA0B3, alpha: 0.24), location: 0.42),
+                .init(color: isDark ? Color.white.opacity(0.04) : Color(hex: 0x6F869B, alpha: 0.18), location: 1.0)
             ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
@@ -70,7 +70,7 @@ enum AiRedesignPalette {
     static var glassPillGradient: LinearGradient {
         LinearGradient(
             colors: isDark
-                ? [Color(hex: 0x1E2530), Color(hex: 0x10151C)]
+                ? [Color(hex: 0x141820), Color(hex: 0x0A0D12)]
                 : [Color(hex: 0xFFFFFF), Color(hex: 0xEEF3F7)],
             startPoint: .top,
             endPoint: .bottom
@@ -100,7 +100,7 @@ enum AiRedesignPalette {
     static var coralPillBg: Color { isDark ? Color(hex: 0x341B1D) : Color(hex: 0xF2DEDE) }
     static var coralPillFg: Color { isDark ? Color(hex: 0xEA7E7E) : Color(hex: 0xA84646) }
 
-    static var neutralPillBg: Color { isDark ? Color(hex: 0x1B212A) : Color(hex: 0xE5ECEF) }
+    static var neutralPillBg: Color { isDark ? Color(hex: 0x131820) : Color(hex: 0xE5ECEF) }
 }
 
 struct AiSurfaceCard<Content: View>: View {
@@ -202,7 +202,7 @@ struct AiLiquidGlassCapsule: View {
                 Capsule(style: .continuous)
                     .fill(.ultraThinMaterial)
                 Capsule(style: .continuous)
-                    .fill(dark ? Color(hex: 0x0D1218, alpha: 0.56) : Color(hex: 0xF8FBFE, alpha: 0.60))
+                    .fill(dark ? Color(hex: 0x080B10, alpha: 0.62) : Color(hex: 0xF8FBFE, alpha: 0.60))
             } else {
                 Capsule(style: .continuous)
                     .fill(AiRedesignPalette.glassPillGradient)
@@ -215,7 +215,7 @@ struct AiLiquidGlassCapsule: View {
                 .fill(
                     LinearGradient(
                         stops: [
-                            .init(color: Color.white.opacity(dark ? 0.15 : 0.82), location: 0.0),
+                            .init(color: Color.white.opacity(dark ? 0.11 : 0.82), location: 0.0),
                             .init(color: Color.clear, location: 0.50)
                         ],
                         startPoint: .top,
